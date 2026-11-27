@@ -27,13 +27,28 @@ pub enum Proposal {
     Reply { text: String },
     /// Stop the loop.
     Done { why: String },
-    /// Change a loop's brief or inputs, when a person accepts it: this
-    /// loop's, or loop `target`'s, as a run's `loop.edit` asked.
+    /// Change a loop's file, when a person accepts it: this loop's, or loop
+    /// `target`'s, as a run's `loop.edit` asked. Each field it holds is what
+    /// the file is to write, as the person's own edit writes it: an empty
+    /// authority is the workspace's standing one, an empty goal takes the
+    /// goal away, and an empty end runs it until the person stops it.
     Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brief: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inputs: Option<JsonObject>,
+        /// What wakes it, as its file writes each wake.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<Vec<WakeText>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authority: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per_day_usd: Option<f64>,
+        /// Its goal as its file writes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<JsonObject>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<String>,
         why: String,
         #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
@@ -71,6 +86,78 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         template: JsonObject,
     },
+}
+
+impl Proposal {
+    /// What it proposes in words, to which loop, and why where it says: as
+    /// runx tells the person, and as a model reads its conversation.
+    #[must_use]
+    pub fn words(&self) -> (String, Option<&str>) {
+        use std::fmt::Write as _;
+        fn json(value: &impl serde::Serialize) -> String {
+            serde_json::to_string(value).unwrap_or_default()
+        }
+        match self {
+            Proposal::Change {
+                brief,
+                inputs,
+                on,
+                authority,
+                per_day_usd,
+                goal,
+                ends,
+                why,
+                target,
+            } => {
+                let mut what = format!("a change to {}", target.as_deref().unwrap_or("this loop"));
+                if let Some(brief) = brief {
+                    let _ = write!(what, ", its brief to \"{brief}\"");
+                }
+                if let Some(inputs) = inputs {
+                    let _ = write!(what, ", its inputs to {}", json(inputs));
+                }
+                if let Some(on) = on {
+                    let _ = write!(what, ", what wakes it to {}", json(on));
+                }
+                match authority.as_deref() {
+                    Some("") => what.push_str(", its authority to the workspace's standing one"),
+                    Some(authority) => {
+                        let _ = write!(what, ", its authority to {authority}");
+                    }
+                    None => {}
+                }
+                if let Some(amount) = per_day_usd {
+                    let _ = write!(what, ", its daily spend to ${amount}");
+                }
+                match goal
+                    .as_ref()
+                    .map(|goal| goal.get("says").and_then(JsonValue::as_str))
+                {
+                    Some(Some(says)) => {
+                        let _ = write!(what, ", its goal to \"{says}\"");
+                    }
+                    Some(None) => what.push_str(", no goal"),
+                    None => {}
+                }
+                match ends.as_deref() {
+                    Some("") => what.push_str(", no end"),
+                    Some(ends) => {
+                        let _ = write!(what, ", its end to {ends}");
+                    }
+                    None => {}
+                }
+                (what, Some(why))
+            }
+            Proposal::Start { target, why } => (format!("starting {target} again"), Some(why)),
+            Proposal::Remove { target, why } => (format!("removing {target}"), Some(why)),
+            Proposal::NewLoop {
+                name, brief, why, ..
+            } => (format!("a new loop, {name}, to \"{brief}\""), Some(why)),
+            Proposal::Done { why } => ("that this loop is done".to_owned(), Some(why)),
+            Proposal::Reply { text } | Proposal::Notice { text, .. } => (text.clone(), None),
+            Proposal::Wake { at, why } => (format!("a wake at {at}"), Some(why)),
+        }
+    }
 }
 
 /// A notice's action: a person's run of `method` with `inputs`.

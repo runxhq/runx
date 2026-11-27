@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::file::{Calls, LoopFile, LoopName, digest};
 use crate::pass::stamp;
 use crate::records::{Action, Proposal, RecordEvent, Writes};
-use crate::{LoopError, Loops};
+use crate::{Edit, LoopError, Loops};
 
 /// What a proposal without its reason is refused with: the field, and what
 /// goes in it.
@@ -301,22 +301,11 @@ fn check_action(loops: &Loops, file: &LoopFile, action: &Action) -> Result<(), S
         .map_err(|why| format!("its action's inputs don't validate: {why}"))
 }
 
-/// A change touches only the brief and the inputs, the inputs it gives are
-/// what the loop's method takes, and it leaves the loop's file other than
-/// it is: one that would write what the file already holds is nothing for
-/// the person to decide.
+/// A change's brief says something, and the inputs it gives are what the
+/// loop's method takes.
 fn check_change(loops: &Loops, file: &LoopFile, change: &Change<'_>) -> Result<(), String> {
     if change.brief.is_some_and(|brief| brief.trim().is_empty()) {
         return Err("its brief is empty".to_owned());
-    }
-    let same_brief = change
-        .brief
-        .is_none_or(|brief| brief.trim() == file.brief.trim());
-    let same_inputs = change.inputs.is_none_or(|inputs| {
-        serde_json::to_value(inputs).ok() == Some(Value::Object(file.inputs.clone()))
-    });
-    if same_brief && same_inputs {
-        return Err("it changes nothing: the loop's file already has it".to_owned());
     }
     if let Some(inputs) = change.inputs {
         let skill = loops.skill_path(&file.calls)?;
@@ -498,23 +487,23 @@ impl Loops {
         Ok(LoopFile::parse(bytes.as_bytes())?.commands.writes(target))
     }
 
-    /// Run `run` of loop `from`'s change to loop `target`'s brief or inputs,
-    /// given as a command: a proposal of `from`, against `target`'s file as it
-    /// was read at `revision`, which the person accepts or declines. Its id.
-    /// A change that wouldn't validate, or changes nothing, is refused.
+    /// Run `run` of loop `from`'s change to loop `target`'s file, given as a
+    /// command: a proposal of `from`, against `target`'s file as it was read
+    /// at `revision`, which the person accepts or declines. It holds what the
+    /// file would write that it doesn't now, written as the person's own edit
+    /// writes it ([`Loops::next_file`]). A change that wouldn't validate, or
+    /// changes nothing, is refused. Its id.
     ///
     /// # Errors
     ///
     /// Returns why the change can't be proposed, and the argument it's
     /// about.
-    #[allow(clippy::too_many_arguments)]
     pub fn propose_change(
         &self,
         (from, run): (&LoopName, &str),
         target: &LoopName,
         revision: &str,
-        brief: Option<&str>,
-        inputs: Option<&JsonObject>,
+        edit: &Edit<'_>,
         why: &str,
         now: DateTime<Utc>,
     ) -> Result<String, LoopError> {
@@ -528,7 +517,40 @@ impl Loops {
         if why.trim().is_empty() {
             return Err(LoopError::at("/why", GIVE_WHY));
         }
-        check_change(self, &file, &Change { brief, inputs }).map_err(LoopError::Refused)?;
+        check_change(
+            self,
+            &file,
+            &Change {
+                brief: edit.brief,
+                inputs: edit.inputs.as_ref(),
+            },
+        )
+        .map_err(LoopError::Refused)?;
+        // The file as written, held to the revision it was read at.
+        let now_written = self
+            .read_written_file(target)?
+            .filter(|written| written.revision == base)
+            .ok_or_else(|| {
+                LoopError::at(
+                    "/revision",
+                    format!("loop {target}'s file changed since it was read: read its view again"),
+                )
+            })?
+            .document;
+        let (next, _) = self.next_file(now_written.clone(), edit)?;
+        let next = runx_parser::parse_yaml_document(&next)
+            .map_err(|error| LoopError::Invalid(format!("the loop file: {error}")))?;
+        if same(Some(&now_written), Some(&next)) {
+            return Err(LoopError::Refused(
+                "it changes nothing: the loop's file already has it".to_owned(),
+            ));
+        }
+        let changes = |at: &str| !same(now_written.pointer(at), next.pointer(at));
+        let goal = edit.goal.as_ref().filter(|_| changes("/goal")).map(|goal| {
+            goal.as_ref()
+                .and_then(|goal| serde_json::from_value(Value::Object(goal.clone())).ok())
+                .unwrap_or_default()
+        });
         // One change to a loop for each run: a second the run gives replaces
         // its first, the latest being what it asks.
         let id = format!("{run}/change/{target}");
@@ -541,8 +563,25 @@ impl Loops {
                 revision: base,
                 id: id.clone(),
                 proposal: Proposal::Change {
-                    brief: brief.map(str::to_owned),
-                    inputs: inputs.cloned(),
+                    brief: edit.brief.filter(|_| changes("/brief")).map(str::to_owned),
+                    inputs: edit.inputs.clone().filter(|_| changes("/inputs")),
+                    on: edit.on.clone().filter(|_| changes("/on")).map(|on| {
+                        on.into_iter()
+                            .map(runx_contracts::loops::WakeText)
+                            .collect()
+                    }),
+                    authority: edit
+                        .authority
+                        .filter(|_| changes("/authority"))
+                        .map(str::to_owned),
+                    per_day_usd: edit
+                        .per_day_usd
+                        .filter(|_| changes("/policy/spend/per_day_usd")),
+                    goal,
+                    ends: edit
+                        .ends
+                        .filter(|_| changes("/ends"))
+                        .map(|ends| ends.unwrap_or_default().to_owned()),
                     why: why.to_owned(),
                     target: (target != from).then(|| target.as_str().to_owned()),
                 },
@@ -815,6 +854,11 @@ impl Loops {
             Proposal::Change {
                 brief,
                 inputs,
+                on,
+                authority,
+                per_day_usd,
+                goal,
+                ends,
                 target,
                 ..
             } => {
@@ -833,23 +877,28 @@ impl Loops {
                         "loop {changed}'s file changed since proposal {id} was made: decline it (`runx loop decline {name} {id}`), and its next run proposes against the file as it is"
                     )));
                 }
-                let mut written: Value = runx_parser::parse_yaml_document(&bytes)
+                let written: Value = runx_parser::parse_yaml_document(&bytes)
                     .map_err(|error| LoopError::Invalid(format!("the loop file: {error}")))?;
-                let Some(map) = written.as_object_mut() else {
-                    return Err(LoopError::Invalid("the loop file isn't a map".to_owned()));
-                };
-                if let Some(brief) = brief {
-                    map.insert("brief".to_owned(), Value::String(brief));
-                }
-                if let Some(inputs) = inputs {
-                    map.insert(
-                        "inputs".to_owned(),
-                        value(&inputs).map_err(LoopError::Invalid)?,
-                    );
-                }
-                let next = runx_parser::write_yaml_document(&written)
-                    .map_err(|error| LoopError::Invalid(error.to_string()))?;
-                LoopFile::parse(next.as_bytes())?;
+                let goal = goal.map(|goal| {
+                    serde_json::to_value(goal)
+                        .ok()
+                        .and_then(|goal| goal.as_object().cloned())
+                        .filter(|goal| !goal.is_empty())
+                });
+                let (next, _) = self.next_file(
+                    written,
+                    &Edit {
+                        brief: brief.as_deref(),
+                        inputs,
+                        on: on.map(|on| on.into_iter().map(|wake| wake.0).collect()),
+                        authority: authority.as_deref(),
+                        per_day_usd,
+                        goal,
+                        ends: ends
+                            .as_deref()
+                            .map(|ends| Some(ends).filter(|ends| !ends.is_empty())),
+                    },
+                )?;
                 let revision = RecordEvent::Revision {
                     digest: digest(next.as_bytes()),
                     bytes: next.clone(),
@@ -1076,5 +1125,27 @@ impl Loops {
         }
         self.commit(name, &state, &record, None)?;
         Ok(())
+    }
+}
+
+/// Whether two values of a loop's file are the same, a number by its value:
+/// a file read back from YAML writes `5` and `5.0` alike.
+fn same(left: Option<&Value>, right: Option<&Value>) -> bool {
+    match (left, right) {
+        (Some(Value::Number(left)), Some(Value::Number(right))) => left.as_f64() == right.as_f64(),
+        (Some(Value::Object(left)), Some(Value::Object(right))) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, value)| same(Some(value), right.get(key)))
+        }
+        (Some(Value::Array(left)), Some(Value::Array(right))) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same(Some(left), Some(right)))
+        }
+        (left, right) => left == right,
     }
 }

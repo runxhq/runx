@@ -201,7 +201,10 @@ export const rowText = (r: Request, inGroup: boolean, trail?: readonly Call[]) =
 /** A proposal's changes, by field. */
 export function changedFields(p: WaitingProposal): string[] {
   const pr = p.proposal.proposal;
-  if (pr.kind === "change") return [...(pr.brief != null ? ["brief"] : []), ...Object.keys(pr.inputs ?? {}).map((key) => `inputs.${key}`)];
+  if (pr.kind === "change") {
+    const fields = (["on", "authority", "per_day_usd", "goal", "ends"] as const).filter((field) => pr[field] != null);
+    return [...(pr.brief != null ? ["brief"] : []), ...Object.keys(pr.inputs ?? {}).map((key) => `inputs.${key}`), ...fields];
+  }
   if (pr.kind === "new_loop") return [pr.name];
   // A run's done asks whether its loop's job is over, and its start or removal acts on a loop whole: what each says
   // is why.

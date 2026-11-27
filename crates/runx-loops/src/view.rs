@@ -663,12 +663,15 @@ pub(crate) fn run_line(
     )
 }
 
-/// What would wake a proposed new loop, each as a loop's wakes are said; one
-/// that doesn't parse, whose proposal was refused as it was recorded, as its
-/// JSON.
+/// What would wake a proposed new loop, or the loop a change proposes new
+/// wakes for, each as a loop's wakes are said; one that doesn't parse, whose
+/// proposal was refused as it was recorded, as its JSON.
 pub(crate) fn proposed_wakes(proposal: &runx_contracts::loops::Proposal) -> Vec<String> {
-    let runx_contracts::loops::Proposal::NewLoop { on, .. } = proposal else {
-        return Vec::new();
+    use runx_contracts::loops::Proposal;
+    let on = match proposal {
+        Proposal::NewLoop { on, .. } => on.clone(),
+        Proposal::Change { on: Some(on), .. } => on.iter().map(|wake| wake.0.clone()).collect(),
+        _ => return Vec::new(),
     };
     on.iter()
         .map(|wake| {

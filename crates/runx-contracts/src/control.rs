@@ -310,13 +310,11 @@ pub struct EditArgs {
     /// The daily spending limit in USD. Zero forbids spending.
     #[serde(default)]
     pub per_day_usd: Option<f64>,
-    /// What the loop is for, judged by a check apart from its work. Only the
-    /// person sets it.
+    /// What the loop is for, judged by a check apart from its work.
     #[serde(default)]
     pub goal: Option<GoalArgs>,
     /// When its job is over: a date it runs through, such as 2027-03-31,
     /// or a time with its offset. Empty, it runs until the person stops it.
-    /// Only the person sets it.
     #[serde(default)]
     pub ends: Option<String>,
     /// Why, in the person's terms: a run's change waits for them with it.
@@ -540,7 +538,7 @@ impl Kind {
             ),
             Self::LoopEdit => by_run(
                 "loop.edit",
-                "From a run it's the loop's brief and inputs, and it waits for the person to accept it; what wakes a loop stays theirs, unless the run's own loop file lets it write that loop.",
+                "From a run it waits for the person to accept it, unless the run's own loop file lets it write that loop's brief, inputs and wakes.",
                 false,
             ),
             // A start takes the file as written, which may widen what the
@@ -619,7 +617,7 @@ impl Kind {
                 "Make a loop, its file written, not started: from a skill's own loop, or from the method it calls, its brief and what wakes it."
             }
             Self::LoopEdit => {
-                "Change a loop: the revision its file was read at, and only the fields that change. Only the person sets authority, daily spend, goal and end."
+                "Change a loop: the revision its file was read at, and only the fields that change."
             }
             Self::LoopRemove => "Remove a loop: stopped, and its file deleted. Its record stays.",
             Self::LoopStart => "Start a loop, on its file as written now.",
@@ -699,37 +697,18 @@ impl Kind {
             Self::BrowserInput => BrowserInputArgs::accepted_schema(),
         }
     }
-
-    /// The schema of its arguments as a run is offered them. What only the
-    /// person sets is offered as what it is, not its shape: a run is refused
-    /// it and told where the person sets it, so its fields would only be
-    /// read, every turn, and never given.
-    pub fn run_arguments(self) -> Value {
-        let mut schema = self.arguments();
-        if matches!(self, Self::LoopEdit) {
-            for field in PERSON_SETS {
-                if let Some(offered) = schema.pointer_mut(&format!("/properties/{field}"))
-                    && offered.get("properties").is_some()
-                {
-                    let says = offered.get("description").cloned().unwrap_or(Value::Null);
-                    *offered = json!({"type": "object", "description": says});
-                }
-            }
-        }
-        schema
-    }
 }
 
 /// What only the person sets of a loop, in `EditArgs`' order: what it may
 /// act and spend under, and what it's for and when it's over, so no run
-/// grades its own work. Any other giver is refused them, and told where the
-/// person sets each: a run is offered them, so a model finds what it was
-/// asked for and says whose it is.
+/// grades its own work. A run proposes them, its change waiting for the
+/// person whatever its own loop lets it write; an agent is refused them, and
+/// told where the person sets each.
 pub const PERSON_SETS: [&str; 4] = ["authority", "per_day_usd", "goal", "ends"];
 
-/// Why a giver other than the person is refused `field` of loop `name`,
-/// one of what only the person sets, saying where the person sets it: its
-/// file, which a start takes, and runx's app for what its editor sets.
+/// Why an agent is refused `field` of loop `name`, one of what only the
+/// person sets, saying where the person sets it: its file, which a start
+/// takes, and runx's app for what its editor sets.
 #[must_use]
 pub fn person_sets_why(field: &str, name: &str) -> String {
     let (what, key, in_app) = match field {
@@ -956,7 +935,7 @@ pub fn connector_manifest() -> String {
         operation(
             by_run.operation,
             &description,
-            &kind.run_arguments(),
+            &kind.arguments(),
             Does::Command {
                 tool: kind.tool(),
                 asks: by_run.asks,

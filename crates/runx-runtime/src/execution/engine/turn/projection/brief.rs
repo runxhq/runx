@@ -515,9 +515,11 @@ fn conversation(entry: &ContextEntry) -> Vec<Said> {
         if field(exchange, "from").as_deref() == Some("person") {
             if let Some(answered) = field(exchange, "answered") {
                 let accepted = exchange.get("accepted").and_then(JsonValue::as_bool) == Some(true);
+                // What was proposed, without why: why is runx's, said on its
+                // own turn, and in the person's words it reads as theirs.
                 let what = proposals.get(&answered).map_or_else(
                     || "your proposal".to_owned(),
-                    |proposal| format!("your proposal of {}", proposed(proposal)),
+                    |proposal| format!("your proposal of {}", proposal.words().0),
                 );
                 let words = field(exchange, "words")
                     .map(|words| format!(", saying: {words}"))
@@ -537,50 +539,16 @@ fn conversation(entry: &ContextEntry) -> Vec<Said> {
             } else {
                 ""
             };
-            take(Said::Runx(format!(
-                "I proposed {}.{waits}",
-                proposed(proposal)
-            )));
+            let (what, why) = proposal.words();
+            let because = why
+                .map(|why| format!(", because {}", why.trim_end_matches('.')))
+                .unwrap_or_default();
+            take(Said::Runx(format!("I proposed {what}{because}.{waits}")));
         } else if let Some(text) = field(exchange, "text") {
             take(Said::Runx(text));
         }
     }
     turns
-}
-
-/// A proposal in words: what it does, to which loop, and why.
-fn proposed(proposal: &runx_contracts::loops::Proposal) -> String {
-    use runx_contracts::loops::Proposal;
-    match proposal {
-        Proposal::Change {
-            brief,
-            inputs,
-            why,
-            target,
-        } => {
-            let mut what = format!("a change to {}", target.as_deref().unwrap_or("this loop"));
-            if let Some(brief) = brief {
-                let _ = write!(what, ", its brief to \"{brief}\"");
-            }
-            if let Some(inputs) = inputs {
-                let _ = write!(
-                    what,
-                    ", its inputs to {}",
-                    serde_json::to_string(inputs).unwrap_or_default()
-                );
-            }
-            format!("{what}, because {why}")
-        }
-        Proposal::Start { target, why } => format!("starting {target} again, because {why}"),
-        Proposal::Remove { target, why } => format!("removing {target}, because {why}"),
-        Proposal::NewLoop {
-            name, brief, why, ..
-        } => format!("a new loop, {name}, to \"{brief}\", because {why}"),
-        Proposal::Done { why } => format!("that this loop is done, because {why}"),
-        Proposal::Reply { text } => text.clone(),
-        Proposal::Wake { at, why } => format!("a wake at {at}, because {why}"),
-        Proposal::Notice { text, .. } => text.clone(),
-    }
 }
 
 /// What the person said, each message in their words, with its identity.
@@ -868,7 +836,7 @@ mod tests {
         );
         assert!(
             built.opening.starts_with(
-                "I declined your proposal of a change to rates-eu, its inputs to {\"feed\":\"feeds/europe.csv\"}, because its feed is missing, saying: Keep eu.csv, I'll add it.\n\n"
+                "I declined your proposal of a change to rates-eu, its inputs to {\"feed\":\"feeds/europe.csv\"}, saying: Keep eu.csv, I'll add it.\n\n"
             ),
             "{}",
             built.opening

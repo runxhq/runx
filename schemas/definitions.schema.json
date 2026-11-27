@@ -5836,7 +5836,7 @@
           "type": "string"
         },
         "wakes_on": {
-          "description": "What would wake a proposed new loop, each in runx's words, as a loop's own wakes are said.",
+          "description": "What would wake a proposed new loop, or the loop a change proposes new wakes for, each in runx's words, as a loop's own wakes are said.",
           "items": {
             "type": "string"
           },
@@ -8983,10 +8983,21 @@
         },
         {
           "additionalProperties": false,
-          "description": "Change a loop's brief or inputs, when a person accepts it: this loop's, or loop `target`'s, as a run's `loop.edit` asked.",
+          "description": "Change a loop's file, when a person accepts it: this loop's, or loop `target`'s, as a run's `loop.edit` asked. Each field it holds is what the file is to write, as the person's own edit writes it: an empty authority is the workspace's standing one, an empty goal takes the goal away, and an empty end runs it until the person stops it.",
           "properties": {
+            "authority": {
+              "type": "string"
+            },
             "brief": {
               "type": "string"
+            },
+            "ends": {
+              "type": "string"
+            },
+            "goal": {
+              "additionalProperties": {},
+              "description": "Its goal as its file writes it.",
+              "type": "object"
             },
             "inputs": {
               "additionalProperties": {},
@@ -8998,6 +9009,133 @@
             },
             "loop": {
               "type": "string"
+            },
+            "on": {
+              "description": "What wakes it, as its file writes each wake.",
+              "items": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Every length of time.",
+                    "properties": {
+                      "every": {
+                        "description": "A length of time: a whole number and s, m, h or d, such as 30m or 1d.",
+                        "errorMessage": "Write a length of time as a whole number and s, m, h or d, such as 10m or 1d.",
+                        "pattern": "^[0-9]*[1-9][0-9]*[smhd]$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "every"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "At a time of day, on the days given.",
+                    "properties": {
+                      "at": {
+                        "description": "A time of day, HH:MM, such as 08:00.",
+                        "errorMessage": "Write a time of day as HH:MM, such as 08:00.",
+                        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                        "type": "string"
+                      },
+                      "days": {
+                        "description": "The days it wakes on; every day when none are given.",
+                        "items": {
+                          "enum": [
+                            "mon",
+                            "tue",
+                            "wed",
+                            "thu",
+                            "fri",
+                            "sat",
+                            "sun"
+                          ]
+                        },
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "tz": {
+                        "description": "An IANA time zone, such as Australia/Hobart.",
+                        "errorMessage": "Give an IANA time zone, such as Australia/Hobart.",
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "tz"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "On a cron schedule.",
+                    "properties": {
+                      "cron": {
+                        "description": "Five fields: minute, hour, day of month, month, day of week.",
+                        "errorMessage": "A cron schedule is five fields: minute, hour, day of month, month, day of week.",
+                        "pattern": "^\\S+( \\S+){4}$",
+                        "type": "string"
+                      },
+                      "tz": {
+                        "description": "An IANA time zone, such as Australia/Hobart.",
+                        "errorMessage": "Give an IANA time zone, such as Australia/Hobart.",
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "cron",
+                      "tz"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "When a connector's feed has events.",
+                    "properties": {
+                      "feed": {
+                        "description": "<connector>/<feed>: a connector's name, then one of the feeds its manifest declares.",
+                        "errorMessage": "Write a feed as <connector>/<feed>.",
+                        "pattern": "^.+/[^/]+$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "feed"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "When a request reaches the loop's webhook.",
+                    "properties": {
+                      "delivery": {
+                        "description": "The header its sender names each delivery by, such as X-GitHub-Delivery.",
+                        "errorMessage": "Give a header name, such as X-GitHub-Delivery.",
+                        "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$",
+                        "type": "string"
+                      },
+                      "webhook": {
+                        "description": "The webhook's name: lowercase letters, digits and hyphens.",
+                        "errorMessage": "A webhook's name is lowercase letters, digits and hyphens, starting with a letter.",
+                        "pattern": "^[a-z][a-z0-9-]{0,63}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "webhook"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "per_day_usd": {
+              "type": "number"
             },
             "why": {
               "type": "string"

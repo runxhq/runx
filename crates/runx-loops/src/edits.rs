@@ -122,9 +122,9 @@ impl Loops {
     }
 
     /// A person edits loop `name`'s file as they read it at `revision`: its
-    /// brief, inputs, wakes, authority or daily spend, each when given. Whatever else the file says
-    /// stands. A file changed since they read it is refused, so no edit
-    /// undoes one they didn't see.
+    /// brief, inputs, wakes, authority, daily spend, goal or end, each when
+    /// given. Whatever else the file says stands. A file changed since they
+    /// read it is refused, so no edit undoes one they didn't see.
     ///
     /// # Errors
     ///
@@ -139,7 +139,7 @@ impl Loops {
         let state = self.state(name)?;
         let Some(WrittenFile {
             revision: current,
-            mut document,
+            document,
         }) = self.written_file_for(name, &state)?
         else {
             return Err(LoopError::Refused(format!("loop {name} has no file")));
@@ -152,20 +152,36 @@ impl Loops {
                 ),
             ));
         }
+        let (next, _) = self.next_file(document, &edit)?;
+        self.write_whole(name, next.as_bytes())?;
+        Ok(state.revision_token(&digest(next.as_bytes())))
+    }
+
+    /// A loop file's `document` with `edit` written into it, as one edit of
+    /// it writes it, whoever gives it: the person's own, or a run's they
+    /// accept. Its bytes and the file they read as, refused where the file
+    /// wouldn't validate, its goal couldn't be checked or its inputs don't
+    /// fit its method.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the edited file is refused.
+    pub(crate) fn next_file(
+        &self,
+        mut document: Value,
+        edit: &Edit<'_>,
+    ) -> Result<(String, LoopFile), LoopError> {
         let Some(map) = document.as_object_mut() else {
             return Err(LoopError::Invalid("the loop file isn't a map".to_owned()));
         };
-        let mut set = |field: &str, value: Value| {
-            map.insert(field.to_owned(), value);
-        };
         if let Some(brief) = edit.brief {
-            set("brief", Value::String(brief.to_owned()));
+            map.insert("brief".to_owned(), Value::String(brief.to_owned()));
         }
-        if let Some(inputs) = edit.inputs {
-            set("inputs", json(&inputs)?);
+        if let Some(inputs) = &edit.inputs {
+            map.insert("inputs".to_owned(), json(inputs)?);
         }
-        if let Some(on) = edit.on {
-            set("on", json(&on)?);
+        if let Some(on) = &edit.on {
+            map.insert("on".to_owned(), json(on)?);
         }
         if let Some(authority) = edit.authority {
             if authority.is_empty() {
@@ -195,9 +211,9 @@ impl Loops {
             })?;
             spend.insert("per_day_usd".to_owned(), json(&amount)?);
         }
-        match edit.goal {
+        match &edit.goal {
             Some(Some(goal)) => {
-                map.insert("goal".to_owned(), Value::Object(goal));
+                map.insert("goal".to_owned(), Value::Object(goal.clone()));
             }
             Some(None) => {
                 map.remove("goal");
@@ -229,8 +245,7 @@ impl Loops {
             .map_err(|_| LoopError::at("/inputs", "inputs aren't a map"))?;
         runx_runtime::setup_method_inputs(&skill, &file.calls.method, &inputs, None)
             .map_err(input_refusal)?;
-        self.write_whole(name, next.as_bytes())?;
-        Ok(state.revision_token(&digest(next.as_bytes())))
+        Ok((next, file))
     }
 
     /// A person removes loop `name`: stopped first when it runs, then its

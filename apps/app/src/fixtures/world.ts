@@ -465,6 +465,19 @@ export class World {
     });
   }
   /** The loop's file as written now, which an edit names by its revision. */
+  /** An edit written into a loop's file as the person's own edit writes it: theirs, or a run's change they accept.
+      Authority and daily spend wait for its next start. */
+  private edit(loop: RawLoop, a: { readonly brief?: string; readonly inputs?: JsonObject; readonly on?: readonly FileTrigger[]; readonly authority?: string; readonly per_day_usd?: number }) {
+    const now = this.written(loop);
+    if (typeof a.brief === "string") loop.brief = a.brief;
+    if (a.inputs) loop.inputs = a.inputs;
+    if (a.on) { loop.file = a.on; loop.on = this.onOf(a.on); this.plan(loop); }
+    if (a.authority !== undefined || a.per_day_usd !== undefined) {
+      this.pendingControls.set(loop.name, { authority: now.authority ?? `${loop.name}.authority`, per_day_usd: now.per_day_usd ?? 0,
+        ...(a.authority !== undefined ? { authority: a.authority || undefined } : {}),
+        ...(a.per_day_usd !== undefined ? { per_day_usd: a.per_day_usd } : {}) });
+    }
+  }
   private written(loop: RawLoop) {
     const on = this.fileOn(loop), inputs = loop.inputs ?? {};
     const file = { calls: this.calls(loop), brief: loop.brief, ...(Object.keys(inputs).length ? { inputs } : {}), ...(on.length ? { on } : {}), ...this.pendingControls.get(loop.name) ?? this.controls.get(loop.name) };
@@ -1062,14 +1075,7 @@ export class World {
       case "loop_edit": {
         const now = this.written(loop!);
         if (a.revision !== now.revision) throw new Refused(`${loop!.name}'s file changed since you read it: read it again`, "/revision");
-        if (typeof a.brief === "string") loop!.brief = a.brief;
-        if (a.inputs) loop!.inputs = a.inputs;
-        if (a.on) { loop!.file = a.on; loop!.on = this.onOf(a.on); this.plan(loop!); }
-        if (a.authority !== undefined || a.per_day_usd !== undefined) {
-          this.pendingControls.set(loop!.name, { authority: now.authority ?? `${loop!.name}.authority`, per_day_usd: now.per_day_usd ?? 0,
-            ...(a.authority !== undefined ? { authority: a.authority || undefined } : {}),
-            ...(a.per_day_usd !== undefined ? { per_day_usd: a.per_day_usd } : {}) });
-        }
+        this.edit(loop!, a);
         said = `edited ${loop!.name}`;
         break;
       }
@@ -1103,10 +1109,7 @@ export class World {
         const proposed = proposal.proposal.proposal;
         // A change is to the loop it names, else to the loop that proposed it.
         const changes = proposed.kind === "change" ? this.loopNamed(proposed.loop ?? loop!.name) : undefined;
-        if (tool === "proposal_accept" && proposed.kind === "change" && changes) {
-          if (proposed.brief) changes.brief = proposed.brief;
-          Object.assign(changes.inputs, proposed.inputs ?? {});
-        }
+        if (tool === "proposal_accept" && proposed.kind === "change" && changes) this.edit(changes, proposed);
         // A new loop is made as the person's own file would make it: written, not started.
         if (tool === "proposal_accept" && proposed.kind === "new_loop") this.make({ workspace: proposal.workspace, loop: proposed.name, calls: proposed.calls, brief: proposed.brief, inputs: proposed.inputs, on: proposed.on });
         // A start or a removal is the person's own, of the loop it names.

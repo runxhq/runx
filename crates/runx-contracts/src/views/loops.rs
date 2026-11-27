@@ -380,8 +380,8 @@ pub struct LoopProposal {
     pub run: NonEmptyString,
     pub at: String,
     pub proposal: Proposal,
-    /// What would wake a proposed new loop, each in runx's words, as a
-    /// loop's own wakes are said.
+    /// What would wake a proposed new loop, or the loop a change proposes
+    /// new wakes for, each in runx's words, as a loop's own wakes are said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes_on: Vec<String>,
     /// The loop a start or a removal acts on, as the file the run read

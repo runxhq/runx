@@ -880,7 +880,8 @@ fn ending(ending: &Ending) -> String {
 
 fn proposal_line(proposal: &Proposal) -> String {
     match proposal {
-        Proposal::Change { why, .. } => format!("a change: {why}"),
+        // What it writes, so the person accepts knowing it.
+        Proposal::Change { why, .. } => format!("{}: {why}", proposal.words().0),
         Proposal::Start { target, why } => format!("start {target} again: {why}"),
         Proposal::Remove { target, why } => format!("remove {target}: {why}"),
         Proposal::NewLoop { name, why, .. } => format!("a new loop {name}: {why}"),

@@ -331,9 +331,11 @@ pub(crate) fn execute(
             let name = loop_name(name)?;
             let written = loops.written_file(&name).map_err(fail)?;
             // What a loop is for, and what it may act and spend under, are
-            // the person's: no run or agent changes them, so no run grades
-            // its own work. One given as the file already writes it, as an
-            // edit that gives back the file it read does, changes nothing.
+            // the person's: a run proposes them, its change waiting for them
+            // whatever its own loop lets it write, so no run grades its own
+            // work, and no agent changes them. One given as the file already
+            // writes it, as an edit that gives back the file it read does,
+            // changes nothing.
             let changes = |key: &str, value: Option<Value>| {
                 let now = written
                     .as_ref()
@@ -377,7 +379,7 @@ pub(crate) fn execute(
                 .zip(given)
                 .find_map(|(field, given)| given.then_some(*field));
             if let Some(field) = control_field
-                && !matches!(&giver, Giver::Person(_))
+                && matches!(&giver, Giver::Agent(_))
             {
                 return Err(ControlRefusal {
                     why: runx_contracts::control::person_sets_why(field, name.as_str()),
@@ -400,63 +402,44 @@ pub(crate) fn execute(
                 })?;
             }
             // A person's edit writes the file, and so does a run's whose loop's
-            // file lets it write this loop; any other run's waits for the
-            // person. Authority and spend changes stay subject to Start.
+            // file lets it write this loop, of what it may; any other run's
+            // waits for the person.
             let proposing = match &giver {
                 Giver::Run(run) => {
                     let (from, revision) = ran_from(&loops, run)?;
-                    (!loops.writes(&from, &revision, &name).map_err(fail)?).then_some((from, run))
+                    (control_field.is_some()
+                        || !loops.writes(&from, &revision, &name).map_err(fail)?)
+                    .then_some((from, run))
                 }
                 Giver::Person(_) | Giver::Agent(_) => None,
             };
+            let edit = runx_loops::Edit {
+                brief: brief.as_ref().map(NonEmptyString::as_str),
+                inputs: inputs.clone(),
+                on: on
+                    .as_ref()
+                    .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
+                authority: authority.as_deref(),
+                per_day_usd: *per_day_usd,
+                goal: goal.as_ref().map(goal_written),
+                ends: ends
+                    .as_deref()
+                    .map(|ends| Some(ends.trim()).filter(|ends| !ends.is_empty())),
+            };
             if let Some((from, run)) = proposing {
-                // What wakes the loop is the person's to change: the `on` a
-                // run gives as the file writes it already changes nothing.
-                let unchanged = |on: &[runx_contracts::loops::WakeText]| {
-                    let given = on.iter().map(|wake| &wake.0).collect::<Vec<_>>();
-                    serde_json::to_value(given).ok().as_ref()
-                        == written.as_ref().and_then(|file| file.document.get("on"))
-                };
-                if on.as_deref().is_some_and(|on| !unchanged(on)) {
-                    return Err(ControlRefusal {
-                        why: format!(
-                            "a run proposes a loop's brief and inputs, and what wakes {name} is the person's to change, so tell them: they change its `on` in runx's app, or in loops/{name}.yaml, which `runx start {name}` then takes"
-                        ),
-                        field: Some("/on".to_owned()),
-                    });
-                }
                 loops
                     .propose_change(
                         (&from, run),
                         &name,
                         revision.as_str(),
-                        brief.as_ref().map(NonEmptyString::as_str),
-                        inputs.as_ref(),
+                        &edit,
                         why_of(why.as_ref())?,
                         now,
                     )
                     .map_err(fail)?;
                 format!("proposed a change to {name}: it waits for the person to accept it")
             } else {
-                loops
-                    .edit(
-                        &name,
-                        revision.as_str(),
-                        runx_loops::Edit {
-                            brief: brief.as_ref().map(NonEmptyString::as_str),
-                            inputs: inputs.clone(),
-                            on: on
-                                .as_ref()
-                                .map(|on| on.iter().map(|wake| wake.0.clone()).collect()),
-                            authority: authority.as_deref(),
-                            per_day_usd: *per_day_usd,
-                            goal: goal.as_ref().map(goal_written),
-                            ends: ends
-                                .as_deref()
-                                .map(|ends| Some(ends.trim()).filter(|ends| !ends.is_empty())),
-                        },
-                    )
-                    .map_err(fail)?;
+                loops.edit(&name, revision.as_str(), edit).map_err(fail)?;
                 format!("edited {name}")
             }
         }

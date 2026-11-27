@@ -10,8 +10,8 @@ use runx_contracts::views::{
     FailingWhat, HostStatus, LoopAction, LoopStateName, WaitsOn, WakeKind,
 };
 use runx_loops::{
-    Ending, Host, LastCheck, LoopError, LoopName, Loops, PersonRunStart, Range, Status, Trouble,
-    Waiting, loop_view, schedule_lanes, today_part,
+    Edit, Ending, Host, LastCheck, LoopError, LoopName, Loops, PersonRunStart, Range, Status,
+    Trouble, Waiting, loop_view, schedule_lanes, today_part,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
 
@@ -868,8 +868,10 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
         (&runx, &third),
         &acme,
         &revision,
-        Some("Count Acme's ticks twice."),
-        None,
+        &Edit {
+            brief: Some("Count Acme's ticks twice."),
+            ..Edit::default()
+        },
         "they asked for two counts",
         start + Duration::seconds(5),
     )?;
@@ -1305,8 +1307,10 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
             (&acme, &run),
             &acme,
             &revision,
-            Some(brief),
-            None,
+            &Edit {
+                brief: Some(brief),
+                ..Edit::default()
+            },
             "it has counted more",
             now,
         )
@@ -1321,10 +1325,12 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
             (&acme, &run),
             &acme,
             &revision,
-            None,
-            Some(&serde_json::from_value(
-                serde_json::json!({"label": "acme", "per_day_usd": 5}),
-            )?),
+            &Edit {
+                inputs: Some(serde_json::from_value(
+                    serde_json::json!({"label": "acme", "per_day_usd": 5}),
+                )?),
+                ..Edit::default()
+            },
             "they asked for a limit",
             now,
         )
@@ -1339,6 +1345,63 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
     assert!(loops.state(&acme)?.proposals.is_empty());
     propose("Count acme's ticks, 2 so far.")?;
     assert_eq!(loops.state(&acme)?.proposals.len(), 1);
+    Ok(())
+}
+
+/// What only the person sets is a run's to propose: a daily spend and what
+/// wakes it wait on the person as one change, which holds only what it
+/// changes, and accepting it writes them as the person's own edit does.
+#[test]
+fn a_run_proposes_what_the_person_sets_and_accepting_writes_it() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non:\n  - {every: 1d}\n",
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    loops.run_now(&acme, &kam())?;
+    let now = start + Duration::hours(1);
+    let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
+    let revision = loops.state(&acme)?.active.ok_or("no revision")?;
+    let id = loops.propose_change(
+        (&acme, &run),
+        &acme,
+        &revision,
+        &Edit {
+            brief: Some("Count Acme's ticks."),
+            on: Some(vec![serde_json::from_value(
+                serde_json::json!({"every": "1h"}),
+            )?]),
+            per_day_usd: Some(5.0),
+            ..Edit::default()
+        },
+        "they asked for hourly counts within $5 a day",
+        now,
+    )?;
+    let state = loops.state(&acme)?;
+    let pending = state.proposals.get(&id).ok_or("no proposal")?;
+    let runx_loops::Proposal::Change {
+        brief,
+        on,
+        per_day_usd,
+        ..
+    } = &pending.proposal
+    else {
+        return Err(format!("not a change: {:?}", pending.proposal).into());
+    };
+    assert_eq!(brief, &None, "the brief it gave is the file's own");
+    assert_eq!(on.as_ref().map(Vec::len), Some(1));
+    assert_eq!(*per_day_usd, Some(5.0));
+    loops.accept(&acme, &id, &kam(), None, now)?;
+    let written = std::fs::read_to_string(root.join("loops/acme.yaml"))?;
+    assert!(written.contains("every: 1h"), "{written}");
+    assert!(written.contains("per_day_usd: 5"), "{written}");
     Ok(())
 }
 
@@ -1368,8 +1431,10 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
             (&acme, &run),
             &acme,
             &revision,
-            Some(&format!("Count Acme's ticks, {hours} hours in.")),
-            None,
+            &Edit {
+                brief: Some(&format!("Count Acme's ticks, {hours} hours in.")),
+                ..Edit::default()
+            },
             "it has counted more",
             now,
         )?);

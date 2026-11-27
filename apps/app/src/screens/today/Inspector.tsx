@@ -251,8 +251,16 @@ function Proposed({ workspace, loop: by, proposal }: { readonly workspace: strin
   // the run read writes it, which the loop's record keeps once it's removed, and as it stands now while it does.
   const { now } = useApp(), { loopAt } = useCore(), t = now.value;
   const pr = proposal.proposal, loop = proposedFor(by, pr), file = useView<LoopView>(pr.kind === "change" ? uri.loop(workspace, loop) : null).data?.file;
+  // Each field a change writes, against the loop as it stands: an empty authority is the workspace's standing one, and
+  // an empty goal or end takes it away.
+  const listed = pr.kind === "change" ? loopAt(workspace, loop) : undefined, none = "none";
   const pairs: [string, string, string][] = pr.kind === "change"
-    ? [...(pr.brief != null ? [["brief", file?.brief ?? "", pr.brief] as [string, string, string]] : []), ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [`inputs.${key}`, String(file?.inputs?.[key] ?? ""), String(value)] as [string, string, string])]
+    ? [...(pr.brief != null ? [["brief", file?.brief ?? "", pr.brief] as [string, string, string]] : []), ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [`inputs.${key}`, String(file?.inputs?.[key] ?? ""), String(value)] as [string, string, string]),
+      ...(pr.on != null ? [["on", (listed?.wakes_on ?? []).join(" · "), proposal.wakes_on?.join(" · ") ?? ""] as [string, string, string]] : []),
+      ...(pr.authority != null ? [["authority", file?.authority ?? "standing", pr.authority || "standing"] as [string, string, string]] : []),
+      ...(pr.per_day_usd != null ? [["per_day_usd", file?.per_day_usd != null ? `$${file.per_day_usd}` : "", `$${pr.per_day_usd}`] as [string, string, string]] : []),
+      ...(pr.goal != null ? [["goal", listed?.goal?.says ?? none, typeof pr.goal.says === "string" ? pr.goal.says : none] as [string, string, string]] : []),
+      ...(pr.ends != null ? [["ends", listed?.ends?.written ?? none, pr.ends || none] as [string, string, string]] : [])]
     : [];
   const on = proposal.acts_on, stands = on ? loopAt(workspace, loop) : undefined, ended = stands?.last && endedAs(stands.last.ending);
   return <div class="propose">

@@ -2101,7 +2101,7 @@ export type LoopProposalContract = {
   readonly outdated: boolean;
   readonly proposal: ProposalContract;
   readonly run: string;
-  /** What would wake a proposed new loop, each in runx's words, as a loop's own wakes are said. */
+  /** What would wake a proposed new loop, or the loop a change proposes new wakes for, each in runx's words, as a loop's own wakes are said. */
   readonly wakes_on?: readonly string[];
 };
 
@@ -3131,10 +3131,40 @@ export type ProposalContract = {
   readonly kind: "done";
   readonly why: string;
 } | {
+  readonly authority?: string;
   readonly brief?: string;
+  readonly ends?: string;
+  /** Its goal as its file writes it. */
+  readonly goal?: JsonObject;
   readonly inputs?: JsonObject;
   readonly kind: "change";
   readonly loop?: string;
+  /** What wakes it, as its file writes each wake. */
+  readonly on?: readonly ({
+    /** A length of time: a whole number and s, m, h or d, such as 30m or 1d. */
+    readonly every: string;
+  } | {
+    /** A time of day, HH:MM, such as 08:00. */
+    readonly at: string;
+    /** The days it wakes on; every day when none are given. */
+    readonly days?: readonly ("mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")[];
+    /** An IANA time zone, such as Australia/Hobart. */
+    readonly tz: string;
+  } | {
+    /** Five fields: minute, hour, day of month, month, day of week. */
+    readonly cron: string;
+    /** An IANA time zone, such as Australia/Hobart. */
+    readonly tz: string;
+  } | {
+    /** <connector>/<feed>: a connector's name, then one of the feeds its manifest declares. */
+    readonly feed: string;
+  } | {
+    /** The header its sender names each delivery by, such as X-GitHub-Delivery. */
+    readonly delivery?: string;
+    /** The webhook's name: lowercase letters, digits and hyphens. */
+    readonly webhook: string;
+  })[];
+  readonly per_day_usd?: number;
   readonly why: string;
 } | {
   readonly kind: "start";

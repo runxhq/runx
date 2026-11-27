@@ -83,7 +83,7 @@ contracts; this page says what each word means and where it stops.
   poll that finds nothing records nothing. A **webhook** is a loop's address a
   provider posts to, carrying its token.
 - **Proposal**: how a run changes its loop: a wake, a notice, that it's done,
-  or a change to its brief or inputs, which only a person accepts.
+  or a change to its file, which only a person accepts.
 
 The engine learns no loops: `runx-core` and the runtime that runs a skill know
 no loop, and a single `runx skill` run touches none of it. Loops are a layer

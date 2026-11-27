@@ -137,8 +137,8 @@ person accepts, or from their own `loop.edit`.
   on a fresh run is still refused.
 - **How it came out** goes in the loop's **record**. A run changes its loop
   only by proposing, in its `loop` output: a wake, a notice for the person,
-  or that it's done, which runx checks, or a change to its brief or inputs,
-  which only a person accepts (`runx loop accept`).
+  or that it's done, which runx checks, or a change to its file, which only a
+  person accepts (`runx loop accept`).
 - **The always-on runx**, one per runx home, serves every workspace with a
   started loop, each loop on its own, and sleeps until something is due. A
   sleeping machine runs nothing; on waking it runs what came due, marked late.

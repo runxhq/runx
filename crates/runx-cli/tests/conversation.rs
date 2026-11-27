@@ -60,7 +60,7 @@ methods:
         script: {module: boss.mjs, export: act}
         calls:
           operations: [runx/loop.list, runx/loop.read, runx/today.read, runx/loop.run_now, runx/loop.edit, runx/loop.new]
-        max_calls: 12
+        max_calls: 13
         outputs:
           said: {type: array, items: {type: string}}
 "#,
@@ -80,21 +80,20 @@ methods:
   said.push((await give("runx/loop.edit", { loop: "acme", revision: acme.written.revision, brief: "Count acme's ticks with care.", why: "the person asked for care" })).said);
   said.push((await give("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, brief: "Tidy the notes each day.", why: "its file lets boss write it" })).said);
   said.push((await give("runx/loop.new", { loop: "notes", calls: "./skills/count#count", brief: "Count the notes.", on: [{ every: "1d" }], why: "the person wants a daily count" })).said);
-  // A loop's goal is the person's, even on a loop this run writes outright:
-  // no run sets what its own or another's work is judged by.
+  // When a loop's job is over is the person's, even on a loop this run
+  // writes outright: no run keeps its campaign going. Its edit of it waits
+  // for the person.
+  const tidied = await view("tidy");
+  const judged = await ctx.operation("runx/loop.edit", { loop: "tidy", revision: tidied.written.revision, ends: "2099-01-01", why: "keep going" }, { idempotency_key: "boss:ends:tidy" });
+  said.push(`ends: ${judged?.provider_operation?.result?.said}`);
+  // So is what its work is judged by, and a goal its loop couldn't check is
+  // refused as the person's own edit is.
   try {
     const goal = { says: "Tidy everything.", evaluator: "./skills/count#count", window: "1d" };
-    const set = await ctx.operation("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, goal, why: "grade it kindly" }, { idempotency_key: "boss:goal:tidy" });
-    said.push(`set a goal: ${JSON.stringify(set)}`);
+    await ctx.operation("runx/loop.edit", { loop: "tidy", revision: tidied.written.revision, goal, why: "grade it kindly" }, { idempotency_key: "boss:goal:tidy" });
+    said.push("goal proposed");
   } catch (error) {
     said.push(`goal refused: ${error.message}`);
-  }
-  // So is when a loop's job is over: no run keeps its campaign going.
-  try {
-    const set = await ctx.operation("runx/loop.edit", { loop: "tidy", revision: tidy.written.revision, ends: "2099-01-01", why: "keep going" }, { idempotency_key: "boss:ends:tidy" });
-    said.push(`set an end: ${JSON.stringify(set)}`);
-  } catch (error) {
-    said.push(`end refused: ${error.message}`);
   }
   // An edit that gives back the file it read, what only the person sets as
   // it's written, is no edit of theirs: it changes nothing.
@@ -311,14 +310,14 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     ok(&ran)?;
     let output = String::from_utf8_lossy(&ran.stdout);
     assert!(output.contains("acme wakes now"), "{output}");
-    // What only the person sets is refused a run, saying where they set it.
+    // What only the person sets, a run proposes, even of a loop it writes.
     let refusal = |field| runx_contracts::control::person_sets_why(field, "tidy");
     assert!(
-        output.contains("goal refused") && output.contains(&refusal("goal")),
+        output.contains("ends: proposed a change to tidy: it waits for the person to accept it"),
         "{output}"
     );
     assert!(
-        output.contains("end refused") && output.contains(&refusal("ends")),
+        output.contains("goal refused") && output.contains("it must declare effects: none"),
         "{output}"
     );
     assert!(
@@ -349,7 +348,15 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         .values()
         .map(|pending| pending.proposal.clone())
         .collect();
-    assert_eq!(proposals.len(), 2, "{proposals:?}");
+    assert_eq!(proposals.len(), 3, "{proposals:?}");
+    assert!(
+        proposals.iter().any(|proposal| matches!(
+            proposal,
+            runx_loops::Proposal::Change { target: Some(target), goal: None, ends: Some(ends), brief: None, .. }
+                if target == "tidy" && ends == "2099-01-01"
+        )),
+        "{proposals:?}"
+    );
     assert!(
         proposals.iter().any(|proposal| matches!(
             proposal,
@@ -365,6 +372,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         )),
         "{proposals:?}"
     );
+    let changes_acme = |proposal: &runx_loops::Proposal| matches!(proposal, runx_loops::Proposal::Change { target: Some(target), .. } if target == "acme");
     // The change to acme reads current, so the person can accept it, until
     // acme's file changes under it: then it's outdated, and accepting it is
     // refused, so it never undoes what changed.
@@ -382,7 +390,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
             .summary
             .proposals
             .iter()
-            .filter(|pending| matches!(pending.proposal, runx_loops::Proposal::Change { .. }))
+            .filter(|pending| changes_acme(&pending.proposal))
             .map(|pending| pending.outdated)
             .collect())
     };
@@ -390,7 +398,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     let change = boss
         .proposals
         .values()
-        .find(|pending| matches!(pending.proposal, runx_loops::Proposal::Change { .. }))
+        .find(|pending| changes_acme(&pending.proposal))
         .map(|pending| pending.id.clone())
         .ok_or("no change")?;
     let acme_file = fs::read_to_string(root.join("loops/acme.yaml"))?;
