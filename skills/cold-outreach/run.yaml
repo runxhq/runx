@@ -15,10 +15,6 @@ shared_inputs:
     type: boolean
     description: Whether the draft recalls what memory holds about the recipient. A caller that admits its own evidence about them turns it off, so only that evidence speaks for them.
     default: true
-  verbatim:
-    type: boolean
-    description: Whether the email says its facts and its offer in their own sentences, as ghostwrite#draft's `verbatim` does, so nothing in it is a writer's wording of them. The caller that supplies the facts and the offer knows whether they're sentences to say as they stand.
-    optional: true
   sender:
     type: object
     description: Exact approved writing identity; does not grant send authority.
@@ -100,7 +96,6 @@ methods:
       brand_context: {packet: runx/brand-voice.context.v1, description: 'Scoped validated brand voice, selected by the caller.', optional: true}
       memory: {}
       recipient_memory: {}
-      verbatim: {}
       follows:
         type: object
         description: The cold sequence this email follows, which makes it a follow-up, as the caller read it just now. earlier holds the sequence's emails, oldest first, and since what came back after the first. number is this follow-up's place in the sequence and limit the most the user allows. A reply ends the sequence and an opt-out, complaint or bounce stops it; an away message does neither.
@@ -174,7 +169,6 @@ methods:
         brand_context: $input.brand_context
         memory: $input.memory
         recipient_memory: $input.recipient_memory
-        verbatim: $input.verbatim
         follows: $input.follows
       outputs:
         writing:
@@ -312,7 +306,6 @@ methods:
         format: date-time
       memory: {}
       recipient_memory: {}
-      verbatim: {}
       brand_context: {packet: runx/brand-voice.context.v1, description: 'Scoped validated brand voice every lead is drafted in, selected by the caller.', optional: true}
       leads:
         type: array
@@ -424,7 +417,6 @@ methods:
         as_of: $input.as_of
         memory: $input.memory
         recipient_memory: $input.recipient_memory
-        verbatim: $input.verbatim
         brand_context: $input.brand_context
         leads: $input.leads
       calls:

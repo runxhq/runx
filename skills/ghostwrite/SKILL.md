@@ -114,22 +114,10 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   take them as the sender's to give, so the draft may make that offer in
   its own terms, and the numbers they hold count as admitted. They say
   nothing of the reader, so a claim about the reader still rests on evidence.
-- `requires_claim`, optional, says the draft must make at least one claim of
-  the sender's that its evidence holds, and is withheld without one: what
-  they said, reported back to them, isn't one. The skill that asks for the
-  draft knows: a first email, a brief, a post or an answer needs one, and a
-  reply that only greets and asks doesn't, so nothing is required without it.
-- `verbatim`, optional, says the draft says everything but its greeting and
-  its question in its sources' own words. Its writer chooses the sentences
-  and gives words of each, and runx sends each whole, exactly as its source
-  has it, the sender's as they stand and the reader's in quotation marks
-  after "You wrote:". Whose a sentence is and what it cites are where its
-  words are found, so no fact in the draft is worded by its writer, and one
-  that says more than its source can't be written. It's for a message: a
-  first email, a follow-up, a reply or a post. The skill that asks for the
-  draft knows whether its sources are sentences to say as they stand, as a
-  person's own answers and their approved facts are. Without it a draft is
-  worded freely and checked against what it rests on.
+- `requires_claim`, optional, says the draft must make at least one claim its
+  evidence holds, and is withheld without one. The skill that asks for the
+  draft knows: a first email, a brief or a post needs one, and a reply that
+  only greets and asks doesn't, so nothing is required without it.
 - `verify` takes the evidence context `admit` returned and the candidate draft
   written from it. The admitted context, not the candidate, is the authority
   for source digests and context rules.
@@ -142,10 +130,8 @@ citing what it rests on and giving those words, and runx joins them into the
 body, so what's read is what was checked. Verification binds each
 statement's words to what it cites, as extract binds a quotation, and holds
 any number, date, day or time a statement states to the words it rests on; a
-statement nothing supports withholds the draft, saying which. A `verbatim`
-draft's statements are put in their sources' words before it's read and
-again before it's sealed, and one that isn't words of a source withholds
-it. The draft result contains the content brief, the reader-facing body, its claims and
+statement nothing supports withholds the draft, saying which. The draft
+result contains the content brief, the reader-facing body, its claims and
 statements, review checklist, distribution notes, and writing-context
 bindings.
 Packaging returns the channel payload, its evidence binding and digest, and
@@ -211,23 +197,6 @@ Respect each context's applicability, structured profile and stop conditions.
 Profile categories retain their meaning: dislikes and examples to avoid
 describe what to avoid. Evidence bindings establish provenance. Record exact
 profile entries in `applied_rules`. Examples are not evidence for new factual claims.
-
-When `verbatim` is true, the draft says what it says for someone in its
-sources' own words. A statement of the sender's, or one that reports what
-they said, is sent as the whole sentence its `support` gives words of,
-exactly as its source has it, and theirs as You wrote: "their sentence". So
-for each, choose the sentence that says it, copy words of it into `support`,
-and leave `text` empty: what you'd write there isn't sent. A sentence is
-sent whole, so choose the one that says it and leave the sentences beside
-it that don't. In a reply, give their question, then the sentences that
-answer it. The only words of your own are the opening greeting, which ends
-with a comma, and one question, a single sentence: each is a `none`
-statement with its words in `text`, and what this task says about wording
-is for those two. A thanks, an acknowledgement, a promise, a summary and a
-line linking two facts are your words too, so none of them is written. When
-no sentence of the sources says what the message has to say, return
-`needs_more_evidence` and say what's missing in `review_checklist`: the
-person answers that themselves.
 
 When `replying_to` is given, it's the message you answer, admitted as
 `evidence_context.their_message`, and each message before it in
@@ -338,14 +307,6 @@ repeats the earlier messages or implies an answer, a call or a meeting the
 history doesn't hold. A supported offer of a specific job, a proof or an
 answer can pass when the reader can tell what it is and how to respond.
 Apply the person's standing rules.
-
-When `verbatim` is true, the draft says what it says for the sender in its
-sources' own sentences, and gives the reader's words back as You wrote:
-"their sentence". Code has checked both, so never hold it for how a source
-words a sentence. Hold it where it doesn't do what the objective asks: it
-leaves something they asked unanswered that the evidence answers, sends a
-sentence that isn't for what they asked, asks for what they've already
-given, or gives them nothing to act on.
 
 Return `reading` with `decision: ready` and an empty `reason`, or `hold` with
 the exact problem words quoted and the one fix that matters most, in one

@@ -60,7 +60,7 @@ function addressee(prospect) {
 
 export function admitContact({
   sender, prospect, audience, purpose, offer, required_footer, contact_policy, qualification,
-  evidence_pack, facts, brand_context, memory, recipient_memory = true, verbatim, follows,
+  evidence_pack, facts, brand_context, memory, recipient_memory = true, follows,
 }) {
   const blockers = [];
   if (qualification) {
@@ -87,7 +87,7 @@ export function admitContact({
   const writing = {
     objective: follows
       ? `${sender.name} follows up with ${them}, in a cold sequence they haven't answered. ${sentence(purpose)}`
-      : `${sender.name} writes to ${them} for the first time. ${sentence(purpose)} The offer, in the sender's words${verbatim === true ? "" : " to put in a sentence of your own"}: "${sentence(offer)}"`,
+      : `${sender.name} writes to ${them} for the first time. ${sentence(purpose)} The offer, in the sender's words to put in a sentence of your own: "${sentence(offer)}"`,
     audience,
     channel: "email",
     ...(evidence_pack !== undefined ? { evidence_pack } : {}),
@@ -99,9 +99,6 @@ export function admitContact({
     // this reader is written to. The offer alone is the sender's to say to
     // anyone.
     requires_claim: true,
-    // The caller knows whether its facts and its offer are sentences to say
-    // as they stand.
-    ...(verbatim === true ? { verbatim: true } : {}),
     ...(thread ? { follows: thread } : {}),
     ...(memory ? { memory } : {}),
     ...(recipient_memory === false ? {} : { focus: prospect.email }),

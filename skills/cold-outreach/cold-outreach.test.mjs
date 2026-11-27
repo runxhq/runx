@@ -39,13 +39,6 @@ test("admission returns the brief it judged and what ghostwrite is given to writ
   });
 });
 
-test("a caller whose facts are sentences to say as they stand has the email say them so", () => {
-  const { writing } = admitContact({ ...inputs(), verbatim: true });
-  assert.equal(writing.verbatim, true);
-  assert.match(writing.objective, /The offer, in the sender's words: "A bounded review of public docs\."$/);
-  assert.equal("verbatim" in admitContact(inputs()).writing, false);
-});
-
 test("holds suppression, unknown eligibility, unbound policy and a different policy recipient", () => {
   const changes = [
     (value) => { value.contact_policy.suppressed = true; },

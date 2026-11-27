@@ -114,13 +114,6 @@ belongs to. A brand voice packet applies only when its declared scope names
 that audience and the email channel, and it keeps its structured profile,
 evidence bindings and stop conditions through ghostwrite's admission.
 
-`verbatim` has the email say its facts and its offer in their own sentences,
-as ghostwrite's `verbatim` does: the writer chooses which to send and words
-only the greeting and a question. State it when the facts and the offer are
-sentences to say as they stand, as a person's approved statements are. A
-follow-up then needs a sentence its sequence hasn't sent, since one that
-repeats the sequence is held.
-
 The result includes an `outreach_review`, a `runx/cold-outreach.review.v1`
 packet, with the exact sender, recipient and draft status. A ready result
 includes the exact subject/body and the native digest

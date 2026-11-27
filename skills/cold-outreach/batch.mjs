@@ -71,7 +71,6 @@ async function outcome(ctx, item, inputs) {
       qualification: lead_qualification,
       ...(inputs.memory === undefined ? {} : { memory: inputs.memory }),
       ...(inputs.recipient_memory === undefined ? {} : { recipient_memory: inputs.recipient_memory }),
-      ...(inputs.verbatim === undefined ? {} : { verbatim: inputs.verbatim }),
       ...(inputs.brand_context == null ? {} : { brand_context: inputs.brand_context }),
       ...(lead.facts === undefined ? {} : { facts: lead.facts }),
     });
