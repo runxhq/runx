@@ -74,11 +74,11 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
         {parts.map((p, i) => {
           const use = usageOf(p), wait = p.calls.some(callWait) && waiting, last = p === parts.filter((x) => x.step.address === p.step.address).at(-1);
           // A call nested under another, with what the person answered it.
-          const nested = (c: Call) => [<CallRow c={c} />, answersAt(c.address).map(said)];
+          const nested = (c: Call) => [<CallRow c={c} live={!sealed} />, answersAt(c.address).map(said)];
           return <article class={`round ${i + 1 === pick ? "on" : ""}${wait ? " wait" : ""}`} onClick={() => { ui.run.round.value = i + 1; }}>
             <header><span class="rn">{i + 1}</span><code>{p.step.step}</code>{modelMs(p) ? <em>{ms(modelMs(p))}</em> : null}{use.inp ? <em>{`${tok(use.inp)} in · ${tok(use.out)} out`}</em> : null}</header>
             {p.mc.map((mc) => mc.text && <p class="text">{mc.text}</p>)}
-            <ol class="trail">{p.calls.map((c) => { const given = answersAt(c.address); return [<CallRow c={c} />, i + 1 === pick && !(c.target.kind === "ask" && given.length) ? <Result c={c} /> : null, given.map(said), <Nested under={under} address={c.address} row={nested} />]; })}
+            <ol class="trail">{p.calls.map((c) => { const given = answersAt(c.address); return [<CallRow c={c} live={!sealed} />, i + 1 === pick && !(c.target.kind === "ask" && given.length) ? <Result c={c} /> : null, given.map(said), <Nested under={under} address={c.address} row={nested} />]; })}
               {last ? [<Nested under={under} address={p.step.address} row={nested} />, answersOf(p.step.address).map(said)] : null}</ol>
             {wait ? <Btn cls="go" onClick={go}>{`${KIND[view.waiting[0].request.kind]} · ${view.waiting.length}`}<Icon name="arrow" /></Btn> : null}
           </article>;

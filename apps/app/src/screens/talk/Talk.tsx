@@ -2,7 +2,7 @@
    conversation, each answered by a run of it, and the thread is that loop's messages with their answers: nothing of
    it is kept here. What runx does at once, a command or a place, is found by the same words, so there is one box to
    say anything to runx. */
-import { useEffect, useRef } from "preact/hooks";
+import { useRef } from "preact/hooks";
 
 import { useApp, useCore, useView } from "../../store/app.js";
 import { useEntries, type Entry } from "../../ui/entries.js";
@@ -14,39 +14,44 @@ import { LoopTile } from "../../ui/tiles.js";
 import { uri, type LoopView } from "../../runx/views.js";
 import { SetupConnections } from "../../forms/SetupConnections.js";
 import { Composer } from "./Composer.js";
+import { useFollow } from "./follow.js";
 import { Thread } from "./Thread.js";
 
 export function Talk() {
-  const { ui, commands: actions } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries(), scroll = useRef<HTMLDivElement>(null);
+  const { ui, commands: actions } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries();
   const docs = loopsDocs ?? [], doc = docs.find((served) => served.workspace === ui.talk.workspace.value) ?? docs[0];
   const workspace = doc?.workspace ?? "", conversation = doc?.conversation.name;
   const { data: view } = useView<LoopView>(conversation ? uri.loop(workspace, conversation) : null);
-  const plan = view?.setup;
+  // What it still needs set up, asked in the thread where what's said waits for it: once it's done, a run takes it.
+  const plan = view?.setup?.requirements.length ? view.setup : undefined;
   const messages = (conversation ? laneOf(month, workspace, conversation)?.messages : undefined) ?? [];
   // A loop's name after @ says the words about that loop: runx answers about it, or the loop itself where it answers.
   const here = loops.filter((loop) => loop.workspace === workspace);
   const about = here.find((loop) => loop.name === ui.talk.about.value)?.name;
   const entries: Entry[] = [...here.map((loop): Entry => ({ label: `@${loop.name}`, tool: `about ${loop.name}`, hint: "say it about this loop", go: () => { ui.talk.about.value = loop.name; } })), ...commands];
   const answering = [...messages].reverse().find((message) => message.answer?.as === "answering")?.answer?.run;
-  // The newest turn stays in sight as the thread grows and as an answer lands.
-  const stands = messages.map((message) => message.answer?.as ?? "-").join("");
-  useEffect(() => { const el = scroll.current; if (el) el.scrollTop = el.scrollHeight; }, [stands, workspace]);
+  const sending = ui.talk.sending.value?.workspace === workspace ? ui.talk.sending.value : null;
+  const drawn = messages.length > 0 || !!sending || !!plan;
+  // The thread rests at its newest turn and never moves under the person: what they say next takes it there again.
+  const follow = useFollow([messages.length, !!sending, workspace]);
+  // A reply that landed while they were elsewhere in the thread is named on the way back to its end.
+  const replied = messages.filter((message) => message.answer?.as === "replied").length, seen = useRef(replied);
+  if (!follow.left || !follow.below) seen.current = replied;
   if (!served) return <Unread title={TALK} error={unread.loops} cls="talk" />;
-  return <section class={`page talk${messages.length ? "" : " none"}`}>
+  return <section class={`page talk${drawn ? "" : " none"}`} onKeyDown={follow.onKeyDown}>
     <header class="ph">
       <h1>{TALK}</h1>
       {docs.length > 1 ? <div class="scope"><Seg<string> options={docs.map((served) => [served.workspace, wsName(served.workspace)] as const)} value={workspace} pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; }} /></div> : null}
     </header>
-    {/* What it still needs set up: once it's done, the next thing said starts it. */}
-    {conversation && plan ? <section class="pad">
-      <SetupConnections workspace={workspace} requirements={plan.requirements} subject={{ kind: "loop", loop: conversation, revision: plan.revision }} />
-    </section> : null}
-    <div class="t-scroll" ref={scroll}>{messages.length ? <Thread workspace={workspace} lanes={month?.lanes ?? []} messages={messages} /> : null}</div>
+    <div class="t-scroll" ref={follow.scroll} onScroll={follow.onScroll} onClickCapture={follow.onClickCapture}>{drawn ? <Thread workspace={workspace} lanes={month?.lanes ?? []} messages={messages} sending={sending}
+      asks={conversation && plan ? <SetupConnections workspace={workspace} requirements={plan.requirements} subject={{ kind: "loop", loop: conversation, revision: plan.revision }} who={TALK} /> : null} /> : null}</div>
     <footer class="t-foot">
+      {follow.below && drawn ? <button type="button" class={`t-latest${replied > seen.current ? " new" : ""}`} onClick={follow.toEnd}><Icon name="up" />{replied > seen.current ? "New reply" : "Latest"}</button> : null}
       {conversation ? <>
         <Composer key={workspace} workspace={workspace} loop={about ?? conversation} placeholder={TALK} entries={entries} answering={answering} focus
           over={about ? <button type="button" class="t-about" title="Say it to runx itself" onClick={() => { ui.talk.about.value = null; }}><LoopTile workspace={workspace} name={about} />{about}<Icon name="cross" /></button> : null}
-          leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; }} />
+          leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; }}
+          saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}) }; }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
       </> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
     </footer>

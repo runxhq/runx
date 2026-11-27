@@ -24,15 +24,154 @@ test("the thread is what was said and, under each, the run that answered: how it
   await expect(ran.locator(".trail li.nested").first()).toContainText("private/key.list");
   // What was said about a loop names the loop, and the last thing said is still being answered.
   await expect(turns.filter({ hasText: "cut 2.4.0 from main" }).locator(".t-about")).toContainText("releases");
-  await expect(turns.last().locator(".t-live")).toBeVisible();
+  await expect(turns.last().locator(".t-work.live")).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop the run answering" })).toBeVisible();
+});
+
+test("a turn at work says what it's doing now, and lists its work as it does it", async ({ page, open }) => {
+  // Between its calls a run is at its model: the line says it's thinking, how long the turn has worked, and its work
+  // so far is open under it.
+  await open("mixed", "#talk");
+  const thinking = page.locator(".thread .t-turn").last();
+  await expect(thinking.locator(".t-work.live")).toHaveText("Thinking 1m 00s");
+  await expect(thinking.locator(".trail > li").first()).toContainText("runx/memory#index");
+  // The way to Talk to runx says a turn is at work, from every screen.
+  await expect(page.locator(".side .cmd .spin")).toBeVisible();
+  // On a call, the line names the call the turn made and what it acts on; what that call's own run does is listed under
+  // it.
+  await open("heavy", "#talk");
+  const calling = page.locator(".thread .t-turn").filter({ hasText: "what's overdue, and why" }), line = calling.locator(".t-work.live");
+  await expect(line).toContainText("runx/agent#read");
+  await expect(line).toContainText("why osv/advisory.query fails");
+  // Under it, what its model wrote as it went and each call; the skill call under way counts its time, with what its
+  // own run has done under it.
+  await expect(calling.locator(".trail .wrote").first()).toHaveText("I'll read what's overdue today, then the loop it names.");
+  await expect(calling.locator(".t-run > .trail > li.going")).toContainText("runx/agent#read");
+  // A script's own calls are drawn once, under it; the skill call's run's, under that.
+  const script = calling.locator(".trail > li", { hasText: "today, then the loop it names" });
+  await expect(script.locator("+ li.nested li")).toHaveCount(2);
+  await expect(calling.locator(".trail li.nested li")).toHaveCount(5);
+  // The line shuts its work and opens it again.
+  await line.click();
+  await expect(calling.locator(".trail")).toHaveCount(0);
+  await line.click();
+  await expect(calling.locator(".trail").first()).toBeVisible();
+});
+
+test("the thread rests at its newest turn, lets go when the person scrolls away, and takes them back when they ask", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const scroll = page.locator(".t-scroll"), fromEnd = () => scroll.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  const grow = (px: number) => page.locator(".thread .t-turn").last().locator(".t-run").evaluate((el, height) => { el.insertAdjacentHTML("beforeend", `<p style="height:${height}px">more</p>`); }, px);
+  await expect(page.locator(".thread .t-turn").last()).toBeInViewport();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await expect(page.locator(".t-latest")).toHaveCount(0);
+  // Held there, it stays as the newest turn grows.
+  await grow(60);
+  await expect.poll(fromEnd).toBeLessThan(2);
+  // One step up lets go: the thread growing after that leaves the person where they read, with the way back offered.
+  await scroll.hover();
+  await page.mouse.wheel(0, -12);
+  await expect.poll(fromEnd).toBe(12);
+  const read = await scroll.evaluate((el) => el.scrollTop);
+  await grow(200);
+  await expect.poll(fromEnd).toBeGreaterThan(200);
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBe(read);
+  await page.locator(".t-latest").click();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await expect(page.locator(".t-latest")).toHaveCount(0);
+  // Page Up moves it from the box, and what's said next brings the newest turn back into sight.
+  await page.getByPlaceholder("Talk to runx").focus();
+  await page.keyboard.press("PageUp");
+  await expect.poll(fromEnd).toBeGreaterThan(200);
+  await page.getByPlaceholder("Talk to runx").fill("and the rest?");
+  await page.keyboard.press("Enter");
+  await expect.poll(fromEnd).toBeLessThan(2);
+});
+
+test("what the person presses in the thread stays where they pressed it, and the box growing never hides the newest turn", async ({ page, open }) => {
+  await open("mixed", "#talk");
+  const scroll = page.locator(".t-scroll"), top = (locator: ReturnType<typeof page.locator>) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  // Opening an earlier turn's work while the thread is at its end opens it under the line pressed.
+  const line = page.locator(".thread .t-turn").filter({ hasText: "stop opening with our own numbers" }).locator(".t-work");
+  const was = await top(line);
+  await line.click();
+  await expect(page.locator(".thread .t-turn").filter({ hasText: "stop opening with our own numbers" }).locator(".t-run > .trail")).toBeVisible();
+  expect(await top(line)).toBe(was);
+  await expect(page.locator(".t-latest")).toBeVisible();
+  await line.click();
+  expect(await top(line)).toBe(was);
+  // As the box grows with what's typed, the thread stays at its end over it.
+  const box = page.getByPlaceholder("Talk to runx");
+  await box.focus();
+  for (let i = 0; i < 5; i++) { await page.keyboard.type("a line"); await page.keyboard.press("Shift+Enter"); }
+  await expect.poll(() => scroll.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThan(2);
+  const newest = await page.locator(".thread .t-turn").last().locator(".t-run").evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(newest).toBeLessThanOrEqual(await page.locator(".composer").evaluate((el) => el.getBoundingClientRect().top));
+});
+
+test("a newest turn taller than the window is met at its start, the rest a scroll away", async ({ page, open }) => {
+  await open("heavy", "#talk");
+  const scroll = page.locator(".t-scroll"), newest = page.locator(".thread .t-turn").last();
+  await newest.locator(".t-run").evaluate((el) => { el.insertAdjacentHTML("beforeend", '<p style="height:1400px">a long answer</p>'); });
+  // Its first line is at the top of the thread's window, and stays there as it grows.
+  const over = () => newest.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest(".t-scroll")!.getBoundingClientRect().top));
+  await expect.poll(over).toBe(14);
+  await newest.locator(".t-run").evaluate((el) => { el.insertAdjacentHTML("beforeend", '<p style="height:300px">and more</p>'); });
+  await expect.poll(over).toBe(14);
+  await page.locator(".t-latest").click();
+  await expect.poll(() => scroll.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThan(2);
+});
+
+test("what's said is in the thread the moment it's sent, and the box is clear for the next thing", async ({ page, open }) => {
+  // A runx reached over its relay takes a moment to say it has the words.
+  await open("quiet", "#talk", 900);
+  const box = page.getByPlaceholder("Talk to runx"), turns = page.locator(".thread .t-turn");
+  const before = await turns.count();
+  await box.fill("how did deps-audit go?");
+  await page.keyboard.press("Enter");
+  const sending = page.locator(".thread .t-turn.sending");
+  await expect(sending).toContainText("how did deps-audit go?");
+  await expect(sending.locator(".t-queued")).toHaveText("Sending");
+  await expect(box).toHaveValue("");
+  // Once runx has them, they're its own record of them, answered by a run.
+  await expect(sending).toHaveCount(0);
+  await expect(turns).toHaveCount(before + 1);
+  await expect(turns.last()).toContainText("how did deps-audit go?");
+  await expect(turns.last().locator(".t-work.live")).toBeVisible();
+  await expect(page.locator("#toast")).not.toContainText("told runx");
+});
+
+test("on a model that charges, what's said first waits for the day budget asked under it, and is taken once it's set", async ({ page, open }) => {
+  await open("fresh", "#talk");
+  // A first morning opens on the cards a first loop starts from, once runx is read: put away, Talk to runx is under them.
+  const start = page.locator("dialog.start[open]");
+  await expect(start.locator(".st-card.on .btn.go")).toBeVisible();
+  await start.getByRole("button", { name: "Close" }).click();
+  await expect(start).toHaveCount(0);
+  await page.getByPlaceholder("Talk to runx").fill("what's on today?");
+  await page.keyboard.press("Enter");
+  const turn = page.locator(".thread .t-turn").filter({ hasText: "what's on today?" });
+  await expect(turn.locator(".t-queued")).toHaveText("Queued Talk to runx needs setting up first.");
+  // What it needs is asked in the thread, under what waits for it, in the person's terms: a day's spend.
+  const ask = page.locator(".thread .t-asks .day-budget");
+  await expect(ask).toContainText("Talk to runx may spend up to");
+  await expect(ask).toContainText("gemini-3.5-flash-lite charges for each turn");
+  const limit = ask.getByRole("textbox"), set = ask.getByRole("button", { name: "Set it" });
+  await limit.fill("0");
+  await expect(ask.getByRole("alert")).toBeVisible();
+  await expect(set).toBeDisabled();
+  await limit.fill("2");
+  await set.click();
+  // Set, the ask goes, and what waited is taken at once.
+  await expect(page.locator(".thread .t-asks")).toHaveCount(0);
+  await expect(turn.locator(".t-work.live")).toBeVisible();
 });
 
 test("what's said while the turn before it is open waits for the next run, and says what that turn waits on", async ({ page, open }) => {
   await open("heavy", "#talk");
   const queued = page.locator(".thread .t-turn").filter({ hasText: "which of them can wait" });
-  await expect(queued.locator(".t-none")).toHaveText("No run has taken it yet: the turn before it is still at work.");
-  await expect(queued.locator(".t-none")).not.toHaveClass(/\bbad\b/);
+  await expect(queued.locator(".t-queued")).toHaveText("Queued the turn before it is still at work.");
+  await expect(queued.locator(".t-queued")).not.toHaveClass(/\bbad\b/);
 });
 
 test("a turn that retried a loop shows the run its retry started, and the run names who retried it", async ({ page, open }) => {
@@ -55,7 +194,6 @@ test("what's told is in the thread at once; said about a loop with @, it's in th
   await expect(turns).toHaveCount(8);
   await expect(turns.last()).toContainText("why did you hold Marcus?");
   await expect(turns.last().locator(".t-about")).toContainText("outreach");
-  await expect(page.locator("#toast")).toContainText("told runx, about outreach");
   // What it was about went with it: the next thing said is to runx itself.
   await expect(page.locator(".composer .t-about")).toHaveCount(0);
   await turns.last().locator(".t-about").click();
@@ -65,7 +203,7 @@ test("what's told is in the thread at once; said about a loop with @, it's in th
 test("a turn that asks for an approval is answered where it asks, and leaves what waits", async ({ page, open }) => {
   await open("heavy", "#talk");
   const turn = page.locator(".thread .t-turn").filter({ hasText: "pay Harbor the October haulage invoice" });
-  await expect(turn.locator(".t-live")).toHaveText("Waiting on you");
+  await expect(turn.locator(".t-work.you")).toContainText("Waiting on you");
   await expect(turn.locator(".asked")).toContainText("Harbor Logistics Pty Ltd");
   await turn.locator(".asked").getByRole("button", { name: /^Pay AUD 1,240.00/ }).click();
   await expect(page.locator("#toast")).toContainText("Approved");
@@ -91,7 +229,7 @@ test("a change runx makes to a loop is a proposal of its turn, accepted in the t
 test("a skill runx makes for itself is saved on the person's approval, its files shown as they'll be written", async ({ page, open }) => {
   await open("heavy", "#talk");
   const turn = page.locator(".thread .t-turn").filter({ hasText: "rate card" });
-  await expect(turn.locator(".t-live")).toHaveText("Waiting on you");
+  await expect(turn.locator(".t-work.you")).toContainText("Waiting on you");
   await expect(turn.locator(".t-says")).toContainText("4 of 4 cases");
   await expect(turn.locator(".asked .files li")).toHaveCount(3);
   await expect(turn.locator(".asked .ln.add").first()).toHaveCSS("display", "block");
@@ -169,7 +307,7 @@ test("Stop ends the turn answering, which then says it was stopped; a turn the m
   await expect(page.getByRole("button", { name: "Stop the run answering" })).toHaveCount(0);
   await open("trouble", "#talk");
   await expect(turns.filter({ hasText: "October summary" })).toContainText("Its model couldn't answer before it replied: the model at 127.0.0.1:8080 refused the connection.");
-  await expect(turns.last()).toContainText("No run has taken it yet: the model can't be reached.");
+  await expect(turns.last().locator(".t-queued")).toHaveText("Queued the model can't be reached.");
   await expect(turns.filter({ hasText: "what's overdue" })).toHaveCount(0);
 });
 

@@ -36,8 +36,8 @@ async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: 
   const tools = signal(new Map((await source.tools()).filter((tool) => !beforeSkillRun || tool.name !== "skill_run").map((tool) => [tool.name, tool.inputSchema])));
   const notify = createNotify(fixtureTeller(source, HERE));
   await notify.read();
-  const now = createClock(views, true);
-  const app: App = { draftScope: "screens-test", source, views, ui, commands: createCommands(source, views, ui), now, day: createDay(now, true), push: noPush(), notify, tools, here: HERE };
+  const clock = createClock(views, true), now = clock.now;
+  const app: App = { draftScope: "screens-test", source, views, ui, commands: createCommands(source, views, ui), ...clock, day: createDay(now, true), push: noPush(), notify, tools, here: HERE };
   return { html: render(<AppRoot app={app} />), world, run };
 }
 
@@ -105,12 +105,12 @@ describe("a view runx refuses", () => {
       return fixtures.read(address);
     } } as typeof fixtures;
     const views = createViewStore({ source, cache: memoryCache(), scope: "test" });
-    const now = createClock(views, true), day = createDay(now, true);
+    const clock = createClock(views, true), day = createDay(clock.now, true);
     const addresses = [day.value, ...refused.slice(1)], held = addresses.map((address) => views.hold(address));
     await vi.waitFor(() => expect(addresses.every((address) => views.view(address).error.value)).toBe(true));
     const html = (hash: string) => {
       const ui = createUi(hash), tools = signal(new Map());
-      const app: App = { draftScope: "screens-test", source, views, ui, commands: createCommands(source, views, ui), now, day, push: noPush(), notify: createNotify(fixtureTeller(source, HERE)), tools, here: HERE };
+      const app: App = { draftScope: "screens-test", source, views, ui, commands: createCommands(source, views, ui), ...clock, day, push: noPush(), notify: createNotify(fixtureTeller(source, HERE)), tools, here: HERE };
       return render(<AppRoot app={app} />);
     };
     for (const [hash, view] of [["#today", "runx://today"], ["#loops", "runx://loops"], ["#skills", "runx://skills"], ["#memory", "runx://memory"], ["#settings", "runx://settings"], [`#run/${WORKSPACE}/${gone}`, uri.run(WORKSPACE, gone)]] as const)
@@ -128,10 +128,10 @@ describe("runx in sim mode", () => {
     const sim = { ...settings, runx: { ...settings.runx, sim: { at, holding: true } } };
     const kept = new Map<string, Cached>([[uri.settings(), { docs: [sim], read: Date.now() }]]);
     const views = createViewStore({ source: fixtures, cache: memoryCache(), scope: "test", kept });
-    const now = createClock(views, false);
+    const clock = createClock(views, false), now = clock.now;
     expect(now.value).toBe(Date.parse(at));
     const ui = createUi("#settings");
-    const app: App = { draftScope: "screens-test", source: fixtures, views, ui, commands: createCommands(fixtures, views, ui), now, day: createDay(now, false), push: noPush(), notify: createNotify(fixtureTeller(fixtures, HERE)), tools: signal(new Map()), here: HERE };
+    const app: App = { draftScope: "screens-test", source: fixtures, views, ui, commands: createCommands(fixtures, views, ui), ...clock, day: createDay(now, false), push: noPush(), notify: createNotify(fixtureTeller(fixtures, HERE)), tools: signal(new Map()), here: HERE };
     const html = render(<AppRoot app={app} />);
     expect(html).toContain("Simulated time");
     expect(html).toContain("holding until you answer what waits on you");
@@ -150,8 +150,8 @@ describe("the way to runx, down", () => {
     for (const address of [uri.today(), uri.loops(), uri.settings()]) kept.set(address, { docs: await fixtures.read(address), read: Date.now() });
     const views = createViewStore({ source: fixtures, cache: memoryCache(), scope: "test", kept }), ui = createUi("#today");
     ui.link.value = { ok: false, why: "unreachable", said: "the relay can't be reached", since: Date.parse("2026-11-19T11:50:00Z") };
-    const now = createClock(views, true);
-    const app: App = { draftScope: "screens-test", source: fixtures, views, ui, commands: createCommands(fixtures, views, ui), now, day: createDay(now, true), push: noPush(), notify: createNotify(fixtureTeller(fixtures, HERE)), tools: signal(new Map()), here: HERE };
+    const clock = createClock(views, true), now = clock.now;
+    const app: App = { draftScope: "screens-test", source: fixtures, views, ui, commands: createCommands(fixtures, views, ui), ...clock, day: createDay(now, true), push: noPush(), notify: createNotify(fixtureTeller(fixtures, HERE)), tools: signal(new Map()), here: HERE };
     const html = render(<AppRoot app={app} />);
     expect(html).toContain('class="down"');
     expect(html).toMatch(/runx can(&#39;|&#x27;|')t be reached/);

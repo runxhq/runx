@@ -8,9 +8,11 @@ import { runHref, wakeClass, wakeWord, whyOf } from "./runs.js";
 import { instant, tok, took, when } from "./time.js";
 import { inline } from "./inline.js";
 
+/** How long a run waited on the person and was answered, in milliseconds: their time, never the run's. */
+const waitedMs = (wake: Wake) => (wake.waited ?? []).reduce((sum, span) => sum + instant(span.until) - instant(span.from), 0);
 /** How long a run that has ended worked: from its start to its end, less what it waited on the person, as its own
     page counts it. */
-const worked = (wake: Wake) => (wake.ended ? Math.max(0, instant(wake.ended.at) - instant(wake.started) - (wake.waited ?? []).reduce((sum, span) => sum + instant(span.until) - instant(span.from), 0)) / 1000 : 0);
+const worked = (wake: Wake) => (wake.ended ? Math.max(0, instant(wake.ended.at) - instant(wake.started) - waitedMs(wake)) / 1000 : 0);
 /** How long runs worked, together. */
 export const tookAll = (wakes: readonly Wake[]) => { const secs = wakes.reduce((sum, wake) => sum + worked(wake), 0); return secs ? took(secs) : ""; };
 /** What the model read across runs: nothing where none called one. */

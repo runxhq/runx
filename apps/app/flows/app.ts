@@ -5,7 +5,8 @@ import { expect, test as base, type Locator, type Page } from "@playwright/test"
 export type Situation = "mixed" | "quiet" | "trouble" | "heavy" | "fresh";
 export const SITUATIONS: readonly Situation[] = ["mixed", "quiet", "trouble", "heavy", "fresh"];
 
-export const test = base.extend<{ open: (situation: Situation, hash?: string) => Promise<void> }>({
+/** `takes` draws the fixture as a runx reached over its relay answers: each command that long on its way, in ms. */
+export const test = base.extend<{ open: (situation: Situation, hash?: string, takes?: number) => Promise<void> }>({
   page: async ({ page }, use) => {
     const said: string[] = [];
     page.on("console", (message) => { if (message.type() === "error" || message.type() === "warning") said.push(message.text()); });
@@ -14,8 +15,8 @@ export const test = base.extend<{ open: (situation: Situation, hash?: string) =>
     expect(said, "the console stayed quiet").toEqual([]);
   },
   open: async ({ page }, use) => {
-    await use(async (situation, hash = "#today") => {
-      await page.goto(`?fixture=${situation}${hash}`);
+    await use(async (situation, hash = "#today", takes = 0) => {
+      await page.goto(`?fixture=${situation}${takes ? `&takes=${takes}` : ""}${hash}`);
       await expect(page.locator("#toast")).toBeAttached();
     });
   },

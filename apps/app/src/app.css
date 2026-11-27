@@ -73,6 +73,12 @@ kbd { font: 500 10.5px var(--mono); padding: 1px 5px; border-radius: 4px; backgr
 .dot.live { background: var(--text); animation: pulse 1.5s ease-in-out infinite; }
 .dot.failing, .dot.couldnt_run { background: var(--bad); }
 .dot.stopped, .dot.paused, .dot.not_ready { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
+/* Something at work now: a ring that turns beside the words that say what, and those words lit across while it's the
+   model's turn. Both stand still for someone who asked for less motion, and still say it. */
+.spin { flex: none; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid color-mix(in oklch, var(--text) 18%, transparent); border-top-color: var(--text); animation: spin 0.8s linear infinite; }
+.shim { background: linear-gradient(90deg, var(--sec) 0 40%, var(--faint) 50%, var(--sec) 60% 100%) 0 0 / 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: flow 1.8s linear infinite; }
+@keyframes spin { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; border-top-color: color-mix(in oklch, var(--text) 18%, transparent); border-right-color: var(--text); } .shim { animation: none; background: none; color: var(--sec); } }
 @keyframes pulse { 50% { opacity: 0.3; } }
 span.tile, img.tile { width: 16px; height: 16px; border-radius: 4.5px; flex: none; display: inline-grid; place-items: center; min-width: auto; background: oklch(54% 0.075 var(--hue, 60)); color: #fff; font: 600 8.5px/1 var(--mono); letter-spacing: -0.02em; }
 span.tile.md, img.tile.md, .row > .tile, .mlist .tile { width: 28px; height: 28px; border-radius: 7.5px; font-size: 11.5px; }
@@ -757,7 +763,11 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 .composer { position: relative; display: grid; gap: 8px; padding: 13px 12px 10px 16px; border-radius: 16px; background: var(--panel); box-shadow: 0 0 0 1px var(--line), 0 10px 28px -14px oklch(20% 0.01 70 / 0.28); transition: box-shadow 0.12s ease; }
 .composer:focus-within { box-shadow: 0 0 0 1.5px var(--text), 0 10px 28px -14px oklch(20% 0.01 70 / 0.28); }
 .composer.invalid { box-shadow: 0 0 0 1.5px var(--bad), 0 10px 28px -14px oklch(20% 0.01 70 / 0.28); }
-.composer .c-text { display: block; width: 100%; max-height: 40vh; padding: 0; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: inherit; font-size: 15px; line-height: 1.45; }
+/* The box grows with its words by layout: the words are drawn again, unseen, in the cell the box is in, so the cell is
+   as tall as they are and the box fills it. Past its tallest the cell scrolls. */
+.composer .c-grow { display: grid; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; font-size: 15px; line-height: 1.45; }
+.composer .c-grow::after { content: attr(data-words) " "; grid-area: 1 / 1; visibility: hidden; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; }
+.composer .c-text { grid-area: 1 / 1; display: block; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: none; color: var(--text); font: inherit; }
 .composer .c-text::placeholder { color: var(--mut); }
 .composer .c-row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
 .composer .c-who { min-width: 0; color: var(--mut); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -793,7 +803,13 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 .talk.none { grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 1.3fr); }
 .t-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .thread { display: flex; flex-direction: column; gap: 26px; width: 100%; max-width: 780px; min-height: 100%; margin: 0 auto; padding: 18px var(--gut) 28px; justify-content: flex-end; list-style: none; }
-.t-foot { width: 100%; max-width: 780px; margin: 0 auto; padding: 0 var(--gut) 16px; }
+.t-foot { position: relative; width: 100%; max-width: 780px; margin: 0 auto; padding: 0 var(--gut) 16px; }
+.t-latest { position: absolute; left: 50%; bottom: calc(100% + 10px); z-index: 4; translate: -50% 0; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: 14px; background: var(--panel); box-shadow: 0 0 0 1px var(--line), 0 8px 20px -10px oklch(20% 0.01 70 / 0.35); color: var(--sec); font-size: 12px; font-weight: 500; }
+.t-latest:hover { color: var(--text); }
+.t-latest.new { color: var(--text); box-shadow: 0 0 0 1.5px var(--text), 0 8px 20px -10px oklch(20% 0.01 70 / 0.35); }
+@media (prefers-reduced-motion: no-preference) { .t-latest { animation: latest 0.14s ease-out; } }
+@keyframes latest { from { opacity: 0; translate: -50% 4px; } }
+.t-latest .ic { width: 12px; height: 12px; rotate: 180deg; }
 .t-day { align-self: center; color: var(--mut); font-size: 11.5px; font-weight: 500; }
 .t-turn { display: grid; gap: 14px; min-width: 0; }
 /* What the person said: theirs, at the right. */
@@ -802,17 +818,53 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 /* The run that took it: how it worked on a line that opens to its calls, the runs it woke, what it said, what it asks. */
 .t-run { display: grid; gap: 10px; justify-items: start; min-width: 0; }
 .t-run > * { max-width: 100%; }
-.t-work { display: inline-flex; align-items: center; gap: 8px; height: 26px; margin-left: -7px; padding: 0 9px 0 5px; border-radius: 7px; color: var(--mut); font-size: 12.5px; }
+/* Where a turn stands, on one line that opens to its work: what marks its state, the words, the time, and the way to
+   open it. At work it's the darkest thing under the message; done, it's the quietest. */
+.t-work { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 26px; margin-left: -7px; padding: 0 7px; border-radius: 7px; color: var(--mut); font-size: 12.5px; text-align: left; }
 .t-work:hover { background: color-mix(in oklch, var(--text) 5%, transparent); color: var(--sec); }
-.t-work .ic { width: 12px; height: 12px; transition: rotate 0.15s ease; }
+.t-work .ic { flex: none; width: 12px; height: 12px; color: var(--faint); transition: rotate 0.15s ease; }
+.t-work:hover .ic { color: var(--mut); }
 .t-work[aria-expanded="true"] .ic { rotate: 90deg; }
-.t-work b { font-weight: 500; color: var(--sec); }
-.t-work i { font-style: normal; font-variant-numeric: tabular-nums; }
-.t-run > .trail { width: 100%; max-width: 620px; margin: -4px 0 2px; padding-left: 12px; border-left: 2px solid var(--hair); list-style: none; }
-.t-live { display: inline-flex; align-items: center; gap: 9px; min-height: 26px; color: var(--sec); font-size: 12.5px; }
-.t-live code { font: 400 11.5px var(--mono); color: var(--text); }
-.t-live.you { color: var(--orange-ink); font-weight: 600; }
-.t-live i:not(.dot) { font-style: normal; color: var(--mut); font-variant-numeric: tabular-nums; }
+.t-work b { font-weight: 500; color: var(--sec); white-space: nowrap; }
+.t-work i:not(.dot, .spin) { font-style: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.t-work code { flex: none; font: 500 12px var(--mono); letter-spacing: -0.02em; color: var(--text); }
+.t-work span { min-width: 0; color: var(--sec); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-work.live b { color: var(--text); }
+.t-work.live .shim { background-image: linear-gradient(90deg, var(--text) 0 40%, var(--faint) 50%, var(--text) 60% 100%); color: transparent; }
+.t-work.you b { color: var(--orange-ink); font-weight: 600; }
+/* A turn's work as the thread lists it: a call to a line, its name, what it acted on, how it came out and how long it
+   took, and between them what the model wrote as it went. */
+.t-run > .trail { width: 100%; max-width: 640px; margin: -4px 0 2px; padding-left: 12px; border-left: 2px solid var(--hair); list-style: none; }
+.t-run .trail li { grid-template-columns: auto minmax(0, 1fr) auto 58px; align-items: baseline; gap: 0 12px; padding: 4px 0; border-top: 0; }
+.t-run .trail li.nested { padding: 0 0 2px 12px; }
+.t-run .trail code { grid-column: 1; max-width: 28ch; }
+.t-run .trail span { grid-column: 2; }
+.t-run .trail em { grid-column: 3; grid-row: 1; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-run .trail li > i { grid-column: 4; grid-row: 1; }
+.t-run .trail li.bad em { grid-column: 1 / -1; grid-row: 2; max-width: none; white-space: normal; }
+.t-run .trail li.going code, .t-run .trail li.going > i { color: var(--text); }
+.t-run .trail li.wrote { display: block; padding: 5px 0; color: var(--sec); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.t-run .trail li.wrote code { font-size: 12px; }
+.t-run .trail li.passed span { grid-column: 1 / -1; }
+.t-run .trail li.nested:not(:has(li)) { display: none; }
+@media (max-width: 560px) {
+  .t-run .trail li { grid-template-columns: minmax(0, 1fr) auto; }
+  .t-run .trail code { max-width: none; }
+  .t-run .trail span { grid-column: 1; grid-row: 2; }
+  .t-run .trail em { grid-column: 2; max-width: 16ch; }
+  .t-run .trail li > i { grid-column: 2; grid-row: 2; }
+  .t-run .trail li.bad em { grid-row: 3; }
+}
+/* A message runx has that no run has taken yet, and one still on its way to runx: the same line, saying which. */
+.t-queued { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--mut); font-size: 12.5px; }
+.t-queued b { font-weight: 500; color: var(--sec); }
+.t-queued.bad b, .t-queued.bad span { color: var(--bad); }
+.t-turn.sending .t-you p { color: var(--sec); box-shadow: 0 0 0 1px var(--hair); }
+/* What the conversation still needs set up, asked at the thread's end, in the reply's column. */
+.t-asks { justify-items: start; }
+.t-asks > * { width: 100%; max-width: 640px; }
+.day-budget { display: grid; gap: 8px; }
+.day-budget .slot-spend label .btn { margin-left: auto; }
 .t-none { color: var(--mut); font-size: 12.5px; }
 .t-none.bad { color: var(--bad); }
 .t-says { display: grid; gap: 10px; max-width: 66ch; font-size: 14.5px; line-height: 1.6; overflow-wrap: anywhere; text-wrap: pretty; }
@@ -830,11 +882,21 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 .t-loop .tile { width: 16px; height: 16px; }
 .t-woke .log { list-style: none; }
 .t-woke .log li { border-top: 0; }
+/* The run a turn woke reads across its card: when, who, how it stands, what it took, and what it said. The columns a
+   loop's history holds from line to line have no line under them here to hold to. */
+.t-woke .log .wake { display: flex; align-items: baseline; gap: 12px; padding: 2px 0 6px; }
+.t-woke .wake a { flex: 1; display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.t-woke .wake .n { width: auto; }
+.t-woke .wake .n:empty { display: none; }
+.t-woke .wake .said { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What the person decided of what a run asked: a quiet line where the ask stood, marked as Today's history marks it. */
 .t-decs { display: grid; gap: 4px; list-style: none; }
-.t-dec { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; color: var(--sec); font-size: 12.5px; }
-.t-dec .ic { align-self: center; width: 14px; height: 14px; color: var(--good); }
-.t-dec b { font-weight: 500; color: var(--text); }
+/* A decision on one line: its mark, what was asked in as much as fits (the whole of it on hover), what the person said
+   and when. */
+.t-dec { display: grid; grid-template-columns: 14px minmax(0, max-content) auto auto; align-items: center; column-gap: 8px; max-width: 100%; color: var(--sec); font-size: 12.5px; }
+.t-dec .ic { width: 14px; height: 14px; color: var(--good); }
+.t-dec b { min-width: 0; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-dec span { white-space: nowrap; }
 .t-dec time { color: var(--mut); font-size: 11.5px; }
 .t-dec.no .ic { color: var(--mut); }
 .t-dec.bad .ic, .t-dec.bad span { color: var(--bad); }
@@ -1116,12 +1178,16 @@ u.seen { background: var(--mark); }
   .side nav a { flex-direction: column; gap: 2px; height: 46px; padding: 4px 8px; font-size: 10.5px; position: relative; }
   .side nav a i { position: absolute; top: 2px; right: 0; margin: 0; }
   .side nav a i:not(.you) { display: none; }
+  /* That a turn of the conversation is at work, or waits on the person, marks the way to it on a phone too. */
+  .side nav a i.spin, .side nav a i.dot.you { display: block; top: 7px; right: 9px; width: 9px; height: 9px; padding: 0; border-radius: 50%; }
   .side nav a.phone { display: flex; }
-  .talk { height: calc(100dvh - 59px); }
   .t-you { max-width: 88%; }
   .c-hint { display: none; }
   .sfoot { border: 0; margin: 0; padding: 0; }
   .today, .page { display: block; height: auto; }
+  /* Talk to runx keeps its box at the foot of the screen and its thread scrolling over it, on a phone as anywhere:
+     the screen less what the app leaves for the bar under it. */
+  .page.talk { display: grid; height: calc(100dvh - 64px); }
   .ph { flex-wrap: wrap; height: auto; gap: 8px 14px; padding: 16px 16px 12px; }
   .clock { display: none; }
   .tl { --pad: 10px; --lab: 44px; }

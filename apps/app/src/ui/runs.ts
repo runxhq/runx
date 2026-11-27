@@ -27,8 +27,20 @@ export const callBad = (call: Call) => call.outcome.status === "failed" || call.
 export const callWait = (call: Call) => call.outcome.status === "pending";
 export const callMs = (call: Call) => (call.ended ? instant(call.ended) - instant(call.started) : null);
 
+/** Whether a call is under way: begun, and neither settled nor waiting on the person. A skill call whose own run is
+    still going is one. */
+export const callGoing = (call: Call) => !call.ended && !callWait(call);
+
 /** A step's calls: its rounds', or its own where it has no model. */
 export const stepCalls = (step: Step): Call[] => (step.rounds?.length ? step.rounds.flatMap((round) => round.calls as Call[]) : ((step.calls ?? []) as Call[]));
+/** The call a run at work is on now: of its own calls under way, the one that began last. What a call it made does
+    in turn, a skill's run or a script's calls, is that call's, listed under it. With none under way the run is at its
+    model: runx records a model's call when its reply is in, so a run at work between calls is waiting on that reply. */
+export function callNow(view: RunView): Call | undefined {
+  let now: Call | undefined;
+  for (const step of view.steps) if (!step.under) for (const call of stepCalls(step)) if (callGoing(call) && (!now || instant(call.started) >= instant(now.started))) now = call;
+  return now;
+}
 /** The steps of the runs a call or a step started, by the address of what started them, as each names it (`under`). */
 export function underOf(view: RunView): (address: string) => readonly Step[] {
   const by = new Map<string, Step[]>();

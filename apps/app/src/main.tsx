@@ -37,8 +37,8 @@ async function start(source: Source, teller: Teller, cache: ViewCache, scope: st
   const kept = await cache.load(scope);
   const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
   source.link?.((state) => { ui.link.value = state; });
-  const now = createClock(views, !!extra.fixtures);
-  const app: App = { source, views, ui, draftScope: scope, commands: createCommands(source, views, ui), now, day: createDay(now, !!extra.fixtures), push: createPush(worker), notify: createNotify(teller), tools: createTools(source, ui), ...extra };
+  const clock = createClock(views, !!extra.fixtures);
+  const app: App = { source, views, ui, draftScope: scope, commands: createCommands(source, views, ui), ...clock, day: createDay(clock.now, !!extra.fixtures), push: createPush(worker), notify: createNotify(teller), tools: createTools(source, ui), ...extra };
   render(<AppRoot app={app} />, root);
 }
 
@@ -59,7 +59,8 @@ if (fixture != null) {
   const { fixtureTeller } = await import("./fixtures/notify.js");
   const { START_CARDS } = await import("./fixtures/start.js");
   const current = situations.order.includes(fixture) ? fixture : situations.order[0];
-  const source = fixtureSource(current);
+  // `&takes=<ms>` draws it as a runx reached over its relay answers: each command a moment on its way.
+  const source = fixtureSource(current, undefined, Number(params.get("takes")) || 0);
   void start(source, fixtureTeller(source, HERE), memoryCache(), `fixtures:${current}`, {
     here: HERE,
     fixtures: {

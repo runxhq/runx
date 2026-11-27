@@ -50,9 +50,10 @@ export function createUi(hash = typeof location === "undefined" ? "" : location.
         (`now`) or what they decided (`history`) and how many days back that history goes; with nothing picked, the
         loops whose runs of the day are open; and the one of the day's counts the person narrowed the day to. */
     today: { sel: signal<string | null>(null), range: signal("day"), at: signal(0), tab: signal<"now" | "history">("now"), back: signal(7), open: signal<ReadonlySet<string>>(new Set()), only: signal<Count | null>(null) },
-    /** Talk to runx: the workspace whose conversation is drawn, the loop the next words are said about, and where the
-        person came from, which Esc goes back to. */
-    talk: { workspace: signal(""), about: signal<string | null>(null), from: signal("") },
+    /** Talk to runx: the workspace whose conversation is drawn, the loop the next words are said about, where the
+        person came from, which Esc goes back to, and what they've said that runx hasn't yet answered for, which the
+        thread draws from the moment it's sent. */
+    talk: { workspace: signal(""), about: signal<string | null>(null), from: signal(""), sending: signal<{ readonly workspace: string; readonly text: string; readonly about?: string } | null>(null) },
     loops: { filter: signal("all") },
     loop: { days: signal(7) },
     run: { round: signal(0) },

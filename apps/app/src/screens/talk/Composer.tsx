@@ -30,6 +30,10 @@ type Props = {
   readonly leave?: () => void;
   /** Once runx has taken what was said: what was said with it, such as the loop it was about, goes with it. */
   readonly sent?: () => void;
+  /** The words on their way to runx, and null once it has them or has refused them. A screen that draws what's said
+      draws these in its place meanwhile, so the box is clear for the next thing at once; refused, they're back in the
+      box with why. */
+  readonly saying?: (words: string | null) => void;
 };
 
 /** The box, once runx serves the message command it's the form of: there's no telling runx anything before. */
@@ -38,13 +42,23 @@ export function Composer(props: Props) {
   return tool ? <Box {...props} tool={tool} /> : null;
 }
 
-function Box({ workspace, loop, placeholder, over, who, entries = [], answering, focus, leave, sent, tool }: Props & { readonly tool: Schema }) {
+function Box({ workspace, loop, placeholder, over, who, entries = [], answering, focus, leave, sent, saying, tool }: Props & { readonly tool: Schema }) {
   const { commands, now } = useApp(), { settings } = useCore(), box = useRef<HTMLTextAreaElement>(null), [at, setAt] = useState(0);
   const blank = { workspace, loop, text: "" };
   // The box is the form's own text field, drawn as this form draws it.
   const form = useForm(tool, blank, { "/workspace": { hidden: true }, "/loop": { hidden: true }, "/text": { render: (field) => words(field) } });
   const text = String(form.value.text ?? ""), typed = text.trim(), offers = found(entries, typed), pick = Math.min(at, offers.length);
-  const send = () => { if (typed) void form.submit(async () => { const done = await commands.attempt("loop_message", { workspace, loop, text: typed }); commands.toast([done.said]); form.reset(blank); sent?.(); }); };
+  // What's sent is done once the screen holds it: the words leave the box as runx's own record of them is drawn.
+  const send = () => {
+    if (typed) void form.submit(async () => {
+      saying?.(typed);
+      // A screen that draws the words says they were sent by drawing them: elsewhere the toast says so.
+      try { const done = await commands.attempt("loop_message", { workspace, loop, text: typed }, true); if (!saying) commands.toast([done.said]); form.reset(blank); sent?.(); }
+      finally { saying?.(null); }
+    });
+  };
+  // While its screen draws the words on their way, the box is already clear of them.
+  const away = !!saying && form.busy;
   const act = (entry: Entry) => { form.reset(blank); entry.go(); };
   const stop = () => { if (answering) void commands.run("run_close", { workspace, run: answering }); };
   const key = (event: KeyboardEvent) => {
@@ -52,10 +66,12 @@ function Box({ workspace, loop, placeholder, over, who, entries = [], answering,
     else if (offers.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); setAt(Math.max(0, Math.min(offers.length, pick + (event.key === "ArrowDown" ? 1 : -1)))); }
     else if (event.key === "Escape") { if (text) form.reset(blank); else leave?.(); }
   };
-  const words = ({ value, set, invalid }: FieldProps) => <textarea ref={box} class="c-text" rows={1} value={String(value ?? "")} placeholder={placeholder} aria-label={placeholder} aria-invalid={invalid || undefined}
-    autocomplete="off" onKeyDown={key} onInput={(event) => { set((event.target as HTMLTextAreaElement).value); setAt(0); }} />;
-  // It grows with its words, and takes the focus where its screen is for telling.
-  useEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; } }, [text]);
+  // The box is as tall as its words by layout alone: they're drawn again unseen in the same cell, and the cell fits
+  // both. Nothing measures it, so nothing around it moves while the person types but the line they add.
+  const words = ({ value, set, invalid }: FieldProps) => { const shown = away ? "" : String(value ?? ""); return <div class="c-grow" data-words={shown}>
+    <textarea ref={box} class="c-text" rows={1} value={shown} readOnly={away} placeholder={placeholder} aria-label={placeholder} aria-invalid={invalid || undefined}
+      autocomplete="off" onKeyDown={key} onInput={(event) => { set((event.target as HTMLTextAreaElement).value); setAt(0); }} /></div>; };
+  // It takes the focus where its screen is for telling.
   useEffect(() => { if (focus) box.current?.focus(); }, [focus, loop]);
   const model = settings?.model, state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot, halts = !!answering && !typed;
   return <div class={`composer${error ? " invalid" : ""}`}>

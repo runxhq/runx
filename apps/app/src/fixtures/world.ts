@@ -13,8 +13,9 @@ import type {
   RunView, ScheduleLane, ScheduleView, SettingsView, SkillsView, Step, TodayView, Trigger, Unready, Wake, WaitingProposal, WaitingRequest, WaitingRun, WokenBy,
   Connector, ConnectorsView,
 } from "../runx/views.js";
+import { stepCalls } from "../ui/runs.js";
 import { TOOLS } from "./tools.js";
-import { SITUATIONS, type ChangedFile, type On, type Raw, type RawLoop, type RawMemoryEntry, type RawRequest, type Script, type TrailCall, type What } from "./situations.js";
+import { SITUATIONS, type ChangedFile, type On, type Raw, type RawLoop, type RawMemoryEntry, type RawRequest, type Round, type Script, type TrailCall, type What } from "./situations.js";
 import coldOutreach from "./marks/skill-cold-outreach.svg?raw";
 import leadEnrichment from "./marks/skill-lead-enrichment.svg?raw";
 import leadQualify from "./marks/skill-lead-qualify.svg?raw";
@@ -338,9 +339,17 @@ export class World {
   private openRequests() { return this.raw.requests.filter((q) => !q.decided && q.kind !== "pairing" && this.runOf(q)).sort((a, b) => a.since - b.since); }
   private schedule() { return this.sched.filter((entry) => this.live(this.loopNamed(entry.loop))).sort((a, b) => a.at - b.at); }
 
+  /** Whether the conversation can't run yet: its model charges, and it has no day budget to bound it, as runx's pass
+      refuses an unattended wake (`unattended`). */
+  private unbudgeted() {
+    const m = this.raw.settings.model;
+    return !!(m.price_in || m.price_out) && !this.controls.get(CONVERSATION)?.per_day_usd;
+  }
   /** The conversation takes a message: made the first time, then a run of it that answers, and the loop it wakes. */
   private take(m: Raw["messages"][number]) {
     const loop = this.loopNamed(CONVERSATION) ?? (this.raw.loops.push(conversation()), this.loopNamed(CONVERSATION)!), down = this.raw.down;
+    // With no budget on a model that charges it waits in the inbox, and what the conversation needs is asked.
+    if (this.unbudgeted()) return;
     // While the model can't be reached no run takes it: it waits in the conversation's inbox, which is overdue.
     if (down && m.at >= down.from) return;
     // Said while the turn before it is open, it waits in the inbox until that turn ends.
@@ -525,6 +534,7 @@ export class World {
     return {
       schema: "runx.loop.v1", workspace, messages_to: CONVERSATION, ...(loop.unfiled ? {} : { written }), at: this.at(), answered_through: this.runs.filter((run) => run.loop === name).length,
       ...(this.pendingControls.has(name) ? { pending_revision: written.revision } : {}),
+      ...(name === CONVERSATION && this.unbudgeted() ? { setup: { revision: written.revision, requirements: [{ kind: "model" as const, guidance: "its model charges, and the loop has no day budget to bound it: set policy.spend.per_day_usd in its file" }] } } : {}),
       ...(name === "outreach" && last ? { notices: [{ id: "notice-preview", run: last.id, at: this.iso(last.end ?? last.at), text: "One prospect is ready for a draft.",
         action: { method: "prepare", label: "Draft for Jordan", inputs: { lead: "Jordan Example" } } }] } : {}),
       file: { brief: loop.brief, calls: this.calls(loop), ...(Object.keys(loop.inputs).length ? { inputs: loop.inputs } : {}),
@@ -576,14 +586,16 @@ export class World {
   }
 
   /* --------------------------------------------------------- requests */
-  private call(c: TrailCall & { asks?: RawRequest }, step: string, i: number, at: number): Call {
-    const target = c.target.includes("#") ? { kind: "skill" as const, skill: c.target.split("#")[0], method: c.target.split("#")[1] } : c.target === "command" ? { kind: "tool" as const, tool: "command" } : { kind: "operation" as const, operation: c.target, requirement: c.target };
-    const end = c.ms != null ? at + c.ms / 60000 : null;
+  /** A call as a run's view has it. One that hasn't ended by `until` is under way: begun, and not yet settled. */
+  private call(c: TrailCall & { asks?: RawRequest }, step: string, i: number, at: number, until = Infinity): Call {
+    const target = c.target.includes("#") ? { kind: "skill" as const, skill: c.target.split("#")[0], method: c.target.split("#")[1] } : c.target === "command" || c.target === "script" ? { kind: "tool" as const, tool: c.target } : { kind: "operation" as const, operation: c.target, requirement: c.target };
+    const end = c.ms != null ? at + c.ms / 60000 : null, going = end != null && end > until;
     const output = c.view?.kind === "table" ? { rows: c.view.rows.map((row) => Object.fromEntries(c.view!.kind === "table" ? c.view!.cols.map((col, k) => [col, row[k]]) : [])) } : c.view?.kind === "lines" ? { text: c.view.lines.join("\n") } : undefined;
     return {
-      address: `${step}/${i}`, claimed: true, started: this.iso(at), ...(end != null && !c.waiting ? { ended: this.iso(end) } : {}), target,
-      outcome: c.waiting && c.asks ? { status: "pending", address: this.addressOf(c.asks), request_digest: `sha256:${c.asks.digest}` } : c.bad ? { status: "failed", reason: c.result } : { status: "completed", succeeded: true, receipt_id: `rc_${hex(prng(c.target + c.arg), 10)}`, ...(output ? { output } : {}) },
-      subject: c.arg, result: c.result, ...(c.served ? { served: c.served } : {}),
+      address: `${step}/${i}`, claimed: true, started: this.iso(at), ...(end != null && !c.waiting && !going ? { ended: this.iso(end) } : {}), target,
+      outcome: c.waiting && c.asks ? { status: "pending", address: this.addressOf(c.asks), request_digest: `sha256:${c.asks.digest}` } : going ? (c.inside && target.kind === "skill" ? { status: "child", run_id: `r${hex(prng(c.target + c.arg), 6)}` } : { status: "executing" })
+        : c.bad ? { status: "failed", reason: c.result } : { status: "completed", succeeded: true, receipt_id: `rc_${hex(prng(c.target + c.arg), 10)}`, ...(output ? { output } : {}) },
+      subject: c.arg, ...(going ? {} : { result: c.result }), ...(c.served && !going ? { served: c.served } : {}),
     };
   }
   private trail(q: RawRequest): Call[] {
@@ -887,43 +899,61 @@ export class World {
     if (!run) throw new Refused(`no run ${id} in ${WORKSPACE}`);
     const script: Script | undefined = this.raw.scripts[run.script ?? run.calls];
     const bad = run.outcome === "failed" || run.outcome === "couldnt_run" || run.outcome === "unavailable";
-    const rounds = script && !bad ? script.rounds : [
-      { step: "recall", calls: [{ target: "runx/memory#index", arg: "personal, workspace", ms: 96, result: bad ? "" : "lines",
-        ...(bad ? {} : { inside: [{ target: "private/key.list", arg: "said:personal", ms: 28, result: "keys listed" }, { target: "private/key.list", arg: "observed:workspace", ms: 31, result: "keys listed" }] }) }] },
+    // A run at work now holds only what has happened by now: a round its model hasn't answered isn't in its record, a
+    // call that hasn't ended is under way, and what would follow either hasn't begun.
+    const going = run.outcome === "running", until = going ? this.now : Infinity;
+    const recall: Round = { step: "recall", calls: [{ target: "runx/memory#index", arg: "personal, workspace", ms: 96, result: bad ? "" : "lines",
+      ...(bad ? {} : { inside: [{ target: "private/key.list", arg: "said:personal", ms: 28, result: "keys listed" }, { target: "private/key.list", arg: "observed:workspace", ms: 31, result: "keys listed" }] }) }] };
+    // The conversation's own model writes its reply, which the thread draws: a run of a loop says what it ran.
+    const rounds: Round[] = script && !bad ? script.rounds : going ? [recall] : [recall,
       { step: run.calls.split("#")[1], ms: bad ? undefined : Math.round(run.secs * 380), usage: bad ? undefined : run.usage, sent: bad ? undefined : { policy: 3300, step: 2100, manuals: 5200, context: 2400, tools: 1900, transcript: 1200 },
-        text: bad ? undefined : `${run.calls} for ${triggerWords(run.on)}.`,
-        calls: [{ target: bad ? run.failure!.decided_by : run.calls, arg: run.on.source ?? triggerWords(run.on), ms: bad ? 40000 : Math.round(run.secs * 600), result: bad ? run.failure!.reason : "done", bad, waiting: run.requests.length > 0 }], wait: true },
+        text: bad || run.loop === CONVERSATION ? undefined : `${run.calls} for ${triggerWords(run.on)}.`,
+        calls: run.loop === CONVERSATION && !bad && !run.requests.length ? []
+          : [{ target: bad ? run.failure!.decided_by : run.calls, arg: run.on.source ?? triggerWords(run.on), ms: bad ? 40000 : Math.round(run.secs * 600), result: bad ? run.failure!.reason : "done", bad, waiting: run.requests.length > 0 }], wait: true },
     ];
     const open = run.requests.filter((q) => !q.decided);
-    let at = run.at;
+    let at = run.at, cut = false;
     // A skill call that started a run of its own: that run's one step, under the call, at the call's own address.
     const under: Step[] = [];
     const childOf = (c: TrailCall, call: Call, from: number) => {
-      if (!c.inside || call.target.kind !== "skill") return;
-      const address = `${call.address}#${call.target.method}`;
+      if (!c.inside || (call.target.kind !== "skill" && !(call.target.kind === "tool" && call.target.tool === "script"))) return;
+      // A skill call starts a run, its step under the call; a script's own calls are a step at the call's own address.
+      const address = call.target.kind === "skill" ? `${call.address}#${call.target.method}` : call.address;
       let t = from;
-      const calls = c.inside.map((inner, j) => { const made = this.call(inner, address, j, t); t += (inner.ms ?? 0) / 60000; return made; });
-      under.push({ step: call.target.method ?? call.target.skill, address, under: call.address, attempt: 1, started: call.started, calls, ended: { at: this.iso(t), succeeded: true } });
+      const calls = c.inside.flatMap((inner, j) => { if (t >= until) return []; const made = this.call(inner, address, j, t, until); t += (inner.ms ?? 0) / 60000; return [made]; });
+      // A run that has made no call yet has no step in its record yet.
+      const step = call.target.kind === "skill" ? call.target.method ?? call.target.skill : call.address;
+      if (calls.length) under.push({ step, address, under: call.address, attempt: 1, started: call.started, calls, ...(call.ended ? { ended: { at: this.iso(t), succeeded: true } } : {}) });
     };
-    const steps: Step[] = rounds.flatMap((round) => {
+    // Rounds of one step are that step's rounds, their calls numbered on through it, as runx's record has them.
+    const steps: Step[] = [];
+    let turn: Step | undefined;
+    for (const round of rounds) {
       const started = at;
+      // Its model's reply to this round isn't in yet: the run is at its model, and its record ends with what came before.
+      if (cut || (round.ms && at + round.ms / 60000 > until)) { cut = true; break; }
+      const same = turn?.step === round.step && !!turn.rounds?.length && !!round.ms ? turn : undefined;
+      const from = same ? stepCalls(same).length : 0, n = (same?.rounds?.length ?? 0) + 1;
       const sent = round.sent ? { policy: (round.sent.policy ?? 0) + (round.sent.budget ?? 0) + (round.sent.work ?? 0), instructions: round.sent.step ?? 0, manuals: round.sent.manuals ?? 0, context: round.sent.context ?? 0, calls: 0, tools: round.sent.tools ?? 0, transcript: round.sent.transcript ?? 0 } : undefined;
-      const modelCalls = round.ms ? [{ round: 1, model: MODEL, served_by: MODEL, started_at: this.iso(at), ended_at: this.iso((at += round.ms / 60000)), outcome: { as: "replied" as const },
+      const modelCalls = round.ms ? [{ round: n, model: MODEL, served_by: MODEL, started_at: this.iso(at), ended_at: this.iso((at += round.ms / 60000)), outcome: { as: "replied" as const },
         ...(round.text ? { text: round.text } : {}), ...(round.reasoning ? { reasoning: round.reasoning } : {}), ...(round.usage ? { usage: tokens(round.usage.inp, round.usage.out, round.usage.cached) } : {}), ...(sent ? { sent } : {}) }] : [];
-      const calls = round.calls.map((c, i) => {
+      const calls = round.calls.flatMap((c, i) => {
+        if (cut) return [];
         const waiting = c.waiting && open.length > 0;
         const answered = c.waiting && !waiting ? run.requests.find((q) => q.decided)?.decided : undefined;
-        const call = this.call({ ...c, waiting, asks: open[0], ...(answered ? { result: answered.label, ms: 400 } : {}) }, round.step, i, at);
+        const call = this.call({ ...c, waiting, asks: open[0], ...(answered ? { result: answered.label, ms: 400 } : {}) }, round.step, from + i, at, until);
         childOf(c, call, at);
         at += (c.ms ?? 0) / 60000;
-        return call;
+        if (at > until) cut = true;
+        return [call];
       });
-      const waits = round.wait && open.length > 0;
-      const step: Step = modelCalls.length ? { step: round.step, address: round.step, attempt: 1, started: this.iso(started), rounds: [{ round: 1, model_calls: modelCalls, calls }], ...(waits ? {} : { ended: { at: this.iso(at), succeeded: !bad, ...(bad ? { reason: run.failure!.reason } : {}) } }) }
-        : { step: round.step, address: round.step, attempt: 1, started: this.iso(started), calls, ended: { at: this.iso(at), succeeded: !bad, ...(bad ? { reason: run.failure!.reason } : {}) } };
+      const waits = (round.wait && open.length > 0) || cut;
+      const ended = waits ? {} : { ended: { at: this.iso(at), succeeded: !bad, ...(bad ? { reason: run.failure!.reason } : {}) } };
+      if (same) { turn = { ...same, rounds: [...same.rounds!, { round: n, model_calls: modelCalls, calls }], ...ended }; steps[steps.indexOf(same)] = turn; }
+      else { turn = modelCalls.length ? { step: round.step, address: round.step, attempt: 1, started: this.iso(started), rounds: [{ round: 1, model_calls: modelCalls, calls }], ...ended } : { step: round.step, address: round.step, attempt: 1, started: this.iso(started), ...(calls.length ? { calls } : {}), ...ended }; steps.push(turn); }
       // The runs its calls started began after it did, so their steps follow it.
-      return [step, ...under.splice(0)];
-    });
+      steps.push(...under.splice(0));
+    }
     const findings: Finding[] = !script || bad ? [] : script.findings.map((f) => f.rule === "repeated"
       ? { kind: "repeated", part: f.part, bytes: f.chars, rounds: f.rounds, of: f.of, share_bp: Math.round(f.share * 10000), step: "find" }
       : { kind: "one_read", address: f.target, bytes: f.chars, round: f.round, step: "qualify" });
@@ -1078,6 +1108,13 @@ export class World {
         const now = this.written(loop!);
         if (a.revision !== now.revision) throw new Refused(`${loop!.name}'s file changed since you read it: read it again`, "/revision");
         this.edit(loop!, a);
+        // runx starts the conversation each time the person tells it something, and their own edit of it as their
+        // message would: what it waits on in its inbox is taken.
+        if (loop!.name === CONVERSATION && this.pendingControls.has(CONVERSATION)) {
+          this.controls.set(CONVERSATION, this.pendingControls.get(CONVERSATION)!);
+          this.pendingControls.delete(CONVERSATION);
+          for (const m of this.raw.messages) if (m.loop === CONVERSATION && !this.runs.some((run) => run.loop === CONVERSATION && run.wake === m.at)) this.take(m);
+        }
         said = `edited ${loop!.name}`;
         break;
       }
@@ -1150,7 +1187,9 @@ export class World {
 
 /** The fixtures as a Source: reads fold the world, commands change it, and
     every command moves every view. */
-export function fixtureSource(key: string, today?: Date): Source & { world: World } {
+/** `takes` is how long a command is on its way there and back, in milliseconds: a runx reached over its relay answers
+    in a moment, never at once, and what a screen shows meanwhile is drawn only when there's a meanwhile. */
+export function fixtureSource(key: string, today?: Date, takes = 0): Source & { world: World } {
   const world = new World(key, today);
   const watchers = new Map<string, Set<() => void>>();
   return {
@@ -1177,6 +1216,7 @@ export function fixtureSource(key: string, today?: Date): Source & { world: Worl
     },
     async tools() { return TOOLS; },
     async call(tool, args) {
+      if (takes) await new Promise((arrived) => setTimeout(arrived, takes));
       const executed = world.execute(tool, args);
       for (const set of watchers.values()) for (const moved of set) queueMicrotask(moved);
       return executed;

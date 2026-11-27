@@ -3,7 +3,7 @@
    A screen holds each view it draws for as long as it draws it. */
 import { computed, signal, type ReadonlySignal } from "@preact/signals";
 import { createContext } from "preact";
-import { useContext, useEffect, useMemo } from "preact/hooks";
+import { useContext, useEffect, useMemo, useState } from "preact/hooks";
 
 import { answered, type Args, type Executed, type Source, type Tool } from "../runx/source.js";
 import { uri, type Connector, type ConnectorsView, type LoopsView, type LoopSummary, type MemoryView, type SettingsView, type Skill, type SkillsView, type StartCard, type TodayView } from "../runx/views.js";
@@ -31,6 +31,8 @@ export type App = {
   readonly draftScope: string;
   /** Now, as the screens draw it: runx's clock moving, or the fixtures' standing still. */
   readonly now: ReadonlySignal<number>;
+  /** Whether now moves as the person watches. Sim mode's and the fixtures' stand where runx or the fixture put them. */
+  readonly moves: ReadonlySignal<boolean>;
   /** Where the person's day is read: Today's address for the day `now` falls in. */
   readonly day: ReadonlySignal<string>;
   readonly push: Push;
@@ -68,7 +70,7 @@ export function createCommands(source: Source, views: ViewStore, ui: Ui) {
     async run<K extends Tool>(tool: K, args: Args[K]): Promise<boolean> {
       try {
         const done = await source.call(tool, args);
-        views.moved(done.at);
+        void views.moved(done.at);
         toast(answered(done));
         return true;
       } catch (error) {
@@ -76,10 +78,11 @@ export function createCommands(source: Source, views: ViewStore, ui: Ui) {
         return false;
       }
     },
-    /** Runs a command whose refusal the caller shows in place, as a form does. */
-    async attempt<K extends Tool>(tool: K, args: Args[K]): Promise<Executed> {
-      const done = await source.call(tool, args);
-      views.moved(done.at);
+    /** Runs a command whose refusal the caller shows in place, as a form does. With `shown`, it's done only once the
+        views it moved are read again, so the screen already holds what the command did when its caller says so. */
+    async attempt<K extends Tool>(tool: K, args: Args[K], shown = false): Promise<Executed> {
+      const done = await source.call(tool, args), read = views.moved(done.at);
+      if (shown) await read;
       return done;
     },
   };
@@ -98,18 +101,31 @@ export function createTools(source: Source, ui: Ui): ReadonlySignal<ReadonlyMap<
 export const useTool = (name: string): Schema | undefined => useApp().tools.value.get(name);
 
 /** runx's clock, ticking every 30 s and when the page comes back into view; in sim mode, the time runx stands at, as
-    its settings say it; the fixtures' stands at their `now`. */
-export function createClock(views: ViewStore, fixtures: boolean): ReadonlySignal<number> {
+    its settings say it; the fixtures' stands at their `now`. `moves` is whether it's the first of these. */
+export function createClock(views: ViewStore, fixtures: boolean): Pick<App, "now" | "moves"> {
   if (fixtures) {
     const today = views.view<TodayView>(uri.today());
-    return computed(() => { const now = today.docs.value?.[0]?.now; return now ? instant(now) : Date.now(); });
+    return { now: computed(() => { const now = today.docs.value?.[0]?.now; return now ? instant(now) : Date.now(); }), moves: signal(false) };
   }
   const tick = signal(Date.now());
   const step = () => { tick.value = Date.now(); };
   setInterval(step, 30_000);
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (!document.hidden) step(); });
-  const settings = views.view<SettingsView>(uri.settings());
-  return computed(() => { const sim = settings.docs.value?.[0]?.runx.sim; return sim ? instant(sim.at) : tick.value; });
+  const settings = views.view<SettingsView>(uri.settings()), sim = computed(() => settings.docs.value?.[0]?.runx.sim);
+  return { now: computed(() => (sim.value ? instant(sim.value.at) : tick.value)), moves: computed(() => !sim.value) };
+}
+
+/** Now to the second, for as long as the component draws: what's counted while it happens, as a run's time at work
+    is. Only what reads it draws again each second. Where the clock stands still, it's the clock's own now. */
+export function useSecond(): number {
+  const { now, moves } = useApp(), ticking = moves.value, [at, setAt] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) return;
+    setAt(Date.now());
+    const timer = setInterval(() => setAt(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return ticking ? Math.max(at, now.value) : now.value;
 }
 
 /** Today's address: the person's own day by their clock, from their midnight to the next, so what they decided and

@@ -30,6 +30,14 @@ export const BEHIND: Record<NonNullable<LoopSummary["live"]>["waits_on"], string
   time: "the turn before it waits for a time", reconciliation: "the turn before it is finding out how an action ended",
   orphaned: "the turn before it stopped mid-run, and runx takes it up again", older_runx: "the turn before it is an earlier runx's, and only your close ends it",
 };
+/** Why what's said to runx waits, while its conversation still needs something set up: asked under it, in Talk. */
+export const SETUP_FIRST = "Talk to runx needs setting up first";
+/** What a run that's open and not being worked waits for, as its own line says it: a run that waits on the person says
+    so as every screen does, and one at work says what it's doing. */
+export const WAITS: Record<Exclude<NonNullable<LoopSummary["live"]>["waits_on"], "nothing" | "person">, string> = {
+  time: "Waiting for a time", reconciliation: "Finding out how an action ended", turn: "Waiting for the model",
+  orphaned: "Stopped mid-run: runx is taking it up again", older_runx: OUTCOME.stranded,
+};
 /** Who gave a retry, by runx's kind of giver: the person, or a run of runx's on their word. Its narrow column says only
     that the run was retried. */
 export const RETRIER: Record<Actor["kind"], string> = { person: "you", run: "runx", agent: "an agent", runx: "runx" };

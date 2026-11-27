@@ -13,7 +13,8 @@ import { Icon } from "../../ui/icons.js";
 import { Block, Chip, Facts } from "../../ui/kit.js";
 import { LoopName, LoopTile } from "../../ui/tiles.js";
 import { ConnectorChip, ConnectorRow } from "../../ui/connector.js";
-import { callBad, callMs, callWait, stepAddressOf, stepCalls, targetOf } from "../../ui/runs.js";
+import { Elapsed } from "../../ui/live.js";
+import { callBad, callGoing, callMs, callWait, stepAddressOf, stepCalls, targetOf } from "../../ui/runs.js";
 import { instant, ms, num, took, when } from "../../ui/time.js";
 import { content, diffLines, money, unmapped } from "./requests.js";
 
@@ -116,18 +117,21 @@ export function LimitBar({ limit, add = 0 }: { readonly limit: Limit; readonly a
 }
 
 /** Under a call or a skill step, the calls of the runs it started, each run's in a list of its own under it, and theirs
-    under each in turn. `row` draws a call, as the list around it does. */
+    under each in turn. The calls a call made itself, as a turn's script does, are a step at that call's own address:
+    they're drawn once, under it. `row` draws a call, as the list around it does. */
 export function Nested({ under, address, row = (c) => <CallRow c={c} /> }: { readonly under: (address: string) => readonly Step[]; readonly address: string; readonly row?: (c: Call) => ComponentChildren }) {
   const steps = under(address);
   if (!steps.length) return null;
   return <li class="nested"><ol class="trail">{steps.flatMap((step) => [
     ...stepCalls(step).map((c) => [row(c), <Nested under={under} address={c.address} row={row} />]),
-    <Nested under={under} address={step.address} row={row} />])}</ol></li>;
+    step.address === address ? null : <Nested under={under} address={step.address} row={row} />])}</ol></li>;
 }
 
-/** A call on its line; a call a slot served names its connector, and, quietly, each passed over before it. */
-export const CallRow = ({ c }: { readonly c: Call }) => <>
-  <li class={callBad(c) ? "bad" : callWait(c) ? "wait" : ""}><code>{targetOf(c)}</code><span>{c.subject ?? ""}</span><em>{c.served ? <ConnectorChip name={c.served.connector} cls="sm" /> : null}{c.result ?? ("reason" in c.outcome ? c.outcome.reason : "")}</em><i>{ms(callMs(c))}</i></li>
+/** A call on its line; a call a slot served names its connector, and, quietly, each passed over before it. In a run
+    still going (`live`), one under way counts its time as it goes: in a run that ended, a call that never settled
+    stopped with it. */
+export const CallRow = ({ c, live = false }: { readonly c: Call; readonly live?: boolean }) => <>
+  <li class={callBad(c) ? "bad" : callWait(c) ? "wait" : live && callGoing(c) ? "going" : ""}><code>{targetOf(c)}</code><span>{c.subject ?? ""}</span><em>{c.served ? <ConnectorChip name={c.served.connector} cls="sm" /> : null}{c.result ?? ("reason" in c.outcome ? c.outcome.reason : "")}</em><i>{live && callGoing(c) ? <Elapsed since={instant(c.started)} /> : ms(callMs(c))}</i></li>
   {c.served?.passed?.map((passed) => <li key={passed.connector} class="passed"><span><ConnectorChip name={passed.connector} cls="sm" />passed over: {passed.why}</span></li>)}
 </>;
 

@@ -44,7 +44,7 @@ test("what's told to a loop is in its History at once, in the person's words, wi
   await page.getByRole("button", { name: "Send" }).click();
   await expect(log.locator("li.told").first()).toContainText("Hold Fremantle until Monday");
   await expect(log.locator("li.told").first()).toContainText("you");
-  await expect(log.locator("li.told").first().locator(".t-live")).toBeVisible();
+  await expect(log.locator("li.told").first().locator(".t-work.live")).toBeVisible();
   await expect(box).toHaveValue("");
   // An earlier message keeps what runx said back, under the person's words.
   await expect(log.locator("li.told").filter({ hasText: "stop opening with our own numbers" }).locator(".t-says")).toContainText("You declined 3 of the 9 drafts");

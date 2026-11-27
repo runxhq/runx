@@ -359,6 +359,25 @@ const SCRIPTS = {
           { target: "runx/web-fetch#web-fetch", arg: "postgresql.org/docs/18/release-18.html", ms: 1200, result: "read 41 KB",
             inside: [{ target: "web/page.read", arg: "postgresql.org/docs/18/release-18.html", ms: 1100, result: "41 KB" }] }] },
       { step: "reply", text: "Replied with the notes' headline changes and the page it read.", ms: 3900, usage: { inp: 14100, out: 520, cached: 9800 }, calls: [] }] },
+  // A turn still at work: it has read what's overdue and the loop behind it, and the read it handed runx's agent is on
+  // a page that's slow to answer.
+  "converse:overdue": {
+    findings: [],
+    rounds: [
+      { step: "converse", text: "I'll read what's overdue today, then the loop it names.", ms: 3800,
+        sent: { policy: 1180, budget: 240, work: 600, step: 1400, manuals: 3100, context: 2100, tools: 1700, transcript: 900 }, usage: { inp: 9400, out: 180, cached: 4000 },
+        calls: [
+          { target: "script", arg: "today, then the loop it names", ms: 340, result: "2 calls",
+            inside: [{ target: "runx/view.read", arg: "today", ms: 140, result: "1 overdue" }, { target: "runx/view.read", arg: "loops/deps-audit", ms: 180, result: "failing since Sat" }] }] },
+      { step: "converse", text: "`deps-audit` has failed four runs in a row on its advisory feed. I'll have its last run read before I say why.", ms: 4600, usage: { inp: 12100, out: 240, cached: 8800 },
+        calls: [
+          { target: "runx/run.read", arg: "deps-audit, Sat 03:00", ms: 220, result: "failed at osv/advisory.query" },
+          { target: "runx/agent#read", arg: "why osv/advisory.query fails", ms: 95000, result: "read",
+            inside: [
+              { target: "fs.search", arg: "osv", ms: 1700, result: "3 files" },
+              { target: "fs.read", arg: "skills/deps-audit/audit.mjs", ms: 60, result: "212 lines" },
+              { target: "web/page.read", arg: "status.osv.dev", ms: 90000, result: "9 KB" }] }] },
+      { step: "converse", ms: 4000, usage: { inp: 14800, out: 420, cached: 11200 }, calls: [] }] },
   "cold-outreach#batch": {
     findings: [
       { rule: "repeated", part: "manuals", chars: 8400, rounds: 4, of: 4, share: 0.47 },
@@ -460,6 +479,8 @@ function quiet() {
   s.over[`issues@${H(16, 31)}`] = { secs: 780 };
   s.loops.find((loop) => loop.name === "deps-audit").fails = null;
   s.loops.find((loop) => loop.name === "deps-audit").state = "running";
+  Object.assign(s.messages.find((message) => message.text === "what's overdue, and why"), { took: 41,
+    reply: "One thing is overdue. `deps-audit` hasn't completed a run since Saturday: its advisory feed, osv, has refused every call since then, so its batch is still waiting.\n\nNothing else is late." });
   // The person had runx retry it once the advisory feed answered again.
   s.messages.push({ loop: "runx", who: "you", text: "osv is back up, try deps-audit again", at: H(17, 30), took: 11, woke: "deps-audit", retried: true,
     reply: "Retried `deps-audit`'s failed batch, and its run has started." });
@@ -525,6 +546,8 @@ function fresh() {
   s.settings.connections = [];
   s.settings.clients = [s.settings.clients[0]];
   s.settings.runx.since = H(8, 58);
+  // A hosted model that charges: what's said to runx first waits for the day budget its conversation may spend.
+  s.settings.model = { provider: "gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.5-flash-lite", window: 1048576, output_cap: 8192, price_in: 0.3, price_out: 2.5, ready: true, ms: 420 };
   s.skills = s.skills.filter((skill) => skill.tier === "first_party");
   // Three sample skills that ship a loop, so each of the Start sheet's sample cards has one to start.
   s.skills.push(
@@ -545,6 +568,8 @@ function fresh() {
 function heavy() {
   const s = clone(base);
   // Said while the turn before it is still at work, it waits for the next run.
+  // The turn at work is on a call of a run it started, and what's said next waits behind it.
+  s.messages.find((message) => message.text === "what's overdue, and why").script = "converse:overdue";
   s.messages = [...s.messages, { loop: "runx", who: "you", text: "and which of them can wait until tomorrow?", at: H(16, 40), queued: true }];
   const more = [
     ["outreach-us", "cold-outreach#batch", [{ trigger: "time", days: [1, 2, 3, 4, 5], at: [H(1), H(6)] }]],
