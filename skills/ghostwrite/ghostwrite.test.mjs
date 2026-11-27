@@ -381,6 +381,46 @@ test("a draft's body is its statements, joined as they're read", () => {
   assert.deepEqual(joined.claims.map(({ claim }) => claim), ["A review needs one engineer for about an hour.", "- read-only access"]);
 });
 
+test("a day, a date or a time is never a writer's own, however it's said", () => {
+  const context = {
+    objective: "Write as Sam at Shipwright to April Chen.",
+    evidence_log: [{ source_digest: digest, claim: "Ledgerline's changelog shows a rollback in October. A review can start within five business days of a kickoff call." }],
+  };
+  const asked = (text) => unboundStatements(context, { statements: [{ said_by: "none", source_digests: [], support: [], text: "Hi April," }, { said_by: "none", source_digests: [], support: [], text }] });
+  // A question rests on nothing, so it names none.
+  for (const [question, named] of [
+    ["Could we start in January?", "january"],
+    ["Would Tue or Thurs suit?", "tuesday, thursday"],
+    ["Are Mondays easier for you?", "monday"],
+    ["Shall we talk at noon?", "noon"],
+    ["Is the weekend any good?", "weekend"],
+    ["Could you reply by the end of the month?", "end of the month"],
+    ["Would Q1 work for a start?", "q1"],
+    ["Could we have this done in a few days?", "a few days"],
+    ["Shall I send it over shortly?", "shortly"],
+    ["Is early May too late?", "may"],
+    ["Would April suit you?", "april"],
+  ])
+    assert.match(asked(question).join(" "), new RegExp(`states (?:.+, )?${named}, which the words it rests on don't`), question);
+  // A name, a plain word and a number of days are none of these.
+  for (const question of ["May I send the report over?", "Thus, would a review help?", "Which pipeline should we look at first?", "Would you like to schedule it now?"])
+    assert.deepEqual(asked(question), [], question);
+  // The sender's statement names a day its source names, however each writes it.
+  const sender = (text, support) => unboundStatements(context, { statements: [{ said_by: "sender", source_digests: [digest], support, text }] });
+  assert.deepEqual(sender("I saw Ledgerline's rollback in Oct.", ["Ledgerline's changelog shows a rollback in October."]), []);
+  assert.match(sender("I saw Ledgerline's rollback in September.", ["Ledgerline's changelog shows a rollback in October."]).join(" "), /states september/);
+  assert.match(sender("A review can start soon after a kickoff call.", ["A review can start within five business days of a kickoff call."]).join(" "), /states soon/);
+  // A title names a day only where what's admitted does.
+  const titled = (title) => inventedNumbers(context, { title });
+  assert.deepEqual(titled("Ledgerline's October rollback"), []);
+  assert.deepEqual(titled("A call on Tuesday?"), ["tuesday"]);
+  assert.deepEqual(titled("Shipwright for April Chen"), []);
+  // What's admitted names a part of the day in a longer name, and the plain one is held by it, never the other way.
+  const brief = { objective: "This morning's brief: what needs the person." };
+  assert.deepEqual(inventedNumbers(brief, { title: "A quiet morning, and GitHub unread" }), []);
+  assert.deepEqual(inventedNumbers({ objective: "A brief of the morning." }, { title: "This morning's brief" }), ["this morning"]);
+});
+
 test("a statement rests on what it cites and states nothing those words don't", () => {
   const theirs = "sha256:" + "c".repeat(64);
   const context = {

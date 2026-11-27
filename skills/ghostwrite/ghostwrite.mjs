@@ -597,8 +597,53 @@ export function inSourceWords(context, draft, quoted = []) {
   };
 }
 
-/** Days and dates said in words: a day is a quantity as a number is. */
-const DAYS = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow|yesterday|(?:this|next|last) (?:week|month|year|morning|afternoon|evening|quarter))\b/giu;
+/**
+ * Every way a day, a date or a time is said in words, each a quantity as a
+ * number is: a weekday, a month, a part of the day, the end of a week, a
+ * quarter, a span with no number in it ("a few days") and when something is
+ * promised for ("shortly"). A writer who names one names it from a source.
+ */
+const WHEN = new RegExp(
+  String.raw`\b(?:` +
+    [
+      String.raw`(?:mon|tues|wednes|thurs|fri|satur|sun)days?`,
+      String.raw`today|tonight|tomorrow|yesterday`,
+      String.raw`(?:this|next|last|the coming|the following) (?:week|weekend|fortnight|month|year|morning|afternoon|evening|quarter)`,
+      String.raw`weekends?|fortnights?`,
+      String.raw`january|february|april|june|july|august|september|october|november|december`,
+      String.raw`noon|midday|midnight|mornings?|afternoons?|evenings?`,
+      String.raw`(?:end|start|beginning|middle) of (?:the |this |next )?(?:day|week|month|quarter|year)|eod|cob|close of business`,
+      String.raw`q[1-4]`,
+      String.raw`(?:a few|a couple of|several) (?:minutes|hours|days|weeks|months|years)`,
+      String.raw`immediately|right away|straight away|asap|shortly|soon`,
+    ].join("|") +
+    String.raw`)\b`,
+  "giu",
+);
+
+/**
+ * Names that are also plain words, read as a day where they're written as
+ * one: "March" and a short name with its capital, and "May" beside a day of
+ * the month or after a word that places it in time.
+ */
+const WHEN_NAMED =
+  /\b(?:(?:in|by|until|till|before|after|from|since|during|early|late|mid|of|this|next|last)[ -](May)|(May) \d{1,2}|\d{1,2}(?:st|nd|rd|th)? (May)|(March|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec))\b/gu;
+
+/**
+ * Whether what's admitted names a day a text states: by the same name, or
+ * within a longer one, as "this morning" names the morning. The longer name
+ * says more, so "morning" never holds "this morning".
+ */
+function namesDay(named, day) {
+  return named.has(day) || [...named].some((known) => known.split(" ").includes(day));
+}
+
+/** A short name's day or month in full. */
+const NAMED_IN_FULL = {
+  mon: "monday", tue: "tuesday", tues: "tuesday", wed: "wednesday", thu: "thursday", thur: "thursday", thurs: "thursday",
+  fri: "friday", sat: "saturday", sun: "sunday", jan: "january", feb: "february", mar: "march", apr: "april", jun: "june",
+  jul: "july", aug: "august", sep: "september", sept: "september", oct: "october", nov: "november", dec: "december",
+};
 
 /** A day said relative to now: it holds where what it rests on gives a date or a time. */
 const RELATIVE = /^(?:today|tonight|tomorrow|yesterday|(?:this|next|last) .+)$/u;
@@ -643,9 +688,24 @@ function unquoted(value) {
   return text(value).replace(/["“][^"”]+["”]/gu, " ");
 }
 
-/** The days a text names, each as it says it. */
+/**
+ * The days, dates and times a text names in words, each as it says it:
+ * "Tue" and "Tuesdays" are "tuesday", so a statement and what it rests on
+ * name the same day however each writes it.
+ */
 function daysIn(value) {
-  return [...text(value).matchAll(DAYS)].map((match) => match[0].toLowerCase());
+  const words = text(value);
+  const said = [...words.matchAll(WHEN)].map((match) =>
+    match[0]
+      .toLowerCase()
+      .replace(/\s+/gu, " ")
+      .replace(/^((?:mon|tues|wednes|thurs|fri|satur|sun)day)s$/u, "$1"),
+  );
+  const named = [...words.matchAll(WHEN_NAMED)].map((match) => {
+    const name = (match[1] ?? match[2] ?? match[3] ?? match[4]).toLowerCase();
+    return NAMED_IN_FULL[name] ?? name;
+  });
+  return [...said, ...named];
 }
 
 /**
@@ -783,9 +843,11 @@ export function unboundStatements(context, draft, quoted = [], verbatim = false)
     }
     const held = [...rests.filter(Boolean), ...own].flatMap((source) => quantitiesIn(source, true));
     const unheld = quantitiesIn(stating, false).filter((stated) => !held.some((known) => counts(known, stated)));
-    const grounds = [...rests.filter(Boolean), ...own];
+    // The opening greeting names its reader, whose name is in what was
+    // asked for: "Hi April," names no month.
+    const grounds = [...rests.filter(Boolean), ...own, ...(at === 0 && greets(statements) ? [text(object(context).objective)] : [])];
     const days = new Set(grounds.flatMap(daysIn));
-    const undated = daysIn(stating).filter((day) => !days.has(day) && !(RELATIVE.test(day) && grounds.some(dated)));
+    const undated = daysIn(stating).filter((day) => !namesDay(days, day) && !(RELATIVE.test(day) && grounds.some(dated)));
     if (unheld.length > 0 || undated.length > 0)
       findings.push(
         `"${words}" states ${[...unheld.map(({ said: as }) => as), ...undated].join(", ")}, which the words it rests on don't.`,
@@ -916,10 +978,9 @@ function quantitiesIn(value, admitting) {
 export function inventedNumbers(context, draft, quoted = []) {
   // What their messages say counts only where a claim rests on their words
   // for it; what the sender wrote earlier is the sender's own.
-  const supported = (Array.isArray(draft.claims) ? draft.claims : [])
-    .flatMap((claim) => strings(object(claim).support))
-    .flatMap((quote) => quantitiesIn(quote, true));
-  const admitted = [
+  const quotes = (Array.isArray(draft.claims) ? draft.claims : []).flatMap((claim) => strings(object(claim).support));
+  const supported = quotes.flatMap((quote) => quantitiesIn(quote, true));
+  const values = [
     context.objective,
     context.audience,
     object(context.research_brief).summary,
@@ -928,10 +989,15 @@ export function inventedNumbers(context, draft, quoted = []) {
       .filter((message) => message?.by === "sender")
       .map((message) => message.text),
     ...strings(quoted),
-  ].flatMap((value) => quantitiesIn(value, true));
+  ];
+  const admitted = values.flatMap((value) => quantitiesIn(value, true));
   const held = (stated) => [...admitted, ...supported].some((known) => holds(known, stated));
   const stated = [draft.title, draft.body].flatMap((value) => quantitiesIn(value, false));
-  return [...new Set(stated.filter((quantity) => !held(quantity)).map((quantity) => quantity.said))];
+  // A day, a date or a time said in words is held the same way: by what's
+  // admitted naming it, or a claim's own support.
+  const named = new Set([...values, ...quotes].flatMap(daysIn));
+  const days = [draft.title, draft.body].flatMap(daysIn).filter((day) => !namesDay(named, day));
+  return [...new Set([...stated.filter((quantity) => !held(quantity)).map((quantity) => quantity.said), ...days])];
 }
 
 /**
@@ -1077,7 +1143,7 @@ export function reviewContextUse({ evidence_context, content_draft, quoted, foot
     const invented = inventedNumbers(context, { title: draft.title }, [...strings(quoted), ...strings([footer])]);
     if (invented.length > 0)
       blockers.push(
-        `The draft states ${invented.join(", ")}, which nothing admitted holds: a number comes from the evidence.`,
+        `The draft states ${invented.join(", ")}, which nothing admitted holds: a number, a day or a time comes from the evidence.`,
       );
     const earlier = object(follows).earlier;
     const again = Array.isArray(earlier) && typeof candidate.draft?.body === "string"
