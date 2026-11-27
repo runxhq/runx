@@ -1088,21 +1088,42 @@ fn answer_events(answers: &[Answer]) -> Result<(Vec<AnswerEvent>, Vec<Blob>), Ru
 
 /// What the person answered within run `run_id`, oldest first, each said
 /// as its caller is told it: what its steps and its calls consumed of theirs,
-/// each once. A run with no record answered nothing. A run it started in
-/// turn keeps its own.
+/// and what the runs it started in turn did, at any depth, each once. A run
+/// with no record answered nothing.
 ///
 /// # Errors
 ///
-/// Returns why the run's record couldn't be read.
+/// Returns why a run's record couldn't be read.
 pub(crate) fn person_did(store: &KernelStore, run_id: &str) -> Result<Vec<String>, RunRecordError> {
     let mut said = Vec::new();
-    let mut seen = BTreeSet::new();
+    answered_within(store, run_id, &mut BTreeSet::new(), &mut said)?;
+    Ok(said)
+}
+
+/// What the person answered within `run_id` and the runs below it, added to
+/// `said` in the order its record holds them. A step that ran a skill, and a
+/// call of one, each ran a child run named after it, whose own waits come
+/// before the step or call that waited on it settled.
+fn answered_within(
+    store: &KernelStore,
+    run_id: &str,
+    seen: &mut BTreeSet<(String, String)>,
+    said: &mut Vec<String>,
+) -> Result<(), RunRecordError> {
     for event in store.read_all_after::<RunEvent>(run_id, 0)? {
-        let answers = match event.event {
-            RunEvent::Step(step) => step.answers,
-            RunEvent::Consumed(consumed) => consumed.answers,
+        let (child, answers) = match event.event {
+            RunEvent::Step(step) => (Some(step.step_id), step.answers),
+            RunEvent::Call(call) => (Some(call_step_id(&call.step_id, call.index)), Vec::new()),
+            RunEvent::Consumed(consumed) => (None, consumed.answers),
             _ => continue,
         };
+        if let Some(child) = child.map(|step| format!("{run_id}/{step}")) {
+            // Each child is read once, however many events name its step.
+            if seen.insert((child.clone(), String::new())) && store.version::<RunEvent>(&child)? > 0
+            {
+                answered_within(store, &child, seen, said)?;
+            }
+        }
         for answer in answers {
             if matches!(answer.by, runx_contracts::Actor::Person { .. })
                 && seen.insert((answer.request_id.clone(), answer.request_digest.clone()))
@@ -1115,7 +1136,7 @@ pub(crate) fn person_did(store: &KernelStore, run_id: &str) -> Result<Vec<String
             }
         }
     }
-    Ok(said)
+    Ok(())
 }
 
 /// What the person did with `answers`, oldest first, each said as a call's

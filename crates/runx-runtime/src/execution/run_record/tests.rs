@@ -2854,3 +2854,65 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
         }
     }
 }
+
+/// What the person did reaches the call that waited on them from any depth:
+/// an approval a run two below it consumed is read as its own.
+#[test]
+fn what_the_person_did_is_read_from_a_run_at_any_depth_below() {
+    let (_root, store) = store();
+    let parent = RunLog::open(Arc::clone(&store), "run_deep").unwrap();
+    start(&parent, &JsonObject::new());
+    let begin = |log: &RunLog, parent: &str, step_id: &str| {
+        log.start_child(ChildStart {
+            existing: false,
+            parent,
+            step_id,
+            skill: step_id,
+            method: "default",
+            inputs: &JsonObject::new(),
+            input_paths: &crate::services::InputPaths::default(),
+            act: None,
+            implementation: &implementation(),
+            must_match: true,
+            reach: runx_contracts::Reach::default(),
+            driver: None,
+            created_at: "2026-10-09T00:00:00.000Z",
+        })
+        .unwrap();
+    };
+    let child = parent.child("review").unwrap();
+    begin(&child, "run_deep", "review");
+    let grandchild = child.child("send").unwrap();
+    begin(&grandchild, "run_deep/review", "send");
+    // The run two below consumes the person's approval, and each run above
+    // records the step that ran the one below it.
+    grandchild
+        .record_step(
+            &step("run_deep/review/send", "approve"),
+            &[Answer {
+                request_id: "send.approval".to_owned(),
+                request_digest: request_digest(&approval("send.approval")).unwrap(),
+                value: JsonValue::Object(JsonObject::from([(
+                    "approved".to_owned(),
+                    JsonValue::Bool(true),
+                )])),
+                by: runx_contracts::Actor::person_at_terminal("person".into()),
+                input_digest: None,
+                gate: None,
+            }],
+        )
+        .unwrap();
+    child
+        .record_step(&step("run_deep/review", "send"), &[])
+        .unwrap();
+    assert_eq!(
+        person_did(&store, "run_deep/review").unwrap(),
+        ["The person approved it."]
+    );
+    // A run nothing below answered in says nothing.
+    assert!(
+        person_did(&store, "run_deep/review/none")
+            .unwrap()
+            .is_empty()
+    );
+}
