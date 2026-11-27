@@ -30,6 +30,7 @@ use crate::RuntimeError;
 
 pub(crate) mod brief;
 pub(crate) mod digests;
+mod memory;
 pub(crate) mod texts;
 mod tools;
 

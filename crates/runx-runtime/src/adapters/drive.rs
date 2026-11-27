@@ -301,6 +301,7 @@ impl Drive {
                     rounds: max_rounds,
                     by_tool: !(single_round
                         && config.dialect == ModelDialect::ChatCompletionsSchema),
+                    reaches_memory: !single_round && tools.iter().any(calls_memory),
                 },
             )
             .map_err(&fail)?;
@@ -1059,6 +1060,16 @@ fn opening_parts(sent: &runx_contracts::ModelCallSent) -> String {
     format!("Its opening is {} tokens", said.join(", "))
 }
 
+/// Whether `tool` is a call on memory: one of its methods, offered to the
+/// turn as a skill's.
+fn calls_memory(tool: &runx_contracts::TurnTool) -> bool {
+    matches!(
+        &tool.target,
+        runx_contracts::CallTarget::Skill { skill, .. }
+            if skill.as_str().split('#').next() == Some(crate::loop_file::MEMORY_PACKAGE)
+    )
+}
+
 /// The act's brief, as runx's driver sends it: the system's text, the
 /// conversation's earlier turns where there is one, and the person's turn
 /// now.
@@ -1171,6 +1182,7 @@ mod tests {
                 can_read: true,
                 rounds: None,
                 by_tool: true,
+                reaches_memory: true,
             },
         )?;
         assert_eq!(prompt.inline_current, BTreeSet::from([0, 1, 2]));
@@ -1200,6 +1212,7 @@ mod tests {
                     can_read,
                     rounds: None,
                     by_tool: true,
+                    reaches_memory: true,
                 },
             )?;
             Ok(prompt
@@ -1288,6 +1301,7 @@ mod tests {
                 can_read: true,
                 rounds: None,
                 by_tool: true,
+                reaches_memory: true,
             },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
@@ -1374,6 +1388,7 @@ mod tests {
                 can_read: true,
                 rounds: None,
                 by_tool: true,
+                reaches_memory: true,
             },
         )?;
 
@@ -1448,6 +1463,7 @@ mod tests {
                 can_read: true,
                 rounds: None,
                 by_tool: true,
+                reaches_memory: true,
             },
         )?;
         assert!(
@@ -1497,6 +1513,7 @@ mod tests {
                 can_read: true,
                 rounds: None,
                 by_tool: true,
+                reaches_memory: true,
             },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
@@ -1562,6 +1579,7 @@ mod tests {
                 can_read: true,
                 rounds: None,
                 by_tool: true,
+                reaches_memory: true,
             },
         )?;
         let [AgentTurn::System(instructions), AgentTurn::User(prompt)] = prompt.as_slice() else {
