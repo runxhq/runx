@@ -3,7 +3,10 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import {
   assembled,
+  assembleDraft,
   bound,
+  inSourceWords,
+  sentencesHolding,
   unboundStatements,
   draftFeedback,
   finished,
@@ -406,6 +409,7 @@ test("a statement rests on what it cites and states nothing those words don't", 
   assert.match(unboundStatements(context, { statements: [none("Hi Hana,"), none("You moved to weekly releases.")] })[0], /speaks of the sender or the reader/);
   assert.deepEqual(unboundStatements(context, { statements: [none("Hi Hana, I hope you are well,"), none("Which day suits you?"), none("Happy to talk.")] }), []);
   assert.deepEqual(findings(none("This follows the supplied conventions; it does not establish that every route does.")), []);
+  assert.match(findings(none("I've sent the invite. Which address should I use?"))[0], /speaks of the sender or the reader/);
 });
 
 test("a reply's earlier messages are admitted, the sender's as the sender's evidence", () => {
@@ -429,6 +433,16 @@ test("a reply's earlier messages are admitted, the sender's as the sender's evid
   assert.match(alone.blockers.join(" "), /earlier messages are a reply's/);
 });
 
+test("a piece of the answer written out in a title or a statement is a finding", () => {
+  const ctx = prepare({});
+  const review = (draft) =>
+    reviewContextUse({ evidence_context: ctx, content_draft: { decision: "ready", draft, context_binding: { applied: [] } } }).review_context.blockers.join(" ");
+  const greeting = { said_by: "none", source_digests: [], support: [], text: "Hi Grace," };
+  assert.match(review({ title: "Email to Grace Liu at Stackmint}},review_checklist:[", statements: [greeting] }), /holds part of the answer's own structure/);
+  assert.match(review({ title: "One release", statements: [{ ...greeting, text: "},{said_by:" }] }), /holds part of the answer's own structure/);
+  assert.doesNotMatch(review({ title: "One release", statements: [greeting] }), /own structure/);
+});
+
 test("a line break written out as \\n is a finding its revision answers", () => {
   const ctx = prepare({});
   const result = reviewContextUse({
@@ -441,4 +455,119 @@ test("a line break written out as \\n is a finding its revision answers", () => 
   });
   assert.equal(result.reviewed_draft.decision, "needs_more_evidence");
   assert.match(result.review_context.blockers.join(" "), /line break out as/);
+});
+
+test("a source's sentence is found whole from words of it", () => {
+  const doc = "One engineer's time for about an hour: a 45-minute kickoff call and a few\nquestions by email. Read-only access to the pipeline's repository and its CI\nlogs for the two weeks.";
+  assert.deepEqual(sentencesHolding(doc, "a 45-minute kickoff call"), ["One engineer's time for about an hour: a 45-minute kickoff call and a few questions by email."]);
+  // Words that run over two sentences give both, and a line break written out binds as one does.
+  assert.deepEqual(sentencesHolding(doc, "questions by email. Read-only access"), [
+    "One engineer's time for about an hour: a 45-minute kickoff call and a few questions by email.",
+    "Read-only access to the pipeline's repository and its CI logs for the two weeks.",
+  ]);
+  assert.deepEqual(sentencesHolding(doc, "its CI\\nlogs"), ["Read-only access to the pipeline's repository and its CI logs for the two weeks."]);
+  assert.equal(sentencesHolding(doc, "write access"), null);
+  // A heading, a list item and a paragraph each hold their own, without their marker.
+  const page = "## Timing\n\nA review starts within five days, e.g. on a Monday. The report follows.\n\n- Read-only access to one repository\n- Its CI logs\n1. A kickoff call";
+  assert.deepEqual(sentencesHolding(page, "Timing"), ["Timing"]);
+  assert.deepEqual(sentencesHolding(page, "five days"), ["A review starts within five days, e.g. on a Monday."]);
+  assert.deepEqual(sentencesHolding(page, "CI logs"), ["Its CI logs"]);
+  assert.deepEqual(sentencesHolding(page, "kickoff"), ["A kickoff call"]);
+  // A stop after an abbreviation or an initial ends no sentence.
+  assert.deepEqual(sentencesHolding("Ask J. Okoro at Shipwright Pty. Ltd. for the report. It's free.", "Okoro"), ["Ask J. Okoro at Shipwright Pty. Ltd. for the report."]);
+});
+
+test("a verbatim draft says what it says for someone in its source's own sentences", () => {
+  const theirs = "sha256:" + "c".repeat(64);
+  const context = {
+    evidence_log: [
+      { source_digest: digest, claim: "Mobile release pipelines built with Fastlane on GitHub Actions or Bitrise. We don't review Jenkins pipelines." },
+      { source_digest: digest, claim: "If you want help with the fixes, a two-week remediation sprint costs A$18,000 fixed." },
+    ],
+    their_message: { digest: theirs, text: "Hi Sam,\n\nDoes this cover Fastlane on Bitrise? Also, who does the fixes?\n\nVictor" },
+  };
+  const none = (text, more = {}) => ({ said_by: "none", source_digests: [], support: [], text, ...more });
+  const sender = (support, text = "") => ({ said_by: "sender", source_digests: [digest], support, text });
+  const them = (support, text = "") => ({ said_by: "them", source_digests: [theirs], support, text });
+  const written = {
+    title: "Re: Release pipeline review",
+    statements: [
+      none("Hi Victor,"),
+      sender(["Fastlane on GitHub Actions or Bitrise"], "We do review mobile release pipelines built with Fastlane on Bitrise."),
+      them(["who does the fixes?"], "You asked who would do the fixes."),
+      sender(["a two-week remediation sprint costs A$18,000 fixed"], "Your team does the work, or you can hire us."),
+      none("Which pipeline should we look at first?", { starts_paragraph: true }),
+    ],
+  };
+  const draft = inSourceWords(context, written);
+  assert.equal(
+    assembled(draft).body,
+    'Hi Victor,\n\nMobile release pipelines built with Fastlane on GitHub Actions or Bitrise. You wrote: "Also, who does the fixes?" If you want help with the fixes, a two-week remediation sprint costs A$18,000 fixed.\n\nWhich pipeline should we look at first?',
+  );
+  assert.deepEqual(unboundStatements(context, draft, [], true), []);
+  // Put in its sources' words again, it's the same draft.
+  assert.deepEqual(inSourceWords(context, draft), draft);
+  // The sender's own words are the sender's to say, whole.
+  const offered = inSourceWords(context, { statements: [{ said_by: "sender", source_digests: [], support: ["two-week review"], text: "We'd love to help." }] }, ["A free two-week review of one release pipeline."]);
+  assert.equal(offered.statements[0].text, "A free two-week review of one release pipeline.");
+  // Whose words they are is where they're found, whatever their writer filed them as.
+  const misfiled = inSourceWords(context, { statements: [none("Hi Victor,"), { said_by: "sender", source_digests: [], support: [], text: "who does the fixes?" }, none("We don't review Jenkins pipelines.")] });
+  assert.deepEqual(misfiled.statements.slice(1).map(({ said_by, source_digests, text }) => [said_by, source_digests, text]), [
+    ["them", [theirs], 'You wrote: "Also, who does the fixes?"'],
+    ["sender", [digest], "We don't review Jenkins pipelines."],
+  ]);
+  assert.deepEqual(unboundStatements(context, misfiled, [], true), []);
+  // What no source holds stays as written, and is refused: the writer's
+  // own words are the opening greeting and a question, and nothing else.
+  const refused = (...statements) => unboundStatements(context, inSourceWords(context, { statements }), [], true).join(" ");
+  assert.match(refused(sender(["We review Jenkins pipelines."], "We review Jenkins pipelines.")), /"We review Jenkins pipelines\." isn't words of any source/);
+  assert.match(refused(sender([], "I will send the review details over.")), /isn't words of any source/);
+  assert.match(refused(none("Hi Victor,"), none("Happy to talk.")), /"Happy to talk\." isn't words of any source/);
+  assert.match(refused(none("Here are the review details.", { starts_paragraph: true }), sender(["Bitrise"])), /"Here are the review details\." isn't words of any source/);
+  assert.equal(refused(none("Hi Victor, thanks for confirming,"), none("Which day suits you?")), "");
+  assert.match(refused(none("Hi Victor,"), none("Does Tuesday at 10:00 suit you?")), /states 10:00 suit, tuesday/);
+  // A statement left empty says nothing, and isn't held against the draft.
+  assert.equal(refused(none("Hi Victor,"), sender(["Bitrise"]), none("")), "");
+  assert.match(refused(none("Hi Victor,"), sender(["Bitrise"]), none("I've sent the invite. Which address should I use?")), /"I've sent the invite\. Which address should I use\?" isn't words of any source/);
+  // A sentence is sent once, and a draft that only says back what they wrote gives them nothing.
+  assert.match(refused(none("Hi Victor,"), sender(["Bitrise"]), sender(["GitHub Actions or Bitrise"])), /is in the draft more than once/);
+  assert.match(refused(none("Hi Victor,"), them(["who does the fixes?"])), /sends nothing of the sender's and asks nothing/);
+  // Without verbatim the draft is checked as its writer worded it.
+  assert.deepEqual(unboundStatements(context, { statements: [none("Hi Victor,"), none("Happy to talk.")] }), []);
+});
+
+test("a verbatim draft is read and sealed in its sources' words, whatever its writer worded", () => {
+  const fact = "A review needs one engineer's time for about an hour.";
+  const ctx = prepareEvidence({
+    objective: "Answer Mei",
+    audience: "operators",
+    channel: "email",
+    evidence_pack: { facts: [fact] },
+    evidence_kind: "operator_supplied_facts",
+    evidence_packet_digest: digest,
+  }).evidence_context;
+  const content_draft = {
+    decision: "ready",
+    draft: {
+      title: "One release",
+      statements: [
+        { said_by: "none", source_digests: [], support: [], text: "Hi Mei," },
+        { said_by: "sender", source_digests: [digest], support: ["one engineer's time"], text: "I will send the review details over." },
+      ],
+    },
+    context_binding: { applied: [] },
+  };
+  const read = assembleDraft({ content_draft, evidence_context: ctx, verbatim: true }).content_draft.draft;
+  assert.equal(read.body, `Hi Mei,\n\n${fact}`);
+  const sealed = reviewContextUse({ evidence_context: ctx, content_draft, verbatim: true });
+  assert.equal(sealed.reviewed_draft.decision, "ready");
+  assert.equal(sealed.reviewed_draft.draft.body, `Hi Mei,\n\n${fact}`);
+  assert.deepEqual(sealed.reviewed_draft.draft.claims.map(({ claim }) => claim), [fact]);
+  // Where it must make a claim, one that only reports what they said is refused.
+  const theirs = { ...ctx, their_message: { digest: otherDigest, text: "Our legal team will send the NDA." }, source_digests: [...ctx.source_digests, otherDigest] };
+  const echo = { decision: "ready", draft: { title: "Re: NDA", statements: [{ said_by: "them", source_digests: [otherDigest], support: ["Our legal team will send the NDA."], text: "" }, { said_by: "none", source_digests: [], support: [], text: "Shall we look out for it?" }] }, context_binding: { applied: [] } };
+  assert.equal(reviewContextUse({ evidence_context: theirs, content_draft: echo, verbatim: true }).reviewed_draft.decision, "ready");
+  assert.match(reviewContextUse({ evidence_context: theirs, content_draft: echo, verbatim: true, requires_claim: true }).review_context.blockers.join(" "), /makes no claim of the sender's/);
+  // As its writer worded it, the same draft says what its source doesn't.
+  assert.equal(assembleDraft({ content_draft, evidence_context: ctx }).content_draft.draft.body, "Hi Mei,\n\nI will send the review details over.");
 });

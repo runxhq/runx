@@ -391,21 +391,95 @@ function spaced(value) {
 }
 
 /**
- * The words of `source` that `quote` gives, as the source has them, or null
- * where the source doesn't hold them: words bind by their words, whatever
- * their spacing or a line break written out in them.
+ * Where in `source` the words `quote` gives are, or null where the source
+ * doesn't hold them: words bind by their words, whatever their spacing or a
+ * line break written out in them.
  */
-export function bound(source, quote) {
+function spanOf(source, quote) {
   const whole = typeof source === "string" ? source : "";
   const words = typeof quote === "string" ? quote.trim() : "";
   if (!whole || !words) return null;
-  if (whole.includes(words)) return words;
+  const exact = whole.indexOf(words);
+  if (exact >= 0) return { from: exact, to: exact + words.length };
   const haystack = spaced(whole);
   const needle = spaced(words).text;
   const from = needle ? haystack.text.indexOf(needle) : -1;
   if (from < 0) return null;
   const last = haystack.at[from + needle.length - 1];
-  return whole.slice(haystack.at[from], last + (whole[last] === "\\" ? 2 : 1));
+  return { from: haystack.at[from], to: last + (whole[last] === "\\" ? 2 : 1) };
+}
+
+/** The words of `source` that `quote` gives, as the source has them, or null. */
+export function bound(source, quote) {
+  const at = spanOf(source, quote);
+  return at ? source.slice(at.from, at.to) : null;
+}
+
+/** Words that end in a stop and end no sentence. */
+const ABBREVIATIONS = new Set("etc vs approx no mr mrs ms dr st inc ltd co pty jr sr".split(" "));
+
+/** A line that starts something of its own: a heading or a list item, after its marker. */
+const MARKED = /^\s*(?:(#{1,6})\s+|[-*+•]\s+|\d+[.)]\s+)/u;
+
+/** A stop the next sentence starts after: with a capital, a figure or an opening quotation mark. */
+const STOP = /[.!?]+["”’')\]]*(?=\s+["“‘'(\[]?[\p{Lu}\d])/gu;
+
+/**
+ * A source's sentences, each by where it starts and ends in it. A paragraph,
+ * a heading and a list item each hold their own, and within one a sentence
+ * ends at its stop. A stop after an abbreviation, an initial or a word with
+ * a stop inside it, as "e.g." has, ends none: two sentences read as one still
+ * say what the source says, and half of one might not.
+ */
+function sentencesOf(source) {
+  const found = [];
+  const split = (from, to) => {
+    const block = source.slice(from, to);
+    let start = 0;
+    const keep = (end) => {
+      const lead = block.slice(start, end).search(/\S/u);
+      if (lead >= 0) found.push({ from: from + start + lead, to: from + start + block.slice(start, end).trimEnd().length });
+      start = end;
+    };
+    for (const stop of block.matchAll(STOP)) {
+      const word = /([\p{L}.]+)$/u.exec(block.slice(start, stop.index))?.[1].toLowerCase() ?? "";
+      if (stop[0].startsWith(".") && (word.length === 1 || word.includes(".") || ABBREVIATIONS.has(word))) continue;
+      keep(stop.index + stop[0].length);
+    }
+    keep(block.length);
+  };
+  let from = null;
+  let to = 0;
+  let at = 0;
+  const close = () => {
+    if (from !== null) split(from, to);
+    from = null;
+  };
+  for (const line of source.split("\n")) {
+    const marked = MARKED.exec(line);
+    if (line.trim() === "") close();
+    else {
+      if (marked) close();
+      if (from === null) from = at + (marked ? marked[0].length : 0);
+      to = at + line.length;
+      // A heading is its line.
+      if (marked?.[1]) close();
+    }
+    at += line.length + 1;
+  }
+  close();
+  return found;
+}
+
+/**
+ * The whole sentences of `source` that hold the words `quote` gives, each as
+ * the source has it, on one line, or null where it doesn't hold them.
+ */
+export function sentencesHolding(source, quote) {
+  const at = spanOf(source, quote);
+  if (!at) return null;
+  const held = sentencesOf(source).filter((sentence) => sentence.from < at.to && sentence.to > at.from);
+  return held.length > 0 ? held.map((sentence) => spaced(source.slice(sentence.from, sentence.to)).text) : null;
 }
 
 /** Whether `known` holds `stated`: the same number, counting what it counts. */
@@ -446,6 +520,81 @@ function sources(context) {
   for (const message of Array.isArray(context.earlier) ? context.earlier : [])
     add(text(message?.digest), message?.by === "sender" ? "sender" : "them", message?.text);
   return said;
+}
+
+/**
+ * Whether words ask a question and say nothing first: one sentence ending
+ * in a question mark. "I've sent the invite. Which address should I use?"
+ * says something before it asks.
+ */
+function asks(words) {
+  return /\?["”’')\]]*$/u.test(words) && !/[.!?]["”’')\]]*\s+\S/u.test(words);
+}
+
+/**
+ * Whether a statement is its writer's own words in a verbatim draft: one
+ * resting on nothing that asks a question, or that opens the draft as a
+ * greeting does, in one clause ending with a comma.
+ */
+function ownWords(statements, at) {
+  const statement = object(statements[at]);
+  const words = text(statement.text);
+  return statement.said_by === "none" && (asks(words) || (at === 0 && /^[^.!?]*,$/u.test(words)));
+}
+
+/**
+ * A statement in its source's own words: the whole sentences that hold the
+ * words it gives, as its support or, with none there, as its text. Whose it
+ * is and what it cites are where those words are found, in a source it
+ * cites first, then any admitted, then the sender's own words: the sender's
+ * are said as they stand, and theirs as theirs, in quotation marks. Null
+ * where no source holds them, or they're both the sender's and theirs.
+ */
+function sourceWording(statement, said, own) {
+  const made = object(statement);
+  const given = strings(made.support).length > 0 ? strings(made.support) : strings([made.text]);
+  const cited = strings(made.source_digests).filter((digest) => said.has(digest));
+  const places = [
+    ...[...cited, ...[...said.keys()].filter((digest) => !cited.includes(digest))].flatMap((digest) =>
+      said.get(digest).texts.map((source) => ({ source, digest, side: said.get(digest).side })),
+    ),
+    ...own.map((source) => ({ source, digest: null, side: "sender" })),
+  ];
+  const held = given.map((quote) => {
+    for (const place of places) {
+      const sentences = sentencesHolding(place.source, quote);
+      if (sentences) return { ...place, sentences };
+    }
+    return null;
+  });
+  if (held.length === 0 || held.includes(null) || new Set(held.map(({ side }) => side)).size !== 1) return null;
+  const sentences = [...new Set(held.flatMap((found) => found.sentences))];
+  return {
+    said_by: held[0].side,
+    source_digests: [...new Set(held.map(({ digest }) => digest).filter(Boolean))],
+    support: sentences,
+    text: held[0].side === "them" ? `You wrote: "${sentences.join(" ")}"` : sentences.join(" "),
+  };
+}
+
+/**
+ * A draft that says everything but its greeting and its question in its
+ * sources' own words: each other statement becomes the sentences it gave
+ * words of, whole, and what its writer worded there isn't kept. One no
+ * source holds stays as written, for its check to refuse.
+ */
+export function inSourceWords(context, draft, quoted = []) {
+  const said = sources(object(context));
+  const own = strings(quoted);
+  const written = object(draft);
+  if (!Array.isArray(written.statements)) return written;
+  return {
+    ...written,
+    statements: written.statements.map((statement, at) => {
+      const wording = ownWords(written.statements, at) ? null : sourceWording(statement, said, own);
+      return wording ? { ...statement, ...wording } : statement;
+    }),
+  };
 }
 
 /** Days and dates said in words: a day is a quantity as a number is. */
@@ -534,15 +683,18 @@ export function assembled(draft) {
 
 /**
  * The writer's draft as its reader and its verification read it: its body
- * and claims joined from its statements, which it keeps beside them.
+ * and claims joined from its statements, which it keeps beside them. A
+ * `verbatim` draft's statements are put in their sources' words first, so
+ * its reader reads what's sent.
  */
-export function assembleDraft({ content_draft }) {
+export function assembleDraft({ content_draft, evidence_context, quoted, verbatim }) {
   const written = object(content_draft);
   if (!written.draft || typeof written.draft !== "object") return { content_draft: written };
+  const draft = verbatim === true ? inSourceWords(evidence_context, written.draft, quoted) : written.draft;
   return {
     content_draft: {
       ...written,
-      draft: { ...assembled(written.draft), statements: Array.isArray(written.draft.statements) ? written.draft.statements : [] },
+      draft: { ...assembled(draft), statements: Array.isArray(draft.statements) ? draft.statements : [] },
     },
   };
 }
@@ -553,9 +705,12 @@ export function assembleDraft({ content_draft }) {
  * messages; each gives the words of what it rests on that say it, and states
  * no number, date, day or time those words don't. What rests on nothing
  * states none of those, and speaks of neither the sender nor the reader,
- * but for a question and the opening greeting.
+ * but for a question and the opening greeting. In a `verbatim` draft the
+ * writer's own words are the opening greeting and a question, and every
+ * other statement is its source's own sentences, so no fact in it is in its
+ * writer's words.
  */
-export function unboundStatements(context, draft, quoted = []) {
+export function unboundStatements(context, draft, quoted = [], verbatim = false) {
   const said = sources(context);
   const own = strings(quoted);
   const findings = [];
@@ -569,7 +724,20 @@ export function unboundStatements(context, draft, quoted = []) {
     // what the reader did or said is theirs. Filed as resting on nothing, "I
     // will send the invite." would be checked for its numbers and days
     // alone. A question asks, and the opening greeting greets.
-    if (by === "none" && SPEAKS_OF.test(words) && !/\?["”’')\]]*$/u.test(words) && !(at === 0 && greets(statements)))
+    const asksOrGreets = asks(words) || (at === 0 && greets(statements));
+    // A statement with no words and none given says nothing, and nothing of it is sent.
+    if (verbatim && !words && strings(object(statement).support).length === 0) continue;
+    // In a verbatim draft the writer's own words are the greeting and a
+    // question, and every other statement is its source's own sentences.
+    if (verbatim && !ownWords(statements, at)) {
+      if (sourceWording(statement, said, own)?.text !== words)
+        findings.push(
+          `"${words || strings(object(statement).support).join(" ")}" isn't words of any source. In this draft your own words are the greeting and a question alone, and everything else is a source's sentence, pointed at with words copied from it: copy words from the sentence that says it, or leave it out.`,
+        );
+      // Its source's own sentences, whole, state nothing the source doesn't.
+      continue;
+    }
+    if (by === "none" && SPEAKS_OF.test(words) && !asksOrGreets)
       findings.push(`"${words}" speaks of the sender or the reader, so it says something: say whose it is, and give the words it rests on.`);
     const cited = strings(object(statement).source_digests);
     const support = strings(object(statement).support);
@@ -622,6 +790,16 @@ export function unboundStatements(context, draft, quoted = []) {
       findings.push(
         `"${words}" states ${[...unheld.map(({ said: as }) => as), ...undated].join(", ")}, which the words it rests on don't.`,
       );
+  }
+  if (verbatim && statements.length > 0) {
+    // A source's sentence is read once, and a draft that only greets them
+    // and says back what they wrote gives them nothing.
+    const sent = statements.filter((statement) => object(statement).said_by !== "none").flatMap((statement) => strings(statement.support));
+    for (const sentence of new Set(sent.filter((sentence, at) => sent.indexOf(sentence) !== at)))
+      findings.push(`"${sentence}" is in the draft more than once: send it once.`);
+    const asked = statements.some((statement) => object(statement).said_by === "none" && asks(text(statement.text)));
+    if (!asked && !statements.some((statement) => object(statement).said_by === "sender"))
+      findings.push("The draft sends nothing of the sender's and asks nothing: send the sentence of the sender's that the message is for, or the question.");
   }
   return [...new Set(findings)];
 }
@@ -848,14 +1026,18 @@ export function draftResult({ verified }) {
   return { content_draft_packet: verified.data ?? verified };
 }
 
-export function reviewContextUse({ evidence_context, content_draft, quoted, footer, follows }) {
+/** A field name of the draft's own answer, which no title or sentence holds. */
+const ANSWER_FIELD = /\b(?:content_draft|review_checklist|said_by|source_digests|starts_paragraph|starts_line)\b/u;
+export function reviewContextUse({ evidence_context, content_draft, quoted, footer, follows, verbatim, requires_claim }) {
   const context = object(evidence_context);
   // What its reader said was for its revision; the draft is what's checked.
   const { reading: _reading, ...written } = object(content_draft);
   // The body is joined from the statements here too, so what's checked and
-  // sealed is what they say, whatever body a caller passed.
+  // sealed is what they say, whatever body a caller passed; a verbatim
+  // draft's are put in their sources' words here too, whatever a caller's say.
+  const drafted = verbatim === true ? inSourceWords(context, written.draft, quoted) : object(written.draft);
   const candidate = written.decision === "ready" && written.draft
-    ? { ...written, draft: finished({ ...object(written.draft), ...assembled(written.draft) }, footer, follows) }
+    ? { ...written, draft: finished({ ...drafted, ...assembled(drafted) }, footer, follows) }
     : written;
   const bindings = Array.isArray(object(candidate.context_binding).applied)
     ? candidate.context_binding.applied
@@ -877,9 +1059,21 @@ export function reviewContextUse({ evidence_context, content_draft, quoted, foot
     const draft = object(candidate.draft);
     // Its body is its statements, each checked against what it rests on;
     // its title is checked whole.
-    blockers.push(...unboundStatements(context, draft, strings(quoted)));
+    blockers.push(...unboundStatements(context, draft, strings(quoted), verbatim === true));
+    // A draft that must make a claim makes one of the sender's: what they
+    // said, given back to them, tells them nothing. One with no claim at
+    // all is refused where its claims are verified.
+    const claims = Array.isArray(draft.claims) ? draft.claims : [];
+    if (requires_claim === true && claims.length > 0 && !claims.some((claim) => object(claim).said_by === "sender"))
+      blockers.push("The draft makes no claim of the sender's: it only reports what they said.");
     if ((Array.isArray(draft.statements) ? draft.statements : []).some((statement) => text(object(statement).text).includes("\\n")))
       blockers.push("The draft writes a line break out as \\n: write each as a line break.");
+    // Text stays text: one of the answer's own field names in the title or
+    // a statement is a piece of the answer written out as words.
+    const leaked = [draft.title, ...(Array.isArray(draft.statements) ? draft.statements : []).map((statement) => object(statement).text)]
+      .map(text)
+      .find((words) => ANSWER_FIELD.test(words));
+    if (leaked) blockers.push(`"${leaked}" holds part of the answer's own structure: write its words alone.`);
     const invented = inventedNumbers(context, { title: draft.title }, [...strings(quoted), ...strings([footer])]);
     if (invented.length > 0)
       blockers.push(

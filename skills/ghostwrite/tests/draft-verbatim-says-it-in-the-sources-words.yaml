@@ -1,0 +1,42 @@
+name: ghostwrite-a-verbatim-draft-says-it-in-its-sources-own-sentences
+method: draft
+inputs:
+  objective: Write as Jo at Harbour Hall to Mia. Answer what she asked.
+  audience: operators
+  channel: email
+  replying_to: "From: mia@example.com\nDate: 2026-11-18\n\nDoes the room have a projector? Also, what does it cost for a day?"
+  facts:
+    - "The room has a ceiling projector and two screens. It seats 40."
+    - "A day in the room costs A$900, with setup included."
+  verbatim: true
+host:
+  answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    # Its writer points at each sentence with words of it, as support or as
+    # text, under whatever label; what it worded itself isn't sent.
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: "Re: the room"
+          statements:
+            - {said_by: none, source_digests: [], support: [], text: "Hi Mia,"}
+            - {said_by: sender, source_digests: [], support: ["Does the room have a projector?"], text: "You asked about a projector."}
+            - {said_by: sender, source_digests: [], support: [a ceiling projector], text: "Yes, and it's a great one."}
+            - {said_by: none, source_digests: [], support: [], text: "A day in the room costs A$900", starts_paragraph: true}
+            - {said_by: none, source_digests: [], support: [], text: "Which day suits you?", starts_paragraph: true}
+        review_checklist: []
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  steps: [admit, recall-plan, author, finalize, review-draft, keep]
+  step_outputs:
+    finalize:
+      subset:
+        content_draft_packet:
+          decision: ready
+          validation: {status: pass}
+          draft:
+            body: "Hi Mia,\n\nYou wrote: \"Does the room have a projector?\" The room has a ceiling projector and two screens.\n\nA day in the room costs A$900, with setup included.\n\nWhich day suits you?"
+  receipt: {schema: runx.receipt.v1}

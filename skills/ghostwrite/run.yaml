@@ -116,8 +116,12 @@ shared_inputs:
     optional: true
   requires_claim:
     type: boolean
-    description: Whether the draft must make at least one claim its evidence holds, which the skill that asks for it knows. A first email, a brief or a post does. A reply that only greets and asks doesn't, so without it none is required.
+    description: Whether the draft must make at least one claim of the sender's that its evidence holds, which the skill that asks for it knows. A first email, a brief, a post or an answer does. A reply that only greets and asks doesn't, so without it none is required.
     default: false
+    optional: true
+  verbatim:
+    type: boolean
+    description: Whether the draft says what it says for the sender, and what it reports of its reader, in the source's own words. Each such statement is sent as the whole sentences of its source that the writer gave words of, theirs in quotation marks, and the writer's own words are the opening greeting and a question, so no fact in it is worded by its writer. It's for a message, such as a first email, a follow-up, a reply or a post. The skill that asks for the draft knows whether its sources are sentences to say as they stand. Without it a draft is worded freely and checked against what it rests on.
     optional: true
 methods:
   draft:
@@ -161,6 +165,7 @@ methods:
       follows: {}
       footer: {}
       requires_claim: {}
+      verbatim: {}
     result_from:
       - reject
       - keep
@@ -217,6 +222,7 @@ methods:
           profile_schema: $steps.admit.profile_schema
           follows: $input.follows
           quoted: $input.quoted
+          verbatim: $input.verbatim
         outputs:
           content_draft: {type: object}
       - id: finalize
@@ -231,6 +237,7 @@ methods:
           footer: $input.footer
           follows: $input.follows
           requires_claim: $input.requires_claim
+          verbatim: $input.verbatim
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: review-draft
@@ -250,6 +257,7 @@ methods:
           profile_schema: $steps.admit.profile_schema
           follows: $input.follows
           quoted: $input.quoted
+          verbatim: $input.verbatim
           revision:
             candidate: $steps.author.content_draft
             findings: $steps.review-draft.findings
@@ -265,6 +273,7 @@ methods:
           footer: $input.footer
           follows: $input.follows
           requires_claim: $input.requires_claim
+          verbatim: $input.verbatim
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
       - id: keep
@@ -283,6 +292,7 @@ methods:
       profile_schema: {}
       follows: {}
       quoted: {}
+      verbatim: {}
     result_from: [withheld, read]
     steps:
       - id: recall
@@ -301,6 +311,7 @@ methods:
           voice_guide: $input.voice_guide
           follows: $input.follows
           quoted: $input.quoted
+          verbatim: $input.verbatim
           revision: $input.revision
         outputs:
           content_draft:
@@ -360,10 +371,15 @@ methods:
               - draft
               - context_binding
               - review_checklist
-      # What's read is what was checked: the body is joined from the statements.
+      # What's read is what was checked: the body is joined from the
+      # statements, a verbatim draft's in their sources' words.
       - id: assemble
         tool: {module: ghostwrite.mjs, export: assembleDraft}
-        inputs: {content_draft: $steps.author.content_draft}
+        inputs:
+          content_draft: $steps.author.content_draft
+          evidence_context: $input.evidence_context
+          quoted: $input.quoted
+          verbatim: $input.verbatim
         outputs:
           content_draft: {type: object}
       - id: withheld
@@ -385,6 +401,7 @@ methods:
           voice_guide: $input.voice_guide
           follows: $input.follows
           quoted: $input.quoted
+          verbatim: $input.verbatim
         outputs:
           reading:
             type: object
@@ -479,6 +496,7 @@ methods:
       footer: {}
       follows: {}
       requires_claim: {}
+      verbatim: {}
     result_from:
       - reject
       - finalize
@@ -542,6 +560,8 @@ methods:
           quoted: $input.quoted
           footer: $input.footer
           follows: $input.follows
+          verbatim: $input.verbatim
+          requires_claim: $input.requires_claim
         outputs:
           reviewed_draft: {type: object}
           review_context: {type: object}
