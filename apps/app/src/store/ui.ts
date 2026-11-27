@@ -53,7 +53,7 @@ export function createUi(hash = typeof location === "undefined" ? "" : location.
     /** Talk to runx: the workspace whose conversation is drawn, the loop the next words are said about, where the
         person came from, which Esc goes back to, and what they've said that runx hasn't yet answered for, which the
         thread draws from the moment it's sent. */
-    talk: { workspace: signal(""), about: signal<string | null>(null), from: signal(""), sending: signal<{ readonly workspace: string; readonly text: string; readonly about?: string } | null>(null) },
+    talk: { workspace: signal(""), about: signal<string | null>(null), from: signal(""), sending: signal<{ readonly workspace: string; readonly text: string; readonly about?: string; readonly at: number } | null>(null) },
     loops: { filter: signal("all") },
     loop: { days: signal(7) },
     run: { round: signal(0) },

@@ -78,7 +78,7 @@ describe.each(situations.order)("every screen of the %s fixture", (key) => {
     const { world, run } = await drawn(key, "#today");
     if (!world.raw.loops.length || !run) return;
     const loop = world.raw.loops[0].name;
-    expect((await drawn(key, `#loop/${WORKSPACE}/${loop}`)).html).toContain(`<h1 class="nm">${loop}</h1>`);
+    expect((await drawn(key, `#loop/${WORKSPACE}/${loop}`)).html).toContain(`<h1>${loop}</h1>`);
     expect((await drawn(key, `#run/${WORKSPACE}/${run}`)).html).toContain('class="rounds"');
   });
 });

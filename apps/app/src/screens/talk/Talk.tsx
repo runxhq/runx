@@ -18,7 +18,7 @@ import { useFollow } from "./follow.js";
 import { Thread } from "./Thread.js";
 
 export function Talk() {
-  const { ui, commands: actions } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries();
+  const { ui, now, moves } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries();
   const docs = loopsDocs ?? [], doc = docs.find((served) => served.workspace === ui.talk.workspace.value) ?? docs[0];
   const workspace = doc?.workspace ?? "", conversation = doc?.conversation.name;
   const { data: view } = useView<LoopView>(conversation ? uri.loop(workspace, conversation) : null);
@@ -51,7 +51,7 @@ export function Talk() {
         <Composer key={workspace} workspace={workspace} loop={about ?? conversation} placeholder={TALK} entries={entries} answering={answering} focus
           over={about ? <button type="button" class="t-about" title="Say it to runx itself" onClick={() => { ui.talk.about.value = null; }}><LoopTile workspace={workspace} name={about} />{about}<Icon name="cross" /></button> : null}
           leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; }}
-          saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}) }; }} />
+          saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}), at: moves.peek() ? Date.now() : now.peek() }; }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
       </> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
     </footer>

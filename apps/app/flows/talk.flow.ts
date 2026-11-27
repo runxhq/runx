@@ -16,9 +16,16 @@ test("the thread is what was said and, under each, the run that answered: how it
   await expect(method).toContainText("runx ran");
   await expect(method.locator("code")).toHaveText("prepare");
   await expect(ran.locator(".t-says li")).toHaveCount(2);
-  // How it worked opens to its calls, as its run's page lists them.
+  // How it worked opens to its progress: runx having the words, its run starting, then its calls as its run's page
+  // lists them, and last its run, what its model read in all and when it replied. No line under the reply repeats it.
   await ran.locator(".t-work").click();
-  await expect(ran.locator(".trail li").first()).toBeVisible();
+  const steps = ran.locator(".t-run > .trail > li");
+  await expect(steps.first()).toContainText("runx has it");
+  await expect(steps.nth(1).locator("b")).toHaveText("Its run started");
+  await expect(steps.nth(1).locator("span")).toHaveText(/^after \d/);
+  await expect(steps.last().locator("a")).toHaveText("Its run");
+  await expect(steps.last().locator("a")).toHaveAttribute("href", /^#run\//);
+  await expect(ran.locator(".t-meta")).toHaveCount(0);
   // A skill call's own run is drawn under it: memory's index, with what it read.
   await expect(ran.locator(".trail li.nested li")).toHaveCount(2);
   await expect(ran.locator(".trail li.nested").first()).toContainText("private/key.list");
@@ -34,7 +41,11 @@ test("a turn at work says what it's doing now, and lists its work as it does it"
   await open("mixed", "#talk");
   const thinking = page.locator(".thread .t-turn").last();
   await expect(thinking.locator(".t-work.live")).toHaveText("Thinking 1m 00s");
-  await expect(thinking.locator(".trail > li").first()).toContainText("runx/memory#index");
+  const steps = thinking.locator(".t-run > .trail > li");
+  await expect(steps.first()).toContainText("runx has it");
+  await expect(steps.nth(1)).toContainText("Its run started");
+  await expect(steps.nth(2)).toContainText("runx/memory#index");
+  await expect(steps.last()).toContainText("Thinking");
   // The way to Talk to runx says a turn is at work, from every screen.
   await expect(page.locator(".side .cmd .spin")).toBeVisible();
   // On a call, the line names the call the turn made and what it acts on; what that call's own run does is listed under
@@ -132,6 +143,8 @@ test("what's said is in the thread the moment it's sent, and the box is clear fo
   const sending = page.locator(".thread .t-turn.sending");
   await expect(sending).toContainText("how did deps-audit go?");
   await expect(sending.locator(".t-queued")).toHaveText("Sending");
+  // Its progress is open from the first moment: the words on their way to runx, and for how long.
+  await expect(sending.locator(".trail li.going")).toContainText("Sending to runx");
   await expect(box).toHaveValue("");
   // Once runx has them, they're its own record of them, answered by a run.
   await expect(sending).toHaveCount(0);

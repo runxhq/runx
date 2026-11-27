@@ -1,9 +1,10 @@
-/* A conversation with runx as a thread: what the person said, and under each the run that took it: where it stands
-   and how it worked, the runs it woke, what it said back and what it asks of them. A turn is drawn as it happens: one
-   line always says where it stands, from the moment the words are sent until its run ends, and its work is listed
-   under that line as the run does it. Every part is drawn as its own screen draws it, a call as a run's page lists
-   it, a woken run as its loop's history has it, a request on its paper with its answers, so whatever a run can do or
-   ask reads the same here as anywhere. A loop's history draws a message the same way. */
+/* A conversation with runx as a thread: what the person said, and under each the turn that answers it. A turn shows its
+   progress from the moment the words are sent: one line says where it stands now and opens, at any time, to each step
+   so far, in order: runx having the words, its run starting, each round its model thought and each call it made, and,
+   once it's done, its run and what it read. Under that, what it woke, what it said back and what it asks. Every call
+   is drawn as a run's page lists it, a woken run as its loop's history has it, a request on its paper with its
+   answers, so whatever a run can do or ask reads the same here as anywhere. A loop's history draws a message the same
+   way. */
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 
@@ -13,10 +14,10 @@ import { Icon } from "../../ui/icons.js";
 import { qid } from "../../ui/marks.js";
 import { BEHIND, OUTCOME, SETUP_FIRST, WAITS } from "../../ui/labels.js";
 import { Elapsed, Spin } from "../../ui/live.js";
-import { callMs, callNow, loopHref, runHref, stepCalls, targetOf, underOf, wakeClass } from "../../ui/runs.js";
+import { callMs, callNow, loopHref, runHref, stepCalls, targetOf, underOf, wakeClass, wakeWord } from "../../ui/runs.js";
 import { LoopTile } from "../../ui/tiles.js";
-import { DAY, dayAfter, dayDate, dayStart, instant, ms, when } from "../../ui/time.js";
-import { tokensIn, tookAll, WakeLine } from "../../ui/wakes.js";
+import { clock, DAY, dayAfter, dayDate, dayStart, instant, ms, tok, when } from "../../ui/time.js";
+import { tookAll, WakeLine } from "../../ui/wakes.js";
 import { CallRow, Nested } from "../today/Exhibit.js";
 import { useHistory } from "../today/history.js";
 import { Asked, AskedProposal } from "../today/Inspector.js";
@@ -47,28 +48,75 @@ export function Said({ text }: { readonly text: string }) {
   })}</div>;
 }
 
-/** A run's work, read from its record while the person looks: each call the model chose on a line, in the order it
-    made them, with what the model wrote as it went, and a step runx ran for it, such as recalling memory, as one line
-    of how many calls it made. Its page has each. In a run still going (`live`), a call under way counts its time. What
-    the model wrote that became the run's reply is the reply, drawn once, under the list. */
-function Calls({ workspace, run, live = false, reply }: { readonly workspace: string; readonly run: string; readonly live?: boolean; readonly reply?: string }) {
-  const { data: view, error } = useView<RunView>(uri.run(workspace, run));
+/** A step of a turn's progress that isn't a call: what happened, in words, beside what came of it and when. How it
+    stands (`cls`) marks it: done, `going`, `wait` on the person, or `bad`. */
+function Step({ cls = "", what, detail, time }: { readonly cls?: string; readonly what: ComponentChildren; readonly detail?: ComponentChildren; readonly time?: ComponentChildren }) {
+  return <li class={`t-step ${cls}`.trim()}><b>{what}</b><span>{detail}</span><em /><i>{time}</i></li>;
+}
+
+/** The line a turn's progress opens from: where it stands now. A turn a run has taken is `t-work`; one no run has yet
+    is `t-queued`. */
+function Line({ kind = "t-work", cls = "", open, toggle, children }: { readonly kind?: "t-work" | "t-queued"; readonly cls?: string; readonly open: boolean; readonly toggle: () => void; readonly children: ComponentChildren }) {
+  return <button type="button" class={`t-line ${kind} ${cls}`.trim()} aria-expanded={open} onClick={toggle}>{children}<Icon name="chevron" /></button>;
+}
+
+/** A turn no run has taken yet. Its words are on their way to runx (`sending`, since `at`); or runx has had them since
+    `at` and is starting the run that takes them; or, where runx says why it isn't yet (`why`, the rest of the line),
+    they're queued, on the person (`on` "you") or on trouble. Its progress is open while it's moving, and opens at any
+    time: when runx had them, and how long it has been starting or waiting since. */
+export function Pending({ at, sending = false, why, on }: { readonly at: number; readonly sending?: boolean; readonly why?: string; readonly on?: "you" | "trouble" }) {
+  const [chosen, setChosen] = useState<boolean | null>(null), open = chosen ?? !why;
+  const moving = sending || !why, mark = on === "trouble" ? "bad" : on === "you" ? "wait" : "";
+  return <>
+    <Line kind="t-queued" cls={moving ? "live" : on === "you" ? "you" : on === "trouble" ? "bad" : ""} open={open} toggle={() => setChosen(!open)}>
+      {moving ? <Spin /> : <i class={`dot ${on === "you" ? "you" : on === "trouble" ? "failing" : "stopped"}`} />}
+      {sending ? <b class="shim">Sending</b> : why ? <><b>Queued</b><span>{why}</span></> : <b class="shim">Starting</b>}
+    </Line>
+    {open ? <ol class="trail">{sending
+      ? <Step cls="going" what="Sending to runx" time={<Elapsed since={at} />} />
+      : [<Step what="runx has it" time={clock(at)} />, why
+        ? <Step cls={mark} what="Waiting for its run" time={<Elapsed since={at} />} />
+        : <Step cls="going" what="Starting its run" time={<Elapsed since={at} />} />]}</ol> : null}
+  </>;
+}
+
+/** A turn's progress, read from its run's record while the person looks, in order: runx having the words at `said`,
+    its run starting, and each step of it: one runx ran for it, such as recalling memory, as a line of how many calls it
+    made; each round its model thought, with what it read and what it wrote as it went; and each call it made, with the
+    calls of any run that call started under it. In a run still going (`live`), a call under way counts its time, and
+    while its model thinks a last line says so; once it's done, a last line goes to its run, with what its model read in
+    all and when it replied. What the model wrote that became the reply is the reply, drawn once, under all this. */
+function Progress({ workspace, run, said, live = false, reply, replied }: { readonly workspace: string; readonly run: string; readonly said: number; readonly live?: boolean; readonly reply?: string; readonly replied?: string }) {
+  const { now } = useApp(), { data: view, error } = useView<RunView>(uri.run(workspace, run));
   if (!view) return error ? <p class="t-none bad">{error}</p> : null;
-  const under = underOf(view);
+  const under = underOf(view), started = instant(view.run.created_at);
   // A call on its line, and, at the run's own level, the calls of any run it started under it.
   const line = (call: Call) => <CallRow c={call} live={live} />;
   const row = (call: Call) => [line(call), <Nested under={under} address={call.address} row={line} />];
-  const words = (text?: string) => { const said = text?.trim(); return said && said !== reply?.trim() ? said : undefined; };
-  // A run still going with nothing to list yet says so on its line, which is enough.
-  const listed = view.steps.some((step) => stepCalls(step).length || step.rounds?.some((round) => round.model_calls.some((call) => words(call.text))));
-  if (!listed) return live ? null : <p class="t-none">It made no call: it answered from what it was given.</p>;
-  return <ol class="trail">{view.steps.filter((step) => !step.under).flatMap((step) => {
-    if (step.rounds?.length) return [...step.rounds.flatMap((round) => [...round.model_calls.map((call) => { const said = words(call.text); return said ? <li class="wrote">{inline(said)}</li> : null; }), ...(round.calls as Call[]).map(row)]), <Nested under={under} address={step.address} row={line} />];
+  const words = (text?: string) => { const wrote = text?.trim(); return wrote && wrote !== reply?.trim() ? wrote : undefined; };
+  const steps = view.steps.filter((step) => !step.under).flatMap((step) => {
+    if (step.rounds?.length) return [...step.rounds.flatMap((round) => [
+      ...round.model_calls.flatMap((call) => {
+        const wrote = words(call.text), read = call.usage?.input_tokens;
+        return [<Step what="Thought" detail={read ? `${tok(read)} read` : undefined} time={ms(instant(call.ended_at) - instant(call.started_at))} />, wrote ? <li class="wrote">{inline(wrote)}</li> : null];
+      }),
+      ...(round.calls as Call[]).map(row)]), <Nested under={under} address={step.address} row={line} />];
     const calls = stepCalls(step);
     if (calls.length < 2) return [...calls.map(row), <Nested under={under} address={step.address} row={line} />];
     const failed = !!step.ended && !step.ended.succeeded;
     return [<li class={failed ? "bad" : ""}><code>{step.step}</code><span>{`${calls.length} calls`}</span><em>{failed ? step.ended?.reason ?? "failed" : step.ended ? "done" : ""}</em><i>{ms(calls.reduce((sum, call) => sum + (callMs(call) ?? 0), 0))}</i></li>];
-  })}</ol>;
+  });
+  // While its model thinks, since what it did last: its start, a call's end, a round's reply or the person's answer.
+  const thinking = live && !view.waiting_since && !callNow(view);
+  const last = thinking ? Math.max(started, ...view.steps.flatMap((step) => [...stepCalls(step).flatMap((call) => (call.ended ? [instant(call.ended)] : [])), ...(step.rounds ?? []).flatMap((round) => round.model_calls.map((call) => instant(call.ended_at)))]), ...(view.answers ?? []).map((answer) => instant(answer.at))) : 0;
+  const read = view.usage?.tokens.input_tokens;
+  return <ol class="trail">
+    <Step what="runx has it" time={clock(said)} />
+    <Step what="Its run started" detail={`after ${ms(Math.max(0, started - said))}`} time={clock(started)} />
+    {steps}
+    {thinking ? <Step cls="going" what="Thinking" time={<Elapsed since={last} />} /> : null}
+    {live ? null : <li class="foot"><a href={runHref(workspace, run)} title={run}>Its run</a><span>{read ? `${tok(read)} read in all` : ""}</span><em />{replied ? <i>{when(instant(replied), now.value)}</i> : <i />}</li>}
+  </ol>;
 }
 
 /** What a run at work is doing now, in words: the call it's on, as its own line names it, or that its model is
@@ -83,11 +131,11 @@ function Doing({ workspace, run, wake }: { readonly workspace: string; readonly 
   return <>{call ? <><code>{targetOf(call)}</code>{call.subject ? <span>{` ${call.subject}`}</span> : null}</> : <b class="shim">Thinking</b>}<i>{" "}<Elapsed since={since} /></i></>;
 }
 
-/** Where a turn's run stands, on one line that opens to its work. While runx works it, the line says what it's doing
-    now and counts how long it has worked, and its work is open under it, each call landing as it ends. A run that
-    waits says what on: the person, whose answer is asked under this line, or something of runx's. One that ended says
-    how long it worked. The work folds away once the run stops working, unless the person opened or shut it. */
-function Work({ workspace, loop, run, wake, answering, reply }: { readonly workspace: string; readonly loop: string; readonly run: string; readonly wake: Wake | undefined; readonly answering: boolean; readonly reply?: string }) {
+/** Where a turn's run stands, on the line that opens to its progress. While runx works it, the line says what it's
+    doing now and counts how long, and its progress is open, each step landing as it ends. A run that waits says what
+    on: the person, whose answer is asked under it, or something of runx's. One that ended says how long it worked. Its
+    progress folds away once the run stops working, unless the person opened or shut it. */
+function Work({ workspace, loop, run, wake, said, answering, reply, replied }: { readonly workspace: string; readonly loop: string; readonly run: string; readonly wake: Wake | undefined; readonly said: number; readonly answering: boolean; readonly reply?: string; readonly replied?: string }) {
   const { now } = useApp(), { loopAt } = useCore(), [chosen, setChosen] = useState<boolean | null>(null);
   // A run that still answers is at work unless its wake says it waits on something.
   const waits = answering ? wake?.open ?? "nothing" : undefined, working = waits === "nothing", open = chosen ?? working;
@@ -99,12 +147,14 @@ function Work({ workspace, loop, run, wake, answering, reply }: { readonly works
       const live = loopAt(workspace, loop)?.live, until = waits === "time" && live?.run === run ? live.until : undefined;
       return <><i class="dot stopped" /><b>{until ? `Waiting until ${when(instant(until), now.value)}` : WAITS[waits]}</b></>;
     }
-    const took = wake ? tookAll([wake]) : "", read = wake ? tokensIn([wake]) : "";
-    return <><b>{took ? `Worked ${took}` : "How it worked"}</b>{read ? <i title="What its model read, in tokens">{` ${read}`}</i> : null}</>;
+    // Until its wake is read, only that it worked: the time lands beside the word.
+    const took = wake ? tookAll([wake]) : "", word = wake ? wakeWord(wake) : "done";
+    if (word === "failed" || word === "couldnt_run") return <><i class="dot failing" /><b>{took ? `Failed after ${took}` : "Failed"}</b></>;
+    return <b>{took ? `Worked ${took}` : "Worked"}</b>;
   };
   return <>
-    <button type="button" class={`t-work${working ? " live" : waits === "person" ? " you" : ""}`} aria-expanded={open} onClick={() => setChosen(!open)}>{head()}<Icon name="chevron" /></button>
-    {open ? <Calls workspace={workspace} run={run} live={answering} reply={reply} /> : null}
+    <Line cls={working ? "live" : waits === "person" ? "you" : ""} open={open} toggle={() => setChosen(!open)}>{head()}</Line>
+    {open ? <Progress workspace={workspace} run={run} said={said} live={answering} reply={reply} replied={replied} /> : null}
   </>;
 }
 
@@ -169,36 +219,41 @@ function Decisions({ items }: { readonly items?: readonly DecidedItem[] }) {
     A runx that serves no conversation says nothing of an answer, and nothing is drawn of one. What the person decided
     of what it asked is drawn where it asked, when `decided` is given. */
 export function Answer({ workspace, lanes, message, decided }: Of & { readonly message: LoopMessage; readonly decided?: readonly DecidedItem[] }) {
-  const { now } = useApp(), t = now.value, a = message.answer;
-  if (!a) return <Queued workspace={workspace} />;
+  const a = message.answer;
+  if (!a) return <Queued workspace={workspace} at={instant(message.at)} />;
   const wake = indexOf(lanes).runs.get(`${workspace} ${a.run}`)?.wake, answering = a.as === "answering";
   return <div class="t-run">
-    <Work workspace={workspace} loop={a.loop} run={a.run} wake={wake} answering={answering} reply={a.as === "replied" ? a.text : undefined} />
+    <Work workspace={workspace} loop={a.loop} run={a.run} wake={wake} said={instant(message.at)} answering={answering} reply={a.as === "replied" ? a.text : undefined} replied={a.as === "replied" ? a.at : undefined} />
     <Woke workspace={workspace} lanes={lanes} run={a.run} />
     {/* A run the person stopped ended as they meant it to: only one that failed reads as trouble. */}
     {a.as === "replied" ? <Said text={a.text} /> : a.as === "unanswered" ? <p class={`t-none${wake && wakeClass(wake) === "done" ? "" : " bad"}`}>{a.why}</p> : null}
     <Decisions items={decided} />
     <Asks workspace={workspace} run={a.run} />
-    {answering ? null : <div class="t-meta">{a.as === "replied" ? <time>{when(instant(a.at), t)}</time> : null}<a href={runHref(workspace, a.run)} title={a.run}>its run</a></div>}
   </div>;
 }
 
 /** A message runx has that no run has taken yet, and why where runx says: the conversation needs setting up first; it
     couldn't run, failed or paused, with when it tries again; the turn before it is still open, and what that turn
-    waits on; or it's overdue. A runx that serves no conversation says nothing of it. */
-function Queued({ workspace }: { readonly workspace: string }) {
+    waits on; or it's overdue. With none of those, runx is starting the run that takes it. A runx that serves no
+    conversation says nothing of it. */
+function Queued({ workspace, at }: { readonly workspace: string; readonly at: number }) {
   const { now } = useApp(), { loopsDocs, today, loopAt } = useCore(), conversation = loopsDocs?.find((doc) => doc.workspace === workspace)?.conversation.name;
   const { data: view } = useView<LoopView>(conversation ? uri.loop(workspace, conversation) : null);
   if (!conversation) return null;
   const loop = loopAt(workspace, conversation), overdue = today?.overdue.find((o) => o.workspace === workspace && o.loop === conversation);
   const setup = view?.setup?.requirements.length ? SETUP_FIRST : undefined;
+  // A wake that failed or couldn't run holds what it was woken for until runx tries again, but what the person says
+  // after it wakes the conversation at once, so that failure isn't why this one waits.
+  const retried = (loop?.state === "failing" || loop?.state === "couldnt_run") && loop.last ? instant(loop.last.at) : undefined;
+  const stuck = loop?.why && loop.state !== "running" && loop.state !== "new" && !(retried !== undefined && at > retried) ? loop.why : undefined;
   // A turn still open holds the next message until it ends, so what that turn waits on is why this one waits.
-  const stuck = loop?.why && loop.state !== "running" && loop.state !== "new" ? loop.why : undefined, behind = loop?.live ? BEHIND[loop.live.waits_on] : undefined;
+  const behind = loop?.live ? BEHIND[loop.live.waits_on] : undefined;
   const why = (setup ?? stuck ?? behind ?? overdue?.why)?.replace(/\.$/, "");
+  // What a turn before it waits on reads on from the word itself: "Queued until the current reply finishes."
   const detail = why ? (behind && !setup && !stuck ? ` ${why}.` : ` · ${why}.`) : "";
   const again = stuck && !setup && loop?.retry_at ? ` runx tries again at ${when(instant(loop.retry_at), now.value)}.` : "";
-  const bad = !!stuck && !setup;
-  return <div class="t-run"><p class={`t-queued${bad ? " bad" : ""}`}><i class={`dot ${bad ? "failing" : setup ? "you" : "stopped"}`} /><b>Queued</b>{detail ? <span>{detail}{again}</span> : null}</p></div>;
+  const on = setup || (!stuck && loop?.live?.waits_on === "person") ? "you" : stuck ? "trouble" : undefined;
+  return <div class="t-run"><Pending at={at} why={detail ? `${detail}${again}` : undefined} on={on} /></div>;
 }
 
 /** The messages a run took together, oldest first: it answers them once, so they're one exchange. Messages no run has
@@ -212,8 +267,9 @@ export function exchanges(messages: readonly LoopMessage[]): LoopMessage[][] {
   return out;
 }
 
-/** What the person has said that runx hasn't yet answered for: its words, and the loop they're about. */
-export type Sending = { readonly text: string; readonly about?: string };
+/** What the person has said that runx hasn't yet answered for: its words, the loop they're about, and when they said
+    it. */
+export type Sending = { readonly text: string; readonly about?: string; readonly at: number };
 
 /** The thread: each exchange oldest first, the messages a run took and then its one answer, a day named where it starts.
     The person's decisions are read back to its first day, so each answer keeps what they decided of what it asked.
@@ -234,7 +290,7 @@ export function Thread({ workspace, lanes, messages, sending, asks }: Of & { rea
       </li>];
   })}{sending ? <li class="t-turn sending" key="sending">
     <div class="t-you">{about(sending.about)}<p>{sending.text}</p></div>
-    <div class="t-run"><p class="t-queued" role="status"><Spin /><b>Sending</b></p></div>
+    <div class="t-run" role="status"><Pending at={sending.at} sending /></div>
   </li> : null}{asks ? <li class="t-turn t-asks" key="asks">{asks}</li> : null}</ol>;
 }
 
