@@ -440,6 +440,18 @@ pub(crate) fn execute(
                 format!("proposed a change to {name}: it waits for the person to accept it")
             } else {
                 loops.edit(&name, revision.as_str(), edit).map_err(fail)?;
+                // The conversation has no start of its own: runx starts it
+                // each time the person tells it something. So the person's
+                // own edit of it takes effect as their message would, and
+                // what waits in its inbox is taken; what it still needs set
+                // up is said as a message's is.
+                if let Giver::Person(person) = &giver
+                    && let Some(plan) =
+                        crate::loops::converse(&loops, workspace, &name, person, now)?
+                {
+                    setup_revision = Some(plan.revision);
+                    setup = plan.requirements;
+                }
                 format!("edited {name}")
             }
         }

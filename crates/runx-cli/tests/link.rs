@@ -677,6 +677,127 @@ fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult
     checked
 }
 
+/// What a linked person meets talking to runx on a model that charges: what
+/// they say first waits, and the thread asks for what its conversation may
+/// spend a day; once they set it, that message is taken at once. While its
+/// turn is at work they're told its run moved as it records each round, not
+/// only once it ends; then its reply.
+#[test]
+fn a_linked_person_sets_the_conversations_budget_and_hears_its_turn_at_work() -> TestResult {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env, tool_call};
+    use std::sync::{Mutex, mpsc};
+
+    let root = temp_root("runx-link-conversation");
+    let _on = AlwaysOn::of(&root);
+    // A workspace with no loop of its own yet, and the person's notes.
+    fs::create_dir_all(root.join("loops"))?;
+    fs::write(
+        root.join("notes.md"),
+        "The Harbor report is due on 5 December.\n",
+    )?;
+    // The model reads the notes in each of its first two rounds, and is held
+    // at the start of its second and third until the test lets it go: the
+    // turn is at work meanwhile, its run open.
+    let (asked_send, asked) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let mut rounds = 0;
+    let model = ScriptedModel::serve(move |_| {
+        rounds += 1;
+        if rounds > 1 {
+            let _ = asked_send.send(rounds);
+            let _ = held.lock().map(|held| held.recv());
+        }
+        if rounds < 3 {
+            tool_call(
+                &format!("read-{rounds}"),
+                "fs_read",
+                &json!({"path": "notes.md"}),
+            )
+        } else {
+            complete(
+                "reply",
+                &json!({"reply": "The Harbor report is due on 5 December."}),
+            )
+        }
+    })?;
+    let env = drive_env(model.endpoint(), "scripted-model");
+    // A price is its model's, so the model is the home's before it's priced.
+    for (key, value) in [
+        ("agent.model", "scripted-model"),
+        ("agent.input_price", "0.30"),
+        ("agent.output_price", "2.50"),
+    ] {
+        let set = runx(&root, &["config", "set", key, value])
+            .envs(env.iter().cloned())
+            .output()?;
+        assert!(
+            set.status.success(),
+            "{}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+    }
+    // runx on here serves this workspace.
+    assert!(
+        runx(&root, &["on"])
+            .envs(env.iter().cloned())
+            .status()?
+            .success()
+    );
+    let walked = linked(&root, &env).and_then(|(socket, code)| {
+        let mut session = Session::open(socket, &code)?;
+        let workspace = session.read("runx://loops")?["workspace"].clone();
+        let workspace = workspace.as_str().ok_or("a workspace")?.to_owned();
+
+        // What's said first waits: its model charges and the conversation
+        // has no day budget yet, which runx asks for.
+        let told = session.call("loop_message", json!({"workspace": workspace, "loop": "runx", "text": "when is the Harbor report due?"}))?;
+        assert_ne!(told["isError"], true, "{told}");
+        let setup = &told["structuredContent"]["setup"];
+        assert!(setup.as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "model")), "{told}");
+        let revision = session.read(&format!("runx://loops/{workspace}/runx"))?["written"]["revision"].clone();
+
+        // The person sets it, and the message is taken at once: its turn
+        // reaches its second round.
+        let set = session.call("loop_edit", json!({"workspace": workspace, "loop": "runx", "revision": revision, "per_day_usd": 1.0}))?;
+        assert_ne!(set["isError"], true, "{set}");
+        assert_eq!(asked.recv()?, 2);
+        let run = session.read("runx://loops")?["conversation"]["live"]["run"].as_str().ok_or("the turn's run")?.to_owned();
+        let uri = format!("runx://runs/{workspace}/{run}");
+        session.request("resources/subscribe", json!({"uri": uri}))?;
+
+        // Let go of its second round, it reads again and is held in its
+        // third, its run open: the person is told it moved, and reads both
+        // reads.
+        release.send(())?;
+        assert_eq!(asked.recv()?, 3);
+        while next(&mut session.socket)?["message"]["method"] != "notifications/resources/updated" {}
+        let working = session.read(&uri)?;
+        assert_ne!(working["run"]["state"], "sealed", "{working}");
+        let reads = working["steps"].as_array().into_iter().flatten()
+            .flat_map(|step| step["rounds"].as_array().into_iter().flatten())
+            .flat_map(|round| round["calls"].as_array().into_iter().flatten())
+            .filter(|call| call["target"]["tool"] == "fs.read" && call["ended"].is_string())
+            .count();
+        assert_eq!(reads, 2, "{working}");
+
+        // Let go, it replies.
+        release.send(())?;
+        let sealed = loop {
+            let view = session.read(&uri)?;
+            if view["run"]["state"] == "sealed" {
+                break view;
+            }
+            while next(&mut session.socket)?["message"]["method"] != "notifications/resources/updated" {}
+        };
+        assert_eq!(sealed["run"]["outcome"], "completed", "{sealed}");
+        assert_eq!(sealed["result"]["loop"]["reply"], "The Harbor report is due on 5 December.", "{sealed}");
+        Ok(())
+    });
+    assert!(runx(&root, &["off"]).status()?.success());
+    walked
+}
+
 /// A linked person browses the registry runx installs from, installs a skill
 /// into a workspace and sees it there, is refused its removal while a loop
 /// calls it, and removes it once none does.
