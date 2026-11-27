@@ -1,0 +1,33 @@
+name: binds-a-quotation-by-its-words
+inputs:
+  content: "Please name two references.\n\nAlso, how does it work with GitLab CI?"
+  source_id: document:reply-7
+  objective: Quote what the writer asks for.
+  schema:
+    type: object
+    required:
+    - question
+    additionalProperties: false
+    properties:
+      question:
+        type: string
+host:
+  answers:
+    extract:
+      extraction:
+        value:
+          question: "Please name two references.\\n\\nAlso, how does it work with GitLab CI?"
+        citations:
+        - pointer: /question
+          quote: "Please name two  references.\\n\\nAlso, how does it work with GitLab CI?"
+        missing_fields: []
+expect:
+  status: sealed
+  step_outputs:
+    finalize:
+      subset:
+        structured_extraction_result:
+          decision: ready
+          citations:
+          - pointer: /question
+            quote: "Please name two references.\n\nAlso, how does it work with GitLab CI?"

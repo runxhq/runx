@@ -40,10 +40,14 @@ export function finalize(inputs) {
   // a quote cited for it supports no value, so it's set aside, never held.
   const nulls = nullPointers(value);
   const missing_fields = [...new Set([...(inputs.missing_fields ?? []), ...nulls])];
-  const claims = citations.filter((citation) => !nulls.includes(citation.pointer));
+  // A quotation binds by its words, and keeps the source's own: the value
+  // stays as validated and digested.
+  const claims = citations
+    .filter((citation) => !nulls.includes(citation.pointer))
+    .map((citation) => ({ ...citation, quote: bound(content, citation.quote) ?? citation.quote }));
   const cited = new Set();
   for (const citation of claims) {
-    if (!leaves.has(citation.pointer) || !content.includes(citation.quote)) {
+    if (!leaves.has(citation.pointer) || !bound(content, citation.quote)) {
       findings.push(`Unbound extraction citation: ${citation.pointer}`);
     } else cited.add(citation.pointer);
   }
@@ -60,6 +64,58 @@ export function finalize(inputs) {
     missing_fields,
     validation: { ...validation, findings },
   }};
+}
+
+/**
+ * A text as words are matched in it: any run of whitespace, or a line break
+ * written out as \n, \r or \t, is one space, and a written-out \" is ". Each
+ * character kept says where in the text it came from. Ghostwrite binds a
+ * claim's supporting words the same way (ghostwrite.mjs, `bound`).
+ */
+function spaced(value) {
+  const kept = [];
+  const at = [];
+  let space = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    const escaped = char === "\\" ? value[index + 1] : undefined;
+    if (/\s/u.test(char) || (escaped !== undefined && "nrt".includes(escaped))) {
+      if (!space && kept.length > 0) {
+        kept.push(" ");
+        at.push(index);
+      }
+      space = true;
+      if (escaped !== undefined && !/\s/u.test(char)) index += 1;
+      continue;
+    }
+    space = false;
+    kept.push(escaped === '"' ? '"' : char);
+    at.push(index);
+    if (escaped === '"') index += 1;
+  }
+  if (kept.at(-1) === " ") {
+    kept.pop();
+    at.pop();
+  }
+  return { text: kept.join(""), at };
+}
+
+/**
+ * The words of `source` that `quote` gives, as the source has them, or null
+ * where the source doesn't hold them: a quotation binds by its words,
+ * whatever its spacing or a line break written out in it.
+ */
+export function bound(source, quote) {
+  const whole = typeof source === "string" ? source : "";
+  const words = typeof quote === "string" ? quote.trim() : "";
+  if (!whole || !words) return null;
+  if (whole.includes(words)) return words;
+  const haystack = spaced(whole);
+  const needle = spaced(words).text;
+  const from = needle ? haystack.text.indexOf(needle) : -1;
+  if (from < 0) return null;
+  const last = haystack.at[from + needle.length - 1];
+  return whole.slice(haystack.at[from], last + (whole[last] === "\\" ? 2 : 1));
 }
 
 function nullPointers(value, pointer = "") {
