@@ -16708,6 +16708,15 @@ export const runxSchemaArtifacts = {
                 "additionalProperties": {},
                 "type": "object"
               },
+              "person": {
+                "description": "What the person did on its way, oldest first, each said plainly: an approval, a decline or an answer they gave a request it, or the child run it started, waited on. A call they approved says so, so its caller doesn't ask them again.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
               "receipt_id": {
                 "minLength": 1,
                 "type": "string"
@@ -16875,6 +16884,15 @@ export const runxSchemaArtifacts = {
               "output": {
                 "additionalProperties": {},
                 "type": "object"
+              },
+              "person": {
+                "description": "What the person did on its way, each said plainly.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
               },
               "receipt_id": {
                 "description": "The receipt that proves it, which a receipt tool reads.",

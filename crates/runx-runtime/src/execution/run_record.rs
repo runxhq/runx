@@ -891,6 +891,9 @@ pub(crate) struct RecordedCall {
     pub context: Vec<ScriptContext>,
     pub standing: Option<StandingApproval>,
     pub outcome: CallOutcome,
+    /// What the person did with the requests it waited on itself, oldest
+    /// first, each said as its caller is told it.
+    pub answered: Vec<String>,
     /// A completed call's output as project artifacts.
     pub outputs: Vec<RunCallOutput>,
     /// The place of the call's latest event among its step's call events, so
@@ -1081,6 +1084,48 @@ fn answer_events(answers: &[Answer]) -> Result<(Vec<AnswerEvent>, Vec<Blob>), Ru
         .map(|(answer, value)| answer_event(answer, value))
         .collect();
     Ok((events, values))
+}
+
+/// What the person answered within run `run_id`, oldest first, each said
+/// as its caller is told it: what its steps and its calls consumed of theirs,
+/// each once. A run with no record answered nothing. A run it started in
+/// turn keeps its own.
+///
+/// # Errors
+///
+/// Returns why the run's record couldn't be read.
+pub(crate) fn person_did(store: &KernelStore, run_id: &str) -> Result<Vec<String>, RunRecordError> {
+    let mut said = Vec::new();
+    let mut seen = BTreeSet::new();
+    for event in store.read_all_after::<RunEvent>(run_id, 0)? {
+        let answers = match event.event {
+            RunEvent::Step(step) => step.answers,
+            RunEvent::Consumed(consumed) => consumed.answers,
+            _ => continue,
+        };
+        for answer in answers {
+            if matches!(answer.by, runx_contracts::Actor::Person { .. })
+                && seen.insert((answer.request_id.clone(), answer.request_digest.clone()))
+            {
+                said.push(
+                    glance::said(&store.blob_json(&answer.value)?)
+                        .sentence()
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    Ok(said)
+}
+
+/// What the person did with `answers`, oldest first, each said as a call's
+/// caller is told it.
+pub(crate) fn person_said(answers: &[Answer]) -> Vec<String> {
+    answers
+        .iter()
+        .filter(|answer| matches!(answer.by, runx_contracts::Actor::Person { .. }))
+        .map(|answer| glance::said(&answer.value).sentence().to_owned())
+        .collect()
 }
 
 /// How `answer` is recorded, its value held in `value`.
@@ -3627,6 +3672,16 @@ fn recorded_call(
         links,
         order,
         outcome: call_outcome(store, &call)?,
+        answered: call
+            .answers
+            .iter()
+            .filter(|answer| matches!(answer.by, runx_contracts::Actor::Person { .. }))
+            .map(|answer| {
+                Ok(glance::said(&store.blob_json(&answer.value)?)
+                    .sentence()
+                    .to_owned())
+            })
+            .collect::<Result<_, RunRecordError>>()?,
         input: store.blob_json(&call.input)?,
         context: call
             .context

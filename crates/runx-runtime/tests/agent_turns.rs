@@ -3522,6 +3522,7 @@ methods:
         output,
         artifacts,
         receipt_id,
+        ..
     } = &second.outcome
     else {
         return Err("the second call should complete".into());

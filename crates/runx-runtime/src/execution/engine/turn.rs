@@ -7,7 +7,7 @@
 //! child skill as a child run of its own, whose turns are open turns too. The
 //! turn ends when the host answers the act.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -674,6 +674,9 @@ pub(super) struct CallLedger<'a, A> {
     /// Each input a script is given by reference, as the artifact that
     /// holds it, which the script reads as it reads a call's references.
     given: Vec<Artifact>,
+    /// What the person did within each completed call's child run, by the
+    /// call's place, read from its record once.
+    person: RefCell<BTreeMap<u32, Vec<String>>>,
 }
 
 /// Who makes a ledger's calls.
@@ -738,6 +741,9 @@ struct Made {
     /// A person answered its retry `{"retry": true}`, so it runs again on
     /// their word.
     retried: bool,
+    /// What the person did with the requests it waited on itself, as its
+    /// record keeps it.
+    answered: Vec<String>,
 }
 
 impl Made {
@@ -753,6 +759,7 @@ impl Made {
             reuse: None,
             reuse_identity: call.reuse_identity.clone(),
             retried: false,
+            answered: call.answered.clone(),
         }
     }
 }
@@ -1037,6 +1044,7 @@ fn script_call(index: u32, target: CallTarget) -> Made {
         reuse: None,
         reuse_identity: None,
         retried: false,
+        answered: Vec::new(),
     }
 }
 
@@ -1075,6 +1083,7 @@ where
                 record: OnceCell::new(),
                 events: Cell::new(None),
                 given: Vec::new(),
+                person: RefCell::default(),
             },
             invocation,
             model_spend: None,
@@ -1107,6 +1116,7 @@ where
             record: OnceCell::new(),
             events: Cell::new(None),
             given: Vec::new(),
+            person: RefCell::default(),
         }
     }
 
@@ -1122,6 +1132,7 @@ where
             record: OnceCell::new(),
             events: Cell::new(None),
             given: Vec::new(),
+            person: RefCell::default(),
         }
     }
 
@@ -1989,6 +2000,7 @@ where
                 reuse,
                 reuse_identity: None,
                 retried: false,
+                answered: Vec::new(),
             },
         )
     }
@@ -2781,6 +2793,7 @@ where
             reuse_identity: made.reuse_identity.clone(),
             version,
             links,
+            answered: crate::execution::run_record::person_said(answers),
         };
         record.local_results += usize::from(local_result(&call.outcome, reads_local_only));
         if let Some(previous) = crate::execution::run_record::settle_call(&mut record.calls, call) {
@@ -2901,6 +2914,7 @@ where
                     .iter()
                     .map(|part| (part.output.as_str().to_owned(), part.artifact.clone()))
                     .collect(),
+                person: self.person_did(made)?.into_iter().map(Into::into).collect(),
             },
             CallOutcome::Completed(run) => TurnCallOutcome::Failed {
                 reason: reason(output_error(run)),
@@ -2947,6 +2961,30 @@ where
             call_id: made.call_id.clone().map(Into::into),
             outcome,
         })
+    }
+
+    /// What the person did on completed call `made`'s way: its own requests'
+    /// answers, then those its child run took, which only a skill call
+    /// starts. The child's record is read once a call.
+    fn person_did(&self, made: &Made) -> Result<Vec<String>, RuntimeError> {
+        let mut did = made.answered.clone();
+        if matches!(made.target, CallTarget::Skill { .. }) {
+            let mut read = self.person.borrow_mut();
+            let child = match read.get(&made.index) {
+                Some(child) => child.clone(),
+                None => {
+                    let run = &self.scope.runtime.options.run;
+                    let child = crate::execution::run_record::person_did(
+                        run.store(),
+                        &run.child_id(&call_step_id(self.scope.step_id, made.index)),
+                    )?;
+                    read.insert(made.index, child.clone());
+                    child
+                }
+            };
+            did.extend(child);
+        }
+        Ok(did)
     }
 
     /// The open turns among `waiting` another driver works than this
@@ -4297,6 +4335,7 @@ where
             reuse: None,
             reuse_identity: None,
             retried: false,
+            answered: Vec::new(),
         };
         // Through the ledger's one admission, so a host's call stops where any
         // call does in a crash test.

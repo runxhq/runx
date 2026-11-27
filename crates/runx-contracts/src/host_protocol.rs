@@ -1002,6 +1002,12 @@ pub enum TurnCallOutcome {
         /// name: a reference a later call passes in place of the packet.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         artifacts: BTreeMap<String, crate::Artifact>,
+        /// What the person did on its way, oldest first, each said plainly:
+        /// an approval, a decline or an answer they gave a request it, or
+        /// the child run it started, waited on. A call they approved says
+        /// so, so its caller doesn't ask them again.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        person: Vec<NonEmptyString>,
     },
     /// The call ran and failed, with its receipt; or it failed before it
     /// could run.
@@ -1078,6 +1084,9 @@ pub enum TurnCallViewOutcome {
         /// later call passes in place of the packet.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         artifacts: BTreeMap<String, TurnArtifactView>,
+        /// What the person did on its way, each said plainly.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        person: Vec<NonEmptyString>,
     },
     /// The call ran and failed, with its receipt when it ran; or it failed
     /// before it could run.
@@ -1122,6 +1131,7 @@ impl From<&TurnCallResult> for TurnCallView {
                 output,
                 receipt_id,
                 artifacts,
+                person,
             } => TurnCallViewOutcome::Completed {
                 output: match call.target {
                     // A load's output is runx's binding; its agent reads the view.
@@ -1152,6 +1162,7 @@ impl From<&TurnCallResult> for TurnCallView {
                         )
                     })
                     .collect(),
+                person: person.clone(),
             },
             TurnCallOutcome::Failed { reason, receipt_id } => TurnCallViewOutcome::Failed {
                 reason: reason.clone(),

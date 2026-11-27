@@ -5526,6 +5526,8 @@ export type TurnCallOutcomeContract = {
     readonly [key: string]: ArtifactContract;
   };
   readonly output: JsonObject;
+  /** What the person did on its way, oldest first, each said plainly: an approval, a decline or an answer they gave a request it, or the child run it started, waited on. A call they approved says so, so its caller doesn't ask them again. */
+  readonly person?: readonly string[];
   readonly receipt_id: string;
   readonly status: "completed";
 } | {
@@ -5574,6 +5576,8 @@ export type TurnCallViewOutcomeContract = {
     readonly [key: string]: TurnArtifactViewContract;
   };
   readonly output: JsonObject;
+  /** What the person did on its way, each said plainly. */
+  readonly person?: readonly string[];
   /** The receipt that proves it, which a receipt tool reads. */
   readonly receipt_id: string;
   readonly status: "completed";

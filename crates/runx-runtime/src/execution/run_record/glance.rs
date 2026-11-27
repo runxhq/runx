@@ -93,6 +93,18 @@ impl RunGlance {
 }
 
 impl Said {
+    /// What the person did, as a call's caller is told it.
+    #[must_use]
+    pub const fn sentence(&self) -> &'static str {
+        match self {
+            Self::Approved => "The person approved it.",
+            Self::Declined => "The person declined it.",
+            Self::Retry(true) => "The person had it sent again.",
+            Self::Retry(false) => "The person chose not to send it again.",
+            Self::Answered => "The person answered what it asked.",
+        }
+    }
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -353,7 +365,7 @@ fn persons(store: &KernelStore, request: &str) -> Result<bool, RunRecordError> {
     })
 }
 
-fn said(value: &JsonValue) -> Said {
+pub(super) fn said(value: &JsonValue) -> Said {
     let JsonValue::Object(fields) = value else {
         return Said::Answered;
     };

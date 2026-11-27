@@ -1485,6 +1485,7 @@ mod tests {
                 )]),
                 receipt_id: "rx_read".into(),
                 artifacts: BTreeMap::new(),
+                person: Vec::new(),
             },
         };
         let Prompt { turns: prompt, .. } = build_prompt(
@@ -1547,6 +1548,7 @@ mod tests {
                     output,
                     receipt_id: non_empty("rx_load"),
                     artifacts: BTreeMap::new(),
+                    person: Vec::new(),
                 },
             })
         };
@@ -1629,6 +1631,7 @@ mod tests {
                     output,
                     receipt_id: non_empty("rx_call"),
                     artifacts: BTreeMap::new(),
+                    person: Vec::new(),
                 },
             })
         };

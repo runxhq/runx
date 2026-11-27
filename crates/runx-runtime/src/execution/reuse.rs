@@ -1311,6 +1311,7 @@ mod tests {
             reuse_identity: None,
             version: 0,
             links: false,
+            answered: Vec::new(),
         };
         for target in [
             runx_contracts::CallTarget::Skill {

@@ -3271,7 +3271,19 @@ fn a_managed_run_paused_inside_a_child_turn_goes_on_once_the_human_answers()
     let output = serde_json::to_value(&sealed.output)?;
     assert_eq!(output["status"], "sealed", "{output}");
     assert_eq!(output["result"]["status"], "done", "{output}");
-    assert_eq!(finish_server(server)?.len(), 4);
+    let requests = finish_server(server)?;
+    assert_eq!(requests.len(), 4);
+    // The parent's turn reads its call as done, with what the person did on
+    // its way, so it doesn't ask them again.
+    let read = requests[3]["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    assert!(
+        read.contains(r#""person":["The person approved it."]"#),
+        "{read}"
+    );
     Ok(())
 }
 
