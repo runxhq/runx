@@ -301,8 +301,8 @@ fn check_action(loops: &Loops, file: &LoopFile, action: &Action) -> Result<(), S
         .map_err(|why| format!("its action's inputs don't validate: {why}"))
 }
 
-/// A change's brief says something, and the inputs it gives are what the
-/// loop's method takes.
+/// A change's brief says something, and the inputs it gives, written into the
+/// loop's own, are what the loop's method takes.
 fn check_change(loops: &Loops, file: &LoopFile, change: &Change<'_>) -> Result<(), String> {
     if change.brief.is_some_and(|brief| brief.trim().is_empty()) {
         return Err("its brief is empty".to_owned());
@@ -322,7 +322,13 @@ fn check_change(loops: &Loops, file: &LoopFile, change: &Change<'_>) -> Result<(
                 file.calls.method
             ));
         }
-        runx_runtime::check_method_inputs(&skill, &file.calls.method, inputs)
+        // The inputs it gives are written into the loop's own: those are
+        // what the method takes.
+        let merged = crate::edits::merged_inputs(file.inputs.clone(), inputs)
+            .map_err(|error| error.to_string())?;
+        let merged = serde_json::from_value::<JsonObject>(Value::Object(merged))
+            .map_err(|_| "its inputs aren't a map".to_owned())?;
+        runx_runtime::check_method_inputs(&skill, &file.calls.method, &merged)
             .map_err(|why| format!("its inputs don't validate: {why}"))?;
     }
     Ok(())

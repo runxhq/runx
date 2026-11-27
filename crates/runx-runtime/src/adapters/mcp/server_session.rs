@@ -38,21 +38,12 @@ pub struct McpSession {
     given: Mutex<BTreeSet<String>>,
     /// The calls made, for each its own id.
     made: AtomicU64,
-    /// The calls made that may change something.
-    changing: AtomicU64,
     /// Each call still running, by its tool and input.
     running: Mutex<BTreeMap<String, Arc<Answer>>>,
     /// Each call that last came back waiting, by its tool and input, as it
     /// was made: sent again, it is that call, read as it now stands, never a
     /// second one.
     waiting: Mutex<BTreeMap<String, Made>>,
-    /// The last call that completed and may have changed something, by its
-    /// tool and input, as it was made. Sent again before another call that
-    /// may change something is made, it is that call, never a second one: a
-    /// host sends a call again when it lost the reply, sometimes after
-    /// reading where things stand, which changes nothing (surface.md, T10). A
-    /// repeat it means is a call with other inputs.
-    completed: Mutex<Option<(String, Made)>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The host, as its initialize named it, which the session's answer
     /// records.
@@ -69,13 +60,11 @@ impl std::fmt::Debug for McpSession {
     }
 }
 
-/// A call as it was made: the id it was made under, and how many of the
-/// session's calls that may change something had been made by then, its own
-/// among them.
+/// A call as it was made: the id it was made under. One that completed and
+/// is sent again is the turn's to know ([`crate::execution::engine::turn`]).
 #[derive(Clone)]
 struct Made {
     id: String,
-    changing: u64,
 }
 
 /// A call's answer, once it settles, for every request that waits on it.
@@ -137,10 +126,8 @@ impl McpSession {
             orientation,
             given: Mutex::new(BTreeSet::new()),
             made: AtomicU64::new(0),
-            changing: AtomicU64::new(0),
             running: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
-            completed: Mutex::new(None),
             threads: Mutex::new(Vec::new()),
             host: Mutex::new(None),
         })
@@ -198,7 +185,8 @@ impl McpSession {
             serde_json::to_string(&input).unwrap_or_default()
         );
         // Which call it is, decided as it arrives: one still running, one
-        // that waits or just completed, or a new one.
+        // that waits, or a new one, which the turn takes as the one it just
+        // completed when it is that again.
         let (answer, made) = {
             let mut running = lock(&self.running);
             match running.get(&key) {
@@ -206,7 +194,7 @@ impl McpSession {
                 None => {
                     let answer = Arc::new(Answer::default());
                     running.insert(key.clone(), Arc::clone(&answer));
-                    (answer, Some(self.made_as(&key, name)))
+                    (answer, Some(self.made_as(&key)))
                 }
             }
         };
@@ -246,40 +234,15 @@ impl McpSession {
             .map_err(|error| error.to_string())
     }
 
-    /// The call `key`, of tool `name`, names as it arrives: one that waits,
-    /// or the last that completed with nothing that may change something made
-    /// since, is that call again; any other is a new call. Decided under the
-    /// running calls' lock, so no two calls are counted at once.
-    fn made_as(&self, key: &str, name: &str) -> Made {
+    /// The call `key` names as it arrives: one that waits is that call
+    /// again; any other is a new call.
+    fn made_as(&self, key: &str) -> Made {
         if let Some(waits) = lock(&self.waiting).get(key) {
             return waits.clone();
-        }
-        let changing = self.changing.load(Ordering::SeqCst);
-        if let Some((_, completed)) = lock(&self.completed)
-            .as_ref()
-            .filter(|(completed, last)| completed == key && last.changing == changing)
-        {
-            return completed.clone();
         }
         let number = self.made.fetch_add(1, Ordering::SeqCst) + 1;
         Made {
             id: format!("session-{number}"),
-            changing: if self.changes(name) {
-                self.changing.fetch_add(1, Ordering::SeqCst) + 1
-            } else {
-                changing
-            },
-        }
-    }
-
-    /// Whether a call of `name` may change something, so that a later call
-    /// is new after it, and it is the one it was when sent again with only
-    /// reads between: a skill's, or a tool's that doesn't only read.
-    fn changes(&self, name: &str) -> bool {
-        match self.offered.map().real_name(name) {
-            Some(SKILL_CALL_TOOL) => true,
-            Some(TURN_READ_TOOL) | None => false,
-            Some(real) => self.offered.tool(real).is_some_and(|tool| !tool.reads),
         }
     }
 
@@ -293,14 +256,7 @@ impl McpSession {
                 runx_contracts::TurnCallOutcome::Pending { .. }
             )
         };
-        let completes = |result: &TurnCallResult| {
-            matches!(
-                result.outcome,
-                runx_contracts::TurnCallOutcome::Completed { .. }
-            )
-        };
         let mut waited = false;
-        let mut completed = false;
         let mut caller = InSession {
             session: &self.session,
             turn: &self.turn,
@@ -315,7 +271,6 @@ impl McpSession {
                     let (result, read) =
                         projection::skill_called(called, &mut lock(&self.given), false)?;
                     waited = result.as_deref().is_some_and(waits);
-                    completed = result.as_deref().is_some_and(completes);
                     Ok(read
                         .or_else(|| result.as_deref().and_then(projection::waited))
                         .unwrap_or_else(|| Read::unread(name)))
@@ -334,7 +289,6 @@ impl McpSession {
                         )
                         .and_then(|result| {
                             waited = waits(&result);
-                            completed = completes(&result);
                             self.read_of(&result, name)
                         })
                 }
@@ -346,9 +300,6 @@ impl McpSession {
             lock(&self.waiting).insert(key.to_owned(), made.clone());
         } else {
             lock(&self.waiting).remove(key);
-        }
-        if completed && self.changes(name) {
-            *lock(&self.completed) = Some((key.to_owned(), made));
         }
         match read {
             Ok(read) => answered(read),

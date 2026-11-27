@@ -356,6 +356,95 @@ fn openai_batch_with_late_unknown_tool_executes_nothing() -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// A call that may change something, sent again by its model just as it was
+/// made and completed, is that call: it runs once, and its model is given its
+/// result again.
+#[test]
+fn a_call_sent_again_as_it_completed_runs_once() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: fixture-agent\ndescription: fixture-agent fixture.\n---\n# Fixture\n\n## Agent task: proof\n\nRun the script once, then finish with status done.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  proof:\n    steps:\n      - id: verify\n        agent: proof\n        calls:\n          tools: [data.digest]\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let script = json!({"source": "export default async function (ctx) { return { ran: true }; }"})
+        .to_string();
+    let call = move |id: &str| json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id": id,"type":"function","function":{"name":"script","arguments": script}}]}}]});
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                call("call-first"),
+                call("call-again"),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: BTreeMap::new(),
+            env,
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let output = serde_json::to_value(&result.output)?;
+    assert_eq!(output["result"]["status"], "done", "{output}");
+    let receipts = temp.path().join("receipts");
+    let receipt_id = output["receipt_id"].as_str().ok_or("missing receipt_id")?;
+    let workflow = crate::support::read_test_signed_receipt(&receipts, receipt_id)?;
+    let step = crate::support::read_test_first_step_receipt(&receipts, &workflow)?;
+    assert_eq!(step.lineage.children.len(), 1, "the script ran once");
+    let requests = finish_server(server)?;
+    let result_of = |id: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        let content = requests[2]["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|message| message["tool_call_id"] == id)
+            .and_then(|message| message["content"].as_str())
+            .ok_or_else(|| format!("no result for {id}"))?;
+        runx_runtime::scripted_model::tool_result(content).ok_or_else(|| "a result".into())
+    };
+    let (first, again) = (result_of("call-first")?, result_of("call-again")?);
+    assert_eq!(first["index"], again["index"], "the same call: {again}");
+    assert_eq!(first["outcome"], again["outcome"]);
+    Ok(())
+}
+
 #[test]
 fn a_driven_turn_executes_a_governed_tool_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;

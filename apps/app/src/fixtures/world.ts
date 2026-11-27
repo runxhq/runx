@@ -470,7 +470,9 @@ export class World {
   private edit(loop: RawLoop, a: { readonly brief?: string; readonly inputs?: JsonObject; readonly on?: readonly FileTrigger[]; readonly authority?: string; readonly per_day_usd?: number }) {
     const now = this.written(loop);
     if (typeof a.brief === "string") loop.brief = a.brief;
-    if (a.inputs) loop.inputs = a.inputs;
+    // Only the inputs it gives change, each whole; one given as null is taken away.
+    if (a.inputs) loop.inputs = Object.fromEntries([...Object.entries(loop.inputs).filter(([key]) => !(key in a.inputs!)),
+      ...Object.entries(a.inputs).filter(([, value]) => value !== null)]);
     if (a.on) { loop.file = a.on; loop.on = this.onOf(a.on); this.plan(loop); }
     if (a.authority !== undefined || a.per_day_usd !== undefined) {
       this.pendingControls.set(loop.name, { authority: now.authority ?? `${loop.name}.authority`, per_day_usd: now.per_day_usd ?? 0,

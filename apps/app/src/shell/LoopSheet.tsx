@@ -207,11 +207,14 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
   });
   const save = () => form.submit(async (v) => {
     if (!edit || !read) return;
-    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null), inputs = v.inputs;
+    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null), was = read.inputs ?? {};
+    // An edit gives only the inputs that change, each whole, and one taken away as null; the rest stand.
+    const inputs = Object.fromEntries([...Object.entries(v.inputs).filter(([key, value]) => !same(value, was[key])),
+      ...Object.keys(was).filter((key) => !(key in v.inputs)).map((key) => [key, null] as const)]);
     const spend = v.per_day_usd ?? 0, authority = v.authority ?? "";
     const changes = {
       ...(v.brief.trim() !== (read.brief ?? "") ? { brief: v.brief.trim() } : {}),
-      ...(!same(inputs, read.inputs ?? {}) ? { inputs } : {}),
+      ...(Object.keys(inputs).length ? { inputs } : {}),
       ...(!same(v.on, read.on ?? []) ? { on: v.on as FileTrigger[] } : {}),
       ...(canSetAuthority && authority !== (read.authority ?? "") ? { authority } : {}),
       ...(canSetSpend && spend !== (read.per_day_usd ?? 0) ? { per_day_usd: spend } : {}),

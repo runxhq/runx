@@ -255,7 +255,7 @@ function Proposed({ workspace, loop: by, proposal }: { readonly workspace: strin
   // an empty goal or end takes it away.
   const listed = pr.kind === "change" ? loopAt(workspace, loop) : undefined, none = "none";
   const pairs: [string, string, string][] = pr.kind === "change"
-    ? [...(pr.brief != null ? [["brief", file?.brief ?? "", pr.brief] as [string, string, string]] : []), ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [`inputs.${key}`, String(file?.inputs?.[key] ?? ""), String(value)] as [string, string, string]),
+    ? [...(pr.brief != null ? [["brief", file?.brief ?? "", pr.brief] as [string, string, string]] : []), ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [`inputs.${key}`, String(file?.inputs?.[key] ?? ""), value === null ? none : String(value)] as [string, string, string]),
       ...(pr.on != null ? [["on", (listed?.wakes_on ?? []).join(" · "), proposal.wakes_on?.join(" · ") ?? ""] as [string, string, string]] : []),
       ...(pr.authority != null ? [["authority", file?.authority ?? "standing", pr.authority || "standing"] as [string, string, string]] : []),
       ...(pr.per_day_usd != null ? [["per_day_usd", file?.per_day_usd != null ? `$${file.per_day_usd}` : "", `$${pr.per_day_usd}`] as [string, string, string]] : []),

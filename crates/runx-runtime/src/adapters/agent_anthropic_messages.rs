@@ -22,7 +22,7 @@ use crate::credentials::SecretString;
 use crate::execution::engine::turn::projection::{AgentToolNameMap, wire_tool_name};
 use crate::http::{HttpMethod, RuntimeHttpHeader, RuntimeHttpRequest, RuntimeHttpTransport};
 
-const MESSAGES_VERSION: &str = "2023-06-01";
+pub(crate) const MESSAGES_VERSION: &str = "2023-06-01";
 
 /// Calls a Messages endpoint to produce the model's next tool-use requests.
 pub struct AnthropicMessagesCaller<T> {

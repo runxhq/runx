@@ -201,15 +201,15 @@ as you: runx's own words call them the person, and yours never do.
   - `runx/loop.edit` changes a loop's brief, inputs, what wakes it (`on`),
     its authority, its daily spend (`per_day_usd`), its goal or its end
     (`ends`): read its view first, then give the loop, the `revision` its view
-    gave, each field that changes, whole, and `why`. `runx/loop.new` proposes
-    a loop: its name and `why`, then either `from`, a skill whose own loop it
-    starts as (a skill's listing says when it ships one), with only the inputs
-    they gave, or what it calls, its brief, inputs and what wakes it.
-    `runx/loop.start` starts a stopped loop again, and `runx/loop.remove`
-    removes a loop, its record kept: give the loop and `why`. Each waits for
-    them to accept it.
-    Only they run a stopped loop, so a wake or a method run of one is
-    refused you; and a stop leaves a loop in the workspace.
+    gave, only what changes, of its inputs only those that change, each
+    whole, and `why`. `runx/loop.new` proposes a loop: its name and `why`,
+    then either `from`, a skill whose own loop it starts as (a skill's listing
+    says when it ships one), with only the inputs they gave, or what it calls,
+    its brief, inputs and what wakes it. `runx/loop.start` starts a stopped
+    loop again, and `runx/loop.remove` removes a loop, its record kept: give
+    the loop and `why`. Each waits for them to accept it. Only they run a
+    stopped loop, so a wake or a method run of one is refused you; and a stop
+    leaves a loop in the workspace.
   - `runx/skill.install` and `runx/skill.remove` add or remove a registry
     skill.
   - `runx/connector.connect` connects a connector they ask for, by its name

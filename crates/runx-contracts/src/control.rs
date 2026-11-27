@@ -298,7 +298,9 @@ pub struct EditArgs {
     /// What it's for, in a sentence or two: it's given to every run.
     #[serde(default)]
     pub brief: Option<NonEmptyString>,
-    /// The method's inputs, as runx://skills gives each method's.
+    /// Only the method's inputs that change, each by its name as runx://skills
+    /// gives the method's and each whole; one given as null is taken away.
+    /// The rest stand.
     #[serde(default)]
     pub inputs: Option<JsonObject>,
     /// What wakes it, besides the person's messages and running it now.

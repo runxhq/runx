@@ -1,6 +1,7 @@
 //! How many tokens a turn's model is served with: read from the server that
-//! serves it, where the server says, else as the operator set it, and
-//! otherwise unknown and never enforced. A request that wouldn't fit is never
+//! serves it on this machine, where the server says, else as the operator
+//! set it, else as its provider reports it for the model, and otherwise
+//! unknown and never enforced. A request that wouldn't fit is never
 //! sent: a server that cuts a prompt to its window says nothing of it, and
 //! its model answers what it was left with.
 
@@ -8,8 +9,8 @@ use serde_json::Value;
 
 use crate::config::{DriveAuthMode, DriveConfig};
 use crate::http::{
-    HttpMethod, LoopbackProbeTransport, ReqwestHttpTransport, RuntimeHttpRequest,
-    RuntimeHttpTransport,
+    HttpMethod, LoopbackProbeTransport, ReqwestHttpTransport, RuntimeHttpHeader,
+    RuntimeHttpRequest, RuntimeHttpTransport,
 };
 
 /// The room a request keeps for its reply, in tokens.
@@ -37,6 +38,8 @@ pub enum WindowFrom {
     Ollama,
     /// `agent.context_tokens`, for a server that doesn't say.
     Setting,
+    /// The model's provider, as its models API reports the model.
+    Provider,
 }
 
 /// The tokens a request to the model may take, and who says so.
@@ -132,6 +135,9 @@ impl ModelWindow {
             WindowFrom::Setting => format!(
                 "serve the model with at least a {more}-token context and set it with `runx config set agent.context_tokens {more}`, or pick a model with more room"
             ),
+            WindowFrom::Provider => {
+                "pick a model with more room, as its provider lists each model's".to_owned()
+            }
         }
     }
 }
@@ -195,6 +201,75 @@ pub(crate) fn served_window(config: &DriveConfig) -> Option<ModelWindow> {
             from: WindowFrom::Setting,
         })
     })
+    .or_else(|| provider_reported(config))
+}
+
+/// What a model's provider says of its window: Gemini's `models.get` its
+/// `inputTokenLimit`, Anthropic's Models API its `max_input_tokens`. Read
+/// once a process for each endpoint and model; no other provider says.
+fn provider_reported(config: &DriveConfig) -> Option<ModelWindow> {
+    static SAID: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
+    > = std::sync::OnceLock::new();
+    let said = SAID.get_or_init(Default::default);
+    let key = (config.endpoint_url.clone(), config.model.clone());
+    let window = |tokens| ModelWindow {
+        tokens,
+        from: WindowFrom::Provider,
+    };
+    if let Some(tokens) = said.lock().ok()?.get(&key).copied() {
+        return Some(window(tokens));
+    }
+    let host = url::Url::parse(&config.endpoint_url)
+        .ok()?
+        .host_str()?
+        .to_owned();
+    let api_key = config.api_key.as_ref()?.expose();
+    let model = config.model.trim_start_matches("models/");
+    let (url, headers) = match host.as_str() {
+        GEMINI_HOST => (
+            format!("https://{GEMINI_HOST}/v1beta/models/{model}"),
+            vec![RuntimeHttpHeader::new("x-goog-api-key", api_key)],
+        ),
+        ANTHROPIC_HOST => (
+            format!("https://{ANTHROPIC_HOST}/v1/models/{model}"),
+            vec![
+                RuntimeHttpHeader::new("x-api-key", api_key),
+                RuntimeHttpHeader::new(
+                    "anthropic-version",
+                    super::agent_anthropic_messages::MESSAGES_VERSION,
+                ),
+            ],
+        ),
+        _ => return None,
+    };
+    let response = ReqwestHttpTransport::for_drive()
+        .ok()?
+        .with_request_timeout(Some(READ_TIMEOUT))
+        .send(RuntimeHttpRequest {
+            method: HttpMethod::Get,
+            url,
+            headers,
+            body: None,
+        })
+        .ok()
+        .filter(|response| (200..300).contains(&response.status))?;
+    let tokens = reported_tokens(&host, &serde_json::from_str(&response.body).ok()?)?;
+    said.lock().ok()?.insert(key, tokens);
+    Some(window(tokens))
+}
+
+const GEMINI_HOST: &str = "generativelanguage.googleapis.com";
+const ANTHROPIC_HOST: &str = "api.anthropic.com";
+
+/// The window a provider at `host` reports in its model's listing.
+fn reported_tokens(host: &str, model: &Value) -> Option<u64> {
+    let field = match host {
+        GEMINI_HOST => "inputTokenLimit",
+        ANTHROPIC_HOST => "max_input_tokens",
+        _ => return None,
+    };
+    model[field].as_u64().filter(|tokens| *tokens > 0)
 }
 
 /// The window Ollama, at `endpoint`'s origin, serves `model` with: the
@@ -278,6 +353,18 @@ fn thousands(tokens: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider's listing of the model says its window; one that says
+    /// nothing, or another provider's, says none.
+    #[test]
+    fn a_providers_listing_says_its_models_window() {
+        let gemini = serde_json::json!({"name": "models/gemini-3.5-flash-lite", "inputTokenLimit": 1_048_576, "outputTokenLimit": 65_536});
+        let anthropic = serde_json::json!({"id": "claude-opus-5-5", "max_input_tokens": 200_000, "max_tokens": 64_000});
+        assert_eq!(reported_tokens(GEMINI_HOST, &gemini), Some(1_048_576));
+        assert_eq!(reported_tokens(ANTHROPIC_HOST, &anthropic), Some(200_000));
+        assert_eq!(reported_tokens(ANTHROPIC_HOST, &gemini), None);
+        assert_eq!(reported_tokens("api.openai.com", &gemini), None);
+    }
 
     /// Ollama says the window of the runner it loaded each model in.
     #[test]

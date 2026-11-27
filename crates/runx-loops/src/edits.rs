@@ -178,7 +178,11 @@ impl Loops {
             map.insert("brief".to_owned(), Value::String(brief.to_owned()));
         }
         if let Some(inputs) = &edit.inputs {
-            map.insert("inputs".to_owned(), json(inputs)?);
+            let written = map.get("inputs").and_then(Value::as_object).cloned();
+            map.insert(
+                "inputs".to_owned(),
+                Value::Object(merged_inputs(written.unwrap_or_default(), inputs)?),
+            );
         }
         if let Some(on) = &edit.on {
             map.insert("on".to_owned(), json(on)?);
@@ -379,6 +383,52 @@ impl Loops {
     }
 }
 
+/// A loop's inputs with an edit's written in: each input it gives replaces
+/// that one whole, one it gives as null is taken away, and the rest stand,
+/// so an edit names only the inputs it changes.
+///
+/// # Errors
+///
+/// Returns why an input given couldn't be read as JSON.
+pub(crate) fn merged_inputs(
+    mut written: serde_json::Map<String, Value>,
+    edit: &JsonObject,
+) -> Result<serde_json::Map<String, Value>, LoopError> {
+    for (name, value) in edit {
+        match value {
+            JsonValue::Null => {
+                written.remove(name);
+            }
+            value => {
+                written.insert(name.clone(), json(value)?);
+            }
+        }
+    }
+    Ok(written)
+}
+
 fn json<T: serde::Serialize>(written: &T) -> Result<Value, LoopError> {
     serde_json::to_value(written).map_err(|error| LoopError::Invalid(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::merged_inputs;
+
+    /// An edit names only the inputs it changes: each replaces its own
+    /// whole, null takes one away, and the rest stand as written.
+    #[test]
+    fn an_edit_writes_only_the_inputs_it_gives() -> Result<(), Box<dyn std::error::Error>> {
+        let written = json!({"audience": "teams", "mail": {"connector": "nitrosend", "arrives": {"feed": "mail.events"}}, "footer": "Sam"});
+        let edit =
+            serde_json::from_value(json!({"audience": "teams of 50 to 500", "footer": null}))?;
+        let merged = merged_inputs(written.as_object().cloned().unwrap_or_default(), &edit)?;
+        assert_eq!(
+            serde_json::Value::Object(merged),
+            json!({"audience": "teams of 50 to 500", "mail": {"connector": "nitrosend", "arrives": {"feed": "mail.events"}}})
+        );
+        Ok(())
+    }
 }

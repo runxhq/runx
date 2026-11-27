@@ -4236,6 +4236,42 @@ where
                 return Ok(Admission::Settled(Box::new(result)));
             }
         }
+        // A call that may change something, made again as the turn's last
+        // such call was and it completed, with nothing that may change
+        // something made since, is that call, never a second: a model or a
+        // host that sends what it just did again, having lost or doubted the
+        // reply, asks for it once (surface.md, T10). A repeat it means is a
+        // call with other inputs.
+        let reads = self
+            .tools()?
+            .into_iter()
+            .map(|tool| (tool.target, tool.reads))
+            .collect::<Vec<_>>();
+        let changes = |target: &CallTarget| match target {
+            CallTarget::Load => false,
+            target => !reads
+                .iter()
+                .any(|(offered, reads)| *reads && offered == target),
+        };
+        if changes(&target)
+            && let Some(last) = self
+                .ledger
+                .recorded()?
+                .iter()
+                .filter(|call| changes(&call.target))
+                .max_by_key(|call| call.index)
+                .cloned()
+            && matches!(last.outcome, CallOutcome::Completed(_))
+            && last.target == target
+        {
+            let digest = crate::execution::run_record::call_input_digest;
+            if digest(&last.input, &last.context)? == digest(&input, &[])? {
+                let result = self
+                    .ledger
+                    .result(&Made::of(&last), &last.outcome, &last.outputs)?;
+                return Ok(Admission::Settled(Box::new(result)));
+            }
+        }
         let index = self
             .ledger
             .recorded()?
