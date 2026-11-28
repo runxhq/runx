@@ -1,10 +1,10 @@
 //! A loop's history as its views read it (the workspace model's one owner of
 //! it): each run a wake or a person started, what woke it and how it ended,
 //! what each run told the person, what couldn't run, the answers the record
-//! holds, and each message the person said, with the wake that took it. Held
-//! as a model of the loop's record and inbox
-//! ([`runx_runtime::kernel::read_model`]) and folded on as they move, a page
-//! at a time: what woke a wake is read once, as its wake is folded, since its
+//! holds, and each message the person said, with the wake that took it. Kept
+//! as a model of the loop's record and inbox where the store keeps models
+//! ([`runx_runtime::KernelStore::keep_models`]) and folded on as they move,
+//! a page at a time: what woke a wake is read once, as its wake is folded, since its
 //! batch is committed before it. It keeps its latest entries of each kind,
 //! as many as `max.history_kept`; a view that asks for older ones has them
 //! read from the record at its moment ([`Loops::history_since`]).
@@ -15,7 +15,6 @@ use std::sync::Arc;
 use runx_contracts::Actor;
 use runx_contracts::loops::Proposal;
 use runx_contracts::views::{Late, WakeKind, WokenBy};
-use runx_runtime::kernel::read_model::{Fold, Reducer, pull};
 use runx_runtime::{At, Read};
 
 use crate::records::{Ending, GoalRun, InboxEvent, RecordEvent};
@@ -234,12 +233,16 @@ impl Loops {
         read: &Read<'_>,
         name: &LoopName,
     ) -> Result<Arc<History>, LoopError> {
-        let (_, host) = self.streams.identity();
-        pull(
-            &Histories { loops: self },
-            read,
-            &(host, name.as_str().to_owned()),
-            self.held_models(),
+        let host = self.streams.kind();
+        read.model(
+            "loops.history",
+            (&[host.as_str()], name.as_str()),
+            &format!("{host}/{}", name.as_str()),
+            |read, history: &mut History| {
+                fold(self, read, name, history, |_| true)?;
+                history.keep(self.history_kept());
+                Ok(())
+            },
         )
     }
 
@@ -271,32 +274,6 @@ impl Loops {
             .read(&self.env)
             .unwrap_or_else(|_| runx_runtime::settings::Count::HistoryKept.default_count());
         usize::try_from(kept.get()).unwrap_or(usize::MAX)
-    }
-}
-
-/// The reducer of a loop's history, by its host's kind and its name.
-struct Histories<'a> {
-    loops: &'a Loops,
-}
-
-impl Reducer for Histories<'_> {
-    const NAME: &'static str = "loops.history";
-    type Key = (String, String);
-    type Model = History;
-    type Error = LoopError;
-
-    fn advance(
-        &self,
-        fold_at: &Fold<'_>,
-        (_, name): &(String, String),
-        history: &mut History,
-        _from: u64,
-        _to: u64,
-    ) -> Result<(), LoopError> {
-        let name = LoopName::new(name)?;
-        fold(self.loops, fold_at, &name, history, |_| true)?;
-        history.keep(self.loops.history_kept());
-        Ok(())
     }
 }
 

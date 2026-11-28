@@ -350,7 +350,7 @@ pub(crate) mod at_once {
         run_id: &str,
     ) -> Result<RunGlance, RunRecordError> {
         reading(env, cwd, |read| {
-            runx_runtime::run_record::glance(read, env, run_id)
+            runx_runtime::run_record::glance(read, run_id)
         })
     }
 }

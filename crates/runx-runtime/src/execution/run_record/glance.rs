@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use runx_contracts::{Actor, JsonValue, ModelCallUsage, ResolutionRequest};
 
 use super::{HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id};
-use crate::kernel::read_model::{Fold, Reducer, pull};
-use crate::kernel::store::{Read, Source};
+use crate::kernel::store::{Read, Source, tree_of};
 
 /// The most events one page of the tree takes.
 const PAGE: usize = 500;
@@ -125,32 +124,27 @@ impl Said {
 /// A step of a run in the tree: the run's key, the step and its attempt.
 type StepAt = (String, String, u32);
 
-/// Run `run_id` of the workspace `env` names, at a glance, at the moment
-/// `read` reads.
+/// Run `run_id` at a glance, at the moment `read` reads.
 ///
 /// # Errors
 ///
 /// Returns why its tree couldn't be read.
-pub fn glance(
-    read: &Read<'_>,
-    env: &BTreeMap<String, String>,
-    run_id: &str,
-) -> Result<RunGlance, RunRecordError> {
-    fold(read, validate_run_id(run_id)?, super::standing::bound(env))
+pub fn glance(read: &Read<'_>, run_id: &str) -> Result<RunGlance, RunRecordError> {
+    fold(read, validate_run_id(run_id)?)
 }
 
-/// The glance of the run at `run_id` at the moment `read` reads, held as a
-/// model of its
-/// tree and folded on in commit order as the tree moves. What it asks is kept
-/// as the record keeps it: a step's hold names all the step asks, a call that
-/// asks asks until its next event, and a step that ended, or a run that
-/// sealed, asks nothing.
-pub(super) fn fold(
-    read: &Read<'_>,
-    run_id: &str,
-    bound: usize,
-) -> Result<RunGlance, RunRecordError> {
-    let folding = pull(&Glances, read, &run_id.to_owned(), bound)?;
+/// The glance of the run at `run_id` at the moment `read` reads, kept as a
+/// model of its tree where the store keeps models, and folded on in commit
+/// order as the tree moves. What it asks is kept as the record keeps it: a
+/// step's hold names all the step asks, a call that asks asks until its next
+/// event, and a step that ended, or a run that sealed, asks nothing.
+pub(super) fn fold(read: &Read<'_>, run_id: &str) -> Result<RunGlance, RunRecordError> {
+    let folding = read.model(
+        "run.glance",
+        (super::standing::RUN_TREE, tree_of(run_id)),
+        run_id,
+        |read, folding: &mut Folding| folding.advance(read, run_id),
+    )?;
     let mut glance = folding.glance.clone();
     glance.asked = folding
         .open
@@ -158,28 +152,6 @@ pub(super) fn fold(
         .map(|(address, (since, _))| (address.clone(), since.clone()))
         .collect();
     Ok(glance)
-}
-
-/// The reducer of a run tree's glance: folded on from the commit it stood
-/// at, since a tree is only ever appended to.
-struct Glances;
-
-impl Reducer for Glances {
-    const NAME: &'static str = "run.glance";
-    type Key = String;
-    type Model = Folding;
-    type Error = RunRecordError;
-
-    fn advance(
-        &self,
-        fold: &Fold<'_>,
-        run_id: &String,
-        folding: &mut Folding,
-        _from: u64,
-        _to: u64,
-    ) -> Result<(), RunRecordError> {
-        folding.advance(fold, run_id)
-    }
 }
 
 /// A run tree's glance as far as it's folded: the glance, what the fold

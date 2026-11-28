@@ -3,9 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{
-    KernelStore, RunFilter, RunGlance, RunJudged, RunListing, RunRecordError, RunStanding,
-};
+use super::{KernelStore, RunFilter, RunJudged, RunListing, RunRecordError, RunStanding};
 
 /// Run `read` at one moment of the store of the workspace at `cwd`.
 pub(crate) fn at_once<T>(
@@ -35,14 +33,6 @@ pub(crate) fn list_runs(
     at_once(env, cwd, |read| super::list_runs(read, env, cwd, filter))
 }
 
-pub(crate) fn glance(
-    env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
-    run_id: &str,
-) -> Result<RunGlance, RunRecordError> {
-    at_once(env, cwd, |read| super::glance(read, env, run_id))
-}
-
 pub(crate) fn run_standing(
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
@@ -55,14 +45,6 @@ pub(crate) fn run_judged(
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     standing: &RunStanding,
-) -> Result<RunJudged, RunRecordError> {
-    at_once(env, cwd, |read| super::run_judged(read, env, standing))
-}
-
-pub(crate) fn run_view(
-    env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
-    run_id: &str,
-) -> Result<runx_contracts::views::RunView, RunRecordError> {
-    at_once(env, cwd, |read| super::run_view(read, env, cwd, run_id))
+) -> Result<std::sync::Arc<RunJudged>, RunRecordError> {
+    at_once(env, cwd, |read| super::run_judged(read, standing))
 }

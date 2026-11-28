@@ -100,7 +100,7 @@ pub(crate) fn lane(
         {
             continue;
         }
-        let glance = runx_runtime::run_record::glance(read, &loops.env, &woke.run)
+        let glance = runx_runtime::run_record::glance(read, &woke.run)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
         for answer in &glance.answers {
             if in_range(&answer.at) {

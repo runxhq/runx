@@ -1,8 +1,7 @@
 //! Reading a loop's record into its state, and committing what an act
 //! decided at the versions it read: every append or none.
 
-use runx_runtime::kernel::read_model::{Fold, Reducer, pull};
-use runx_runtime::{At, HostAppend, HostStreamError, Read, Reading};
+use runx_runtime::{At, HostAppend, HostStreamError, Read};
 use serde_json::Value;
 
 use crate::file::LoopName;
@@ -41,30 +40,41 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 
 impl Loops {
     /// Loop `name`'s state at the moment `read` reads, folded from its whole
-    /// record, held as a model of it and folded on as it moves.
+    /// record: kept as a model of it where the store keeps models, and
+    /// folded on from the version it stood at as the loop's streams move,
+    /// since a record is only ever appended to.
     ///
     /// # Errors
     ///
     /// Returns why its record couldn't be read.
-    pub fn state(&self, read: &Read<'_>, name: &LoopName) -> Result<LoopState, LoopError> {
-        let (_, host) = self.streams.identity();
-        Ok((*pull(
-            &States { loops: self },
-            read,
-            &(host, name.as_str().to_owned()),
-            self.held_models(),
-        )?)
-        .clone())
+    pub fn state(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+    ) -> Result<std::sync::Arc<LoopState>, LoopError> {
+        let host = self.streams.kind();
+        read.model(
+            "loops.state",
+            (&[host.as_str()], name.as_str()),
+            &format!("{host}/{}", name.as_str()),
+            |read, state: &mut LoopState| {
+                let from = state.version;
+                self.each_fact_after(read, name, from, |placed, event| {
+                    state.apply(placed.version, &event);
+                    Ok(())
+                })
+            },
+        )
     }
 
     /// Loop `name`'s state as the store holds it now: what a writer acts on,
-    /// and commits after at the version it read.
+    /// its own to change, and commits after at the version it read.
     ///
     /// # Errors
     ///
     /// Returns why its record couldn't be read.
     pub fn state_now(&self, name: &LoopName) -> Result<LoopState, LoopError> {
-        self.moment(|read| self.state(read, name))
+        self.moment(|read| self.state(read, name).map(std::sync::Arc::unwrap_or_clone))
     }
 
     /// Every loop here as the store holds it now, as a writer reads them.
@@ -83,38 +93,9 @@ impl Loops {
         self.streams.store()
     }
 
-    /// How many models of each kind of a loop's history this process keeps
-    /// for the workspace's store.
-    pub(crate) fn held_models(&self) -> usize {
-        let held = runx_runtime::settings::Count::HeldModels
-            .read(&self.env)
-            .unwrap_or_else(|_| runx_runtime::settings::Count::HeldModels.default_count());
-        usize::try_from(held.get()).unwrap_or(usize::MAX)
-    }
-
-    /// Run `read` at one moment of the workspace's store, for `reading`, as
-    /// a view of the loops reads it. The loops' files are read as they
-    /// stand: `loops/`, and each file in it, are observed for whoever shows
-    /// the view.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the store couldn't be read, or what `read` returned.
-    pub fn read<T>(
-        &self,
-        reading: &Reading,
-        read: impl FnOnce(&Read<'_>) -> Result<T, LoopError>,
-    ) -> Result<T, LoopError> {
-        let dir = self.cwd.join(crate::LOOPS_DIR);
-        reading.observe_file(&dir);
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            reading.observe_file(&entry.path());
-        }
-        reading.read(self.streams.store(), read)
-    }
-
-    /// Run `read` at one moment of the workspace's store whose dependencies
-    /// no one asks for: a pass's decision, or a command's.
+    /// Run `read` at one moment of the workspace's store, with the models
+    /// the store keeps, if it keeps them. The loops' files are read as they
+    /// stand.
     ///
     /// # Errors
     ///
@@ -318,36 +299,5 @@ impl Loops {
                 Err(error) => return Err(error.into()),
             }
         }
-    }
-}
-
-/// The reducer of a loop's state, by its host's kind and its name: its
-/// record, folded on from the version it stood at, since a record is only
-/// ever appended to.
-struct States<'a> {
-    loops: &'a Loops,
-}
-
-impl Reducer for States<'_> {
-    const NAME: &'static str = "loops.state";
-    type Key = (String, String);
-    type Model = LoopState;
-    type Error = LoopError;
-
-    fn advance(
-        &self,
-        fold: &Fold<'_>,
-        (_, name): &(String, String),
-        state: &mut LoopState,
-        _from: u64,
-        _to: u64,
-    ) -> Result<(), LoopError> {
-        let name = LoopName::new(name)?;
-        let from = state.version;
-        self.loops
-            .each_fact_after(fold, &name, from, |placed, event| {
-                state.apply(placed.version, &event);
-                Ok(())
-            })
     }
 }

@@ -17,18 +17,13 @@ pub const CALL_ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_se
 /// command given, as whom a session's channel vouches for. Both block; the
 /// server runs them apart from its own runtime.
 pub trait ControlHost: Send + Sync + 'static {
-    /// The view at `uri`, one JSON document for each workspace it spans,
-    /// read for `reading`, which keeps what it read.
+    /// The view at `uri` as it reads now, one JSON document for each
+    /// workspace it spans, and what moves it.
     ///
     /// # Errors
     ///
     /// Returns why the view can't be read, said to the client.
-    fn read(
-        &self,
-        by: &Answerers,
-        uri: &str,
-        reading: &crate::kernel::read_model::Reading,
-    ) -> Result<Vec<Value>, String>;
+    fn read(&self, by: &Answerers, uri: &str) -> Result<Viewed, String>;
 
     /// Give the command tool `tool` names, with `arguments`.
     ///
@@ -43,6 +38,43 @@ pub trait ControlHost: Send + Sync + 'static {
         tool: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, ControlRefusal>;
+}
+
+/// A view as it was read: one document for each workspace it spans, the
+/// first instant to come at which it shows something else with nothing else
+/// moving, and what moves it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Viewed {
+    pub documents: Vec<Value>,
+    pub until: Option<std::time::SystemTime>,
+    pub moves: ViewMoves,
+}
+
+impl Viewed {
+    /// `documents`, moved by the stores they name and what runx observes.
+    #[must_use]
+    pub const fn of(documents: Vec<Value>, until: Option<std::time::SystemTime>) -> Self {
+        Self {
+            documents,
+            until,
+            moves: ViewMoves::Stores,
+        }
+    }
+}
+
+/// What moves a view, so whoever watches it is told when it shows something
+/// else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMoves {
+    /// A commit to a store its documents name, and what runx observes as it
+    /// turns: a driver's lock, a file a person edits, the clock.
+    Stores,
+    /// Only reading it again tells, which is done each longest wait: what
+    /// packages, connectors, the registry or the home's config say.
+    Polled,
+    /// It moves as it's read and nothing tells of it: it's read again each
+    /// time it's shown, and never held.
+    Live,
 }
 
 /// Why a host refused a command, and the field of its arguments the refusal

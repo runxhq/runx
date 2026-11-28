@@ -2843,13 +2843,7 @@ fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads(
         env(&work),
     );
     let now = at("2026-11-17T00:00:00Z")?;
-    let today = runx_loops::home::today(
-        &home,
-        None,
-        runx_loops::home::day_of(now),
-        now,
-        &runx_runtime::Reading::new(),
-    )?;
+    let (today, _) = runx_loops::home::today(&home, None, runx_loops::home::day_of(now), now)?;
     let unready: Vec<_> = today
         .unready
         .iter()
@@ -4065,24 +4059,31 @@ fn a_loops_views_from_its_models_are_its_views_worked_out_whole() -> TestResult 
     let loops = open(root)?;
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
-    let store = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
-        &env(root),
-        root,
-    ))?;
     let day = Range {
         from: start,
         until: start + Duration::days(1),
     };
-    let views = |now: DateTime<Utc>| -> TestResult<String> {
-        let (_, lanes) = schedule_lanes(&loops, "work", day)?;
-        let view = loop_view(&loops, "work", &acme, &off(), now)?;
-        let today = today_part(&loops, "work", &off(), day, None, now)?;
-        Ok(serde_json::to_string(&(lanes, view, today))?)
+    // Kept across every point, so each read folds on from the one before.
+    let store = loops.store();
+    store.keep_models();
+    let views = |now: DateTime<Utc>, kept: bool| -> TestResult<String> {
+        let read = |read: &runx_runtime::Read<'_>| {
+            let (_, lanes) = runx_loops::schedule_lanes(&loops, read, "work", day)?;
+            let view = runx_loops::loop_view(&loops, read, "work", &acme, &off(), now)?;
+            let today = runx_loops::today_part(&loops, read, "work", &off(), day, None, now)?;
+            serde_json::to_string(&(lanes, view, today))
+                .map_err(|error| LoopError::Invalid(error.to_string()))
+        };
+        Ok(if kept {
+            loops.moment(read)?
+        } else {
+            store.read_afresh(read)?
+        })
     };
     let same = |now: DateTime<Utc>, when: &str| -> TestResult {
-        let held = views(now)?;
-        runx_runtime::kernel::read_model::forget(&store);
-        assert_eq!(held, views(now)?, "{when}");
+        let held = views(now, true)?;
+        assert!(store.models_kept() > 0, "{when}: the models are kept");
+        assert_eq!(held, views(now, false)?, "{when}");
         Ok(())
     };
     loops.start(&acme, &kam(), start)?;
@@ -4130,10 +4131,11 @@ fn second_day_read(wakes: usize) -> TestResult<u64> {
         until: start + Duration::days(1),
     };
     let now = start + Duration::hours(2);
+    // The day's models are kept between its reads, as the always-on keeps
+    // them.
+    loops.store().keep_models();
     let read = || {
-        loops.read(&runx_runtime::Reading::new(), |read| {
-            runx_loops::today_part(&loops, read, "work", &off(), day, None, now)
-        })
+        loops.moment(|read| runx_loops::today_part(&loops, read, "work", &off(), day, None, now))
     };
     let first = read()?;
     let before = runx_runtime::work_counts::snapshot().store_reads;

@@ -1015,12 +1015,11 @@ impl Loops {
         &self,
         read: &Read<'_>,
         standing: &RunStanding,
-    ) -> Result<(RunWaits, RunJudged), LoopError> {
-        let judged = runx_runtime::run_record::run_judged(read, &self.env, standing)
+    ) -> Result<(RunWaits, std::sync::Arc<RunJudged>), LoopError> {
+        let judged = runx_runtime::run_record::run_judged(read, standing)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
-        // Whose a model's turn is reads the model's config, which nothing
-        // observes yet: whatever shows it is read again each longest wait.
-        read.polled();
+        // Whose a model's turn is reads the model's config, which no commit
+        // moves: whatever shows it is read again as runx turns.
         // A turn another driver works is that driver's: only the run's own
         // turns are ever the person's.
         let owns_a_turn = standing
@@ -1148,7 +1147,7 @@ impl Loops {
                 matches!(ending, Ending::Failed { .. } | Ending::Unavailable { .. })
                     && self
                         .moment(|read| {
-                            runx_runtime::run_record::glance(read, &self.env, run)
+                            runx_runtime::run_record::glance(read, run)
                                 .map_err(|error| LoopError::Runtime(error.to_string()))
                         })?
                         .answers

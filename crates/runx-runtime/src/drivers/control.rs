@@ -56,12 +56,9 @@ impl Control<'_> {
                 // view states.
                 let loops = self
                     .host
-                    .read(
-                        by,
-                        "runx://loops",
-                        &crate::kernel::read_model::Reading::new(),
-                    )
-                    .map_err(|why| refused(why.into()))?;
+                    .read(by, "runx://loops")
+                    .map_err(|why| refused(why.into()))?
+                    .documents;
                 let workspace = loops
                     .first()
                     .and_then(|view| view.get("workspace"))
@@ -150,8 +147,9 @@ impl Driver for Control<'_> {
                 let (key, uri, said) = self.address(*view, &by, &arguments)?;
                 let mut views = self
                     .host
-                    .read(&by, &uri, &crate::kernel::read_model::Reading::new())
-                    .map_err(|why| refused(why.into()))?;
+                    .read(&by, &uri)
+                    .map_err(|why| refused(why.into()))?
+                    .documents;
                 // A run's host serves its own workspace alone, so each of
                 // these is one document.
                 let document = if views.is_empty() {

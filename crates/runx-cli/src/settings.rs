@@ -16,10 +16,7 @@ use runx_runtime::{Instances, KernelStore, WorkspaceEnv};
 /// # Errors
 ///
 /// Returns why its config, a workspace's store or its link couldn't be read.
-pub(crate) fn settings_view(
-    home: &WorkspaceEnv,
-    reading: &runx_runtime::Reading,
-) -> Result<SettingsView, String> {
+pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String> {
     let config = runx_runtime::load_runx_config_file(&home.paths().config_file())
         .map_err(|error| error.to_string())?;
     let mut at = Position::new();
@@ -47,8 +44,8 @@ pub(crate) fn settings_view(
         let store =
             KernelStore::for_project(workspace.paths()).map_err(|error| error.to_string())?;
         // Each workspace's store is read at one moment.
-        let read = reading
-            .read(&store, |read| {
+        let read = store
+            .read(|read| {
                 Ok::<_, runx_runtime::KernelStoreError>(of_workspace(read, &workspace, &id))
             })
             .map_err(|error| error.to_string())??;

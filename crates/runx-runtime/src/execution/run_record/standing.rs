@@ -1,7 +1,8 @@
 //! How a run stands (the workspace model's one owner of it): what every
-//! reader shows of a run, from its record, held as a model of its history
-//! ([`crate::kernel::read_model`]) and worked out again when its record
-//! moves. Whether a driver holds it now is read as it's shown, never held.
+//! reader shows of a run, from its record, kept as a model of its history by
+//! whoever shows it ([`crate::kernel::models`]) and worked out again when its
+//! tree moves. Whether a driver holds it now is read as it's shown, never
+//! kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,8 +18,7 @@ use super::{
     RunEvent, RunRecordError, Started, Stranded, driven, held, standing, standing_event,
     stopped_why, stranded_by, truthful, validate_run_id, waiting_requests,
 };
-use crate::kernel::read_model::{Fold, Reducer, pull};
-use crate::kernel::store::{Read, Source};
+use crate::kernel::store::{Read, Source, StreamEvent as _, tree_of};
 use crate::paths::RunxPaths;
 
 /// How a run stands: its summary, with whether a driver holds it now, and
@@ -180,21 +180,19 @@ pub fn run_standing(
     run_id: &str,
 ) -> Result<RunStanding, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
-    standing_in(read, &paths, validate_run_id(run_id)?, bound(env))
+    standing_in(read, &paths, validate_run_id(run_id)?)
         .and_then(|standing| standing.ok_or_else(|| unknown(run_id)))
 }
 
 /// How run `run_id` stands at the moment `read` reads, in the paths `paths`
-/// give it; none for a stream that isn't a run's. `bound` bounds how many
-/// runs' standings are kept. Whether a driver holds it is read wherever it's
-/// shown: a sealed run's driver may hold it still.
+/// give it; none for a stream that isn't a run's. Whether a driver holds it
+/// is read wherever it's shown: a sealed run's driver may hold it still.
 pub(super) fn standing_in(
     read: &Read<'_>,
     paths: &RunxPaths,
     run_id: &str,
-    bound: usize,
 ) -> Result<Option<RunStanding>, RunRecordError> {
-    let stood = pull(&Standings, read, &run_id.to_owned(), bound)?;
+    let stood = stood(read, run_id)?;
     let Some(stood) = stood.as_ref() else {
         return Ok(None);
     };
@@ -202,7 +200,7 @@ pub(super) fn standing_in(
         stood,
         paths,
         run_id,
-        driven(read, paths, run_id)?,
+        driven(paths, run_id)?,
     )))
 }
 
@@ -213,13 +211,12 @@ pub(super) fn listed_in(
     read: &Read<'_>,
     paths: &RunxPaths,
     run_id: &str,
-    bound: usize,
 ) -> Result<Option<super::RunListEntry>, RunRecordError> {
-    let stood = pull(&Standings, read, &run_id.to_owned(), bound)?;
+    let stood = stood(read, run_id)?;
     let Some(stood) = stood.as_ref() else {
         return Ok(None);
     };
-    let driven = stood.state == RunState::Running && driven(read, paths, run_id)?;
+    let driven = stood.state == RunState::Running && driven(paths, run_id)?;
     Ok(Some(super::list_entry(standing_of(
         stood, paths, run_id, driven,
     ))))
@@ -267,14 +264,6 @@ fn unknown(run_id: &str) -> RunRecordError {
     }
 }
 
-/// How many models of each kind this process keeps of a store's runs.
-pub(super) fn bound(env: &BTreeMap<String, String>) -> usize {
-    let held = crate::settings::Count::HeldModels
-        .read(env)
-        .unwrap_or_else(|_| crate::settings::Count::HeldModels.default_count());
-    usize::try_from(held.get()).unwrap_or(usize::MAX)
-}
-
 /// A run's standing as its record holds it, before whether anything drives
 /// it is read.
 #[derive(Clone, Debug)]
@@ -294,28 +283,23 @@ pub(super) struct Stood {
     retry_due: Option<DateTime<Utc>>,
 }
 
-/// The reducer of a run's standing: worked out again from its record, at
-/// one moment, each time something it read moves.
-struct Standings;
+/// The streams a run's history is in, rooted at its tree's root: its own
+/// and its children's, and the calls of each.
+pub(super) const RUN_TREE: &[&str] = &[RunEvent::KIND];
 
-impl Reducer for Standings {
-    const NAME: &'static str = "run.standing";
-    type Key = String;
-    /// None for a stream that isn't a run's.
-    type Model = Option<Stood>;
-    type Error = RunRecordError;
-
-    fn advance(
-        &self,
-        fold: &Fold<'_>,
-        run_id: &String,
-        stood: &mut Option<Stood>,
-        _from: u64,
-        _to: u64,
-    ) -> Result<(), RunRecordError> {
-        *stood = stood_in(fold, run_id)?;
-        Ok(())
-    }
+/// A run's standing as its record holds it at the moment `read` reads, none
+/// for a stream that isn't a run's: kept where the store keeps models, and
+/// worked out again from its record's tails when its tree moves.
+fn stood(read: &Read<'_>, run_id: &str) -> Result<std::sync::Arc<Option<Stood>>, RunRecordError> {
+    read.model(
+        "run.standing",
+        (RUN_TREE, tree_of(run_id)),
+        run_id,
+        |read, stood: &mut Option<Stood>| {
+            *stood = stood_in(read, run_id)?;
+            Ok(())
+        },
+    )
 }
 
 fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecordError> {
@@ -371,74 +355,64 @@ fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecor
 }
 
 /// What a host judges the run `standing` is of by, at the moment `read`
-/// reads, which `standing` was read at: what its state needs, held as a model
-/// of its record and worked out again as that moves.
+/// reads, which `standing` was read at: what its state needs, kept as a
+/// model of its record and worked out again as its tree moves.
 ///
 /// # Errors
 ///
 /// Returns why the run's record couldn't be read.
 pub fn run_judged(
     read: &Read<'_>,
-    env: &BTreeMap<String, String>,
     standing: &RunStanding,
-) -> Result<RunJudged, RunRecordError> {
+) -> Result<std::sync::Arc<RunJudged>, RunRecordError> {
     // Whether a driver holds it is read, never held: a paused run a driver
     // holds is being worked, and a running one needs nothing judged.
     match standing.run.state {
-        RunState::Running => return Ok(RunJudged::default()),
-        RunState::Paused if standing.run.driven => return Ok(RunJudged::default()),
+        RunState::Running => return Ok(std::sync::Arc::default()),
+        RunState::Paused if standing.run.driven => return Ok(std::sync::Arc::default()),
         _ => {}
     }
     let run_id = standing.run.run_id.as_str();
-    Ok((*pull(&Judgings, read, &run_id.to_owned(), bound(env))?).clone())
+    read.model(
+        "run.judged",
+        (JUDGED_TREE, tree_of(run_id)),
+        run_id,
+        |read, judged: &mut RunJudged| judge(read, run_id, judged),
+    )
 }
 
-/// The reducer of what a host judges a run by: worked out again from its
-/// record, at one moment, each time something it read moves, for the state
-/// the record holds it in, by the engine's own rules.
-struct Judgings;
+/// The streams what's judged of a run reads, rooted at its tree's root: its
+/// tree, and its inbox, where a person's answers wait for a driver.
+const JUDGED_TREE: &[&str] = &[RunEvent::KIND, super::inbox::InboxEvent::KIND];
 
-impl Reducer for Judgings {
-    const NAME: &'static str = "run.judged";
-    type Key = String;
-    type Model = RunJudged;
-    type Error = RunRecordError;
-
-    fn advance(
-        &self,
-        fold: &Fold<'_>,
-        run_id: &String,
-        judged: &mut RunJudged,
-        _from: u64,
-        _to: u64,
-    ) -> Result<(), RunRecordError> {
-        let latest = standing_event(fold, run_id)?.ok_or_else(|| unknown(run_id))?;
-        let (state, ..) = standing(&latest.event);
-        let stranded = match fold.first::<RunEvent>(run_id)?.map(|first| first.event) {
-            Some(RunEvent::Started(started))
-                if matches!(state, RunState::Running | RunState::Paused) =>
-            {
-                stranded_by(&started, || {
-                    ClaimProjection::default()
-                        .in_flight(fold, crate::kernel::store::tree_of(run_id))
-                })?
-            }
-            _ => None,
-        };
-        *judged = RunJudged {
-            stranded,
-            answered: if state == RunState::Paused {
-                crate::execution::skill_front::answers_waiting(fold, run_id)
-                    .map_err(|error| invalid(run_id, error.to_string()))?
-            } else {
-                BTreeSet::new()
-            },
-            changes: if state == RunState::Sealed {
-                claims(fold, run_id, Leaving::World)?
-            } else {
-                RunChanges::default()
-            },
-        };
-        Ok(())
-    }
+/// What a host judges run `run_id` by, at the moment `fold` reads, for the
+/// state its record holds it in, by the engine's own rules.
+fn judge(fold: &Read<'_>, run_id: &str, judged: &mut RunJudged) -> Result<(), RunRecordError> {
+    let latest = standing_event(fold, run_id)?.ok_or_else(|| unknown(run_id))?;
+    let (state, ..) = standing(&latest.event);
+    let stranded = match fold.first::<RunEvent>(run_id)?.map(|first| first.event) {
+        Some(RunEvent::Started(started))
+            if matches!(state, RunState::Running | RunState::Paused) =>
+        {
+            stranded_by(&started, || {
+                ClaimProjection::default().in_flight(fold, crate::kernel::store::tree_of(run_id))
+            })?
+        }
+        _ => None,
+    };
+    *judged = RunJudged {
+        stranded,
+        answered: if state == RunState::Paused {
+            crate::execution::skill_front::answers_waiting(fold, run_id)
+                .map_err(|error| invalid(run_id, error.to_string()))?
+        } else {
+            BTreeSet::new()
+        },
+        changes: if state == RunState::Sealed {
+            claims(fold, run_id, Leaving::World)?
+        } else {
+            RunChanges::default()
+        },
+    };
+    Ok(())
 }

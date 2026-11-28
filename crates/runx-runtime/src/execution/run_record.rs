@@ -64,8 +64,8 @@ mod view;
 
 pub use crate::execution::skill_front::answered;
 pub(crate) use claim::retained_claim;
-pub use driver::DriverLock;
 pub(crate) use driver::driven;
+pub use driver::{DriverLock, drivers_held};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
     RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_scope,
@@ -4459,7 +4459,6 @@ pub fn list_runs(
     let open = state
         .as_deref()
         .is_some_and(|state| matches!(state, "paused" | "running" | "stopped"));
-    let bound = standing::bound(env);
     let mut runs = Vec::new();
     let mut unreadable = Vec::new();
     let mut cursor: Option<Head> = None;
@@ -4489,7 +4488,7 @@ pub fn list_runs(
             }) {
                 continue;
             }
-            let summary = match standing::listed_in(read, &paths, &head.key, bound) {
+            let summary = match standing::listed_in(read, &paths, &head.key) {
                 Ok(Some(summary)) => summary,
                 Ok(None) => continue,
                 Err(error) if unreadable_record(&error) => {

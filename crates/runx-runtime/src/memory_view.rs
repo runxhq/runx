@@ -31,11 +31,7 @@ pub fn workspace_memory(
     env: &BTreeMap<String, String>,
 ) -> Result<(String, u64, Vec<MemoryEntry>), String> {
     // Where a call would read it is read at the moment `read` reads; the
-    // private store holds no revision yet, so whoever shows it reads it
-    // again each longest wait.
-    if let Some(reading) = read.reading() {
-        reading.polled();
-    }
+    // private store holds no revision yet, so the memory view is polled.
     let parameters = private_connector()
         .and_then(|private| {
             Instances::resolve_at(read, &private, env).map_err(|error| error.to_string())

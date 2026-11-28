@@ -32,14 +32,7 @@ pub(crate) fn address(uri: &str) -> Option<(&str, &str, u64)> {
 /// Run `run`'s tab: its frame after `after`, waiting for the tab to repaint
 /// as long as a call is answered in, and that frame again, without its
 /// image, if it hasn't.
-pub(crate) fn view(
-    workspace: &WorkspaceEnv,
-    run: &str,
-    after: u64,
-    reading: &runx_runtime::Reading,
-) -> Result<BrowserView, String> {
-    // A tab moves as it's read, and nothing tells of it: it's never held.
-    reading.live();
+pub(crate) fn view(workspace: &WorkspaceEnv, run: &str, after: u64) -> Result<BrowserView, String> {
     let scope = runx_runtime::browser_workflow_scope(&workspace.paths().artifacts(), run);
     let wait = CALL_ANSWER_WITHIN.as_millis();
     for socket in executors()? {

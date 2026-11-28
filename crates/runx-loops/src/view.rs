@@ -213,9 +213,8 @@ pub fn loop_view(
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
         messages_to: {
-            // Where a message goes is read from the skill's profile, which
-            // nothing observes yet: the view is read again each longest wait.
-            read.polled();
+            // Where a message goes is read from the skill's profile, which no
+            // commit moves: the view is read again as runx turns.
             loops.messages_to(name)?.as_str().into()
         },
         wakes: latest_wakes(loops, read, workspace, name, &state, now)?,
@@ -679,7 +678,7 @@ pub(crate) fn run_line(
     run: &str,
 ) -> Result<Option<String>, LoopError> {
     loops.history(read, name)?.line_or_else(run, || {
-        Ok(runx_runtime::run_record::glance(read, &loops.env, run)
+        Ok(runx_runtime::run_record::glance(read, run)
             .map_err(|error| LoopError::Runtime(error.to_string()))?
             .line())
     })
@@ -720,8 +719,8 @@ pub(crate) fn acts_on(
     let Ok(name) = LoopName::new(target) else {
         return Ok(None);
     };
-    let bytes = match loops.state(read, &name)?.revisions.remove(revision) {
-        Some((bytes, _)) => bytes.into_bytes(),
+    let bytes = match loops.state(read, &name)?.revisions.get(revision) {
+        Some((bytes, _)) => bytes.as_bytes().to_vec(),
         None => match std::fs::read(name.path(loops.cwd())) {
             Ok(bytes) if crate::file::digest(&bytes) == revision => bytes,
             _ => return Ok(None),

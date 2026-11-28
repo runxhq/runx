@@ -7,7 +7,7 @@
 //! run's start carries a host's appends in its own commit
 //! ([`HostEvents`] on the run's request).
 
-use crate::kernel::read_model::At;
+use crate::kernel::store::At;
 use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -148,11 +148,11 @@ impl HostStreams {
         Ok((self.store.key(), at.moment().position()?))
     }
 
-    /// What names these streams across every store and host: their store's
-    /// key and their host's kind.
+    /// The stream kind these streams are kept under in their store: their
+    /// host's.
     #[must_use]
-    pub fn identity(&self) -> (String, String) {
-        (self.store.key(), self.host.kind())
+    pub fn kind(&self) -> String {
+        self.host.kind()
     }
 
     /// The version `key` is at where `at` reads: 0 when it holds nothing.

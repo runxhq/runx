@@ -304,10 +304,11 @@ fn read_run_page(
     let paths = RunxPaths::resolve(env, cwd);
     let run_id = validate_run_id(run_id)?;
     // A run that isn't recorded is unknown, whatever cursor it's given.
-    let standing = super::standing::standing_in(read, &paths, run_id, super::standing::bound(env))?
-        .ok_or_else(|| RunRecordError::UnknownRun {
+    let standing = super::standing::standing_in(read, &paths, run_id)?.ok_or_else(|| {
+        RunRecordError::UnknownRun {
             run_id: run_id.to_owned(),
-        })?;
+        }
+    })?;
     let after = match after {
         Some(cursor) => Cursor::decode(cursor, run_id)?.after,
         None => 0,
@@ -382,7 +383,7 @@ pub fn departed_session(
     let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
     store.read(|read| {
-        if !readable_start(read, run_id)?.is_session() || driven(read, &paths, run_id)? {
+        if !readable_start(read, run_id)?.is_session() || driven(&paths, run_id)? {
             return Ok(false);
         }
         let waiting = waiting_requests(read, run_id)?;

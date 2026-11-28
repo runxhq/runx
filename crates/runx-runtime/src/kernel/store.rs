@@ -18,8 +18,7 @@
 //! The file carries its own SQLite `application_id`. A `store` connector
 //! binding cannot open it, and this store refuses any other database.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
@@ -327,21 +326,11 @@ impl Durability {
 /// standing approvals and effect custody travel together.
 pub struct KernelStore {
     path: PathBuf,
-    /// This opening of the store, apart from every other in the process: a
-    /// store set aside and opened again at its path is another.
-    id: u64,
     readers: Readers,
     writer: Mutex<Connection>,
-}
-
-/// The next opening of a store's id.
-static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-impl Drop for KernelStore {
-    /// What's kept of this store's history goes with it.
-    fn drop(&mut self) {
-        super::read_model::let_go(self.id);
-    }
+    /// What this opening keeps of its history for its readers, once a
+    /// process that sweeps them has it keep them.
+    pub(super) models: OnceLock<super::models::Models>,
 }
 
 /// A store's read connections: those idle, how many are open, and as many as
@@ -428,18 +417,6 @@ impl Readers {
     }
 }
 
-/// A stream committed to in a range of the store's positions: its kind, its
-/// key, the root of its tree, and its last commit in the range.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MovedStream {
-    pub stream: String,
-    pub key: String,
-    pub tree: String,
-    pub sequence: u64,
-    /// Whether the stream began in the range.
-    pub began: bool,
-}
-
 impl std::fmt::Debug for KernelStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -514,9 +491,9 @@ impl KernelStore {
         stores.retain(|_, store| store.strong_count() > 0);
         let store = Arc::new(Self {
             path: path.clone(),
-            id: OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             readers: Readers::new(),
             writer: Mutex::new(connection),
+            models: OnceLock::new(),
         });
         stores.insert(path, Arc::downgrade(&store));
         Ok(store)
@@ -525,11 +502,6 @@ impl KernelStore {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// This opening of the store, apart from every other in the process.
-    pub(crate) const fn id(&self) -> u64 {
-        self.id
     }
 
     /// What names this store to whoever reads a view of it: the digest of
@@ -838,8 +810,7 @@ SELECT head.key, head.version, head.event_type, head.updated_at, head.sequence
 
 /// Where a read of a store's history reads: the store's latest, a reader
 /// leased for each read, as the writer side reads it; or one moment of it, a
-/// [`Read`] or a model worked out at one ([`super::read_model::Fold`]),
-/// recording what each read depended on. Each read is written once, here.
+/// [`Read`]. Each read is written once, here.
 pub(crate) trait Source {
     /// The store it reads.
     fn store(&self) -> &KernelStore;
@@ -850,9 +821,6 @@ pub(crate) trait Source {
     ///
     /// Returns why no reader could be had.
     fn connection(&self) -> Result<Reader<'_>, KernelStoreError>;
-
-    /// A read depended on `watch`.
-    fn depends(&self, watch: impl FnOnce() -> super::read_model::Watch);
 
     /// Every event in a kernel stream, verified against its chain.
     fn read_stream<E: StreamEvent>(&self, key: &str) -> Result<Vec<Recorded<E>>, KernelStoreError> {
@@ -867,10 +835,6 @@ pub(crate) trait Source {
 
     /// The event that opened a kernel stream, checked against its chain link.
     fn first<E: StreamEvent>(&self, key: &str) -> Result<Option<Recorded<E>>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Stream {
-            kind: E::KIND.to_owned(),
-            key: key.to_owned(),
-        });
         let row = self
             .connection()?
             .query_row(
@@ -933,12 +897,6 @@ pub(crate) trait Source {
     /// `<root>/...`, in key order. A root key holds no `/`, so the range
     /// `[<root>/, <root>0)` holds exactly its descendants.
     fn tree_heads<E: StreamEvent>(&self, root: &str) -> Result<Vec<Head>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            // A commit names the root of its tree: one below a child is a
-            // commit to its root's tree.
-            root: tree_of(root).to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -962,10 +920,6 @@ pub(crate) trait Source {
     /// order: what one call's streams hold, read without the rest of its
     /// run's tree.
     fn heads_from<E: StreamEvent>(&self, prefix: &str) -> Result<Vec<Head>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: tree_of(prefix).to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -986,12 +940,6 @@ pub(crate) trait Source {
         root: &str,
         event_type: &str,
     ) -> Result<Vec<String>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            // A commit names the root of its tree: one below a child is a
-            // commit to its root's tree.
-            root: tree_of(root).to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1041,10 +989,6 @@ pub(crate) trait Source {
         after: u64,
         limit: usize,
     ) -> Result<Vec<TreeEvent<E>>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: root.to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1106,10 +1050,6 @@ pub(crate) trait Source {
 
     /// The last commit in `root`'s stream tree; zero when it holds none.
     fn tree_sequence<E: StreamEvent>(&self, root: &str) -> Result<u64, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: root.to_owned(),
-        });
         let sequence = self
             .connection()?
             .query_row(
@@ -1146,14 +1086,6 @@ pub(crate) trait Source {
         since: Option<&str>,
         roots: bool,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        self.depends(|| {
-            let kind = E::KIND.to_owned();
-            if roots {
-                super::read_model::Watch::Roots { kind }
-            } else {
-                super::read_model::Watch::Kind { kind }
-            }
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1194,9 +1126,6 @@ pub(crate) trait Source {
     /// The heads of root runs still open, oldest activity first, from the
     /// partial head index.
     fn open_run_heads(&self) -> Result<Vec<Head>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Roots {
-            kind: "run".to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(OPEN_RUN_HEADS)
@@ -1243,9 +1172,6 @@ pub(crate) trait Source {
     /// belongs to, by id with the blob that holds it; none when the record
     /// holds no receipt by that id.
     fn receipts_beside(&self, id: &str) -> Result<Vec<(String, String)>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Kind {
-            kind: "run".to_owned(),
-        });
         let connection = self.connection()?;
         let tree = connection
             .query_row(
@@ -1280,9 +1206,6 @@ pub(crate) trait Source {
     /// Retained receipt ids from sealed root runs. Open runs still publish
     /// receipt projections through their normal completion path.
     fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Kind {
-            kind: "run".to_owned(),
-        });
         let connection = self.connection()?;
         let mut query = connection
             .prepare_cached(
@@ -1301,9 +1224,6 @@ pub(crate) trait Source {
     }
 
     fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Kind {
-            kind: "run".to_owned(),
-        });
         self.connection()?
             .query_row(
                 "SELECT digest FROM kernel_receipts AS receipt
@@ -1371,10 +1291,6 @@ pub(crate) trait Source {
         after: u64,
         limit: Option<usize>,
     ) -> Result<Vec<StoredRow>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Stream {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1442,49 +1358,44 @@ pub(crate) trait Source {
         kind: &str,
         key: &str,
     ) -> Result<Option<Recorded<E>>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Stream {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-        });
         let connection = self.connection()?;
         latest_kind_on(&connection, self.store().path(), kind, key)
     }
 
-    /// Each stream committed to after position `after`, up to and at
-    /// `through`, with its last commit there: one range of the commit order,
-    /// whichever process committed.
+    /// Each tree committed to after position `after` through `through`, by
+    /// its stream kind and its root, once, with the first position that
+    /// touched it: what a store's models are told moved, whichever process
+    /// committed.
     ///
     /// # Errors
     ///
     /// Returns why the store couldn't be read.
-    fn moved(&self, after: u64, through: u64) -> Result<Vec<MovedStream>, KernelStoreError> {
+    fn moved_trees(
+        &self,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<(String, String, u64)>, KernelStoreError> {
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT stream, key, tree, MAX(sequence), MIN(version) FROM kernel_events
-                 WHERE sequence > ?1 AND sequence <= ?2 GROUP BY stream, key",
+                "SELECT stream, tree, MIN(sequence) FROM kernel_events
+                 WHERE sequence > ?1 AND sequence <= ?2 GROUP BY stream, tree",
             )
             .map_err(|source| self.store().database("preparing what moved", source))?;
         statement
             .query_map(params![after as i64, through as i64], |row| {
                 crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-                Ok(MovedStream {
-                    stream: row.get(0)?,
-                    key: row.get(1)?,
-                    tree: row.get(2)?,
-                    sequence: row.get::<_, i64>(3)? as u64,
-                    began: row.get::<_, i64>(4)? == 1,
-                })
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                ))
             })
             .and_then(Iterator::collect)
             .map_err(|source| self.store().database("reading what moved", source))
     }
 
     fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Stream {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-        });
         self.connection()?
             .query_row(
                 "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
@@ -1509,10 +1420,6 @@ pub(crate) trait Source {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Keys {
-            kind: kind.to_owned(),
-            last: last.map(str::to_owned),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1539,9 +1446,6 @@ pub(crate) trait Source {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        self.depends(|| super::read_model::Watch::Kind {
-            kind: kind.to_owned(),
-        });
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1568,10 +1472,6 @@ impl Source for KernelStore {
         let (readers, connection) = self.lease()?;
         Ok(Reader::lent(readers, connection))
     }
-
-    /// The writer side reads the latest, and depends on nothing a reader
-    /// is told of.
-    fn depends(&self, _watch: impl FnOnce() -> super::read_model::Watch) {}
 }
 
 impl Source for Arc<KernelStore> {
@@ -1582,8 +1482,6 @@ impl Source for Arc<KernelStore> {
     fn connection(&self) -> Result<Reader<'_>, KernelStoreError> {
         Source::connection(&**self)
     }
-
-    fn depends(&self, _watch: impl FnOnce() -> super::read_model::Watch) {}
 }
 
 /// The store's position as `connection` reads it.
@@ -1599,26 +1497,28 @@ fn position_on(connection: &Connection, store: &KernelStore) -> Result<u64, Kern
 }
 
 /// One moment of a store's history, as a reader reads it
-/// ([`KernelStore::read`], [`super::read_model::Reading::read`]): every
-/// read through it reads in one read transaction, at the store's position as
-/// it began, whatever commits meanwhile, and what each read depended on is
-/// kept for the reading it belongs to. It holds one of the store's readers
-/// until it ends, so whoever reads through it never waits on another
-/// thread's read.
+/// ([`KernelStore::read`]): every read through it reads in one read
+/// transaction, at the store's position as it began, whatever commits
+/// meanwhile. It holds one of the store's readers until it ends, so whoever
+/// reads through it never waits on another thread's read, and shares the
+/// models the store keeps, if it keeps them ([`Read::model`]).
 pub struct Read<'a> {
     store: &'a Arc<KernelStore>,
     connection: Option<Connection>,
     /// Its position, once its transaction began and read it.
     at: Option<u64>,
-    depended: RefCell<HashSet<super::read_model::Watch>>,
-    reading: Option<&'a super::read_model::Reading>,
+    models: Option<&'a super::models::Models>,
+    /// The first instant to come at which what a view read through it shows
+    /// changes with nothing else moving.
+    deadline: std::cell::Cell<Option<std::time::SystemTime>>,
 }
 
 impl<'a> Read<'a> {
-    /// A moment of `store`, for `reading` when one asks what it depends on.
-    pub(crate) fn begin(
+    /// A moment of `store`, with `models` brought to it: those it keeps, or
+    /// none.
+    pub(super) fn begin(
         store: &'a Arc<KernelStore>,
-        reading: Option<&'a super::read_model::Reading>,
+        models: Option<&'a super::models::Models>,
     ) -> Result<Self, KernelStoreError> {
         let (_, connection) = store.lease()?;
         // Held before its transaction begins, so a connection that can't
@@ -1627,8 +1527,8 @@ impl<'a> Read<'a> {
             store,
             connection: Some(connection),
             at: None,
-            depended: RefCell::default(),
-            reading,
+            models: None,
+            deadline: std::cell::Cell::new(None),
         };
         let connection = read.held();
         connection
@@ -1638,7 +1538,16 @@ impl<'a> Read<'a> {
         crate::work_counts::count(crate::work_counts::Work::StoreRead);
         let at = position_on(connection, store)?;
         read.at = Some(at);
+        if let Some(models) = models {
+            models.begin_read(at, |after| read.moved_trees(after, at))?;
+            read.models = Some(models);
+        }
         Ok(read)
+    }
+
+    /// The models its store keeps, if it keeps them.
+    pub(crate) const fn models(&self) -> Option<&'a super::models::Models> {
+        self.models
     }
 
     /// The connection it reads on.
@@ -1660,51 +1569,21 @@ impl<'a> Read<'a> {
         self.store
     }
 
-    /// The reading it's for, when one asks what it depends on.
-    #[must_use]
-    pub fn reading(&self) -> Option<&super::read_model::Reading> {
-        self.reading
-    }
-
-    /// Where what each read through it depended on is kept.
-    pub(crate) const fn depended(&self) -> &RefCell<HashSet<super::read_model::Watch>> {
-        &self.depended
-    }
-
-    /// It read the file or directory at `path`, as it is now, for its
-    /// reading.
-    pub fn observe_file(&self, path: &Path) {
-        if let Some(reading) = self.reading {
-            reading.observe_file(path);
-        }
-    }
-
-    /// It found the lock file at `path` held, or not, for its reading.
-    pub(crate) fn observe_lock(&self, path: &Path, held: bool) {
-        if let Some(reading) = self.reading {
-            reading.observe_lock(path, held);
-        }
-    }
-
-    /// What it shows changes at `at`, on runx's clock, with nothing else
-    /// moving, for its reading.
+    /// What a view read through it shows changes at `at`, on runx's clock,
+    /// with nothing else moving: one that's come changes nothing more.
     pub fn observe_deadline(&self, at: std::time::SystemTime) {
-        if let Some(reading) = self.reading {
-            reading.observe_deadline(at);
+        if at <= crate::time::now() {
+            return;
         }
+        let earliest = self.deadline.get().map_or(at, |deadline| deadline.min(at));
+        self.deadline.set(Some(earliest));
     }
 
-    /// It read something no commit moves and no observation says, which
-    /// only reading it again tells, for its reading.
-    pub fn polled(&self) {
-        if let Some(reading) = self.reading {
-            reading.polled();
-        }
-    }
-
-    /// What a model pulled at it depended on.
-    pub(crate) fn depends_on(&self, watches: &HashSet<super::read_model::Watch>) {
-        self.depended.borrow_mut().extend(watches.iter().cloned());
+    /// The first instant to come at which what a view read through it shows
+    /// changes with nothing else moving.
+    #[must_use]
+    pub fn deadline(&self) -> Option<std::time::SystemTime> {
+        self.deadline.get()
     }
 }
 
@@ -1716,18 +1595,14 @@ impl Source for Read<'_> {
     fn connection(&self) -> Result<Reader<'_>, KernelStoreError> {
         Ok(Reader::pinned(self.held()))
     }
-
-    fn depends(&self, watch: impl FnOnce() -> super::read_model::Watch) {
-        self.depended.borrow_mut().insert(watch());
-    }
 }
 
 impl Drop for Read<'_> {
-    /// What it read goes to its reading, its transaction ends and its
-    /// connection goes back to the readers.
+    /// Its transaction ends and its connection goes back to the readers, and
+    /// the models it read with no longer keep a version for its moment.
     fn drop(&mut self) {
-        if let (Some(reading), Some(at)) = (self.reading, self.at) {
-            reading.record(self.store, at, self.depended.take());
+        if let (Some(models), Some(at)) = (self.models, self.at) {
+            models.end_read(at);
         }
         let Some(connection) = self.connection.take() else {
             return;
@@ -1750,9 +1625,8 @@ impl Drop for Read<'_> {
 }
 
 impl KernelStore {
-    /// Run `read` at one moment of this store, whose dependencies no one
-    /// asks for: a command's read, or the writer side's where it needs one
-    /// moment.
+    /// Run `read` at one moment of this store, with the models it keeps, if
+    /// it keeps them ([`KernelStore::keep_models`]).
     ///
     /// # Errors
     ///
@@ -1761,8 +1635,82 @@ impl KernelStore {
         self: &Arc<Self>,
         read: impl FnOnce(&Read<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let moment = Read::begin(self, None)?;
+        let moment = Read::begin(self, self.models.get())?;
         read(&moment)
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::KernelStore {}
+    impl Sealed for std::sync::Arc<super::KernelStore> {}
+    impl Sealed for super::Read<'_> {}
+}
+
+/// Where a read of a store reads: its latest, as a writer reads what it
+/// appends after; or one moment, a [`Read`]. A host's own streams are read
+/// through it ([`crate::HostStreams`]); what it reads of the kernel's is
+/// read through its owners.
+pub trait At: sealed::Sealed {
+    #[doc(hidden)]
+    fn moment(&self) -> Moment<'_>;
+}
+
+/// What a read through an [`At`] reads on.
+#[doc(hidden)]
+pub enum Moment<'a> {
+    Latest(&'a KernelStore),
+    Pinned {
+        store: &'a KernelStore,
+        connection: &'a Connection,
+        at: u64,
+    },
+}
+
+impl Moment<'_> {
+    /// The store's position it reads at: the latest's, or its moment's.
+    pub(crate) fn position(&self) -> Result<u64, KernelStoreError> {
+        match self {
+            Self::Latest(store) => store.position(),
+            Self::Pinned { at, .. } => Ok(*at),
+        }
+    }
+}
+
+impl At for KernelStore {
+    fn moment(&self) -> Moment<'_> {
+        Moment::Latest(self)
+    }
+}
+
+impl At for Arc<KernelStore> {
+    fn moment(&self) -> Moment<'_> {
+        Moment::Latest(self)
+    }
+}
+
+impl At for Read<'_> {
+    fn moment(&self) -> Moment<'_> {
+        Moment::Pinned {
+            store: self.store,
+            connection: self.held(),
+            at: self.at(),
+        }
+    }
+}
+
+impl Source for Moment<'_> {
+    fn store(&self) -> &KernelStore {
+        match self {
+            Self::Latest(store) | Self::Pinned { store, .. } => store,
+        }
+    }
+
+    fn connection(&self) -> Result<Reader<'_>, KernelStoreError> {
+        match self {
+            Self::Latest(store) => Source::connection(*store),
+            Self::Pinned { connection, .. } => Ok(Reader::pinned(connection)),
+        }
     }
 }
 

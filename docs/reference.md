@@ -598,10 +598,6 @@ through. `runx config unset <key>` returns a setting to runx's default.
 - `max.script_calls` (10,000): the calls a script a turn runs may make, since
   no step states its `max_calls`; a script step's own `max_calls` is any
   count;
-- `max.held_models` (4,096): the most models of a workspace's history a
-  long-lived runx holds for each kind of model (a run's glance, a loop's
-  wakes), the least recently read let go first and worked out again when it's
-  next read;
 - `max.history_kept` (1,000): the most entries of each kind (wakes,
   proposals, answers, messages) a loop's history keeps for its views, its
   latest; a view of older ones reads them from the loop's record;

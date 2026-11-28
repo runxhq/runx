@@ -14,8 +14,7 @@ use runx_contracts::views::{
 use runx_contracts::{ModelCallSent, RunCallOutcome, RunEventFact};
 
 use super::{RunEvent, RunRecordError};
-use crate::kernel::read_model::{self, Reducer, pull};
-use crate::kernel::store::{Read, Source};
+use crate::kernel::store::{Read, Source, tree_of};
 use crate::paths::RunxPaths;
 
 /// A part of what the model read is worth a look when it went again in at
@@ -97,22 +96,18 @@ pub fn run_view(
 ) -> Result<RunView, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let run_id = super::validate_run_id(run_id)?;
-    let bound = super::standing::bound(env);
     {
-        let standing =
-            super::standing::standing_in(read, &paths, run_id, bound)?.ok_or_else(|| {
-                RunRecordError::UnknownRun {
-                    run_id: run_id.to_owned(),
-                }
-            })?;
-        let glance = super::glance::fold(read, run_id, bound)?;
-        let traced = pull(
-            &Traces {
-                paths: paths.clone(),
-            },
-            read,
-            &run_id.to_owned(),
-            bound,
+        let standing = super::standing::standing_in(read, &paths, run_id)?.ok_or_else(|| {
+            RunRecordError::UnknownRun {
+                run_id: run_id.to_owned(),
+            }
+        })?;
+        let glance = super::glance::fold(read, run_id)?;
+        let traced = read.model(
+            "run.trace",
+            (super::standing::RUN_TREE, tree_of(run_id)),
+            run_id,
+            |read, traced: &mut Traced| traced.advance(read, &paths, run_id),
         )?;
         let steps = traced.fold.steps.values().cloned().collect::<Vec<_>>();
         let findings = findings(&steps);
@@ -175,14 +170,10 @@ pub fn run_view(
     }
 }
 
-/// The reducer of a run's trace: its tree's events, as a run read projects
-/// them, folded on in commit order into its steps, with what each call acted
-/// on, from the input its own event names, and the result it sealed.
-struct Traces {
-    paths: RunxPaths,
-}
-
-/// A run's trace as far as it's folded.
+/// A run's trace as far as it's folded: its tree's events, as a run read
+/// projects them, folded on in commit order into its steps, with what each
+/// call acted on, from the input its own event names, and the result it
+/// sealed.
 #[derive(Clone, Default)]
 struct Traced {
     fold: Fold,
@@ -194,30 +185,25 @@ struct Traced {
     after: u64,
 }
 
-impl Reducer for Traces {
-    const NAME: &'static str = "run.trace";
-    type Key = String;
-    type Model = Traced;
-    type Error = RunRecordError;
-
+impl Traced {
+    /// Fold on what run `run_id`'s tree committed since it was folded, as
+    /// `fold` reads it, in the paths `paths` give it.
     fn advance(
-        &self,
-        fold: &read_model::Fold<'_>,
-        run_id: &String,
-        traced: &mut Traced,
-        _from: u64,
-        _to: u64,
+        &mut self,
+        fold: &Read<'_>,
+        paths: &RunxPaths,
+        run_id: &str,
     ) -> Result<(), RunRecordError> {
         let mut sealed = false;
         loop {
-            let page = fold.tree_after::<RunEvent>(run_id, traced.after, TRACE_PAGE)?;
+            let page = fold.tree_after::<RunEvent>(run_id, self.after, TRACE_PAGE)?;
             let Some(last) = page.last() else {
                 break;
             };
-            traced.after = last.recorded.sequence;
+            self.after = last.recorded.sequence;
             for event in page {
                 sealed |=
-                    event.key == *run_id && matches!(event.recorded.event, RunEvent::Sealed(_));
+                    event.key == run_id && matches!(event.recorded.event, RunEvent::Sealed(_));
                 // Where a call's input is kept: its blob, as its event names
                 // it. The fact's `input_digest` is the input's identity, its
                 // canonical digest, which is no address of the bytes kept.
@@ -225,20 +211,19 @@ impl Reducer for Traces {
                     RunEvent::Call(call) => Some(call.input.clone()),
                     _ => None,
                 };
-                if let Some(record) =
-                    super::read::project(fold, &self.paths, &event.key, event.recorded)?
+                if let Some(record) = super::read::project(fold, paths, &event.key, event.recorded)?
                 {
                     // What a call acted on is read from the input it was
                     // made with, once for each input.
                     let subject = match (&record.event, kept) {
-                        (RunEventFact::Call { target, .. }, Some(kept)) => traced
+                        (RunEventFact::Call { target, .. }, Some(kept)) => self
                             .subjects
                             .entry(kept.clone())
                             .or_insert_with(|| subject(fold, target, kept.as_str()))
                             .clone(),
                         _ => None,
                     };
-                    traced.fold.event(
+                    self.fold.event(
                         record.stream.as_str(),
                         record.committed_at.as_str(),
                         record.event,
@@ -248,7 +233,7 @@ impl Reducer for Traces {
             }
         }
         if sealed {
-            traced.result = sealed_result(fold, run_id, RESULT_MOST)?;
+            self.result = sealed_result(fold, run_id, RESULT_MOST)?;
         }
         Ok(())
     }

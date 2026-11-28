@@ -11,7 +11,7 @@ use crate::adapter::InvocationOutput;
 use crate::execution::engine::StepRun;
 use crate::receipts::{RunScope, RuntimeReceiptSignatureConfig, step_receipt, workflow_receipt};
 
-use super::test_reads::{glance, list_runs, read_run, run_judged, run_standing, run_view};
+use super::test_reads::{list_runs, read_run, run_judged, run_standing};
 
 fn signature() -> RuntimeReceiptSignatureConfig {
     RuntimeReceiptSignatureConfig::fixture().expect("fixture signer")
@@ -1518,7 +1518,7 @@ fn a_glance_counts_what_a_call_asks_as_asked() {
     start(&log, &JsonObject::new());
     let glance = || {
         store
-            .read(|read| glance::fold(read, "run_glance_1", 64))
+            .read(|read| glance::fold(read, "run_glance_1"))
             .unwrap()
     };
 
@@ -1562,7 +1562,7 @@ fn a_glance_asks_nothing_a_step_or_a_call_has_put_behind_it() {
     start(&log, &JsonObject::new());
     let glance = || {
         store
-            .read(|read| glance::fold(read, "run_glance_2", 64))
+            .read(|read| glance::fold(read, "run_glance_2"))
             .unwrap()
     };
     let retry_of = |at: &str| {
@@ -2940,26 +2940,38 @@ fn what_the_person_did_is_read_from_a_run_at_any_depth_below() {
     );
 }
 
-/// A run's glance, standing and trace, the models its views read, at
-/// `workspace`.
+/// Every model of run `run_id` of the workspace at `workspace`, read at one
+/// moment of its store: with what the store keeps when `kept`, and worked
+/// out afresh when not.
 fn models(
     env: &BTreeMap<String, String>,
     workspace: &std::path::Path,
     run_id: &str,
+    kept: bool,
 ) -> (
     RunGlance,
     RunStanding,
-    RunJudged,
+    Arc<RunJudged>,
     runx_contracts::views::RunView,
 ) {
-    let standing = run_standing(env, workspace, run_id).unwrap();
-    let judged = run_judged(env, workspace, &standing).unwrap();
-    (
-        glance(env, workspace, run_id).unwrap(),
-        standing,
-        judged,
-        run_view(env, workspace, run_id).unwrap(),
-    )
+    let store =
+        KernelStore::for_project(&crate::paths::RunxPaths::resolve(env, workspace)).unwrap();
+    let read = |read: &crate::kernel::store::Read<'_>| -> Result<_, RunRecordError> {
+        let standing = super::run_standing(read, env, workspace, run_id)?;
+        let judged = super::run_judged(read, &standing)?;
+        Ok((
+            super::glance(read, run_id)?,
+            standing,
+            judged,
+            super::run_view(read, env, workspace, run_id)?,
+        ))
+    };
+    if kept {
+        store.read(read)
+    } else {
+        store.read_afresh(read)
+    }
+    .unwrap()
 }
 
 /// Each model of a run, folded on as its record moves, is the model worked
@@ -2971,10 +2983,12 @@ fn a_runs_models_folded_on_are_its_models_worked_out_whole() {
     let (env, store) = project_env(&workspace);
     let at = workspace.path();
     let log = RunLog::open(Arc::clone(&store), "run_models").unwrap();
+    // Kept across every point, so each read folds on from the one before.
+    store.keep_models();
     let same = |when: &str| {
-        let held = models(&env, at, "run_models");
-        crate::kernel::read_model::forget(&store);
-        assert_eq!(held, models(&env, at, "run_models"), "{when}");
+        let held = models(&env, at, "run_models", true);
+        assert!(store.models_kept() > 0, "{when}: the models are kept");
+        assert_eq!(held, models(&env, at, "run_models", false), "{when}");
     };
     start(&log, &JsonObject::new());
     same("started");
@@ -3104,22 +3118,23 @@ fn a_run_whose_driver_was_killed_is_shown_driven_by_nobody() {
         said.any(|line| line.is_ok_and(|line| line == "held")),
         "the driver took its lock"
     );
-    let reading = crate::kernel::read_model::Reading::new();
-    let shown = reading
-        .read(&store, |read| super::run_view(read, &env, at, "run_killed"))
-        .unwrap();
-    let read = reading.finish();
-    assert!(shown.run.driven, "shown driven while its driver holds it");
-    assert!(read.observations_stand());
+    // The view's models are kept across both reads, as the always-on keeps
+    // them: whether a driver holds the run is read as it's shown, never kept.
+    store.keep_models();
+    let driven = || {
+        store
+            .read(|read| super::run_view(read, &env, at, "run_killed"))
+            .unwrap()
+            .run
+            .driven
+    };
+    assert!(driven(), "shown driven while its driver holds it");
     let position = store.position().unwrap();
     driver.kill().unwrap();
     driver.wait().unwrap();
     assert_eq!(store.position().unwrap(), position, "nothing was committed");
-    assert!(
-        !read.observations_stand(),
-        "what showed it driven no longer stands"
-    );
-    assert!(!run_view(&env, at, "run_killed").unwrap().run.driven);
+    assert!(store.models_kept() > 0, "its models are still kept");
+    assert!(!driven(), "shown driven by nobody, from the same models");
 }
 
 /// A run its driver sealed is shown driven while the driver holds it still,
@@ -3156,25 +3171,36 @@ fn a_sealed_run_is_shown_driven_while_its_driver_holds_it() {
     assert_eq!(shown(), (RunState::Sealed, false));
 }
 
-/// Models held past their bound are let go, the least recently read first,
-/// and worked out whole again: each read of runs taking turns is what a cold
-/// read of it gives.
+/// A run's models no read asked for in the last two turns are let go when
+/// their keeper sweeps, and worked out whole again as a cold read gives
+/// them; a model a read asks for in every turn is kept however the sweeps
+/// fall.
 #[test]
-fn models_past_their_bound_are_worked_out_whole_again() {
+fn a_model_no_read_asks_for_is_let_go_and_worked_out_whole_again() {
     let workspace = tempfile::tempdir().unwrap();
-    let (mut env, store) = project_env(&workspace);
-    env.insert("RUNX_MAX_HELD_MODELS".to_owned(), "1".to_owned());
+    let (env, store) = project_env(&workspace);
     let at = workspace.path();
-    for run in ["run_bound_a", "run_bound_b"] {
+    for run in ["run_swept_a", "run_swept_b"] {
         let log = RunLog::open(Arc::clone(&store), run).unwrap();
         start(&log, &JsonObject::new());
         record_call(&log, "ask", 1, &pending(&approval("ask/1")));
     }
+    store.keep_models();
+    let held = models(&env, at, "run_swept_a", true);
+    let kept_of_one = store.models_kept();
     for _ in 0..3 {
-        for run in ["run_bound_a", "run_bound_b"] {
-            let held = models(&env, at, run);
-            crate::kernel::read_model::forget(&store);
-            assert_eq!(held, models(&env, at, run), "{run}");
-        }
+        models(&env, at, "run_swept_b", true);
+        store.sweep_models();
     }
+    assert_eq!(
+        store.models_kept(),
+        kept_of_one,
+        "run_swept_b's alone are kept"
+    );
+    assert_eq!(
+        models(&env, at, "run_swept_a", true),
+        held,
+        "run_swept_a's, worked out whole again"
+    );
+    assert_eq!(held, models(&env, at, "run_swept_a", false));
 }

@@ -891,8 +891,11 @@ pub(crate) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
 }
 
 /// Hold the store of each workspace at `locations`, and let go of those no
-/// longer among them. A workspace held anew has the window its model reads
-/// asked of its provider now, once a process, never on a turn's path.
+/// longer among them. Each store held keeps the models it's read for, swept
+/// each longest wait, so every read of it in this process works out only
+/// what moved.
+/// A workspace held anew has the window its model reads asked of its
+/// provider now, once a process, never on a turn's path.
 fn hold_stores(
     stores: &mut BTreeMap<WorkspaceLocation, Arc<runx_runtime::KernelStore>>,
     locations: &[WorkspaceLocation],
@@ -905,6 +908,7 @@ fn hold_stores(
                 &runx_runtime::RunxPaths::resolve(workspace.env(), workspace.cwd()),
             )
         {
+            store.keep_models();
             stores.insert(location.clone(), store);
             std::thread::spawn(move || {
                 let _room =
@@ -915,50 +919,39 @@ fn hold_stores(
 }
 
 /// What waits on the person, worked out on a thread of its own so no pass
-/// waits on it: told each turn whether a store moved, and the first instant
-/// to come at which what it read shows something else with nothing moving.
+/// waits on it: rung on a turn after what it read may have moved, and the
+/// first instant to come at which what it read shows something else with
+/// nothing moving.
 struct Attention {
-    ring: std::sync::mpsc::Sender<bool>,
+    ring: std::sync::mpsc::Sender<()>,
     deadline: Arc<Mutex<Option<std::time::SystemTime>>>,
 }
 
 /// Each ring, however many came while it read, has it read the day across
-/// what runx serves again, and give the link what it finds, while the link
-/// has a relay to tell: when a store moved, the day turned, or what it read
-/// that no commit moves (a driver's lock, the clock) no longer reads as it
-/// read. Why it couldn't is said once for each reason.
+/// what runx serves again, and give the link what it finds while the link
+/// has a relay to tell: the link tells the relay only when that changed. Why
+/// it couldn't is said once for each reason.
 fn attender(home: WorkspaceEnv, link: runx_runtime::link::LinkHolder) -> Attention {
-    let (ring, rung) = std::sync::mpsc::channel::<bool>();
+    let (ring, rung) = std::sync::mpsc::channel::<()>();
     let deadline = Arc::new(Mutex::new(None));
     let next = Arc::clone(&deadline);
     let attending = move || {
         let mut unattended: Option<String> = None;
-        let mut last: Option<(runx_loops::Range, runx_runtime::kernel::read_model::ReadSet)> = None;
-        while let Ok(mut moved) = rung.recv() {
-            while let Ok(more) = rung.try_recv() {
-                moved |= more;
-            }
-            let now = runx_loops::now();
-            let day = runx_loops::home::day_of(now);
-            if !moved
-                && last
-                    .as_ref()
-                    .is_some_and(|(read_on, read)| *read_on == day && read.observations_stand())
-            {
-                continue;
-            }
+        while rung.recv().is_ok() {
+            while rung.try_recv().is_ok() {}
+            // With no relay to tell, nothing is read, and no deadline is
+            // waited for: a relay linked is runx's own state moving.
             if runx_runtime::link::relay(&home).ok().flatten().is_none() {
-                last = None;
+                if let Ok(mut deadline) = next.lock() {
+                    *deadline = None;
+                }
                 continue;
             }
-            let reading = runx_runtime::Reading::new();
-            let attended = crate::control::attention(&home, now, &reading);
-            let read = reading.finish();
+            let attended = crate::control::attention(&home, runx_loops::now());
             if let Ok(mut deadline) = next.lock() {
-                *deadline = read.deadline();
+                *deadline = attended.as_ref().ok().and_then(|(_, until)| *until);
             }
-            last = Some((day, read));
-            let why = attended.map(|waiting| link.attend(waiting)).err();
+            let why = attended.map(|(waiting, _)| link.attend(waiting)).err();
             if why != unattended {
                 if let Some(why) = &why {
                     log(&format!("reading what waits on the person: {why}"));
@@ -1039,8 +1032,12 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // Whoever watches a view hears it moved as each run records what it does,
     // in any store this process writes, not only as the pass driving it ends:
     // the views that read that store, and those that name none.
+    // What waits on the person is read again on the turn after.
+    let stores_moved = Arc::new(AtomicBool::new(true));
     let committed = port.teller();
+    let heard = Arc::clone(&stores_moved);
     runx_runtime::KernelStore::on_commit(move |path| {
+        heard.store(true, Ordering::Relaxed);
         committed(runx_runtime::adapters::mcp::Moved::Store(
             runx_runtime::KernelStore::key_of(path),
         ));
@@ -1076,9 +1073,6 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     });
     let binary = Binary::now();
     let mut served: BTreeMap<Key, Served> = BTreeMap::new();
-    // Where each held store stood when what waits on the person was last
-    // asked for.
-    let mut positions: BTreeMap<WorkspaceLocation, u64> = BTreeMap::new();
     runx_runtime::adapters::javascript::keep_a_spare_worker();
     let attention = attender(workspace.clone(), link.clone());
     // What every view was last told it all moved for, and what tells a store's
@@ -1087,6 +1081,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let tell = port.teller();
     // When views that read what only reading again tells of were last told.
     let mut polled_at: Option<DateTime<Utc>> = None;
+    // Each held store's position and the runs driven in its workspace, as
+    // the last turn observed them.
+    type Seen = (Option<u64>, Option<BTreeSet<String>>);
+    let mut observed: BTreeMap<WorkspaceLocation, Seen> = BTreeMap::new();
     // Each feed being read, by its loop, and the word that stops it.
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
@@ -1142,21 +1140,37 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             sessions_at = Some(now);
         }
         take_ended(&mut served);
-        // A store this process commits to tells its views as it commits; one
-        // another process moved is told here. Every view is told it all moved
-        // when what runx keeps of itself moved (what it serves, its troubles,
-        // the link), the day turned or a loop's time came. What views read
-        // that no commit moves, a file a person edits by hand or a driver's
-        // lock, is asked again each turn, and a view that read what only
-        // reading it again tells of is told once each longest wait.
+        // A store this process commits to tells its views as it commits.
+        // What else moves a store's views is observed here, each turn, of
+        // the store and never of a view: what another process committed,
+        // by the store's position, and a driver that began or ended, by
+        // the drivers' locks, tell as a commit does. Every view is told it
+        // all moved when what runx keeps of itself moved (what it serves,
+        // its troubles, the link, sim mode's clock), the day turned or a
+        // loop's time came; a view whose deadline came is told as a turn
+        // passes; and each longest wait reads every view again for what
+        // nothing says moved.
+        observed.retain(|location, _| stores.contains_key(location));
+        for (location, store) in &stores {
+            let seen = (
+                store.position().ok(),
+                runx_runtime::run_record::drivers_held(store).ok(),
+            );
+            if observed.insert(location.clone(), seen.clone()) != Some(seen) {
+                stores_moved.store(true, Ordering::Relaxed);
+                tell(runx_runtime::adapters::mcp::Moved::Store(store.key()));
+            }
+        }
         let state = own_state(&dir);
         let day = runx_loops::home::day_of(now);
         let at = runx_loops::now();
+        let mut attend = stores_moved.swap(false, Ordering::Relaxed);
         if told
             .as_ref()
             .is_none_or(|told| told.stale(&state, &day, at, &served))
         {
             port.changed();
+            attend = true;
             told = Some(Told {
                 state,
                 day,
@@ -1170,23 +1184,30 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 .is_ok_and(|since| since >= MOST_WAIT)
         }) {
             polled_at = Some(now);
+            attend = true;
             tell(runx_runtime::adapters::mcp::Moved::Polled);
+            // What no read of a served store asked for in this longest wait
+            // or the one before is let go: every view watched and what waits
+            // on the person are read again each longest wait, however fast
+            // turns come between.
+            for store in stores.values() {
+                store.sweep_models();
+            }
         } else {
             tell(runx_runtime::adapters::mcp::Moved::Observed);
         }
-        let mut moved = false;
-        for (location, store) in &stores {
-            if let Ok(at) = store.position()
-                && positions.insert(location.clone(), at) != Some(at)
-            {
-                moved = true;
-                tell(runx_runtime::adapters::mcp::Moved::Store(store.key()));
-            }
-        }
         link.kick();
-        // What waits on the person is worked out again, apart, when what it
-        // read moved.
-        let _ = attention.ring.send(moved);
+        // What waits on the person is worked out again, apart, when a store
+        // moved, anything did, its deadline came or a longest wait passed.
+        attend |= attention
+            .deadline
+            .lock()
+            .ok()
+            .and_then(|deadline| *deadline)
+            .is_some_and(|deadline| deadline <= std::time::SystemTime::from(at));
+        if attend {
+            let _ = attention.ring.send(());
+        }
         if !holds_home(&dir, &lock)
             && let Ok(mut state) = bell.0.lock()
         {
@@ -1700,14 +1721,11 @@ impl Sim {
     /// can't be known.
     fn holds(&mut self, home: &WorkspaceEnv, now: DateTime<Utc>) -> Result<bool, String> {
         use runx_runtime::link::NoticeKind;
-        let answering = crate::control::attention(home, now, &runx_runtime::Reading::new()).map_or(
-            true,
-            |waiting| {
-                waiting
-                    .iter()
-                    .any(|item| matches!(item.kind, NoticeKind::Waits | NoticeKind::Proposal))
-            },
-        );
+        let answering = crate::control::attention(home, now).map_or(true, |(waiting, _)| {
+            waiting
+                .iter()
+                .any(|item| matches!(item.kind, NoticeKind::Waits | NoticeKind::Proposal))
+        });
         let holding = answering || acting(home).unwrap_or(true);
         if holding != self.holding {
             self.holding = holding;

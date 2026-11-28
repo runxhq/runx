@@ -103,26 +103,65 @@ impl Drop for DriverLock {
     }
 }
 
-/// Whether a process holds `run_id`'s driver lock now, observed for the
-/// reading `read` is for, so whoever shows it reads it again.
-pub(crate) fn driven(
-    read: &crate::kernel::store::Read<'_>,
-    paths: &RunxPaths,
-    run_id: &str,
-) -> Result<bool, RunRecordError> {
-    let path = lock_path(paths, run_id);
-    let held = crate::kernel::read_model::lock_held(&path).map_err(unavailable(run_id))?;
-    read.observe_lock(&path, held);
+/// Whether a process holds `run_id`'s driver lock now: read wherever it's
+/// shown, never kept, since a driver can end with no commit.
+pub(crate) fn driven(paths: &RunxPaths, run_id: &str) -> Result<bool, RunRecordError> {
+    lock_held(&lock_path(paths, run_id)).map_err(unavailable(run_id))
+}
+
+/// Whether a process holds the lock file at `path` now: one that isn't
+/// there is held by none.
+fn lock_held(path: &Path) -> std::io::Result<bool> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// The runs a process drives now in the project `store` is kept in, each by
+/// the name of its driver's lock file: what every run shows of whether it's
+/// driven, observed at once. A driver that ends with no commit, killed or
+/// interrupted, says so only here.
+///
+/// # Errors
+///
+/// Returns why the drivers' directory, or a lock in it, couldn't be read.
+pub fn drivers_held(store: &crate::KernelStore) -> io::Result<std::collections::BTreeSet<String>> {
+    let entries = match fs::read_dir(drivers(&store.project_dir())) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error),
+    };
+    let mut held = std::collections::BTreeSet::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+            && lock_held(&path)?
+            && let Some(name) = path.file_stem().and_then(|name| name.to_str())
+        {
+            held.insert(name.to_owned());
+        }
+    }
     Ok(held)
+}
+
+/// The directory a project's driver locks are in.
+fn drivers(project: &Path) -> PathBuf {
+    project.join("drivers")
 }
 
 /// A run id may hold characters a file name cannot, so the name is a digest.
 fn lock_path(paths: &RunxPaths, run_id: &str) -> PathBuf {
     let digest = runx_contracts::sha256_hex(run_id.as_bytes());
-    paths
-        .project()
-        .join("drivers")
-        .join(format!("{}.lock", &digest[..32]))
+    drivers(paths.project()).join(format!("{}.lock", &digest[..32]))
 }
 
 fn unavailable(run_id: &str) -> impl Fn(io::Error) -> RunRecordError + '_ {
@@ -140,8 +179,7 @@ mod tests {
     fn a_held_lock_reads_as_driven_and_refuses_a_second_driver() -> Result<(), RunRecordError> {
         let root = tempfile::tempdir().unwrap_or_else(|error| unreachable!("tempdir: {error}"));
         let paths = RunxPaths::resolve(&Default::default(), root.path());
-        let store = crate::kernel::store::KernelStore::open(root.path())?;
-        let driven = |run: &str| store.read(|read| driven(read, &paths, run));
+        let driven = |run: &str| driven(&paths, run);
         assert!(!driven("run_a")?);
         let lock = DriverLock::acquire(&paths, "run_a")?;
         assert!(driven("run_a")?);
@@ -174,6 +212,28 @@ mod tests {
         let lock = DriverLock::acquire(&paths, "run_a")?;
         assert!(driver_holds(&taking)?);
         drop(lock);
+        Ok(())
+    }
+
+    /// Every run a process drives now is observed at once, and a driver
+    /// killed with no commit leaves its file unlocked: driven by none.
+    #[test]
+    fn the_drivers_held_are_observed_at_once() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let paths = RunxPaths::resolve(&Default::default(), root.path());
+        let store = crate::KernelStore::for_project(&paths)?;
+        assert!(drivers_held(&store)?.is_empty(), "no driver yet");
+        let lock = DriverLock::acquire(&paths, "run_a")?;
+        let killed = lock_path(&paths, "run_b");
+        File::create(&killed)?;
+        let held = drivers_held(&store)?;
+        assert_eq!(held.len(), 1);
+        assert!(
+            held.iter()
+                .all(|name| lock_path(&paths, "run_a").ends_with(format!("{name}.lock")))
+        );
+        drop(lock);
+        assert!(drivers_held(&store)?.is_empty());
         Ok(())
     }
 

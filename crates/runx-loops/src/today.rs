@@ -49,9 +49,8 @@ pub fn today_part(
 ) -> Result<TodayView, LoopError> {
     let at = position(loops, read)?;
     let (_, listed) = crate::view::summaries(loops, read, host, now)?;
-    // Whose a model's turn is reads the model's config, which nothing
-    // observes yet: the day is read again each longest wait.
-    read.polled();
+    // Whose a model's turn is reads the model's config, which no commit
+    // moves: the day is read again as runx turns.
     // Which loop each open run is a run of.
     let mut runs_of: BTreeMap<String, String> = BTreeMap::new();
     let mut proposals = Vec::new();
@@ -334,7 +333,7 @@ fn decided(
     );
     let mut decided = Vec::new();
     for run_id in &answered {
-        let glance = glance(read, &loops.env, run_id).map_err(runtime)?;
+        let glance = glance(read, run_id).map_err(runtime)?;
         let given = glance
             .answers
             .iter()
@@ -498,9 +497,15 @@ pub fn ready_standalone_runs(
             let mut owned = BTreeSet::new();
             for name in loops.names(read)? {
                 let state = loops.state(read, &name)?;
-                owned.extend(state.live.map(|live| live.run));
-                owned.extend(state.people.into_values().map(|person| person.run));
-                owned.extend(state.goal.checking.map(|checking| checking.run));
+                owned.extend(state.live.as_ref().map(|live| live.run.clone()));
+                owned.extend(state.people.values().map(|person| person.run.clone()));
+                owned.extend(
+                    state
+                        .goal
+                        .checking
+                        .as_ref()
+                        .map(|checking| checking.run.clone()),
+                );
             }
             Ok(owned)
         };
@@ -559,8 +564,7 @@ fn waiting(
     for entry in listing.runs {
         let run_id = entry.run_id.to_string();
         let standing = run_standing(read, &loops.env, &loops.cwd, &run_id).map_err(runtime)?;
-        let judged =
-            runx_runtime::run_record::run_judged(read, &loops.env, &standing).map_err(runtime)?;
+        let judged = runx_runtime::run_record::run_judged(read, &standing).map_err(runtime)?;
         if let Some(older) = &judged.stranded {
             stranded.push(StrandedRun {
                 workspace: workspace.into(),
@@ -589,7 +593,7 @@ fn waiting(
         if asked.is_empty() {
             continue;
         }
-        let glance = glance(read, &loops.env, &run_id).map_err(runtime)?;
+        let glance = glance(read, &run_id).map_err(runtime)?;
         let view = run_view(read, &loops.env, &loops.cwd, &run_id).map_err(runtime)?;
         let mut requests = asked
             .into_iter()

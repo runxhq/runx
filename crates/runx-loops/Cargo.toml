@@ -29,4 +29,7 @@ url.workspace = true
 
 [dev-dependencies]
 runx-contracts.workspace = true
+# The views' tests prove what the store keeps against what's worked out
+# afresh, which only a test build reads.
+runx-runtime = { workspace = true, features = ["probe-fixtures"] }
 tempfile = "3.23.0"
