@@ -565,18 +565,7 @@ impl ConnectorScope {
                 installed: None,
             });
         }
-        // A skill runx added to the project directory has the project's plugin.
-        let from = match project {
-            Some(paths)
-                if paths
-                    .project()
-                    .canonicalize()
-                    .is_ok_and(|project| dir.starts_with(project)) =>
-            {
-                inspected(paths.workspace())?
-            }
-            _ => dir.clone(),
-        };
+        let from = plugin_search(&dir, project)?;
         let plugin = match (plugin_root(&from)?, indexes) {
             (Some(root), Some(indexes)) => Some(indexes.read(root)?),
             (Some(root), None) => Some(Arc::new(plugin_index(&root)?)),
@@ -1004,6 +993,26 @@ pub(crate) fn plugin_root(dir: &Path) -> Result<Option<PathBuf>, ConnectorRegist
         .ancestors()
         .find(|ancestor| ancestor.join("connectors").is_dir())
         .map(Path::to_path_buf))
+}
+
+/// Where the plugin of the skill at the resolved, unbundled `dir` is looked
+/// for: from the workspace for a skill runx added to `project`'s directory,
+/// whose plugin is the project's, and from `dir` otherwise.
+pub(crate) fn plugin_search(
+    dir: &Path,
+    project: Option<&RunxPaths>,
+) -> Result<PathBuf, ConnectorRegistryError> {
+    match project {
+        Some(paths)
+            if paths
+                .project()
+                .canonicalize()
+                .is_ok_and(|project| dir.starts_with(project)) =>
+        {
+            inspected(paths.workspace())
+        }
+        _ => Ok(dir.to_path_buf()),
+    }
 }
 
 /// The source plugin at `root`: each connector its `connectors/` holds, by

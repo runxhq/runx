@@ -1,9 +1,10 @@
 //! Bindings this process holds (the performance contract's journey 10). A
 //! fresh binding of a package's method is made once and given again while
 //! everything it read stands: each package it binds, runx's own from the
-//! binary or else confirmed by its files' stamps and its signature's, and the
-//! directories its resolution and its connectors read, confirmed by their
-//! listings. So the wake, the run and a child that bind the same method
+//! binary or else confirmed by its files' stamps and its signature's; the
+//! plugin each package's connector scope found, confirmed by searching again;
+//! and the directories its resolution and its connectors read, confirmed by
+//! their listings. So the wake, the run and a child that bind the same method
 //! bind it once, and a message's binding is a lookup.
 
 use std::collections::{BTreeMap, HashMap};
@@ -28,6 +29,13 @@ pub(super) enum Read {
         depth: usize,
         stamp: PackageStamp,
     },
+    /// The plugin a connector scope searching from `from` found, asked
+    /// again: a `connectors/` made nearer, or one gone, moves it with no
+    /// file it listed changing.
+    Plugin {
+        from: PathBuf,
+        root: Option<PathBuf>,
+    },
 }
 
 impl Read {
@@ -47,6 +55,9 @@ impl Read {
             }
             Self::Listing { dir, depth, stamp } => {
                 super::listing_stamp(dir, *depth).ok().flatten().as_ref() == Some(stamp)
+            }
+            Self::Plugin { from, root } => {
+                crate::kernel::connectors::plugin_root(from).ok().as_ref() == Some(root)
             }
         }
     }
@@ -132,7 +143,7 @@ pub(super) fn hold(
     binding: &ExecutionBinding,
     before: Vec<Read>,
 ) {
-    let Some(read) = what_it_read(binding, paths, before) else {
+    let Some(read) = what_it_read(binding, env, paths, before) else {
         return;
     };
     let project = paths.project();
@@ -154,17 +165,21 @@ pub(super) fn hold(
 }
 
 /// What `binding` read that can change: every package it binds that isn't
-/// runx's own, as the stamp its bytes were read under; the plugin
-/// connectors each package's scope reaches; and the listings in `before`,
-/// none of which moved since. None when any of it can't be stamped, or
-/// moved while the binding was made.
+/// runx's own, as the stamp its bytes were read under; the plugin each
+/// unbundled package's connector scope found, and what its `connectors/`
+/// lists; and the listings in `before`, none of which moved since. None when
+/// any of it can't be stamped, or moved while the binding was made.
 fn what_it_read(
     binding: &ExecutionBinding,
+    env: &BTreeMap<String, String>,
     paths: &crate::RunxPaths,
     before: Vec<Read>,
 ) -> Option<Vec<Read>> {
-    let workspace = paths.workspace().canonicalize().ok();
-    let project_dir = paths.project().canonicalize().ok();
+    fn once(read: &mut Vec<Read>, found: Read) {
+        if !read.contains(&found) {
+            read.push(found);
+        }
+    }
     let mut read = Vec::new();
     for package in binding.packages.packages.values() {
         let own = super::own_package(&package.directory).is_some();
@@ -183,27 +198,33 @@ fn what_it_read(
                 signature,
             });
         }
-        // The plugin its connector scope reads, as the scope finds it: the
-        // workspace's for a skill in the project directory, else the nearest
-        // `connectors/` above the package.
-        let from = match &project_dir {
-            Some(project) if package.directory.starts_with(project) => workspace.clone()?,
-            _ => package.directory.clone(),
-        };
-        if let Some(plugin) = crate::kernel::connectors::plugin_root(&from).ok()?
-            && super::own_package(&plugin).is_none()
+        // The plugin its connector scope reads, searched for as the closure
+        // walk's scope for it searches: from its resolved root, in the paths
+        // `env` gives there. A bundle binds only the connectors it carries,
+        // read with its bytes.
+        let dir = package.package_root.canonicalize().ok()?;
+        if crate::registry::package_bundle::package_bundle_root(&dir)
+            .ok()?
+            .is_some()
         {
-            let dir = plugin.join("connectors");
-            let stamp = super::listing_stamp(&dir, 3).ok()??;
-            let listing = Read::Listing {
-                dir,
-                depth: 3,
-                stamp,
-            };
-            if !read.contains(&listing) {
-                read.push(listing);
-            }
+            continue;
         }
+        let scope_paths = crate::RunxPaths::resolve(env, &dir);
+        let from = crate::kernel::connectors::plugin_search(&dir, Some(&scope_paths)).ok()?;
+        let root = crate::kernel::connectors::plugin_root(&from).ok()?;
+        if let Some(root) = &root {
+            let dir = root.join("connectors");
+            let stamp = super::listing_stamp(&dir, 3).ok()??;
+            once(
+                &mut read,
+                Read::Listing {
+                    dir,
+                    depth: 3,
+                    stamp,
+                },
+            );
+        }
+        once(&mut read, Read::Plugin { from, root });
     }
     // A closure of runx's own skills alone resolved nothing in the project's
     // skills: only its connectors bear on it.
@@ -224,4 +245,78 @@ fn what_it_read(
         read.push(listing);
     }
     Some(read)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::Path;
+
+    use crate::skill_package::kept::{Pins, package};
+
+    fn connector(connectors: &Path, description: &str) -> std::io::Result<()> {
+        let dir = connectors.join("acme-weather");
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("connector.yaml"),
+            format!(
+                "schema: runx.connector.v1\nname: acme-weather\ntitle: Acme\ndescription: {description}\nauth: {{none: {{}}}}\nplacements: {{local: {{auth: [none]}}}}\noperations:\n  record.read:\n    description: Read a record.\n    verb: read\n    scopes: [record.read]\n    target: {{template: \"acme://records\"}}\n"
+            ),
+        )
+    }
+
+    /// A held binding stands only while its connector scope would find the
+    /// plugin it found: a `connectors/` made nearer the skill binds again,
+    /// though nothing the farther plugin lists changed.
+    #[test]
+    fn a_held_binding_binds_again_once_a_nearer_plugin_holds_its_connector()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        connector(&root.join("outer/connectors"), "Far.")?;
+        let skill = root.join("outer/inner/skills/forecast");
+        fs::create_dir_all(&skill)?;
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: forecast\ndescription: Read the forecast.\n---\n\nRead.\n",
+        )?;
+        fs::write(
+            skill.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  read:\n    steps:\n      - id: read\n        operation: acme-weather/record.read\n        inputs: {}\n",
+        )?;
+        let env = BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                root.join("home").display().to_string(),
+            ),
+            (
+                "RUNX_CWD".to_owned(),
+                root.join("work").display().to_string(),
+            ),
+            (
+                "RUNX_PROJECT_DIR".to_owned(),
+                root.join("project").display().to_string(),
+            ),
+        ]);
+        let paths = crate::RunxPaths::resolve(&env, &root.join("work"));
+        let bound = || -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let pins = Pins::default();
+            let binding = package(&skill, paths.project(), pins)
+                .map_err(|error| error.to_string())?
+                .bind("read", &env, &paths, pins)
+                .map_err(|error| error.to_string())?;
+            Ok(binding.closure_digest)
+        };
+        let far = bound()?;
+        assert!(far.is_some(), "the closure is bound whole");
+        assert_eq!(bound()?, far, "held while what it read stands");
+        connector(&root.join("outer/inner/connectors"), "Near.")?;
+        let near = bound()?;
+        assert!(
+            near.is_some() && near != far,
+            "the nearer plugin's connector is bound"
+        );
+        Ok(())
+    }
 }
