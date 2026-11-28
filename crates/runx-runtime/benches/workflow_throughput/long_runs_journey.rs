@@ -468,7 +468,7 @@ impl Workspace {
                 receipt_dir: Some(self.root().join("receipts")),
                 run_id: Some(run_id.clone()),
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: env.clone(),
                 cwd: self.root().to_path_buf(),
                 drive: DrivePolicy::HostDriven,

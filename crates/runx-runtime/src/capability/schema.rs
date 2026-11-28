@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use runx_contracts::tools::ToolInput;
 use runx_contracts::{JsonObject, JsonValue};
@@ -127,7 +127,7 @@ pub(super) fn declared_inputs(
     definition: &CapabilityDefinition,
     schema: &serde_json::Value,
     defaults: &JsonObject,
-) -> Result<BTreeMap<String, ToolInput>, RuntimeError> {
+) -> Result<runx_contracts::DeclaredInputs, RuntimeError> {
     let properties = schema_properties(definition.id, schema)?;
     let required = required_properties(schema);
     properties

@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use runx_contracts::{ArtifactLabels, JsonObject, JsonValue, RunOutcome, sha256_prefixed};
+use runx_contracts::{ArtifactLabels, JsonObject, JsonValue, RunOutcome};
 
 #[cfg(test)]
 use runx_runtime::read_json_artifact;
@@ -116,7 +116,7 @@ fn compact_json_output(value: &JsonValue, artifacts: &Path) -> Result<JsonValue,
         .to_owned();
     let mut diagnostic_payload = JsonObject::new();
     for key in ["context", "trace"] {
-        if let Some(value) = object.remove(key) {
+        if let Some(value) = object.shift_remove(key) {
             diagnostic_payload.insert(key.to_owned(), value);
         }
     }
@@ -135,10 +135,9 @@ fn compact_json_output(value: &JsonValue, artifacts: &Path) -> Result<JsonValue,
         let mut request_summaries = Vec::with_capacity(requests.len());
         let mut refs = Vec::with_capacity(requests.len());
         for request in requests {
-            let reference = persist(
+            let reference = persist_request(
                 artifacts,
                 &run_id,
-                "requests",
                 request_id(request).unwrap_or("request"),
                 request,
             )?;
@@ -240,11 +239,30 @@ fn persist(
     JsonValue::from_serialize(&artifact).map_err(|error| error.to_string())
 }
 
+/// Retain one pending request as the bytes its digest is of, so a host that
+/// reads the file can check what it read against `request_digest`. Those
+/// bytes are canonical JSON: a request's digest never depends on the order a
+/// copy of it holds its fields in.
+fn persist_request(
+    artifacts: &Path,
+    run_id: &str,
+    label: &str,
+    request: &JsonValue,
+) -> Result<JsonValue, String> {
+    let artifact = runx_runtime::persist_canonical_json_artifact(
+        artifacts,
+        run_id,
+        "requests",
+        label,
+        request,
+        ArtifactLabels::of_value(request),
+    )?;
+    JsonValue::from_serialize(&artifact).map_err(|error| error.to_string())
+}
+
 /// The digest an answer to `request` binds to, as the run record keeps it.
 fn request_digest(request: &JsonValue) -> Option<String> {
-    serde_json::to_vec(request)
-        .ok()
-        .map(|bytes| sha256_prefixed(&bytes))
+    runx_contracts::canonical_digest(request).ok()
 }
 
 fn compact_request(request: &JsonValue, artifact: JsonValue) -> JsonValue {
@@ -273,11 +291,8 @@ fn compact_request(request: &JsonValue, artifact: JsonValue) -> JsonValue {
         .and_then(JsonValue::as_object)
         .and_then(|envelope| envelope.get("output"))
     {
-        if let Ok(bytes) = serde_json::to_vec(output) {
-            summary.insert(
-                "output_digest".to_owned(),
-                JsonValue::String(sha256_prefixed(&bytes)),
-            );
+        if let Ok(digest) = runx_contracts::canonical_digest(output) {
+            summary.insert("output_digest".to_owned(), JsonValue::String(digest));
         }
         if let Some(schema) = output
             .as_object()

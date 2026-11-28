@@ -1,10 +1,9 @@
 //! One typed contract for runtime-owned and effect-owned capabilities.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
 use runx_contracts::schema::RunxSchema;
-use runx_contracts::tools::ToolInput;
 use runx_contracts::{JsonObject, JsonValue};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -111,7 +110,7 @@ pub trait CapabilityContract: Send + Sync {
         validate_output(self.definition(), output)
     }
 
-    fn declared_inputs(&self) -> Result<BTreeMap<String, ToolInput>, RuntimeError> {
+    fn declared_inputs(&self) -> Result<runx_contracts::DeclaredInputs, RuntimeError> {
         declared_inputs(self.definition(), &self.input_schema()?, &self.defaults())
     }
 }

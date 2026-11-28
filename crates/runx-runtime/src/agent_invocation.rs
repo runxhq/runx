@@ -5,7 +5,7 @@ use crate::RuntimeError;
 use crate::SkillInvocation;
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
-    AgentContextEnvelope, AgentExecutionRequirements, ExecutionLocation, JsonObject, OutputField,
+    AgentContextEnvelope, AgentExecutionRequirements, ExecutionLocation, JsonObject,
     ResolutionRequest, TurnInvocation,
 };
 
@@ -117,7 +117,14 @@ fn envelope(
         historical_context: request.historical_context.clone(),
         provenance: request.provenance.clone(),
         context: profiles::resolve_context_profiles(request)?,
-        voice_profile: profiles::resolve_voice_profile(request)?,
+        // The voice goes to a turn whose step says it writes in it, and to
+        // no other: what isn't a call's business costs it its own job
+        // (`plans/0.12/contracts/turn-brief.md`, "What the proof taught").
+        voice_profile: if agent_task(request)?.context_voice {
+            profiles::resolve_voice_profile(request)?
+        } else {
+            None
+        },
         execution_location: Some(execution_location(&request.skill_directory, &request.env)),
         output: Some(output),
         output_schema: Some(crate::answer_schema::offered(&output_schema)),
@@ -162,7 +169,7 @@ fn optional_non_empty(value: Option<&str>) -> Option<NonEmptyString> {
     value.and_then(NonEmptyString::new)
 }
 
-fn output_schema_fields(raw: &JsonObject) -> Result<BTreeMap<String, OutputField>, RuntimeError> {
+fn output_schema_fields(raw: &JsonObject) -> Result<runx_contracts::DeclaredOutputs, RuntimeError> {
     runx_contracts::parse_output_contract(raw).map_err(|source| RuntimeError::ReceiptInvalid {
         message: format!("agent output contract is invalid: {source}"),
     })

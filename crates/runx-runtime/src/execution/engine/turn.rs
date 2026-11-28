@@ -17,11 +17,10 @@ use runx_contracts::connector::{
 use runx_contracts::javascript_worker::{ScriptContext, ScriptInputReference};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
-    AllowedOperation, Artifact, ArtifactLabels, BoundClosure, CallAct, CallTarget, InputDefinition,
-    JsonObject, JsonValue, LoadedPackage, ProjectBinding, ProvenanceEntry, Reference,
-    ReferenceType, ResolutionRequest, RunCallOutput, TurnAllowance, TurnCallOutcome,
-    TurnCallResult, TurnCallView, TurnInvocation, TurnLoad, TurnLocator, TurnReadPage, TurnStatus,
-    TurnTool, TurnView,
+    AllowedOperation, Artifact, ArtifactLabels, BoundClosure, CallAct, CallTarget, JsonObject,
+    JsonValue, LoadedPackage, ProjectBinding, ProvenanceEntry, Reference, ReferenceType,
+    ResolutionRequest, RunCallOutput, TurnAllowance, TurnCallOutcome, TurnCallResult, TurnCallView,
+    TurnInvocation, TurnLoad, TurnLocator, TurnReadPage, TurnStatus, TurnTool, TurnView,
 };
 use runx_parser::{
     AskGate, AskReason, ConnectorRequirement, LoadStep, LoadTarget, OperationStepTarget,
@@ -351,8 +350,8 @@ pub(crate) fn operation_call_step(
     }
     let mut inputs = input.clone();
     // Keep decision evidence in the call record and pass only operation arguments.
-    inputs.remove("decision");
-    if let Some(arguments) = inputs.remove("input") {
+    inputs.shift_remove("decision");
+    if let Some(arguments) = inputs.shift_remove("input") {
         inputs.insert("inputs".to_owned(), arguments);
     }
     let target = OperationStepTarget {
@@ -3165,7 +3164,7 @@ where
                 // `act` is never a skill input: it is why the skill is run.
                 act = inputs
                     .to_mut()
-                    .remove("act")
+                    .shift_remove("act")
                     .map(|value| CallAct::parse(&value))
                     .transpose()?;
                 // A script's name for a skill runs as the allowance names it.
@@ -3462,7 +3461,7 @@ where
         &self,
         step: &WorkflowStep,
         target: &CallTarget,
-    ) -> Result<(&'static str, BTreeMap<String, InputDefinition>), String> {
+    ) -> Result<(&'static str, runx_contracts::DeclaredInputs), String> {
         let options = &self.scope.runtime.options;
         match target {
             CallTarget::Tool { tool } => crate::tools::dispatch::inspect_tool(
@@ -3494,7 +3493,7 @@ where
             | CallTarget::Load
             | CallTarget::Script
             | CallTarget::Wait { .. }
-            | CallTarget::Read { .. } => Ok(("call", BTreeMap::new())),
+            | CallTarget::Read { .. } => Ok(("call", runx_contracts::DeclaredInputs::new())),
         }
     }
 

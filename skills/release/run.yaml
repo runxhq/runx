@@ -101,6 +101,9 @@ methods:
           value: $steps.interpret-prepare.preparation.status
           equals: ready
         agent: release-notes
+        # Release notes are the project's own public words.
+        context:
+          voice: true
         outputs:
           release_notes:
             type: object

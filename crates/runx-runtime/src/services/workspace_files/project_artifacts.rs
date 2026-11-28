@@ -24,7 +24,7 @@ pub fn persist_json_artifact(
 
 /// A project artifact whose bytes are `value`'s canonical JSON
 /// (`runx.stable-json.v1`), so its digest is the value's stable digest.
-pub(crate) fn persist_canonical_json_artifact(
+pub fn persist_canonical_json_artifact(
     artifacts: &Path,
     run_id: &str,
     kind: &str,

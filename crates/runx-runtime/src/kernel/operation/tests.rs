@@ -783,7 +783,7 @@ fn a_financial_call_cannot_understate_its_provider_inputs_to_bypass_the_runs_lim
         AdmissionDecision::NeedsResolution,
         "the connector floor requires a person even without step approval text"
     );
-    inputs.remove("amount");
+    inputs.shift_remove("amount");
     let derived = fixture
         .admit("update", &inputs)
         .expect("the provider input binding supplies the native amount");
@@ -894,17 +894,20 @@ fn assert_projected_acknowledgement_recovers(oauth: bool) {
         {"op": "project", "fields": {"number": "number", "title": "title", "body": "body", "state": "state"}},
     ]);
     if oauth {
-        manifest["auth"].as_object_mut().unwrap().remove("session");
         manifest["auth"]
             .as_object_mut()
             .unwrap()
-            .remove("delegated");
+            .shift_remove("session");
+        manifest["auth"]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("delegated");
         manifest["placements"] = serde_json::json!({"local":{"auth":["credentials"]},"hosted":{"auth":"credential","credential":"token"}});
         // A credential placement carries no provider scopes.
         manifest["operations"]["issues.update"]
             .as_object_mut()
             .unwrap()
-            .remove("provider_scopes");
+            .shift_remove("provider_scopes");
         manifest["auth"]["credentials"]["token"]["kind"] = serde_json::json!("client_credentials");
         manifest["auth"]["credentials"]["token"]["fields"] =
             serde_json::json!([{"name":"client_id"},{"name":"client_secret"}]);

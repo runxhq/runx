@@ -40,7 +40,8 @@ static BUNDLE: LazyLock<Result<BundledSkills, String>> = LazyLock::new(|| {
         version: String::new(),
     });
     for skill in &mut bundle.skills {
-        let bytes = serde_json::to_vec(&skill.package).map_err(|error| error.to_string())?;
+        let bytes = runx_contracts::to_canonical_bytes(&skill.package)
+            .map_err(|error| error.to_string())?;
         skill.version = format!("sha-{}", &sha256_prefixed(&bytes)[7..19]);
     }
     Ok(bundle)
@@ -283,7 +284,9 @@ impl BundledSkill {
                     .map_err(|error| format!("resolving {}: {error}", copy.display()))
             })?;
         if crate::skill_package::own_package(&copy).is_none() {
-            let package = self.validated_package().map_err(|error| error.to_string())?;
+            let package = self
+                .validated_package()
+                .map_err(|error| error.to_string())?;
             crate::skill_package::hold_own(
                 crate::skill_package::own_loaded(copy, package)
                     .map_err(|error| error.to_string())?,
@@ -406,7 +409,10 @@ mod tests {
         let loaded = crate::load_validated_skill_package(copy).expect("its copy loads");
         assert_eq!(
             loaded.package.package_digest,
-            skill.validated_package().expect("its package").package_digest
+            skill
+                .validated_package()
+                .expect("its package")
+                .package_digest
         );
     }
 }

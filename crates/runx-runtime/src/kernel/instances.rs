@@ -30,7 +30,7 @@ use runx_contracts::connector::{
 };
 use runx_contracts::connector_instance::ConnectorInstanceSchema;
 use runx_contracts::schema::IsoDateTime;
-use runx_contracts::{ConnectorInstance, InstanceAuthority};
+use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -736,7 +736,7 @@ pub(crate) fn pinned(
         principal_uri: principal_uri.into(),
         account_id: account_id.map(Into::into),
         authority,
-        parameters: BTreeMap::new(),
+        parameters: JsonObject::new(),
         credential_declaration_digest,
         operation_digests: connector.operation_digests.clone(),
         confirmed_at: IsoDateTime::from(crate::time::now_iso8601()),

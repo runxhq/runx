@@ -832,7 +832,7 @@ fn the_persons_words_gate_shows_the_line_and_the_purpose() -> TestResult {
     shown
         .as_object_mut()
         .ok_or("the gate's summary is an object")?
-        .remove("payload_digest");
+        .shift_remove("payload_digest");
     assert_eq!(
         shown,
         json!({
@@ -1212,7 +1212,7 @@ fn documents_never_crowd_out_what_memory_learned() -> TestResult {
     assert!(!plain.contains("notes/note-"), "{plain}");
     // A focus brings the documents its words match, and no others.
     let focused = workspace(Some("the current price list"))?;
-    assert!(focused.contains("notes/prices.md: Prices."), "{focused}");
+    assert!(focused.contains("notes/prices.md: Prices · "), "{focused}");
     assert!(
         focused.contains("North Pier pays on 30 day terms."),
         "{focused}"
@@ -1325,12 +1325,12 @@ fn describe_keeps_a_line_a_document_and_the_map_and_writes_only_what_changed() -
         "{index}"
     );
     assert!(
-        index.contains("notes/prices.md: Prices. Current price list. Covers Plans."),
+        index.contains("notes/prices.md: Prices · Current price list. · Covers Plans"),
         "{index}"
     );
     assert!(
         index.contains(
-            "People/Lee Chen.md: Lee Chen <lee@northpier.example>. Wholesale buyer at North Pier."
+            "People/Lee Chen.md: Lee Chen <lee@northpier.example> · Wholesale buyer at North Pier."
         ),
         "{index}"
     );
@@ -1380,7 +1380,7 @@ fn describe_keeps_a_line_a_document_and_the_map_and_writes_only_what_changed() -
     );
     let (index, _) = shown(&memory)?;
     assert!(
-        index.contains("notes/prices.md: Prices. Price list for 2027."),
+        index.contains("notes/prices.md: Prices · Price list for 2027."),
         "{index}"
     );
     assert!(index.contains("gone: People/Lee Chen.md"), "{index}");
@@ -1511,8 +1511,14 @@ fn an_observation_replay_never_resurrects_or_supersedes_a_disabled_entry() -> Te
         json!({"handle": second, "reason": "The build no longer exists."}),
     )?;
     next["supersedes"] = disabled["handle"].clone();
-    let refused = memory.run("observe", next, EVERY_STREAM)?;
-    assert_eq!(refused["outcome"], "failed", "{refused}");
+    // Under an entry the person disabled, an observation keeps nothing, and
+    // its result names the entry in place of a handle.
+    let kept_nothing = memory.completed("observe", next)?;
+    assert_eq!(kept_nothing["handle"], Value::Null, "{kept_nothing}");
+    assert_eq!(
+        kept_nothing["disabled"], disabled["handle"],
+        "{kept_nothing}"
+    );
     assert_eq!(memory.observe_with(inputs)?, first);
     assert!(memory.index(None)?.0.is_empty());
     Ok(())

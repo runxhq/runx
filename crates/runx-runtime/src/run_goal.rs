@@ -122,7 +122,7 @@ fn made(
     sharing: &str,
     now: &str,
 ) -> Result<ContextEntry, String> {
-    let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
+    let bytes = runx_contracts::to_canonical_bytes(&data).map_err(|error| error.to_string())?;
     serde_json::from_value(json!({
         "schema": "runx.context_entry.v1",
         "type": GOAL_TYPE,

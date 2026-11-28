@@ -184,7 +184,7 @@ mod tests {
         ] {
             let mut renamed = value.clone();
             if let Some(object) = renamed.as_object_mut()
-                && let Some(moved) = object.remove(field)
+                && let Some(moved) = object.shift_remove(field)
             {
                 object.insert(old.to_owned(), moved);
             }

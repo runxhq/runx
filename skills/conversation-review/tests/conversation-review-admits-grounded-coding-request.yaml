@@ -14,12 +14,10 @@ inputs:
   source_complete: true
 host:
   answers:
-    judge:
-      draft:
-        kind: coding
-        summary: A parser test needs repair.
-        reason: The message explicitly requests a repository fix.
-        request_quote: Please fix the failing parser test in the repository.
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "Please fix the failing parser test in the repository.", answered_by: [], calls_for: engineering, value: null}
 expect:
   status: sealed
   step_outputs:

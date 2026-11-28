@@ -48,7 +48,7 @@ pub fn written_schema(schema: &JsonObject) -> JsonObject {
 /// bound all the same.
 pub(crate) fn caps_in_words(schema: &mut JsonObject) {
     if let Some(most) = schema.get("maxItems").and_then(JsonValue::as_u64) {
-        schema.remove("maxItems");
+        schema.shift_remove("maxItems");
         let said = if most == 1 {
             "At most 1 item.".to_owned()
         } else {

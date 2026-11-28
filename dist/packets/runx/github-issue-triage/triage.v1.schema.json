@@ -7,51 +7,162 @@
     "schema",
     "decision",
     "issue_profile",
-    "response_strategy",
+    "asks",
+    "open",
     "response_draft",
-    "follow_up_actions",
     "evidence_digests",
     "delivery_status",
     "provider_status",
     "validation"
   ],
   "properties": {
-    "schema": { "type": "string", "const": "runx/github-issue-triage.triage.v1" },
-    "decision": { "type": "string", "enum": ["draft_ready", "blocked"] },
-    "issue_profile": { "type": "object", "additionalProperties": true },
-    "response_strategy": { "type": "object", "additionalProperties": true },
+    "schema": {
+      "type": "string",
+      "const": "runx/github-issue-triage.triage.v1"
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "draft_ready",
+        "held",
+        "nothing"
+      ]
+    },
+    "issue_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "number",
+        "title",
+        "state"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "number": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      }
+    },
     "response_draft": {
       "type": "object",
-      "required": ["channel", "body"],
+      "required": [
+        "channel",
+        "body"
+      ],
       "properties": {
-        "channel": { "type": "string" },
-        "body": { "type": "string" }
+        "channel": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        }
       },
       "additionalProperties": false
     },
-    "follow_up_actions": { "type": "array", "items": { "type": "string" } },
-    "evidence_digests": { "type": "array", "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" } },
-    "delivery_status": { "type": "string", "const": "not_sent" },
-    "provider_status": { "type": "string", "enum": ["readback", "supplied_snapshot"] },
+    "evidence_digests": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      }
+    },
+    "delivery_status": {
+      "type": "string",
+      "const": "not_sent"
+    },
+    "provider_status": {
+      "type": "string",
+      "enum": [
+        "readback",
+        "supplied_snapshot"
+      ]
+    },
     "validation": {
       "type": "object",
-      "required": ["status", "findings"],
+      "required": [
+        "status",
+        "findings"
+      ],
       "properties": {
-        "status": { "type": "string", "enum": ["pass", "fail"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
         "findings": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["code", "message"],
+            "required": [
+              "code",
+              "message"
+            ],
             "properties": {
-              "code": { "type": "string", "minLength": 1 },
-              "message": { "type": "string", "minLength": 1 }
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "additionalProperties": true
           }
         }
       },
       "additionalProperties": false
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "quote",
+          "state"
+        ],
+        "properties": {
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "answered",
+              "does",
+              "open"
+            ]
+          },
+          "answered_by": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "open": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": false

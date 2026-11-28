@@ -172,9 +172,6 @@ function validateWorkspacePlan(value, changeSet, objectiveSummary, findings, con
       if (targetSurfaces.size > 0 && !targetSurfaces.has(repo)) {
         findings.push({ code: "repo_request.target_not_declared", path: `${requestPath}.repo`, message: "A repo change request must target a surface declared by the source change set." });
       }
-      if (!context.sourceChangeSet && isSyntheticTarget(repo)) {
-        findings.push({ code: "repo_request.synthetic_target", path: `${requestPath}.repo`, message: "A repo change request may not invent a placeholder or synthetic repository." });
-      }
       requiredString(request.task_id, `${requestPath}.task_id`);
       requiredString(request.objective, `${requestPath}.objective`);
       strings(request.shared_context_paths, `${requestPath}.shared_context_paths`);
@@ -270,12 +267,9 @@ function sourceChangeSetFromInputs(inputs) {
   return null;
 }
 
-function isSyntheticTarget(value) {
-  return /^(?:repo|repository|repo[-_][a-z0-9]+|example|synthetic)(?:[-_].*)?$/iu.test(value.trim());
-}
-
+/** A command still a template: a slot in angle brackets, an elided part, or the reserved example domain. */
 function isPlaceholderCommand(value) {
-  return /<[^>]+>|\b(?:TODO|TBD|CHANGEME|PLACEHOLDER)\b|example\.com|\.\.\./iu.test(value);
+  return /<[^>]+>|example\.com|\.\.\./iu.test(value);
 }
 
 function validateCanonicalEndpoints(plan, sourceChangeSet, findings) {

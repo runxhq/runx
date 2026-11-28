@@ -416,7 +416,7 @@ fn workflow_action_approval_yields_one_operator_resolution()
             receipt_dir: Some(receipt_dir),
             run_id: Some(run_id.to_owned()),
             answers: None,
-            inputs: std::collections::BTreeMap::new(),
+            inputs: runx_contracts::JsonObject::new(),
             env: std::collections::BTreeMap::from([(
                 "RUNX_HOME".to_owned(),
                 root.join("home").to_string_lossy().into_owned(),
@@ -909,7 +909,7 @@ fn native_skill_rejects_untrusted_registry_refs() -> Result<(), Box<dyn std::err
     let unsigned_registry = publish_echo(&[("1.0.0", "# Echo\n")])?;
     unsigned_registry.tamper("acme/echo", "1.0.0", |record| {
         if let Some(record) = record.as_object_mut() {
-            record.remove("signed_manifest");
+            record.shift_remove("signed_manifest");
         }
     })?;
     let unsigned = registry_runx_command(&unsigned_root, &unsigned_registry)?

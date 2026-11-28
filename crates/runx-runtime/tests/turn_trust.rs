@@ -179,7 +179,7 @@ impl Workspace {
                 receipt_dir: Some(self.root.join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: self.env(),
                 cwd: self.root.clone(),
                 drive: DrivePolicy::HostDriven,
@@ -309,7 +309,7 @@ fn mark_under_none(ws: &Workspace) -> TestResult<serde_json::Value> {
             receipt_dir: Some(ws.root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([(
+            inputs: JsonObject::from([(
                 "path".to_owned(),
                 runx_contracts::JsonValue::String(ws.marker().to_string_lossy().into_owned()),
             )]),

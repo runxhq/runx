@@ -47,7 +47,7 @@ pub struct ConnectorInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<NonEmptyString>,
     pub authority: InstanceAuthority,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "JsonObject::is_empty")]
     pub parameters: JsonObject,
     /// Where the instance's secret may be sent, pinned when it was confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -515,10 +515,10 @@ fn an_operation_call_names_its_chosen_connector_its_claim_and_its_act() -> Resul
             inputs: json!({"to": "a@b.example"}),
             idempotency_key: Some("k".to_owned()),
             connector: Some("mailsim".to_owned()),
-            claim: Some(
-                json!({"stream": "opportunities", "key": "o1", "expected_version": 3, "type": "sending", "data": {}})
-            ),
-            act: Some(json!({"purpose": "First email to Priya"})),
+            claim: Some(Box::new(
+                json!({"stream": "opportunities", "key": "o1", "expected_version": 3, "type": "sending", "data": {}}),
+            )),
+            act: Some(Box::new(json!({"purpose": "First email to Priya"}))),
             decision: None,
         }
     );

@@ -15,33 +15,17 @@ inputs:
   source_complete: true
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
-    author:
-      content_draft:
-        decision: ready
-        draft:
-          title: "Re: A quick call"
-          statements:
-          - {said_by: none, source_digests: [], support: [], text: Happy to talk.}
-          - {said_by: sender, source_digests: ["sha256:547fdb18773afb24c666b7a1af3072151d709c54ff119f7c41fca94c19760b1b"], support: ["I'm free Tuesday and Thursday afternoons next week."], text: "I'm free Tuesday and Thursday afternoons next week."}
-          - {said_by: none, source_digests: [], support: [], text: Which suits you?}
-        review_checklist: []
-        context_binding: {applied: []}
-    judge:
-      draft:
-        kind: reply
-        summary: A call was requested.
-        reason: The sender asked for a scheduling response.
-        request_quote: ""
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "Could we find time to talk next week?", answered_by: [1], calls_for: null, value: null}
 expect:
   status: sealed
-  steps: [judge, brief, reply, finalize-reply]
+  steps: [asked, answer, finalize]
   step_outputs:
-    finalize-reply:
+    finalize:
       subset:
         conversation_packet:
           status: reply
+          draft_message: I'm free Tuesday and Thursday afternoons next week.
           delivery_status: not_sent
-          validation: {status: pass, findings: []}
-  receipt: {schema: runx.receipt.v1}

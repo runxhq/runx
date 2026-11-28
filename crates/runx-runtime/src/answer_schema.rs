@@ -405,7 +405,7 @@ fn clean(schema: &JsonValue) -> JsonValue {
 /// object: its fields, what it requires, and whether it admits others. A
 /// member that is no plain object schema stays in `allOf`.
 fn merge_all_of(schema: &mut JsonObject) {
-    let Some(JsonValue::Array(members)) = schema.remove("allOf") else {
+    let Some(JsonValue::Array(members)) = schema.shift_remove("allOf") else {
         return;
     };
     let mut kept = Vec::new();
@@ -574,6 +574,19 @@ mod tests {
     /// A packet's schema as a model is offered it: one plain object, its
     /// references in place, one that recurses kept once, nothing of runx's,
     /// and no field it can hold only one value of, which runx states.
+    /// A model is offered the answer's fields in the order its step wrote
+    /// them, at every depth.
+    #[test]
+    fn the_offered_answer_keeps_its_fields_in_the_order_written() {
+        let written = r#"{"type":"object","properties":{"reason":{"type":"string"},"decision":{"enum":["ready","hold"]},"asks":{"type":"array","items":{"type":"object","properties":{"quote":{"type":"string"},"answered_by":{"type":"array"}},"required":["quote","answered_by"]}}},"additionalProperties":false,"required":["reason","decision"]}"#;
+        let full = serde_json::from_str::<runx_contracts::JsonValue>(written)
+            .unwrap_or(runx_contracts::JsonValue::Null);
+        assert_eq!(
+            serde_json::to_string(&offered(&full)).unwrap_or_default(),
+            written
+        );
+    }
+
     #[test]
     fn a_packet_is_offered_as_one_plain_schema() {
         let full = json(serde_json::json!({

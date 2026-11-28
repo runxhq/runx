@@ -7,6 +7,5 @@
     "state": "open",
     "body": "The docs mention two different output directories.",
     "source_locator": "github:runxhq/runx/issues/241"
-  },
-  "objective": "Draft the next helpful maintainer response."
+  }
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use runx_contracts::JsonValue;
+use runx_contracts::{JsonObject, JsonValue};
 
 use crate::document_input::{DocumentInputSource, read_document_input};
 
@@ -25,9 +25,9 @@ impl CliInputs {
         &self,
         skill_path: &Path,
         method: Option<&str>,
-    ) -> Result<BTreeMap<String, JsonValue>, String> {
+    ) -> Result<JsonObject, String> {
         if self.texts.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(JsonObject::new());
         }
         runx_runtime::skill_front::method_inputs_from_text(skill_path, method, &self.texts)
             .map_err(|error| error.to_string())
@@ -101,7 +101,7 @@ pub(super) fn read_input_document(
     source: &DocumentInputSource,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-) -> Result<BTreeMap<String, JsonValue>, String> {
+) -> Result<JsonObject, String> {
     let raw = read_document_input(source, env, cwd)
         .map_err(|error| format!("runx skill --inputs could not be read: {error}"))?;
     let value: JsonValue = serde_json::from_str(&raw)

@@ -94,6 +94,8 @@ authoring.
 
 ## Agent task: skill-lab-repair-source
 
+Uses: nothing else of this manual.
+
 Choose the method that makes the wrong decision described in the evidence.
 Use any exact operator `feedback` to read what was wrong with the proposal.
 A later operation may have surfaced the problem. When the evidence describes
@@ -107,6 +109,8 @@ evidence from the part that records a human decision. Add other exact
 `paths` only if more supporting source or a case is needed.
 
 ## Agent task: skill-lab-repair
+
+Uses: [Setup for a method](#setup-for-a-method), [A skill that keeps running](#a-skill-that-keeps-running), [Captured source artifacts](#captured-source-artifacts).
 
 Use the supplied failure and the target's captured source to decide whether
 it needs a change. The failure holds the receipt, a human summary and any
@@ -189,6 +193,8 @@ its caller independently proves it before approval and application.
 
 ## Agent task: skill-lab-recorded-repair
 
+Uses: nothing else of this manual.
+
 Implement the full behavior in `expectation.requirement`. Find the
 assignment that emits `expectation.actual` for the recorded behavior and
 change it to emit `expectation.exact` under the required condition.
@@ -205,6 +211,8 @@ the decision. Return `no_change`, null `path`, `line` and `replacement`,
 and a short reason when one line cannot implement the requirement safely.
 
 ## Agent task: skill-lab-author
+
+Uses: [Setup for a method](#setup-for-a-method), [A skill that keeps running](#a-skill-that-keeps-running), [Captured source artifacts](#captured-source-artifacts).
 
 ### Authoring rules
 
@@ -764,7 +772,17 @@ its task, and `SKILL.md` must hold that task's `## Agent task: <name>` section
 with its instructions; its `calls` lists what the turn may call (`tools`,
 `operations` as `<connector>/<operation>`, `skills` as `<ref>#<method>`,
 `load`, `ask: true`), its `context.skills` the skills it reads first, and its
-`context.entries` the entries an earlier step gives it. A `skill` step names
+`context.entries` the entries an earlier step gives it. An agent step's turn
+reads exactly what the package writes, in the order it writes it. Its task's
+section begins with what it uses of the manual, `Uses: [Section](#section),
+[Other](#other).` naming sections of `SKILL.md` that hold rules the task
+applies, or `Uses: nothing else of this manual.`, and the turn is given its
+task and those sections alone. It reads its `inputs` in the order the step
+writes them, each object in the order it was written: write what the turn is
+asked before what could answer it, a message before the sources it is matched
+to. It writes its answer's fields in the order the step writes its `outputs`.
+`context.voice: true` gives the turn the workspace's voice file, for a step
+that writes in that voice and for no other. A `skill` step names
 its target as `<ref>#<method>`, where `.#<method>` is this package's own
 method. Steps read `$input`, `$steps.<id>`, and `$run.act` inside an `act`.
 

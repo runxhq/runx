@@ -110,6 +110,7 @@ function buildReport(options) {
         methodInspections,
         source: manualSource,
       }),
+      ...validateTaskUses(name, manualSource),
     );
     entries.push({
       skill: name,
@@ -347,6 +348,41 @@ function validatePublicInvocationExample(name, record, inspection) {
     return [`${name}#${defaultMethod}: agent default invocation example exceeds 4096 bytes`];
   }
   return [];
+}
+
+/**
+ * Every agent task of a runx skill says what it uses of its manual, with a
+ * `Uses:` line, so its turn is given its own task and what it names and
+ * nothing that isn't its business (docs/composing-skills.md). A session's
+ * section is its words alone and needs none. The parser checks each line's
+ * shape and links; this keeps a task from saying nothing.
+ */
+function validateTaskUses(name, source) {
+  const findings = [];
+  let fence = false;
+  let task = null;
+  let said = false;
+  const close = () => {
+    if (task !== null && task !== "session" && !said) {
+      findings.push(
+        `${name}: agent task ${task} says nothing of what it uses of its manual; give it a Uses: line, or "Uses: nothing else of this manual."`,
+      );
+    }
+  };
+  for (const line of source.split(/\r?\n/u)) {
+    if (line.startsWith("```")) fence = !fence;
+    if (fence) continue;
+    if (/^#{1,2} /u.test(line)) {
+      close();
+      const heading = /^## Agent task:\s*(\S.*)$/u.exec(line);
+      task = heading ? heading[1].trim() : null;
+      said = false;
+    } else if (task !== null && line.startsWith("Uses:")) {
+      said = true;
+    }
+  }
+  close();
+  return findings;
 }
 
 function hasCanonicalClosure(closure) {
@@ -719,6 +755,16 @@ function runSelfTests() {
       source: validGuide,
     }).some((finding) => finding.includes("omits native edge research#research")),
     "a composition the manual omits must fail",
+  );
+  const silentTask = "# Alpha\n\nGuide.\n\n## Agent task: read\n\nRead it.\n\n## Agent task: session\n\nWords.\n";
+  assert(
+    validateTaskUses("alpha", silentTask).length === 1
+      && validateTaskUses("alpha", silentTask)[0].includes("agent task read says nothing of what it uses"),
+    "a task that says nothing of what it uses must fail, and a session needs no line",
+  );
+  assert(
+    validateTaskUses("alpha", silentTask.replace("Read it.", "Uses: nothing else of this manual.\n\nRead it.")).length === 0,
+    "a task that says what it uses must pass",
   );
   let missingRunxPathRejected = false;
   try {

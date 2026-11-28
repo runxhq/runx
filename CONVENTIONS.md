@@ -165,6 +165,14 @@ Workspace lints deny unsafe code and common escape hatches such as unwrap,
 expect, panic, todo, unimplemented, dbg, and print macros. Do not work around
 these with broad allows.
 
+A JSON object keeps the order its fields were written in, because that order
+is what a model reads (`AGENTS.md`, "Order Is What a Model Reads"). Use
+`JsonObject`, `DeclaredInputs` and `DeclaredOutputs` for anything a skill
+writes or a model reads, never a sorted map; take a field out with
+`shift_remove`; and take a digest or an identity from
+`runx_contracts::canonical_json`, never from `serde_json::to_vec`.
+`crates/clippy.toml` refuses the removals and sorts that would lose the order.
+
 ## Tests
 
 The default test for operator-visible behavior is an operator journey through

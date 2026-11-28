@@ -8,10 +8,13 @@ inputs:
 host:
   answers:
     select:
-      selected: [{id: 2, label: company}]
+      selected:
+        - {quote: "We release weekly on GitHub Actions.", label: company}
+        - {quote: "We ship monthly.", label: company}
 expect:
   status: sealed
   step_outputs:
     resolve:
       subset:
         quotes: [{label: company, text: "We release weekly on GitHub Actions."}]
+        unquoted: [{quote: "We ship monthly.", label: company, why: "the text doesn't hold these words"}]

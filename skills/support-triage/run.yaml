@@ -1,4 +1,4 @@
-version: "0.2.0"
+version: "0.3.0"
 minimum_runx: 0.12.0
 visibility: public
 category: ops
@@ -51,12 +51,13 @@ methods:
               minLength: 1
               maxLength: 50000
         optional: true
-      policy:
-        description: Support tone, escalation routes and constraints. Context, never proof of approval.
+      footer:
+        type: string
+        description: The sign-off a reply ends with.
+        maxLength: 2000
         optional: true
     result_from:
     - finalize
-    - finalize-reply
     examples:
     - support_request:
         source: helpdesk:ticket-5512
@@ -74,134 +75,33 @@ methods:
       tool: data.digest
       inputs:
         value: $input.product_evidence
-    - id: judge
-      agent: support-triage
+    - id: asked
+      tool: {module: support-triage.mjs, export: asked}
       inputs:
         support_request: $input.support_request
         product_evidence: $input.product_evidence
-        policy: $input.policy
       outputs:
-        draft:
-          type: object
-          required:
-          - classification
-          - severity
-          - recommended_path
-          - rationale
-          - request_evidence
-          - product_evidence
-          - missing_context
-          - operator_notes
-          additionalProperties: false
-          properties:
-            classification:
-              enum:
-              - how_to
-              - billing
-              - account_access
-              - bug
-              - abuse
-              - unknown
-            severity:
-              enum:
-              - low
-              - medium
-              - high
-              - critical
-            recommended_path:
-              enum:
-              - reply_draft
-              - request_info
-              - engineering_intake
-              - billing_review
-              - account_review
-              - abuse_review
-              - manual_review
-            rationale:
-              type: string
-              minLength: 1
-              maxLength: 5000
-            request_evidence:
-              type: object
-              description: Select an exact quotation from the customer request; native binding supplies its source ID.
-              required: [quote]
-              additionalProperties: false
-              properties:
-                quote: {type: string, minLength: 1, maxLength: 4000}
-            product_evidence:
-              type: array
-              description: Exact quotations from supplied product sources; use an empty array when no product evidence supports the route.
-              maxItems: 50
-              items:
-                type: object
-                required:
-                - source_id
-                - quote
-                additionalProperties: false
-                properties:
-                  source_id:
-                    type: string
-                    minLength: 1
-                    maxLength: 1000
-                  quote:
-                    type: string
-                    minLength: 1
-                    maxLength: 4000
-            missing_context:
-              type: array
-              maxItems: 30
-              items:
-                type: string
-                minLength: 1
-                maxLength: 2000
-            operator_notes:
-              type: array
-              maxItems: 30
-              items:
-                type: string
-                minLength: 1
-                maxLength: 2000
-    - id: brief
-      tool: {module: support-triage.mjs, export: writing}
+        sender: {type: object, additionalProperties: true}
+        recipient: {type: object, additionalProperties: true}
+        message: {type: object, additionalProperties: true}
+        sources: {type: array, items: {type: object, additionalProperties: true}}
+        does: {type: array, items: {type: object, additionalProperties: true}}
+    - id: answer
+      skill: ../reply#read
       inputs:
-        support_request: $input.support_request
-        product_evidence: $input.product_evidence
-        policy: $input.policy
-        draft: $steps.judge.draft
-      outputs:
-        write: {type: boolean}
-        writing:
-          type: object
-          description: What ghostwrite#draft is given to write the reply, as its inputs, when the judgment supports one.
-    - id: reply
-      when: {value: $steps.brief.write, equals: true}
-      skill: ../ghostwrite#draft
-      inputs: $steps.brief.writing
+        sender: $steps.asked.sender
+        recipient: $steps.asked.recipient
+        message: $steps.asked.message
+        sources: $steps.asked.sources
+        does: $steps.asked.does
+        footer: $input.footer
     - id: finalize
-      when: {value: $steps.brief.write, equals: false}
       tool:
         module: support-triage.mjs
       inputs:
         support_request: $input.support_request
         product_evidence: $input.product_evidence
-        policy: $input.policy
-        draft: $steps.judge.draft
-        request_digest: $steps.request-digest.digest_result.digest
-        context_digest: $steps.context-digest.digest_result.digest
-      outputs:
-        support_triage_packet:
-          type: object
-          packet: runx/support-triage.reply.v1
-    - id: finalize-reply
-      when: {value: $steps.brief.write, equals: true}
-      tool:
-        module: support-triage.mjs
-      inputs:
-        support_request: $input.support_request
-        product_evidence: $input.product_evidence
-        policy: $input.policy
-        draft: $steps.judge.draft
-        written: $steps.reply.content_draft_packet
+        read: $steps.answer.reply_result
         request_digest: $steps.request-digest.digest_result.digest
         context_digest: $steps.context-digest.digest_result.digest
       outputs:

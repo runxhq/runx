@@ -63,6 +63,8 @@ No member, provider effect, payment or communication is started by this skill.
 
 ## Agent task: team-delegate
 
+Uses: [One bounded delegation decision](#one-bounded-delegation-decision).
+
 Return one `draft` for the bounded objective. Use only the fixed roster. Choose
 assignments whose inputs exist now; represent missing upstream results as
 missing context rather than fabricating them. Carry the exact relevant supplied

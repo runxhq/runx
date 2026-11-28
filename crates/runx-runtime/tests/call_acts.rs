@@ -405,7 +405,7 @@ host:
             mood: cheerful
           expect:
             subset:
-              outcome: {{status: refused, reason: "this call takes act, idempotency_key and input, not mood"}}
+              outcome: {{status: refused, reason: "this call takes input, idempotency_key and act, not mood"}}
         - tool: fixture_chat__channel_post
           input:
             input: {{channel_locator: chat://T123/C456, text: Deploy finished.}}

@@ -70,7 +70,7 @@ impl Test {
     ) -> Result<Outcome, String> {
         let key = arguments
             .as_object_mut()
-            .and_then(|object| object.remove("idempotency_key"))
+            .and_then(|object| object.shift_remove("idempotency_key"))
             .and_then(|key| key.as_str().map(str::to_owned));
         let owner = arguments
             .get("package")
@@ -128,7 +128,7 @@ impl Test {
     fn holds(&self, mut arguments: serde_json::Value, recorded: &JsonValue) -> Option<bool> {
         let key = arguments
             .as_object_mut()
-            .and_then(|object| object.remove("idempotency_key"))
+            .and_then(|object| object.shift_remove("idempotency_key"))
             .and_then(|key| key.as_str().map(str::to_owned));
         let target = format!(
             "{}/{}",

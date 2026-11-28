@@ -1211,47 +1211,24 @@ inputs:
 
         trailing spaces  
     source_locator: github:runxhq/runx/issues/241
-  objective: Draft the next helpful maintainer response.
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
-    author:
-      content_draft:
-        decision: ready
-        draft:
-          title: "Sourcey output path"
-          statements:
-          - {said_by: "none", source_digests: [], support: [], text: "Thanks for flagging this."}
-          - {said_by: "none", source_digests: [], support: [], text: "Which output directory did you expect Sourcey to use?"}
-        review_checklist: []
-        context_binding: {applied: []}
-    draft:
-      issue_profile:
-        repository: runxhq/runx
-        number: "241"
-        title: Sourcey output path is unclear
-        state: open
-        summary: The source report includes detailed evidence and meaningful leading indentation; verify the documented output directory before changing it.
-      response_strategy:
-        stance: acknowledge and clarify
-      follow_up_actions:
-        - Verify the canonical path.
-        - Correct the conflicting documentation.
+    read:
+      requirements: [fresh_context]
+      asks: []
 expect:
   status: sealed
   steps:
     - digest-snapshot
     - admit
-    - draft
-    - brief
-    - reply
+    - asked
+    - answer
     - finalize
   step_outputs:
     finalize:
       subset:
         issue_triage_packet:
-          decision: draft_ready
+          decision: nothing
           delivery_status: not_sent
           provider_status: supplied_snapshot
   receipt:

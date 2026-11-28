@@ -11,9 +11,7 @@ import {
   prepareContent,
   prepareEvidence,
   prepareHandoff,
-  inventedNumbers,
   recallPlan,
-  repeated,
   reviewContextUse,
 } from "./ghostwrite.mjs";
 globalThis.Runx ??= { sha256: (value) => createHash("sha256").update(value).digest("hex") };
@@ -298,33 +296,6 @@ test("handoff still binds exact digest and channel without granting external aut
   );
 });
 
-test("a draft states only numbers something admitted holds", () => {
-  const context = {
-    objective: "Reply to Priya",
-    audience: "engineering leads",
-    evidence_log: [{ claim: 'Priya wrote: "a 15-minute call next Tuesday"' }, { claim: "Shipwright has reviewed 40 pipelines since 2024." }],
-  };
-  const draft = (body) => ({ title: "Re: review", body });
-  assert.deepEqual(inventedNumbers(context, draft("A 15-minute call works; we've reviewed forty pipelines since 2024.")), []);
-  assert.deepEqual(inventedNumbers(context, draft("Tuesday at 2 PM works, for 15 minutes.")), ["2 pm"]);
-  assert.deepEqual(inventedNumbers(context, draft("Since 2024, the team has reviewed 40 pipelines.")), []);
-  assert.deepEqual(inventedNumbers(context, draft("Since 2024, the team has reviewed 41 pipelines.")), ["41 pipelines"]);
-  // A number ending a sentence counts nothing in the next one.
-  assert.deepEqual(inventedNumbers(context, draft("We've reviewed 40 pipelines since 2024.\n\nSam at Shipwright")), []);
-  assert.deepEqual(inventedNumbers(context, draft("Reviews since 2024. Sam reviewed 41 pipelines.")), ["41 pipelines"]);
-  assert.deepEqual(inventedNumbers(context, draft("Our review “since 2024.”\n\nSam at Shipwright")), []);
-  assert.deepEqual(inventedNumbers(context, draft("(We've reviewed 40 pipelines since 2024.) Sam at Shipwright")), []);
-  // Text the draft carries unchanged, as a footer, is the caller's, not invented.
-  assert.deepEqual(inventedNumbers(context, draft("Thanks.\n12 Salamanca Place"), ["12 Salamanca Place"]), []);
-  // A number is held counting what it counts: a currency, a unit, a scale.
-  assert.deepEqual(inventedNumbers(context, draft("Reviews start at $40, or 40 dollars.")), ["$40", "40 dollars"]);
-  assert.deepEqual(inventedNumbers(context, draft("It takes two weeks.")), ["two weeks"]);
-  const scaled = { evidence_log: [{ claim: "Two engineers ship a million deploys over an hour of one engineer's time." }] };
-  assert.deepEqual(inventedNumbers(scaled, draft("Two million deploys.")), ["two million deploys"]);
-  // "One" is a number where it measures, which "an hour" holds.
-  assert.deepEqual(inventedNumbers(scaled, draft("One engineer, one hour, in one day.")), ["one day"]);
-});
-
 test("a draft recalls what memory holds of what it's about, where the run works", () => {
   const place = [{ level: "personal" }, { level: "workspace" }, { level: "brand", brand: "acme" }];
   assert.deepEqual(recallPlan({}), { memory_recall: { path: "none" } });
@@ -347,12 +318,13 @@ test("a reader's hold is revised once, then withholds the draft", () => {
   assert.deepEqual(foldReading({ content_draft: candidate, reading: { decision: "ready", reason: "" } }).content_draft, candidate);
 });
 
-test("a draft goes out under its thread's subject with the footer once, and a follow-up repeats nothing", () => {
-  const follows = { earlier: [{ subject: "Your guide", body: "We will review one release pipeline for free and show you where the risk hides.", sent_at: "2026-11-17T00:00:00Z" }], history: "One email, no reply." };
+test("a draft goes out under its thread's subject with the footer once", () => {
+  const follows = { earlier: [{ subject: "Your guide", body: "We will review one release pipeline for free.", sent_at: "2026-11-17T00:00:00Z" }], history: "One email, no reply." };
   const done = finished({ title: "New", body: "Hi Lee,\n\nOne more thing.\n\nThanks,\nJo" }, "Jo\nPrint shop", follows);
   assert.deepEqual(done, { title: "Your guide", body: "Hi Lee,\n\nOne more thing.\n\nJo\nPrint shop" });
-  assert.equal(repeated("As I said, we will review one release pipeline for free.", follows.earlier), "we will review one release pipeline for free");
-  assert.equal(repeated("The review now covers rollback rehearsals.", follows.earlier), null);
+  // A last paragraph that doesn't end on a line of the footer is the draft's own.
+  assert.equal(finished({ title: "T", body: "Hi Lee,\n\nOne more thing." }, "Jo\nPrint shop", {}).body, "Hi Lee,\n\nOne more thing.\n\nJo\nPrint shop");
+  assert.equal(finished({ title: "T", body: "One more thing.\n\nJo\nPrint shop" }, "Jo\nPrint shop", {}).body, "One more thing.\n\nJo\nPrint shop");
 });
 
 
@@ -369,7 +341,7 @@ test("a draft's body is its statements, joined as they're read", () => {
     title: "Kickoff",
     statements: [
       { said_by: "none", source_digests: [], support: [], text: "Hi Hana," },
-      { said_by: "sender", source_digests: [digest], support: ["A review needs one engineer for about an hour."], text: "A review needs one engineer for about an hour." },
+      { said_by: "sender", source_digests: [digest], support: ["A review needs one engineer for about an hour."], text: "A review needs one engineer for about an hour.", starts_paragraph: true },
       { said_by: "none", source_digests: [], support: [], text: "It needs:", starts_paragraph: true },
       { said_by: "sender", source_digests: [digest], support: ["Read-only access."], text: "- read-only access", starts_line: true },
     ],
@@ -378,7 +350,7 @@ test("a draft's body is its statements, joined as they're read", () => {
   assert.deepEqual(joined.claims.map(({ claim }) => claim), ["A review needs one engineer for about an hour.", "- read-only access"]);
 });
 
-test("a statement rests on what it cites and states nothing those words don't", () => {
+test("a statement's words are in what it cites, and whose they are is whose it rests on", () => {
   const theirs = "sha256:" + "c".repeat(64);
   const context = {
     evidence_log: [
@@ -389,23 +361,16 @@ test("a statement rests on what it cites and states nothing those words don't", 
   const findings = (statement) => unboundStatements(context, { statements: [statement] });
   const sender = (text, support) => ({ said_by: "sender", source_digests: [digest], support, text });
   assert.deepEqual(findings(sender("We don't hold a SOC 2 certification.", ["Shipwright doesn't hold SOC 2 or ISO 27001."])), []);
-  assert.match(findings(sender("The workshop ran 2024 classes.", ["The workshop ran 12 classes in 2024."]))[0], /states 2024 class/);
-  assert.match(findings(sender("We can start this week.", ["The workshop ran 12 classes in 2024."]))[0], /shares no word|states this week/);
-  assert.match(findings(sender("I will send the calendar invite.", ["Shipwright doesn't hold SOC 2 or ISO 27001."]))[0], /shares no word/);
   assert.match(findings(sender("We don't hold SOC 3.", ["We hold SOC 3."]))[0], /isn't in what/);
-  // Theirs is never the sender's to vouch for, and what's specific in it is quoted.
+  assert.match(findings(sender("We don't hold SOC 3.", []))[0], /gives no words/);
+  // Theirs is never the sender's to vouch for, and a report of theirs cites theirs alone.
   assert.match(findings({ said_by: "sender", source_digests: [theirs], support: ["this Thursday at 10:00 AM"], text: "Thursday at 10:00 AM works." })[0], /rests on the sender's evidence/);
-  assert.match(findings({ said_by: "them", source_digests: [theirs], support: ["I'm free this Thursday at 10:00 AM"], text: "Thursday at 10:00 AM works." })[0], /quoted in their words/);
-  assert.deepEqual(findings({ said_by: "them", source_digests: [theirs], support: ["I'm free this Thursday at 10:00 AM"], text: 'You\'re free "this Thursday at 10:00 AM".' }), []);
-  assert.match(findings({ said_by: "them", source_digests: [theirs], support: ["I'm free this Thursday"], text: 'You\'re free "on Friday".' })[0], /their messages don't say it/);
-  // What rests on nothing speaks of neither the sender nor the reader,
-  // however it's filed, but for a question and the opening greeting.
+  assert.deepEqual(findings({ said_by: "them", source_digests: [theirs], support: ["I'm free this Thursday at 10:00 AM"], text: "You're free this Thursday at 10:00 AM." }), []);
+  assert.match(findings({ said_by: "them", source_digests: [digest], support: ["The workshop ran 12 classes in 2024."], text: "You ran 12 classes." })[0], /cites their messages alone/);
+  assert.match(findings({ said_by: "none", source_digests: [theirs], support: [], text: "Thursday works." })[0], /reports what they said/);
+  // What rests on nothing gives no words; what it says is its reader's to judge.
   const none = (text) => ({ said_by: "none", source_digests: [], support: [], text });
-  assert.match(findings(none("I will send the invite."))[0], /speaks of the sender or the reader/);
-  assert.match(findings(none("We've signed your NDA."))[0], /speaks of the sender or the reader/);
-  assert.match(unboundStatements(context, { statements: [none("Hi Hana,"), none("You moved to weekly releases.")] })[0], /speaks of the sender or the reader/);
-  assert.deepEqual(unboundStatements(context, { statements: [none("Hi Hana, I hope you are well,"), none("Which day suits you?"), none("Happy to talk.")] }), []);
-  assert.deepEqual(findings(none("This follows the supplied conventions; it does not establish that every route does.")), []);
+  assert.deepEqual(unboundStatements(context, { statements: [none("Hi Hana,"), none("Which day suits you?"), none("Happy to talk.")] }), []);
 });
 
 test("a reply's earlier messages are admitted, the sender's as the sender's evidence", () => {

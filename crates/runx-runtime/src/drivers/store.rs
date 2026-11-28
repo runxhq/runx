@@ -915,9 +915,7 @@ impl Store<'_> {
 }
 
 fn observed(value: JsonValue) -> Observed {
-    let evidence = serde_json::to_vec(&value)
-        .map(|bytes| sha256_prefixed(&bytes))
-        .unwrap_or_default();
+    let evidence = runx_contracts::canonical_digest(&value).unwrap_or_default();
     Observed {
         value,
         evidence: vec![evidence],
@@ -948,7 +946,7 @@ impl Driver for Store<'_> {
     ) -> Result<(JsonValue, Option<String>), String> {
         let mut result = write.clone();
         if let JsonValue::Object(object) = &mut result {
-            object.remove("landed");
+            object.shift_remove("landed");
         }
         // The event the call landed on, or for a conflict the key's position
         // it was decided against, in the event id's encoding either way; for

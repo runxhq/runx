@@ -1,0 +1,20 @@
+name: prepare-leaves-sentences-as-they-stand
+method: prepare
+inputs:
+  sources:
+  - id: 1
+    from: docs/pricing.md, The review
+    text: The review is free, with no obligation afterwards.
+host:
+  answers:
+    reader:
+      requirements: [fresh_context]
+      rewrites: []
+expect:
+  status: sealed
+  steps: [reader, proposals, kept]
+  step_outputs:
+    kept:
+      subset:
+        sources:
+        - {id: 1, text: "The review is free, with no obligation afterwards."}

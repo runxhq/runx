@@ -360,7 +360,7 @@ fn local_effect<A>(
 /// so it isn't shown again beside them as a value nothing drew.
 fn local_presented(payload: &JsonValue) -> Option<runx_contracts::Presented> {
     let mut presented = local_presents(payload)?.present(payload);
-    presented.unmapped.remove("/kind");
+    presented.unmapped.shift_remove("/kind");
     Some(presented)
 }
 

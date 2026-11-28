@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use runx_contracts::views::SkillLaunch;
 use runx_contracts::{JsonObject, JsonValue};
@@ -185,7 +185,7 @@ fn method_workflow(
 fn bound_schemas_required(
     method: &str,
     workflow: crate::Workflow,
-    inputs: &BTreeMap<String, super::SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
 ) -> Result<crate::Workflow, ValidationError> {
     for step in &workflow.steps {
         for binding in &step.output_bindings {
@@ -214,7 +214,7 @@ fn bound_schemas_required(
 fn validate_input_constraints(
     method: &str,
     value: Option<&JsonValue>,
-    inputs: &BTreeMap<String, super::SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
 ) -> Result<JsonObject, ValidationError> {
     let Some(value) = value else {
         return Ok(JsonObject::new());
@@ -327,7 +327,7 @@ fn validate_answers(method: &str, value: &JsonValue) -> Result<super::Answers, V
 fn validate_offer(
     method: &str,
     value: &JsonValue,
-    inputs: &BTreeMap<String, super::SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
 ) -> Result<runx_contracts::PaidSkillOfferTerms, ValidationError> {
     let field = format!("methods.{method}.offer");
     let terms = serde_json::to_value(value)
@@ -435,7 +435,7 @@ fn parse_method_examples(
 pub fn validate_input_examples(
     field: &str,
     examples: &[JsonObject],
-    inputs: &BTreeMap<String, super::SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
     constraints: &JsonObject,
 ) -> Result<(), ValidationError> {
     let schema = serde_json::to_value(super::constrained_input_schema(inputs, constraints))

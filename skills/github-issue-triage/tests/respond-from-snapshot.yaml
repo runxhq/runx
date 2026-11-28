@@ -8,41 +8,23 @@ inputs:
     state: open
     body: The docs mention two different output directories.
     source_locator: github:runxhq/runx/issues/241
-  objective: Draft the next helpful maintainer response.
+  facts: ["Sourcey writes its site to dist/docs unless --out names another directory."]
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
-    author:
-      content_draft:
-        decision: ready
-        draft:
-          title: "Sourcey output path"
-          statements:
-          - {said_by: "none", source_digests: [], support: [], text: "Thanks for flagging this."}
-          - {said_by: "none", source_digests: [], support: [], text: "Which output directory did you expect Sourcey to use?"}
-        review_checklist: []
-        context_binding: {applied: []}
-    draft:
-      issue_profile:
-        repository: runxhq/runx
-        number: "241"
-        title: Sourcey output path is unclear
-        state: open
-        summary: The documentation conflicts about the output directory.
-      response_strategy:
-        stance: acknowledge and clarify
-      follow_up_actions:
-        - Verify the canonical path.
-        - Correct the conflicting documentation.
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "The docs mention two different output directories.", answered_by: [1], calls_for: null, value: null}
 expect:
   status: sealed
-  steps: [digest-snapshot, admit, draft, brief, reply, finalize]
+  steps: [digest-snapshot, admit, asked, answer, finalize]
   step_outputs:
     finalize:
       subset:
         issue_triage_packet:
           decision: draft_ready
+          issue_profile: {repository: runxhq/runx, number: "241", title: Sourcey output path is unclear, state: open}
+          response_draft: {channel: github_issue_comment, body: "Sourcey writes its site to dist/docs unless --out names another directory."}
           delivery_status: not_sent
           provider_status: supplied_snapshot
   receipt: {schema: runx.receipt.v1}

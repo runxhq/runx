@@ -481,7 +481,7 @@ mod tests {
         }))?;
         assert_eq!(
             in_words(&result),
-            "count: 2; findings: 2 items; note: Sam wrote: invoice 1042 is overdue."
+            "note: Sam wrote: invoice 1042 is overdue.; count: 2; findings: 2 items"
         );
         Ok(())
     }

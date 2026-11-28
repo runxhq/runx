@@ -139,7 +139,7 @@ pub struct LoopTemplate {
     pub calls: Option<crate::loops::CallsText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "crate::JsonObject::is_empty")]
     pub inputs: crate::JsonObject,
     /// What wakes it, each as the file writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -283,7 +283,7 @@ pub const PACKAGE_NAME: &str = env!("CARGO_PKG_NAME");
 /// receipt's issuer states it.
 pub const RUNX_VERSION: &str = "0.12.0";
 
-pub use services::{persist_json_artifact, read_json_artifact};
+pub use services::{persist_canonical_json_artifact, persist_json_artifact, read_json_artifact};
 
 pub use execution::skill_context::load_context_skills;
 

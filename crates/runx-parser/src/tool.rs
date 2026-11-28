@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use runx_contracts::tools::ToolManifestSchema;
 use runx_contracts::{JsonObject, JsonValue};
 use serde::{Deserialize, Serialize};
 
-use crate::skill::{OutputArtifacts, SkillInput, validate_input_fields};
+use crate::skill::{OutputArtifacts, validate_input_fields};
 use crate::workflow::{ProcessTool, output_artifacts, validate_process_tool};
 use crate::{
     ParseError, ValidationError, assert_yaml_supported_subset, json_fields::JsonFieldReader,
@@ -28,7 +26,7 @@ pub struct ValidatedTool {
     /// The tool's executable: a trusted host process.
     pub process: ProcessTool,
     /// Its inputs, in a method's form.
-    pub inputs: BTreeMap<String, SkillInput>,
+    pub inputs: runx_contracts::DeclaredInputs,
     /// Its outputs as written, in a method's form.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs: Option<JsonObject>,

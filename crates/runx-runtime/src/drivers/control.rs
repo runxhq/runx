@@ -8,7 +8,7 @@
 //! did and says the position after it.
 
 use runx_contracts::connector::{ControlImplementation, ControlViewName};
-use runx_contracts::{Answerers, JsonValue, sha256_prefixed};
+use runx_contracts::{Answerers, JsonValue};
 
 use crate::control::{ControlHost, ControlRefusal};
 use crate::kernel::operation::AdmittedCall;
@@ -134,9 +134,7 @@ fn observed(value: serde_json::Value) -> Result<Observed, Unperformed> {
         reason: format!("the host's answer isn't JSON runx records: {error}"),
         answer: None,
     })?;
-    let evidence = serde_json::to_vec(&value)
-        .map(|bytes| sha256_prefixed(&bytes))
-        .unwrap_or_default();
+    let evidence = runx_contracts::canonical_digest(&value).unwrap_or_default();
     Ok(Observed {
         value,
         evidence: vec![evidence],

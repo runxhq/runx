@@ -50,7 +50,7 @@ pub(crate) fn as_agent_turn(
         &request.env,
         &now,
     )?;
-    let mut inputs = std::collections::BTreeMap::new();
+    let mut inputs = JsonObject::new();
     let mut given = JsonObject::new();
     for (input, value) in &request.inputs {
         if input == AGENT_INPUT {
@@ -109,7 +109,8 @@ fn described(name: &str, description: Option<&str>) -> Result<CallAct, SkillRunE
 /// data its turn reads, never an instruction.
 fn given_entry(name: &str, given: JsonObject, now: &str) -> Result<ContextEntry, SkillRunError> {
     let data = JsonValue::Object(given);
-    let bytes = serde_json::to_vec(&data).map_err(|error| invalid(error.to_string()))?;
+    let bytes =
+        runx_contracts::to_canonical_bytes(&data).map_err(|error| invalid(error.to_string()))?;
     serde_json::from_value(json!({
         "schema": "runx.context_entry.v1",
         "type": "runx.skill.given",

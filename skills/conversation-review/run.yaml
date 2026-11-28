@@ -1,4 +1,4 @@
-version: "0.2.0"
+version: "0.3.0"
 minimum_runx: 0.12.0
 default_method: review
 visibility: public
@@ -6,7 +6,7 @@ category: ops
 
 methods:
   review:
-    description: Review one conversation thread you supply, preparing an unsent reply or follow-up and flagging a genuine coding request for engineering intake.
+    description: Review one conversation thread you supply. The latest message is answered from what the sender can already say, as an unsent reply in those words, held where it asks what nothing answers, or passed to engineering where it asks for a change to the product.
     inputs:
       source_locator:
         type: string
@@ -66,12 +66,11 @@ methods:
         description: Whether the source reader proved the supplied context complete.
       facts:
         type: array
-        description: What the sender may say in a reply beyond their own messages in the thread, such as a confirmed answer, their availability or a product fact. A reply is written from these and the sender's own messages alone, so one with nothing to say from them is held for context.
-        minItems: 1
+        description: What the sender can say in a reply beyond their own messages in the thread, each as it would be sent, such as a confirmed answer, their availability or a product fact. A reply says these and the sender's own earlier messages in their own words and nothing else, so a message nothing here answers is held.
         maxItems: 50
+        default: []
         items: {type: string, minLength: 1, maxLength: 4000}
-        optional: true
-    result_from: [finalize, finalize-reply]
+    result_from: [held, finalize]
     examples:
       - title: Export job keeps timing out
         body: Is there a way to run the export overnight? It keeps timing out for us.
@@ -90,118 +89,71 @@ methods:
               is_self: false
               text: Is there a way to run the export overnight? It keeps timing out for us.
     steps:
-      - id: judge
-        agent: conversation-review
-        outputs:
-          draft:
-            type: object
-            additionalProperties: false
-            required:
-              - kind
-              - summary
-              - reason
-              - request_quote
-            properties:
-              kind:
-                enum:
-                  - reply
-                  - follow_up
-                  - coding
-                  - no_action
-                  - needs_context
-              summary:
-                type: string
-                minLength: 1
-                maxLength: 1000
-                pattern: \S
-              reason:
-                type: string
-                minLength: 1
-                maxLength: 1000
-                pattern: \S
-              request_quote:
-                type:
-                  - string
-                  - "null"
-                maxLength: 1000
-              follow_up_task:
-                type:
-                  - string
-                  - "null"
-                maxLength: 1000
-        inputs:
-          title: $input.title
-          body: $input.body
-          thread: $input.thread
-          source_complete: $input.source_complete
-          source_locator: $input.source_locator
-          source_digest: $input.source_digest
-          thread_locator: $input.thread_locator
-      - id: brief
-        tool: {module: conversation-review.mjs, export: writing}
+      - id: asked
+        tool: {module: conversation-review.mjs, export: asked}
         inputs:
           title: $input.title
           body: $input.body
           thread: $input.thread
           source_complete: $input.source_complete
           facts: $input.facts
-          draft: $steps.judge.draft
         outputs:
-          write: {type: boolean}
-          writing:
-            type: object
-            description: What ghostwrite#draft is given to write the reply, as its inputs, when the review is a reply it can write.
-      - id: reply
-        when: {value: $steps.brief.write, equals: true}
-        skill: ../ghostwrite#draft
-        inputs: $steps.brief.writing
-      - id: finalize
-        when: {value: $steps.brief.write, equals: false}
+          complete: {type: boolean}
+          sender: {type: object, additionalProperties: true}
+          recipient: {type: object, additionalProperties: true}
+          conversation: {type: array, items: {type: object, additionalProperties: true}}
+          message: {type: object, additionalProperties: true}
+          sources: {type: array, items: {type: object, additionalProperties: true}}
+          does: {type: array, items: {type: object, additionalProperties: true}}
+      # A thread whose reader couldn't prove it whole is answered by nobody.
+      - id: held
+        when: {value: $steps.asked.complete, equals: false}
         inputs:
           source_locator: $input.source_locator
           source_digest: $input.source_digest
           thread_locator: $input.thread_locator
-          title: $input.title
-          body: $input.body
           thread: $input.thread
-          source_complete: $input.source_complete
-          draft: $steps.judge.draft
         tool: {module: conversation-review.mjs, export: finalizeConversation}
         outputs:
           conversation_packet:
             type: object
             packet: runx/conversation-review.review.v1
-      - id: finalize-reply
-        when: {value: $steps.brief.write, equals: true}
+      - id: answer
+        when: {value: $steps.asked.complete, equals: true}
+        skill: ../reply#read
+        inputs:
+          sender: $steps.asked.sender
+          recipient: $steps.asked.recipient
+          conversation: $steps.asked.conversation
+          message: $steps.asked.message
+          sources: $steps.asked.sources
+          does: $steps.asked.does
+      - id: finalize
+        when: {value: $steps.asked.complete, equals: true}
         inputs:
           source_locator: $input.source_locator
           source_digest: $input.source_digest
           thread_locator: $input.thread_locator
-          title: $input.title
-          body: $input.body
           thread: $input.thread
-          source_complete: $input.source_complete
-          draft: $steps.judge.draft
-          written: $steps.reply.content_draft_packet
+          read: $steps.answer.reply_result
         tool: {module: conversation-review.mjs, export: finalizeConversation}
         outputs:
           conversation_packet:
             type: object
             packet: runx/conversation-review.review.v1
   operate:
-    description: Review a conversation from a source packet and propose its reply, coding intake or follow-up on the handoff routes the operator configured, as a work outcome.
+    description: Review a conversation from a source packet and propose its reply or coding intake on the handoff routes the operator configured, as a work outcome.
     inputs:
       source_context:
         packet: runx.source_packet.v1
         description: Exact adapter-normalized source evidence.
       handoff_routes:
         type: object
-        description: Operator-configured reply, coding and ordinary follow-up routes.
+        description: Operator-configured reply and coding routes.
         additionalProperties: false
         properties:
           reply: {type: string, minLength: 1, maxLength: 64}
           coding: {type: string, minLength: 1, maxLength: 64}
-          follow_up: {type: string, minLength: 1, maxLength: 64}
         optional: true
     result_from: [finish]
     steps:
@@ -209,7 +161,7 @@ methods:
         inputs:
           source_context: $input.source_context
         tool: {module: conversation-review.mjs, export: prepareWork}
-        outputs: {review_inputs: {type: object}}
+        outputs: {review_inputs: {type: object, additionalProperties: true}}
       - id: review
         skill: .#review
         inputs:
@@ -220,6 +172,7 @@ methods:
           body: $steps.prepare.review_inputs.body
           thread: $steps.prepare.review_inputs.thread
           source_complete: $steps.prepare.review_inputs.source_complete
+          facts: $steps.prepare.review_inputs.facts
       - id: finish
         inputs:
           handoff_routes: $input.handoff_routes

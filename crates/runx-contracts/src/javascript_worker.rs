@@ -358,11 +358,11 @@ pub enum ScriptCallTarget {
         /// The record a write claims before it acts, `{stream, key,
         /// expected_version, type, data}`, which the kernel checks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        claim: Option<serde_json::Value>,
+        claim: Option<Box<serde_json::Value>>,
         /// The act the call performs, `{form, purpose, reason, target}`,
         /// which the kernel checks and a person approving it is shown.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        act: Option<serde_json::Value>,
+        act: Option<Box<serde_json::Value>>,
         /// A recorded skill decision that this operation acts on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision: Option<ScriptCallReceipt>,

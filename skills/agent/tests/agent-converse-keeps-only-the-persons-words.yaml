@@ -3,7 +3,7 @@ method: converse
 host:
   answers:
     converse:
-      reply: Reflect fails reading a run its store no longer holds (`run_reflect_01a203285824d3610508f292`).
+      reply: Reflect fails reading a run its store no longer holds.
       heard:
         - about: tidy
           said: tidy's notices are noise

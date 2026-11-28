@@ -1,0 +1,13 @@
+name: reply-composes-in-workflow
+package: fixtures/composed
+host:
+  answers:
+    answer#read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "How often does Team check a monitor?", answered_by: [1], calls_for: null, value: null}
+expect:
+  status: sealed
+  steps:
+  - answer
+  - digest

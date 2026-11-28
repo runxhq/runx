@@ -52,6 +52,8 @@ Inputs are `objective`, optional `project_context`, `thread_locator`, `thread`, 
 
 ## Agent task: code-plan-draft
 
+Uses: [Procedure](#procedure), [Output](#output).
+
 Return work_plan_draft with decision, plan_kind, change_set, objective_summary,
 workspace_change_plan, orchestration_steps, required_skills, and open_questions. Preserve a
 supplied change_set exactly. Split at authority, mutation, dependency, and review boundaries; do

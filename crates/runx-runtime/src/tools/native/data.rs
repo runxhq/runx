@@ -319,8 +319,13 @@ fn validate_batch(input: &ValidateInput) -> Result<DataValidation, RuntimeError>
     let value_limit = input
         .max_value_bytes
         .map_or(DEFAULT_VALIDATION_VALUE_BYTES, |limit| limit.get());
-    let schema_bytes = validation_bytes(&input.schema, 256 * 1024)?;
-    let values_bytes = validation_bytes(&input.values, value_limit)?;
+    // Each is bounded as it is written, and named by its canonical digest:
+    // the one `data.digest` gives the same schema or values, whatever order
+    // their fields are held in.
+    validation_bytes(&input.schema, 256 * 1024)?;
+    validation_bytes(&input.values, value_limit)?;
+    let schema_digest = validation_digest(&input.schema)?;
+    let values_digest = validation_digest(&input.values)?;
     let schema = serde_json::to_value(&input.schema)
         .map_err(|source| RuntimeError::json("serializing validation schema", source))?;
     let validator = jsonschema::draft202012::options()
@@ -359,10 +364,15 @@ fn validate_batch(input: &ValidateInput) -> Result<DataValidation, RuntimeError>
     }
     Ok(DataValidation {
         valid: results.iter().all(|result| result.valid),
-        schema_digest: runx_contracts::sha256_prefixed(&schema_bytes),
-        values_digest: runx_contracts::sha256_prefixed(&values_bytes),
+        schema_digest,
+        values_digest,
         results,
     })
+}
+
+fn validation_digest(value: &impl Serialize) -> Result<String, RuntimeError> {
+    runx_contracts::canonical_digest(value)
+        .map_err(|source| RuntimeError::json("serializing validation input", source.into()))
 }
 
 fn validation_bytes(value: &impl Serialize, limit: u64) -> Result<Vec<u8>, RuntimeError> {
@@ -421,8 +431,8 @@ fn capture_run_context(
 
 fn digest_bytes(value: &JsonValue, encoding: &str) -> Result<Vec<u8>, RuntimeError> {
     match encoding {
-        "canonical_json" => serde_json::to_vec(value)
-            .map_err(|source| RuntimeError::json("serializing native digest input", source)),
+        "canonical_json" => runx_contracts::to_canonical_bytes(value)
+            .map_err(|source| RuntimeError::json("serializing native digest input", source.into())),
         "utf8_text" => value
             .as_str()
             .map(|value| value.as_bytes().to_vec())

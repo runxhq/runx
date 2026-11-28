@@ -40,6 +40,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         usage: &[
             "runx history [query] [--skill s] [--state s] [--since iso] [--until iso] [--limit n] [--json]",
             "runx history <run-id> [--after cursor] [--json]",
+            "runx history <run-id> --requests [--json]",
         ],
         notes: &[
             "Lists the workspace's runs, most recent first: running, stopped (nothing drives it, with how it goes on), paused (with the request each waits on and its resume command) or sealed (with its receipt).",
@@ -52,6 +53,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "--until iso        Runs started at or before this instant",
             "--limit n",
             "--after cursor     Read a run's events after this cursor",
+            "--requests         Print each model request the run kept, as its model read it: every message whole, then each tool",
             "--receipt-dir dir  Named in the resume commands it prints",
             "-j, --json",
         ],

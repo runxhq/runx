@@ -98,6 +98,8 @@ receipt.
 
 ## Agent task: brand-voice-synthesize
 
+Uses: [How it works](#how-it-works), [Stop conditions](#stop-conditions).
+
 Derive the brand's voice guide from `sources`. Source `voice`, when listed, is
 the brand's own VOICE.md, given whole in `<voice>`. Every other source is an
 example the person approved, rejected or drafted, or a note they wrote. An

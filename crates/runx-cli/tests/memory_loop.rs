@@ -224,7 +224,7 @@ fn forced_writes(memory: &Memory, corrected: &str) -> TestResult {
     correct
         .as_object_mut()
         .ok_or("words are an object")?
-        .remove("level");
+        .shift_remove("level");
     correct["handle"] = corrected.into();
     let mut superseding = words(HONEY);
     superseding["supersedes"] = corrected.into();
@@ -384,7 +384,7 @@ fn exercise(memory: &Memory, env: &[(String, String)], real: bool) -> TestResult
     correction
         .as_object_mut()
         .ok_or("words are an object")?
-        .remove("level");
+        .shift_remove("level");
     correction["handle"] = tea.into();
     let corrected = memory.approved("correct", "memory.correct", correction)?;
     let corrected = corrected["handle"].as_str().ok_or("no corrected handle")?;

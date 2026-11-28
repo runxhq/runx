@@ -5,30 +5,32 @@ export function fileContent({ page }) {
   return { content: page.data };
 }
 
-/** Address exact spans in the admitted text without changing their contents. */
-export function quoteChoices({ content }) {
-  const spans = [];
-  for (const match of content.matchAll(/[^\r\n]+/gu)) {
-    for (const part of match[0].split(/(?<=[.!?])\s+|(?<=[。！？])/u)) {
-      const text = part.trim();
-      if (text) spans.push({ id: spans.length + 1, text });
-    }
-  }
-  return { spans, available: spans.length > 0 };
+/** Whether the admitted text holds anything to quote. */
+export function quotable({ content }) {
+  return { available: typeof content === "string" && content.trim().length > 0 };
 }
 
-/** Resolve only supplied IDs. Each source span may be selected once. */
-export function resolveQuotes({ spans, labels, selected }) {
+/**
+ * The passages a turn quoted from the admitted text, each with its label, in
+ * the text's own words: a quotation binds by its words, as a citation does,
+ * so the text is never split, and nothing reads where a sentence ends. A
+ * passage the text doesn't hold, or one under a label it wasn't offered, is
+ * set aside with why; the same words quoted twice are one passage.
+ */
+export function resolveQuotes({ content, labels, selected }) {
+  const quotes = [];
+  const unquoted = [];
   const seen = new Set();
-  const quotes = (selected ?? []).map(({ id, label }) => {
-    const span = spans[id - 1];
-    if (!Number.isInteger(id) || !span || seen.has(id) || !labels.includes(label)) {
-      throw new Error("Each quote must name one admitted span and one supplied label.");
+  for (const { quote, label } of selected ?? []) {
+    const words = bound(content, quote);
+    if (!labels.includes(label)) unquoted.push({ quote, label, why: "its label is none of those offered" });
+    else if (!words) unquoted.push({ quote, label, why: "the text doesn't hold these words" });
+    else if (!seen.has(words)) {
+      seen.add(words);
+      quotes.push({ label, text: words });
     }
-    seen.add(id);
-    return { label, text: span.text };
-  });
-  return { quotes };
+  }
+  return { quotes, ...(unquoted.length > 0 ? { unquoted } : {}) };
 }
 
 export function finalize(inputs) {

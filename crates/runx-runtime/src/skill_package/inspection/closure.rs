@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use runx_contracts::connector::{ConnectorName, Digest};
-use runx_contracts::{EnvironmentRequirements, JsonValue, sha256_prefixed};
+use runx_contracts::{EnvironmentRequirements, JsonObject, JsonValue, sha256_prefixed};
 use runx_parser::{StepKind, ToolTarget, WorkflowStep};
 use serde::Serialize;
 
@@ -200,7 +200,7 @@ pub(super) fn inspect_closures(
     loaded: Arc<LoadedSkillPackage>,
     env: Option<&BTreeMap<String, String>>,
     unheld_registry_refs: UnheldRegistryRefs,
-) -> Result<BTreeMap<String, JsonValue>, SkillInspectionError> {
+) -> Result<JsonObject, SkillInspectionError> {
     let method_names = loaded
         .manifest()
         .map(|manifest| manifest.methods.keys().cloned().collect::<Vec<_>>())

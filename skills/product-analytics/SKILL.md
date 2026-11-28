@@ -100,6 +100,8 @@ changes.
 
 ## Agent task: product-analytics-analyze
 
+Uses: [Measurement admission](#measurement-admission), [Saved-insight semantics and limits](#saved-insight-semantics-and-limits), [Interpretation](#interpretation).
+
 Return `analytics_candidate` with `decision: ready` or `needs_more_evidence`, the exact `objective`, a
 concise `summary`, `findings` and `limitations`. Each finding has `claim`, `kind`
 (`observed`, `hypothesis` or `action`) and `source_digests`. An action also has
@@ -109,6 +111,8 @@ denominators and uncertainty plainly. Return `needs_more_evidence` when the
 bounded evidence cannot support useful recommendations. Never claim execution.
 
 ## Agent task: product-analytics-collect
+
+Uses: [Saved-insight semantics and limits](#saved-insight-semantics-and-limits).
 
 Return `selection` with `current`, `baseline` and `notes`. Each source is the exact
 native ProjectArtifact descriptor from a successful offered `posthog/insight.read`

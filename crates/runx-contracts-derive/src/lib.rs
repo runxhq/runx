@@ -188,7 +188,7 @@ fn struct_body(
 }
 
 /// Emit the open-map document for a single-field map newtype. The wrapped field
-/// must be a `BTreeMap<String, T>`; the document is `object_map_schema` over
+/// must be a `BTreeMap<String, T>` or an `IndexMap<String, T>`; the document is `object_map_schema` over
 /// `T`'s schema, carrying any top-level identity.
 fn map_newtype_body(
     ident: &syn::Ident,
@@ -199,7 +199,7 @@ fn map_newtype_body(
     let Some(value_ty) = map_value_type(ty) else {
         return Err(syn::Error::new_spanned(
             ident,
-            "RunxSchema map newtype must wrap a `BTreeMap<String, T>`",
+            "RunxSchema map newtype must wrap a `BTreeMap<String, T>` or an `IndexMap<String, T>`",
         ));
     };
     let method = mode.method();
@@ -211,16 +211,17 @@ fn map_newtype_body(
     })
 }
 
-/// Extract `T` from a `BTreeMap<String, T>` type, returning `None` for any
-/// other shape. Contract map roots are intentionally deterministic and
-/// string-keyed; a `HashMap` or non-string key would make the emitted open-map
-/// schema lie about the wire domain.
+/// Extract `T` from a `BTreeMap<String, T>` or an `IndexMap<String, T>`,
+/// returning `None` for any other shape. Contract map roots are string-keyed
+/// and hold their entries in one order every time, sorted or as written; a
+/// `HashMap` or non-string key would make the emitted open-map schema lie
+/// about the wire domain.
 fn map_value_type(ty: &Type) -> Option<Type> {
     let Type::Path(type_path) = ty else {
         return None;
     };
     let segment = type_path.path.segments.last()?;
-    if segment.ident != "BTreeMap" {
+    if segment.ident != "BTreeMap" && segment.ident != "IndexMap" {
         return None;
     }
     let PathArguments::AngleBracketed(args) = &segment.arguments else {

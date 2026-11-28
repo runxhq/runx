@@ -35,7 +35,7 @@ fn hosted(id: &str, connector: &LoadedConnector) -> ConnectorInstance {
         authority: InstanceAuthority::HostedGrant {
             grant_id: "grant_slack".into(),
         },
-        parameters: BTreeMap::new(),
+        parameters: JsonObject::new(),
         credential_declaration_digest: None,
         operation_digests: connector.operation_digests.clone(),
         confirmed_at: IsoDateTime::from("2026-10-06T00:00:00Z"),

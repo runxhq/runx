@@ -197,7 +197,7 @@ fn begin(root: &Path, skill_dir: PathBuf, drive: DrivePolicy) -> TestResult<RunR
             receipt_dir: Some(root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([(
+            inputs: JsonObject::from([(
                 "question".to_owned(),
                 JsonValue::String("what digests?".to_owned()),
             )]),
@@ -388,7 +388,7 @@ fn a_bundled_skill_loads_by_its_name_wherever_it_is_materialized() -> TestResult
             receipt_dir: Some(receipts.clone()),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: env.clone(),
             cwd: root.clone(),
             drive: DrivePolicy::HostDriven,
@@ -476,7 +476,7 @@ fn an_agent_turn_records_its_calls_and_seals_them_with_its_answer() -> TestResul
         input(serde_json::json!({"prompt": "Do you want to continue?"}))?,
     )?;
     assert!(
-        matches!(&refused.outcome, TurnCallOutcome::Refused { reason } if reason.as_str() == "this call takes questions and reason, not prompt"),
+        matches!(&refused.outcome, TurnCallOutcome::Refused { reason } if reason.as_str() == "this call takes reason and questions, not prompt"),
         "{refused:?}"
     );
 
@@ -1776,7 +1776,7 @@ fn start_bounded(
             receipt_dir: Some(root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([(
+            inputs: JsonObject::from([(
                 "question".to_owned(),
                 JsonValue::String("what digests?".to_owned()),
             )]),
@@ -3835,7 +3835,7 @@ methods:
             receipt_dir: Some(receipts.clone()),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([(
+            inputs: JsonObject::from([(
                 "question".to_owned(),
                 JsonValue::String("what digests?".to_owned()),
             )]),
@@ -3986,7 +3986,7 @@ methods:
                 receipt_dir: Some(root.join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: env(root),
                 cwd: root.to_path_buf(),
                 drive: DrivePolicy::HostDriven,

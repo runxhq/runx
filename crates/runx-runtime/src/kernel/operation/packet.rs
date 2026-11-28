@@ -133,12 +133,12 @@ impl Readback {
                 let mut kept = JsonObject::new();
                 for field in shape.required.iter().flatten() {
                     let value = result
-                        .remove(field)
+                        .shift_remove(field)
                         .ok_or_else(|| format!("the result is missing required field {field:?}"))?;
                     kept.insert(field.clone(), value);
                 }
                 for field in shape.optional.iter().flatten() {
-                    if let Some(value) = result.remove(field) {
+                    if let Some(value) = result.shift_remove(field) {
                         kept.insert(field.clone(), value);
                     }
                 }
@@ -227,7 +227,7 @@ pub(crate) fn split_ephemeral(
 fn remove_path(object: &mut JsonObject, path: &[String]) -> Option<JsonValue> {
     let (field, tail) = path.split_first()?;
     if tail.is_empty() {
-        return object.remove(field);
+        return object.shift_remove(field);
     }
     match object.get_mut(field) {
         Some(JsonValue::Object(child)) => remove_path(child, tail),

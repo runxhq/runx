@@ -221,7 +221,8 @@ returns, and a resume before then settles nothing and reports the same wait
 again. A run waiting only on waits lists every one, so a host can wake it at
 the earliest `until`.
 
-A script is given its inputs inline up to 64 KiB each, in canonical JSON. An
+A script is given its inputs inline up to 64 KiB each, measured as canonical
+JSON, each object in the order it was written. An
 input past that reaches it as a reference to the artifact that holds it, one of
 the run's, and an array input past it arrives item by item, each item a
 reference, so a batch of any size reaches the script as a list it walks.

@@ -1,5 +1,5 @@
 ---
 schema: runx.registry-presentation.v1
 title: Customer support
-summary: "Turn a customer request and product evidence into an unsent reply or a specialist review route."
+summary: "Answer a customer request from your product documentation in its own words, or hold it for the desk that can settle it."
 ---

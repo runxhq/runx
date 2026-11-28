@@ -11,10 +11,10 @@
     "thread_locator",
     "summary",
     "reason",
+    "asks",
+    "open",
     "draft_message",
     "request_quote",
-    "follow_up_task",
-    "follow_up_status",
     "delivery_status",
     "validation"
   ],
@@ -27,7 +27,6 @@
       "type": "string",
       "enum": [
         "reply",
-        "follow_up",
         "coding",
         "no_action",
         "needs_context"
@@ -49,18 +48,17 @@
     },
     "summary": {
       "type": "string",
-      "maxLength": 1000
+      "maxLength": 60000
     },
     "reason": {
       "type": "string",
-      "maxLength": 1500
+      "maxLength": 60000
     },
     "draft_message": {
       "type": [
         "string",
         "null"
-      ],
-      "maxLength": 4000
+      ]
     },
     "request_quote": {
       "type": [
@@ -68,23 +66,6 @@
         "null"
       ],
       "maxLength": 1000
-    },
-    "follow_up_task": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "maxLength": 1000
-    },
-    "follow_up_status": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "enum": [
-        "not_queued",
-        null
-      ]
     },
     "delivery_status": {
       "const": "not_sent"
@@ -112,6 +93,49 @@
             "maxLength": 300
           }
         }
+      }
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "quote",
+          "state"
+        ],
+        "properties": {
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "answered",
+              "does",
+              "open"
+            ]
+          },
+          "answered_by": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "calls_for": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "open": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   }

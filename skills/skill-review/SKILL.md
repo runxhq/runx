@@ -169,6 +169,8 @@ and calls; it cannot establish an unattempted provider effect.
 
 ## Agent task: skill-review-assess
 
+Uses: [Procedure](#procedure), [Stop conditions](#stop-conditions), [Output](#output).
+
 Assess only the supplied evidence for one skill. Separate declared capability, native
 inspection, test evidence, provider readback, supplied assertions, and unverified claims.
 Check the happy path, stop or refusal path, authority, artifact or effect, provenance, and
@@ -193,6 +195,8 @@ must be visible in the artifact and caller journey.
 
 ## Agent task: attempt
 
+Uses: nothing else of this manual.
+
 Exercise the package named by input `skill`. Load that exact reference and the
 input `method` when present, or its default method otherwise. Read its manual
 and input contract, then call the selected method to perform input `request`.
@@ -205,6 +209,8 @@ result. If the call is refused or cannot be constructed, report that precisely;
 a summary without the measured call cannot pass the evaluation.
 
 ## Agent task: grade
+
+Uses: nothing else of this manual.
 
 Judge the attempt against each criterion in the criteria set, from the
 original supplied source context as well as the recorded subject result.

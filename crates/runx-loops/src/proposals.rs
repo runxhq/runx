@@ -662,7 +662,7 @@ impl Loops {
             Some(JsonValue::String(text)) => Some(text),
             _ => None,
         };
-        let shipped_calls = text(template.remove("calls")).unwrap_or_default();
+        let shipped_calls = text(template.shift_remove("calls")).unwrap_or_default();
         if let Some(calls) = calls
             && calls != shipped_calls
         {
@@ -671,13 +671,13 @@ impl Loops {
                 format!("{from}'s loop calls {shipped_calls}: leave calls out to start as it"),
             ));
         }
-        let shipped_brief = text(template.remove("brief"));
-        let mut merged = match template.remove("inputs") {
+        let shipped_brief = text(template.shift_remove("brief"));
+        let mut merged = match template.shift_remove("inputs") {
             Some(JsonValue::Object(inputs)) => inputs,
             _ => JsonObject::new(),
         };
         merged.extend(inputs);
-        let shipped_on = match template.remove("on") {
+        let shipped_on = match template.shift_remove("on") {
             Some(JsonValue::Array(on)) => on,
             _ => Vec::new(),
         };

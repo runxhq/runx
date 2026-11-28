@@ -4,15 +4,13 @@
 //!
 //! The standalone `output.schema.json` document is a top-level open map carrying
 //! a bare `$id`; it is modeled here as the transparent map newtype [`Output`].
-//! The same `BTreeMap<String, OutputField>` is embedded by the agent-context
+//! The same [`DeclaredOutputs`] map is embedded by the agent-context
 //! envelope's `output` field.
-use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::PacketId;
-use crate::digest::sha256_prefixed;
 use crate::json::{JsonObject, JsonValue};
 use crate::schema::{NamedSchemas, RunxSchema, record_named};
 
@@ -51,12 +49,12 @@ impl<'de> Deserialize<'de> for OutputField {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let mut schema = JsonObject::deserialize(deserializer)?;
-        let optional = match schema.remove("optional") {
+        let optional = match schema.shift_remove("optional") {
             None => false,
             Some(JsonValue::Bool(optional)) => optional,
             Some(_) => return Err(D::Error::custom("optional is true or false")),
         };
-        let packet = match schema.remove("packet") {
+        let packet = match schema.shift_remove("packet") {
             None => None,
             Some(JsonValue::String(packet)) => {
                 Some(PacketId::new(packet.clone()).ok_or_else(|| {
@@ -92,11 +90,16 @@ impl RunxSchema for OutputField {
     }
 }
 
+/// A step's outputs as it declares them, in the order they were written.
+/// That order is the order the answer's schema lists its properties and its
+/// `required` names in, which is the order a model writes its answer in.
+pub type DeclaredOutputs = indexmap::IndexMap<String, OutputField>;
+
 /// A step's declared outputs: each output field by name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(transparent)]
 #[runx_schema(id = "runx.output.v1")]
-pub struct Output(pub BTreeMap<String, OutputField>);
+pub struct Output(pub indexmap::IndexMap<String, OutputField>);
 
 /// A malformed output declaration. Syntax and nested schema validity share one
 /// error because callers must reject either defect at the same contract-load
@@ -113,7 +116,7 @@ pub enum OutputContractParseError {
 /// agent invocation consumers.
 pub fn parse_output_contract(
     raw: &JsonObject,
-) -> Result<BTreeMap<String, OutputField>, OutputContractParseError> {
+) -> Result<DeclaredOutputs, OutputContractParseError> {
     let value = serde_json::to_value(JsonValue::Object(raw.clone()))?;
     let output = serde_json::from_value::<Output>(value)?.0;
     let schema = serde_json::to_value(output_value_schema(Some(&output)))?;
@@ -175,7 +178,7 @@ impl std::error::Error for OutputValidationError {}
 /// Runtime validation below is derived from the same declarations, keeping the
 /// model hint and the enforced boundary on one semantic source.
 #[must_use]
-pub fn output_value_schema(output: Option<&BTreeMap<String, OutputField>>) -> JsonValue {
+pub fn output_value_schema(output: Option<&DeclaredOutputs>) -> JsonValue {
     let Some(output) = output.filter(|fields| !fields.is_empty()) else {
         return object_schema();
     };
@@ -202,16 +205,16 @@ pub fn output_value_schema(output: Option<&BTreeMap<String, OutputField>>) -> Js
 /// Hash the enforced output contract using the deterministic boundary JSON
 /// representation. This digest is suitable for signed receipt evidence.
 pub fn output_contract_digest(
-    output: Option<&BTreeMap<String, OutputField>>,
+    output: Option<&DeclaredOutputs>,
 ) -> Result<String, serde_json::Error> {
-    serde_json::to_vec(&output_value_schema(output)).map(|bytes| sha256_prefixed(&bytes))
+    crate::canonical_digest(&output_value_schema(output)).map_err(Into::into)
 }
 
 /// Validate an agent's final result against its declared output contract.
 /// Undeclared fields are rejected whenever a declaration is present; an absent
 /// declaration still requires a JSON object but intentionally leaves it open.
 pub fn validate_output_value(
-    output: Option<&BTreeMap<String, OutputField>>,
+    output: Option<&DeclaredOutputs>,
     value: &JsonValue,
 ) -> Result<(), OutputValidationError> {
     validate_output_schema_value(&output_value_schema(output), value)
@@ -376,13 +379,13 @@ fn validation_error_path(error: &jsonschema::ValidationError<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        OutputField, output_contract_digest, output_value_schema, parse_output_contract,
-        validate_output_value,
+        DeclaredOutputs, OutputField, output_contract_digest, output_value_schema,
+        parse_output_contract, validate_output_value,
     };
+    use crate::JsonObject;
     use crate::{JsonNumber, JsonValue};
-    use std::collections::BTreeMap;
 
-    fn declared_output() -> BTreeMap<String, OutputField> {
+    fn declared_output() -> DeclaredOutputs {
         [
             (
                 "notify_plan".to_owned(),
@@ -438,13 +441,19 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let output = declared_output();
         let valid = JsonValue::Object(
-            [("notify_plan".to_owned(), JsonValue::Object(BTreeMap::new()))]
-                .into_iter()
-                .collect(),
+            [(
+                "notify_plan".to_owned(),
+                JsonValue::Object(JsonObject::new()),
+            )]
+            .into_iter()
+            .collect(),
         );
         let extra = JsonValue::Object(
             [
-                ("notify_plan".to_owned(), JsonValue::Object(BTreeMap::new())),
+                (
+                    "notify_plan".to_owned(),
+                    JsonValue::Object(JsonObject::new()),
+                ),
                 ("message".to_owned(), JsonValue::String("secret".to_owned())),
             ]
             .into_iter()
@@ -456,7 +465,7 @@ mod tests {
             return Err("extra field must fail".into());
         };
         assert!(error.to_string().starts_with("$.message: "));
-        let unwrapped = JsonValue::Object(BTreeMap::from([(
+        let unwrapped = JsonValue::Object(JsonObject::from([(
             "body".to_owned(),
             JsonValue::String("nested draft body".to_owned()),
         )]));
@@ -479,10 +488,13 @@ mod tests {
     fn output_validator_enforces_required_type_and_enum() -> Result<(), Box<dyn std::error::Error>>
     {
         let output = declared_output();
-        let missing = JsonValue::Object(BTreeMap::new());
+        let missing = JsonValue::Object(JsonObject::new());
         let wrong_enum = JsonValue::Object(
             [
-                ("notify_plan".to_owned(), JsonValue::Object(BTreeMap::new())),
+                (
+                    "notify_plan".to_owned(),
+                    JsonValue::Object(JsonObject::new()),
+                ),
                 ("status".to_owned(), JsonValue::String("sent".to_owned())),
             ]
             .into_iter()
@@ -503,7 +515,7 @@ mod tests {
         assert!(error.to_string().starts_with("$.notify_plan: "));
         assert!(validate_output_value(Some(&output), &wrong_enum).is_err());
         assert!(validate_output_value(Some(&output), &wrong_type).is_err());
-        let long_value = JsonValue::Object(BTreeMap::from([(
+        let long_value = JsonValue::Object(JsonObject::from([(
             "notify_plan".to_owned(),
             JsonValue::String("rejected-payload".repeat(10_000)),
         )]));
@@ -556,10 +568,27 @@ mod tests {
         Ok(())
     }
 
+    /// The answer's schema lists its properties and its required names in
+    /// the order the step wrote its outputs, which is the order a model
+    /// writes its answer in.
+    #[test]
+    fn the_answers_schema_keeps_the_order_its_outputs_were_written_in()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw: JsonObject = serde_json::from_str(
+            r#"{"reason":{"type":"string"},"decision":{"type":"string","enum":["ready","hold"]},"asks":{"type":"array","optional":true}}"#,
+        )?;
+        let output = parse_output_contract(&raw)?;
+        assert_eq!(
+            serde_json::to_string(&output_value_schema(Some(&output)))?,
+            r#"{"type":"object","properties":{"reason":{"type":"string"},"decision":{"type":"string","enum":["ready","hold"]},"asks":{"type":"array"}},"additionalProperties":false,"required":["reason","decision"]}"#
+        );
+        Ok(())
+    }
+
     #[test]
     fn output_schema_and_validator_preserve_nested_contracts()
     -> Result<(), Box<dyn std::error::Error>> {
-        let output = BTreeMap::from([(
+        let output = DeclaredOutputs::from([(
             "result".to_owned(),
             OutputField {
                 schema: serde_json::from_value(serde_json::json!({

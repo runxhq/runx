@@ -405,10 +405,10 @@ fn templates_bind_arguments_parameters_and_runtime_values() {
     .expect("template parses");
     let arguments: JsonValue = serde_json::from_str(r#"{"id": 42}"#).expect("args");
     let parameters: JsonObject =
-        BTreeMap::from([("workspace".to_owned(), JsonValue::String("acme".to_owned()))]);
+        JsonObject::from([("workspace".to_owned(), JsonValue::String("acme".to_owned()))]);
     let responses = BTreeMap::from([(
         "write".to_owned(),
-        BTreeMap::from([(
+        JsonObject::from([(
             "json".to_owned(),
             serde_json::from_str::<JsonValue>(r#"{"id": "m-1"}"#).expect("response"),
         )]),

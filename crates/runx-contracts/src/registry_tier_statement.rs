@@ -358,7 +358,7 @@ mod tests {
             .map(|mut value| {
                 value
                     .as_object_mut()
-                    .map(|object| object.remove("publisher"));
+                    .map(|object| object.shift_remove("publisher"));
                 value
             })
             .unwrap();

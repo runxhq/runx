@@ -106,19 +106,17 @@ const FOCUS_DOCUMENTS = 5;
 /// question, and the most lines of each it gives.
 const MATCHED_DOCUMENTS = 3;
 const MATCHED_LINES = 3;
-/// English words that say nothing of what a question is about. They rank
-/// nothing: left in, a line matches a question by "what" and "the".
-const FUNCTION_WORDS = new Set(
-  "about after also and any are but can could did does for from had has have how into its not our out per she that the their them then there these they this was were what when where which who why will with would you your".split(" "),
-);
-
-/// A question's words that say what it's about: three letters or more, and
-/// no function word, unless that leaves none.
+/// A question's words as search reads them: its runs of letters and digits,
+/// in lower case, each once, as the store's own search splits a query.
+/// Which of them say what it's about isn't read from a list of words: the
+/// store ranks by how rare each is, and a document search finds out the
+/// same from what the workspace holds.
 function askedWords(text) {
-  const words = [...new Set((text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 2))];
-  const about = words.filter((word) => !FUNCTION_WORDS.has(word));
-  return (about.length > 0 ? about : words).slice(0, 12);
+  return [...new Set(String(text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 0))];
 }
+/// The most lines one search of the workspace's documents returns: the
+/// native search's own bound.
+const SEARCHED_LINES = 1000;
 /// The most bytes of a document a read of its entry returns with it.
 const DOCUMENT_PAGE = 16384;
 /// The most characters the map's line holds: the one line of an index that
@@ -267,10 +265,6 @@ export function newEntry({ kind, level, project, brand, workspace_id, text, date
   return { stream, key, version: 0 };
 }
 
-/// The fewest words a quoted passage holds: fewer says nothing a file is
-/// needed for.
-const QUOTED_WORDS = 3;
-
 /// An observation that names a file the run can read as its source rests on
 /// a passage of it, and is kept only if the file holds that passage. A turn
 /// that never read the file can't quote it, so what it kept about a file was
@@ -288,7 +282,7 @@ export async function grounded(ctx, { sources, quote }) {
         (await ctx.tool("fs.search", { path: source, pattern: passage ?? source, regex: false, context_lines: 0, max_results: 1 })).file_search,
       );
       if ((found?.files_searched ?? 0) === 0) continue;
-      if (passage !== undefined && passage.split(/\s+/u).length >= QUOTED_WORDS && (found.matches ?? []).length > 0) return { grounded: source };
+      if (passage !== undefined && (found.matches ?? []).length > 0) return { grounded: source };
       files.push(source);
     } catch (error) {
       if (error?.code !== "failed" && error?.code !== "refused") throw error;
@@ -298,7 +292,7 @@ export async function grounded(ctx, { sources, quote }) {
   throw new Error(
     quote === undefined
       ? `${files[0]} is a file, so say what in it this rests on: read the file itself, and give quote, a passage copied from it exactly`
-      : `${files.join(" and ")} ${files.length === 1 ? "doesn't" : "don't"} hold the passage given as quote. Memory's line for a document says what it covers, and isn't the document: read ${files[0]} itself and copy the passage this rests on, a line of at least ${QUOTED_WORDS} words`,
+      : `${files.join(" and ")} ${files.length === 1 ? "doesn't" : "don't"} hold the passage given as quote. Memory's line for a document says what it covers, and isn't the document: read ${files[0]} itself and copy the passage this rests on, a line of it word for word`,
   );
 }
 
@@ -485,7 +479,16 @@ export async function observationChange(ctx, { entry, data, valid_until }) {
     ? await resultOf(ctx, await ctx.operation("private/key.inspect", { stream: entry.stream, key: entry.key }))
     : undefined;
   const at = subjected ? { ...entry, version: current?.version ?? 0 } : entry;
-  return change({ entry: at, current, type: "memory.observed", data, valid_until });
+  // What the person disabled stays disabled: a write under it keeps
+  // nothing, and says which entry, as its result rather than a failure.
+  if (current?.last_event?.type === "memory.disabled")
+    return { disabled: true, entry: handleOf(entry.stream, entry.key, current.version) };
+  return { disabled: false, ...change({ entry: at, current, type: "memory.observed", data, valid_until }) };
+}
+
+/// An observation under an entry the person disabled: nothing kept.
+export function keptNothing({ entry }) {
+  return { handle: null, disabled: entry };
 }
 
 /// The handle of a committed or replayed append. The native private driver
@@ -1128,8 +1131,27 @@ export async function search(ctx, { levels: named, place, query, limit = 10, wor
   const reads_workspace = workspace_id !== null && workspace_id !== undefined && levels.some((level) => level.level === "workspace");
   if (asked.length > 0 && reads_workspace) {
     try {
-      const read = await ctx.read(
-        (await ctx.tool("fs.search", { path: ".", glob: "**/*.{md,markdown}", pattern: asked.join("|"), regex: true, case_sensitive: false, context_lines: 0, max_results: 1000 })).file_search,
+      // A word so common that its lines fill the search's bound says
+      // nothing of what the question is about: it's left out, the most
+      // common first, and the rest searched again, so what's found is every
+      // line that holds what's left.
+      let words = asked;
+      let read;
+      for (;;) {
+        read = await ctx.read(
+          (await ctx.tool("fs.search", { path: ".", glob: "**/*.{md,markdown}", pattern: words.join("|"), regex: true, case_sensitive: false, context_lines: 0, max_results: SEARCHED_LINES })).file_search,
+        );
+        if (read?.truncated !== true || words.length === 1) break;
+        const texts = (read.matches ?? []).map((match) => match.text.toLowerCase());
+        const [most] = words
+          .map((word) => ({ word, lines: texts.filter((text) => text.includes(word)).length }))
+          .sort((left, right) => right.lines - left.lines);
+        words = words.filter((word) => word !== most.word);
+      }
+      // Each word weighs by how few of the lines found hold it.
+      const texts = (read?.matches ?? []).map((match) => match.text.toLowerCase());
+      const weight = new Map(
+        words.map((word) => [word, Math.log(1 + texts.length / Math.max(1, texts.filter((text) => text.includes(word)).length))]),
       );
       // The skill packages describe left out, as its map keeps them; a map
       // from before it kept them is found by each manual's frontmatter name,
@@ -1143,8 +1165,8 @@ export async function search(ctx, { levels: named, place, query, limit = 10, wor
       const files = new Map();
       for (const match of read?.matches ?? []) {
         if (match.path === SKILL_MANUAL || inPackage(match.path, packages)) continue;
-        const holds = asked.filter((word) => match.text.toLowerCase().includes(word)).length;
-        if (holds < Math.min(2, asked.length)) continue;
+        const text = match.text.toLowerCase();
+        const holds = words.reduce((sum, word) => sum + (text.includes(word) ? weight.get(word) : 0), 0);
         if (!files.has(match.path)) files.set(match.path, []);
         files.get(match.path).push({ holds, line: match.line, text: match.text.trim() });
       }
@@ -1248,11 +1270,6 @@ function described(path, lines) {
   return { path, title, about: front.description ?? lede, headings: others, aliases: front.aliases, tags: front.tags, address, domain };
 }
 
-/// A sentence's end, added where the words lack one.
-function sentence(text) {
-  return /[.!?…]$/u.test(text) ? text : `${text}.`;
-}
-
 /// A document's entry: where it is, what it's called, what it says of
 /// itself first and what it covers, which tells a turn what the file holds
 /// and where to read it. A person's or a company's own page is kept about
@@ -1263,15 +1280,16 @@ function sentence(text) {
 function documentEntry({ path, title, about, headings, aliases, tags, address, domain }) {
   // Whose page it is goes beside its title, so a turn can name them.
   const whose = address ? ` <${address}>` : domain ? ` (${domain})` : "";
+  // Each part as the file words it, set apart, never read for where it ends.
   const says = [
-    `${path}: ${sentence(`${title}${whose}`)}`,
-    ...(about ? [sentence(about)] : []),
-    ...(headings.length > 0 ? [`Covers ${headings.join(", ")}.`] : []),
-  ].join(" ");
+    `${path}: ${title}${whose}`,
+    ...(about ? [about] : []),
+    ...(headings.length > 0 ? [`Covers ${headings.join(", ")}`] : []),
+  ].join(" · ");
   return {
     subject: `${DOCS}/${path}`,
     summary: clipped(says, 120),
-    text: [says, ...(aliases ? [`Also called ${aliases}.`] : []), ...(tags ? [`Tags: ${tags}.`] : [])].join(" ").slice(0, 4000),
+    text: [says, ...(aliases ? [`Also called ${aliases}`] : []), ...(tags ? [`Tags: ${tags}`] : [])].join(" · ").slice(0, 4000),
     sources: [path],
     // Whose own page it is, by the address or domain its frontmatter states.
     about: [...(address ? [`people/${address}`] : []), ...(domain ? [`companies/${domain}`] : [])],

@@ -289,7 +289,7 @@ mod tests {
             &tools("acme.post")?,
             &[
                 AgentTurn::User("go".to_owned()),
-                AgentTurn::Assistant(reply),
+                AgentTurn::Assistant(Box::new(reply)),
                 AgentTurn::ToolResults(vec![
                     crate::adapters::agent_loop::AgentToolResult {
                         tool_use_id: "tu_1".to_owned(),

@@ -184,6 +184,25 @@ steps:
   can use this when the run handles a batch for several people.
   `requires: [fresh_context]` separately asks the host to start a fresh
   conversation from the supplied turn.
+- A turn is given only what is its business. Its task says what it uses of
+  the manual with a `Uses:` line, `Uses: [Section](#section), [Other](#other).`
+  or `Uses: nothing else of this manual.`, and is given its own task and
+  those sections and no more. Every task of a runx skill says it, and
+  `pnpm core-skills:audit` refuses one that doesn't. The workspace's voice
+  file goes only to a step that writes in it, which says so with
+  `context.voice: true`; the workspace still chooses the voice.
+- The order is yours, never the alphabet's. Everything a model reads is in
+  the order it was written, at every depth: a step's `inputs` and each object
+  inside them; a method's declared `inputs`, which is the order a step given
+  them whole (`inputs: $input`) reads them in and a call's schema lists them
+  in; a step's `outputs`, which is the order its answer's schema lists its
+  properties and its `required` names in, and so the order a model writes its
+  answer in; and a tool's, a script's or a provider's result as it returned
+  it. Write what the turn is asked before what could answer it: a message
+  before the sources it is matched to. runx sorts keys in one place only, the
+  canonical bytes a digest, a receipt or a signature is taken over.
+- `runx history <run-id> --requests` prints each model request a run kept,
+  as its model read it. Read it whole before changing a task's words.
 - An entry labelled `sharing: local_only` reaches a turn only when runx
   drives it with a model served from this machine, at a loopback
   endpoint. A turn its host works from outside is given no `local_only` entry,

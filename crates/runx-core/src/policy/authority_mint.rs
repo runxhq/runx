@@ -452,6 +452,13 @@ pub(crate) fn is_authority_subset(
 /// bounds, expiry). Self-syncing by construction; the same parent
 /// and request always mint the same id, and any change to the narrowed content
 /// changes the id, so there is no hand-maintained parallel identifier.
+/// A term id's preimage as canonical bytes: the id is the same whatever
+/// order the preimage's fields are held in.
+pub(super) fn preimage_bytes(preimage: &serde_json::Value) -> Vec<u8> {
+    runx_contracts::to_canonical_bytes(preimage)
+        .unwrap_or_else(|_| preimage.to_string().into_bytes())
+}
+
 fn derive_term_id(
     parent: &AuthorityTerm,
     request: &AttenuationRequest,
@@ -466,7 +473,7 @@ fn derive_term_id(
         "bounds": bounds,
         "expires_at": expires_at.map(IsoDateTime::as_str),
     });
-    let digest = sha256_hex(preimage.to_string().as_bytes());
+    let digest = sha256_hex(&preimage_bytes(&preimage));
     NonEmptyString::from(format!("mint-{digest}"))
 }
 

@@ -384,9 +384,9 @@ impl<'de> serde::de::Visitor<'de> for ExpectationVisitor {
                 "an expectation is {{exact: <value>, at?: <pointer>}} or {{subset: <object>, absent?: [<pointer>]}}; this one has {keys}"
             ))
         };
-        match (given.remove("exact"), given.remove("subset")) {
+        match (given.shift_remove("exact"), given.shift_remove("subset")) {
             (Some(exact), None) => {
-                let at = match given.remove("at") {
+                let at = match given.shift_remove("at") {
                     None => None,
                     Some(JsonValue::String(at)) if at.starts_with('/') => Some(at),
                     Some(_) => {
@@ -400,7 +400,7 @@ impl<'de> serde::de::Visitor<'de> for ExpectationVisitor {
             }
             (None, Some(JsonValue::Object(subset))) => {
                 let pointers = || A::Error::custom("absent lists JSON pointers, each a string");
-                let absent = match given.remove("absent") {
+                let absent = match given.shift_remove("absent") {
                     None => Vec::new(),
                     Some(JsonValue::Array(listed)) => listed
                         .into_iter()

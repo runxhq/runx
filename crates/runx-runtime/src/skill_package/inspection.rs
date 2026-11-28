@@ -15,9 +15,9 @@ use runx_parser::{Operand, Source, StepKind, ToolTarget, WorkflowStep};
 
 use super::LoadedSkillPackage;
 pub(super) use closure::ClosureInspector;
+pub use closure::Fixtures;
 use closure::inspect_local_closure;
 use closure::unheld_registry_refs;
-pub use closure::Fixtures;
 pub(crate) use closure::{CaseClosureTarget, LocalClosure};
 use closure::{UnheldRegistryRefs, inspect_closures, inspect_method_closure};
 use method::{fixture_examples, inspect_method};
@@ -929,7 +929,7 @@ pub(crate) fn inspect_loaded_skill_package(
     // host can install them and inspect again; binding below rejects them.
     let mut closures = inspect_closures(loaded.clone(), env, UnheldRegistryRefs::Report)?;
     let mut closure_of = |method: &str| -> Result<JsonObject, SkillInspectionError> {
-        match closures.remove(method) {
+        match closures.shift_remove(method) {
             Some(JsonValue::Object(closure)) => Ok(closure),
             Some(_) => Err(SkillInspectionError::ClosureInvalid {
                 method: method.to_owned(),
@@ -1866,7 +1866,7 @@ operations:
             let JsonValue::Object(mut inspected) = inspect_skill_package(root, None, None)? else {
                 return Err("inspection should be an object".into());
             };
-            match inspected.remove("closure") {
+            match inspected.shift_remove("closure") {
                 Some(JsonValue::Object(closure)) => Ok(closure),
                 _ => Err("closure".into()),
             }

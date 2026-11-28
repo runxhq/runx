@@ -426,11 +426,7 @@ fn challenge_digest_for_default() -> io::Result<String> {
 }
 
 fn digest_value(value: &Value) -> io::Result<String> {
-    Ok(sha256_prefixed(
-        serde_json::to_string(value)
-            .map_err(io::Error::other)?
-            .as_bytes(),
-    ))
+    runx_contracts::canonical_digest(value).map_err(io::Error::other)
 }
 
 fn digest(fill: char) -> String {
@@ -519,7 +515,7 @@ fn manifest(options: &Options, vectors: &[Vector]) -> io::Result<Value> {
 
 fn canonical_bytes(value: &Value) -> io::Result<Vec<u8>> {
     reject_noncanonical_value(value, "$")?;
-    let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    let mut bytes = runx_contracts::to_canonical_bytes(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     Ok(bytes)
 }

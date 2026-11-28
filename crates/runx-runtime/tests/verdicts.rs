@@ -41,7 +41,7 @@ fn run(root: &Path, skill: &Path) -> TestResult<Value> {
             receipt_dir: Some(root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: runx_contracts::JsonObject::new(),
             env,
             cwd: root.to_path_buf(),
             drive: Default::default(),
@@ -70,7 +70,10 @@ fn verdict() -> Value {
 fn a_tool_steps_verdict_is_named_the_steps_own() -> TestResult {
     let temp = tempdir()?;
     let mut unnamed = verdict();
-    unnamed.as_object_mut().ok_or("verdict")?.remove("schema");
+    unnamed
+        .as_object_mut()
+        .ok_or("verdict")?
+        .shift_remove("schema");
     let skill = judge(temp.path(), &unnamed)?;
 
     let output = run(temp.path(), &skill)?;

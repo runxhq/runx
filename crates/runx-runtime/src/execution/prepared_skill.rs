@@ -348,7 +348,7 @@ struct PreparedContextPreimage<'a> {
     method: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     answers: Option<&'a runx_contracts::ResumeDocument>,
-    inputs: &'a BTreeMap<String, JsonValue>,
+    inputs: &'a JsonObject,
     #[serde(skip_serializing_if = "Option::is_none")]
     act: Option<&'a runx_contracts::CallAct>,
     run_authority: Option<&'a crate::RunAuthority>,
@@ -560,8 +560,8 @@ fn prepared_context_digest(
         chain: context.chain.as_ref(),
         blocked_reason: context.blocked_reason.as_deref(),
     };
-    let bytes = serde_json::to_vec(&preimage)
-        .map_err(|source| RuntimeError::json("serializing prepared skill digest", source))?;
+    let bytes = runx_contracts::to_canonical_bytes(&preimage)
+        .map_err(|source| RuntimeError::json("serializing prepared skill digest", source.into()))?;
     Ok(sha256_prefixed(&bytes))
 }
 
@@ -719,7 +719,7 @@ fn request_summary(
             .inputs
             .iter()
             .map(|(name, value)| {
-                let bytes = serde_json::to_vec(value).unwrap_or_default();
+                let bytes = runx_contracts::to_canonical_bytes(value).unwrap_or_default();
                 PreparedInputSummary {
                     name: name.clone(),
                     value_type: json_type(value).to_owned(),
@@ -890,7 +890,7 @@ mod tests {
             receipt_dir: None,
             run_id: None,
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             // Anchor the runx home inside the test dir: without this the
             // agent path discovers the developer's real ~/.runx agent
             // credentials and resolves inline against the live provider.
@@ -1494,9 +1494,9 @@ methods:
             PREPARED_CONTEXT_DIGEST_ENV.to_owned(),
             "sha256:abc123".to_owned(),
         );
-        let output = InvocationOutput::runtime_success(JsonValue::Object(BTreeMap::new()), 0);
+        let output = InvocationOutput::runtime_success(JsonValue::Object(JsonObject::new()), 0);
         let projection =
-            crate::execution::output_projection::project_step_claim(BTreeMap::new(), None);
+            crate::execution::output_projection::project_step_claim(JsonObject::new(), None);
         let seal = |call: Option<SealedCall>| {
             seal_step(
                 StepSeal {

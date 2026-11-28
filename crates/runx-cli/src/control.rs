@@ -88,7 +88,7 @@ impl Host {
         mut arguments: Map<String, Value>,
     ) -> Result<Value, ControlRefusal> {
         let home = Served(&self.home);
-        let workspace = match arguments.remove("workspace") {
+        let workspace = match arguments.shift_remove("workspace") {
             Some(Value::String(id)) => {
                 runx_loops::home::workspace_of(&home, &id).map_err(|why| ControlRefusal {
                     why,

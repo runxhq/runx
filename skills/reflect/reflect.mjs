@@ -205,21 +205,19 @@ const SUBJECT_RUNS = 10;
 const SEEN = 200;
 
 /**
- * What an item resisted on, as one cause across runs: its kind, its skill
- * and its reason with what differs from run to run taken out (ids, digests,
- * times and numbers), so the same failure in two runs, or two windows, is one.
+ * What an item resisted on, as one cause across runs: where it happened,
+ * never what its message says, so the same failure in two runs, or two
+ * windows, is one. A call's or a step's cause is its kind, its skill, its
+ * step and what it called; a person's words are themselves, with what they
+ * were about; a declined ask is its gate, and an unmet verdict its subject.
  */
 export function signatureOf(item) {
-  const reason = String(item.reason ?? item.said ?? "")
-    .toLowerCase()
-    .replace(/sha256:[0-9a-f]+/g, "<digest>")
-    .replace(/\brun_[a-z0-9_-]+/g, "<run>")
-    .replace(/\d{4}-\d{2}-\d{2}t[\d:.]+z?/g, "<time>")
-    .replace(/\d+/g, "<n>")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 160);
-  return `${item.kind}|${item.skill ?? ""}|${reason}`;
+  const where = {
+    said: [item.about, item.said],
+    declined_ask: [item.step, item.gate],
+    unmet_verdict: [item.step, item.subject],
+  }[item.kind] ?? [item.step, item.target];
+  return JSON.stringify([item.kind, item.skill ?? "", ...where.map((part) => part ?? null)]);
 }
 
 /** The skill a loop file's `calls` names: its package's last path segment. */
@@ -1286,15 +1284,10 @@ export async function observe(ctx, { survey, findings }) {
   const seen = remembered(survey.mark.seen ?? {}, survey.patterns ?? []);
   const kept = survey.mark.observed ?? {};
   const still = new Set((survey.patterns ?? []).map((pattern) => pattern.signature));
+  // A cause the person disabled keeps nothing more, as memory's result says.
   const write = async (inputs) => {
-    try {
-      return { handle: (await ctx.skill("runx/memory#observe", inputs)).handle };
-    } catch (rejection) {
-      if (rejection?.code === "failed" && /is disabled, and a disabled entry doesn't change/.test(rejection.message ?? "")) {
-        return { disabled: true };
-      }
-      throw rejection;
-    }
+    const kept = await ctx.skill("runx/memory#observe", inputs);
+    return kept.disabled ? { disabled: true } : { handle: kept.handle };
   };
   const observed = [];
   const written = new Map();

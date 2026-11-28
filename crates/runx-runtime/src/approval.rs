@@ -175,11 +175,12 @@ pub(crate) fn declined(response: &ResolutionResponse) -> Option<String> {
 }
 
 pub fn approval_idempotency_key(gate: &ApprovalGate) -> Result<String, ApprovalError> {
-    let canonical = serde_json::to_string(gate).map_err(|source| ApprovalError::Json {
-        context: "serializing approval gate".to_owned(),
-        source,
-    })?;
-    Ok(sha256_prefixed(canonical.as_bytes()))
+    let canonical =
+        runx_contracts::to_canonical_bytes(gate).map_err(|source| ApprovalError::Json {
+            context: "serializing approval gate".to_owned(),
+            source: source.into(),
+        })?;
+    Ok(sha256_prefixed(&canonical))
 }
 
 /// The largest payload a gate carries inline; a larger one is a project

@@ -12,20 +12,14 @@ inputs:
     coverage_incomplete: true
     messages: [{text: Please review the deployment.}]
   source_complete: false
-host:
-  answers:
-    judge:
-      draft:
-        kind: coding
-        summary: A deployment review is requested.
-        reason: The visible message mentions a review.
-        request_quote: Please review the deployment.
 expect:
   status: sealed
+  steps: [asked, held]
   step_outputs:
-    finalize:
+    held:
       subset:
         conversation_packet:
           status: needs_context
+          reason: conversation coverage is incomplete
           validation: {status: pass, findings: []}
   receipt: {schema: runx.receipt.v1}

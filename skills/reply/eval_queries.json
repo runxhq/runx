@@ -1,0 +1,14 @@
+[
+  {"query": "A customer emailed asking what the Team plan costs and whether SSO is included. Answer them from our docs.", "should_trigger": true},
+  {"query": "Reply to this prospect's email using only what our documents and my earlier answers say; hold anything they ask that we haven't answered.", "should_trigger": true},
+  {"query": "Here is a support request and our product guide. Work out what they ask and which passages answer each question.", "should_trigger": true},
+  {"query": "Someone commented on our issue asking when the next release is. Draft the answer from the contributing guide, or tell me what's open.", "should_trigger": true},
+  {"query": "This message came in on the shared channel. Does it ask us anything, and can we answer it from what we already know?", "should_trigger": true},
+  {"query": "My notes on pricing are fragments. Put them as sentences I'd actually send and let me approve each.", "should_trigger": true},
+  {"query": "Write a cold first email to this lead about our release review.", "should_trigger": false},
+  {"query": "Send this approved message to the customer on Slack.", "should_trigger": false},
+  {"query": "Extract the invoice number and total from this document as JSON.", "should_trigger": false},
+  {"query": "Write a blog post announcing our new status pages.", "should_trigger": false},
+  {"query": "Summarise this long email thread for me.", "should_trigger": false},
+  {"query": "Search the web for how other uptime monitors price their team plans.", "should_trigger": false}
+]

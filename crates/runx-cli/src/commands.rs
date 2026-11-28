@@ -1420,7 +1420,7 @@ fn skill_brief(
         ("observation", "untrusted_evidence")
     };
     let data = serde_json::json!({ "brief": brief });
-    let bytes = serde_json::to_vec(&data).map_err(|error| error.to_string())?;
+    let bytes = runx_contracts::to_canonical_bytes(&data).map_err(|error| error.to_string())?;
     let digest = runx_contracts::sha256_prefixed(&bytes);
     serde_json::from_value(serde_json::json!({
         "schema": "runx.context_entry.v1",

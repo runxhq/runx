@@ -189,7 +189,9 @@ Each method emits exactly one packet for its lane: typed evidence with
 provenance and a content digest, a curated or bulk act plan bound by digest, or
 provider outcomes bound to the executed plan digest and appended to the ledger.
 
-The act vocabulary, with its consequence class:
+## The act vocabulary
+
+Each act a plan may hold, with its consequence class:
 
 | kind | consequence | params |
 | --- | --- | --- |
@@ -378,6 +380,8 @@ history, set a spending cap in the developer portal, and let `max_items` and
 the act caps bound each run.
 
 ## Agent task: twitter-plan
+
+Uses: [The act vocabulary](#the-act-vocabulary), [Procedure](#procedure), [Edge cases and stop conditions](#edge-cases-and-stop-conditions).
 
 Follow the `plan` procedure and act vocabulary above. Return one
 plan containing `decision`, `objective`, `principal`, typed `acts`,

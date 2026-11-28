@@ -413,7 +413,7 @@ fn present_unless(mut schema: Value, omitted: &Value) -> Value {
         return schema;
     };
     // The present form admits less than the type does, so it is not the type.
-    object.remove("title");
+    object.shift_remove("title");
     match omitted {
         Value::Array(items) if items.is_empty() => {
             object.insert("minItems".to_owned(), json!(1));
@@ -642,6 +642,22 @@ impl SchemaMapKey for String {
 }
 
 impl<K: SchemaMapKey, T: RunxSchema> RunxSchema for BTreeMap<K, T> {
+    fn json_schema() -> Value {
+        map_schema::<K>(T::json_schema())
+    }
+
+    fn accepted_schema() -> Value {
+        map_schema::<K>(T::accepted_schema())
+    }
+
+    fn named_schemas(named: &mut NamedSchemas) {
+        T::named_schemas(named);
+    }
+}
+
+/// A map that keeps the order its entries were written in says the same
+/// schema as a sorted one: order is not part of what a JSON object accepts.
+impl<K: SchemaMapKey, T: RunxSchema> RunxSchema for indexmap::IndexMap<K, T> {
     fn json_schema() -> Value {
         map_schema::<K>(T::json_schema())
     }

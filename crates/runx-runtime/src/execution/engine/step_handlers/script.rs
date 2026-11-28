@@ -1245,10 +1245,10 @@ where
                 );
             }
             if let Some(claim) = claim {
-                input.insert("claim".to_owned(), claim.clone());
+                input.insert("claim".to_owned(), claim.as_ref().clone());
             }
             if let Some(act) = act {
-                input.insert("act".to_owned(), act.clone());
+                input.insert("act".to_owned(), act.as_ref().clone());
             }
             if let Some(decision) = decision {
                 // The decision an operation acts on is one this workspace's

@@ -455,7 +455,7 @@ pub struct LoopFileView {
     pub brief: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes_on: Vec<Trigger>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "JsonObject::is_empty")]
     pub inputs: JsonObject,
     /// The saved authority its runs act under, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -506,7 +506,7 @@ pub struct WrittenLoopFile {
     pub authority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_day_usd: Option<f64>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "JsonObject::is_empty")]
     pub inputs: JsonObject,
     /// What wakes it, each as the file writes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

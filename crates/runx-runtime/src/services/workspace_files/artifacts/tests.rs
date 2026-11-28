@@ -144,7 +144,7 @@ fn a_snapshot_from_before_this_runx_is_refused_by_name() -> Result<(), Box<dyn s
     let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&record)?)?;
     manifest["format"] = serde_json::json!("runx.local-artifact-snapshot.v1");
     if let Some(fields) = manifest.as_object_mut() {
-        fields.remove("labels");
+        fields.shift_remove("labels");
     }
     std::fs::write(record, serde_json::to_vec(&manifest)?)?;
     let error = LocalArtifactService::for_run(&project, "run-one")

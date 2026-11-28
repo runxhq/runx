@@ -4,7 +4,7 @@ import { observe, patternsOf, signatureOf, stillObserved } from "../skills/refle
 
 /** A reflection's calls, answered as runx would: a digest of what it's
  * given, and memory's observe keeping each write under its subject, its
- * version counted, or refusing a subject the person disabled. */
+ * version counted, or saying a subject the person disabled stays so. */
 function calls(disabled = new Set<string>()) {
   const versions = new Map<string, number>();
   const writes: Array<Record<string, unknown>> = [];
@@ -19,9 +19,8 @@ function calls(disabled = new Set<string>()) {
     async skill(name: string, inputs: Record<string, unknown>) {
       expect(name).toBe("runx/memory#observe");
       const subject = String(inputs.subject);
-      if (disabled.has(subject)) {
-        throw Object.assign(new Error(`memory:observed:x#${subject}@1 is disabled, and a disabled entry doesn't change`), { code: "failed" });
-      }
+      // Memory keeps nothing more of an entry the person disabled, and says so in its result.
+      if (disabled.has(subject)) return { disabled: true };
       const version = (versions.get(subject) ?? 0) + 1;
       versions.set(subject, version);
       writes.push(inputs);

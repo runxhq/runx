@@ -391,7 +391,7 @@ fn a_setup_wait_resumes_the_same_run_after_credential_binding()
     assert_success_without_secret(&run_with_stdin(save, SECRET)?)?;
     let mut binding = command(&root, &home)?;
     binding.args(["connector", "setup", "--json"]);
-    let wait_digest = runx_contracts::sha256_prefixed(&serde_json::to_vec(needed)?);
+    let wait_digest = runx_contracts::canonical_digest(needed)?;
     let action = serde_json::json!({
         "subject": {"kind": "run", "run":run_id,"request_digest":wait_digest},
         "binding":connector["binding"], "uses": connector["uses"],
@@ -1011,7 +1011,7 @@ fn bind_note_setup(
     setup: &serde_json::Value,
     secret: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let digest = runx_contracts::sha256_prefixed(&serde_json::to_vec(request)?);
+    let digest = runx_contracts::canonical_digest(request)?;
     let action = serde_json::json!({
         "subject": {"kind": "run", "run":run,"request_digest":digest},
         "binding":setup["binding"], "uses":setup["uses"], "skill_scope":setup["skill_scope"],

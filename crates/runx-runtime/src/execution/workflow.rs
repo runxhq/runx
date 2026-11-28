@@ -667,7 +667,7 @@ fn put(value: &mut JsonValue, path: &[String], new: Option<JsonValue>) -> bool {
                 true
             }
             (JsonValue::Object(object), None) => {
-                object.remove(head);
+                object.shift_remove(head);
                 true
             }
             (JsonValue::Array(items), new) => match head.parse::<usize>().ok() {

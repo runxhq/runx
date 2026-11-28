@@ -1,32 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import finalize, {writing} from './support-triage.mjs';
+import finalize, {asked} from './support-triage.mjs';
 
-const request={source:'thread:domain-1',body:'I added the DNS records. What should I check next?'};
+const request={source:'thread:domain-1',subject:'Domain',body:'I added the DNS records. What should I check next? Also, refund last month.'};
 const documents=[{source_id:'docs:domains',text:'Open Settings > Domains and select Verify.'}];
-const draft={classification:'how_to',severity:'low',recommended_path:'reply_draft',rationale:'The customer asks for a documented next step.',request_evidence:{quote:'I added the DNS records.'},product_evidence:[{source_id:'docs:domains',quote:documents[0].text}],missing_context:[],operator_notes:[]};
-const written={decision:'ready',validation:{status:'pass'},draft:{title:'Next step',body:documents[0].text,claims:[]}};
-const finish=(overrides={},reply=written)=>finalize({support_request:request,product_evidence:documents,draft:{...draft,...overrides},written:reply,request_digest:'request-digest',context_digest:'context-digest'}).support_triage_packet;
+const finish=(read)=>finalize({support_request:request,product_evidence:documents,read:{asks:[],open:[],does:[],reply:null,...read},request_digest:'request-digest',context_digest:'context-digest'}).support_triage_packet;
 
-test('native binding preserves the selected request and product quotations',()=>{
-  const result=finish();assert.equal(result.decision,'ready');assert.equal(result.delivery_status,'not_sent');
-  assert.deepEqual(result.evidence,[{source_id:request.source,quote:draft.request_evidence.quote},...draft.product_evidence]);
+test('a request goes to the read as a message, its documents as sources and its desks as what the desk does',()=>{
+  const given=asked({support_request:{...request,customer_name:'Alex'},product_evidence:documents});
+  assert.deepEqual(given.message,{subject:'Domain',text:request.body});
+  assert.deepEqual(given.sources,[{id:1,from:'docs:domains',text:documents[0].text}]);
+  assert.deepEqual(given.does.map((desk)=>desk.id),['engineering','billing','account','abuse']);
+  assert.equal(given.recipient.name,'Alex');
+  assert.throws(()=>asked({support_request:request,product_evidence:[...documents,...documents]}),/unique/);
+});
+test('every ask answered is a reply ready, in the documentation\'s own words',()=>{
+  const result=finish({outcome:'reply',asks:[{quote:'What should I check next?',state:'answered',answered_by:[1]}],reply:{text:documents[0].text,sources:[1],answers:[]}});
+  assert.equal(result.decision,'ready');assert.equal(result.delivery_status,'not_sent');
+  assert.deepEqual(result.draft_email,{subject:'Domain',body:documents[0].text});
+  assert.deepEqual(result.asks,[{quote:'What should I check next?',state:'answered',answered_by:['docs:domains']}]);
+  assert.deepEqual(result.evidence,[{source_id:request.source,quote:'What should I check next?'},{source_id:'docs:domains',quote:documents[0].text}]);
   assert.equal(result.request_digest,'request-digest');assert.equal(result.context_digest,'context-digest');
-  assert.deepEqual(result.draft_email,{subject:'Next step',body:documents[0].text});
 });
-test('ghostwrite writes only a documented how-to answer, from the quoted passages, to the customer\'s own words',()=>{
-  const plan=writing({support_request:request,product_evidence:documents,draft});
-  assert.deepEqual(plan,{write:true,writing:{objective:"Answer the customer's support request with what the product documentation says.",audience:'the customer',channel:'email',facts:[documents[0].text],replying_to:'The customer wrote:\n\n'+request.body}});
-  for (const overrides of [{recommended_path:'billing_review'},{classification:'bug'},{missing_context:['Which domain?']},{product_evidence:[]},{product_evidence:[{source_id:'docs:domains',quote:'Verification is instant.'}]}]) assert.equal(writing({support_request:request,product_evidence:documents,draft:{...draft,...overrides}}).write,false);
-  const held=finish({},{decision:'needs_more_evidence',review_checklist:['The documentation says nothing of DNS checks.'],validation:{status:'fail'}});
-  assert.equal(held.decision,'held');assert.equal(held.draft_email,null);assert.deepEqual(held.validation.findings,['The reply was withheld: The documentation says nothing of DNS checks.']);
-});
-for (const [name,overrides] of [
-  ['missing customer selection',{request_evidence:undefined}],
-  ['blank customer selection',{request_evidence:{quote:' '}}],
-  ['invented customer selection',{request_evidence:{quote:'The account is verified.'}}],
-  ['customer relabeled as product',{product_evidence:[{source_id:request.source,quote:request.body}]}],
-  ['unknown product source',{product_evidence:[{source_id:'docs:unknown',quote:documents[0].text}]}],
-]) test(name+' holds the reply without manufacturing evidence',()=>{
-  const result=finish(overrides);assert.equal(result.decision,'held');assert.equal(result.draft_email,null);assert.equal(result.delivery_status,'not_sent');
+test('an open ask or a desk called for holds the request, and nothing asked is nothing',()=>{
+  const held=finish({outcome:'held',asks:[{quote:'What should I check next?',state:'answered',answered_by:[1]},{quote:'refund last month',state:'does',calls_for:'billing'},{quote:'Also',state:'open'}],open:['Also'],does:[{id:'billing',quote:'refund last month'}]});
+  assert.equal(held.decision,'held');assert.equal(held.draft_email,null);assert.deepEqual(held.desks,['billing']);assert.deepEqual(held.open,['Also']);
+  assert.equal(finish({outcome:'nothing',does:[{id:'abuse',quote:'x'}]}).decision,'held');
+  assert.equal(finish({outcome:'nothing'}).decision,'nothing');
 });

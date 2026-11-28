@@ -125,6 +125,8 @@ draft alone is not proof of a bank submission.
 
 ## Agent task: dispute-response-draft
 
+Uses: [Build the evidence around the actual allegation](#build-the-evidence-around-the-actual-allegation), [Recovery](#recovery).
+
 Read `case_context`, including existing staged evidence and cumulative refunds.
 Return `response_draft` with:
 

@@ -119,6 +119,8 @@ install the policy.
 
 ## Agent task: policy-draft-draft
 
+Uses: [Workflow](#workflow), [Native policy contract](#native-policy-contract), [Stop conditions](#stop-conditions).
+
 Draft one policy proposal using the exact runx.operational_policy.v1 contract described by the
 skill. Return decision, policy, rationale, blockers, needs_input, and success_checkpoint. Do not
 author a lint verdict: the next deterministic step invokes native `policy.lint`. If required

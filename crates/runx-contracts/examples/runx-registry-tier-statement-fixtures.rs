@@ -220,7 +220,7 @@ fn fixture_document() -> io::Result<Value> {
             }),
             refused("a statement naming no publisher", &|statement| {
                 if let Some(object) = statement.as_object_mut() {
-                    object.remove("publisher");
+                    object.shift_remove("publisher");
                 }
             }),
             refused("a short content digest", &|statement| {

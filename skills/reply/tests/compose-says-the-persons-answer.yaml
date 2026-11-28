@@ -1,0 +1,27 @@
+name: compose-says-the-persons-answer
+method: compose
+inputs:
+  asks:
+  - {quote: "where any data would be stored", state: answered, answered_by: [2]}
+  - {quote: "We will also need you to sign our NDA.", state: open}
+  answers:
+  - asks: ["We will also need you to sign our NDA."]
+    text: Send it over and I'll sign it today.
+  sources:
+  - id: 2
+    from: docs/security.md, Data
+    text: Your code stays in your systems.
+  footer: Sam at Shipwright
+expect:
+  status: sealed
+  steps: [settle]
+  step_outputs:
+    settle:
+      subset:
+        reply_result:
+          outcome: reply
+          open: []
+          reply:
+            text: "Your code stays in your systems.\n\nSend it over and I'll sign it today.\n\nSam at Shipwright"
+            sources: [2]
+            answers: [0]

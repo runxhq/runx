@@ -83,7 +83,7 @@ pub enum Proposal {
         from: Option<String>,
         /// What that loop's file writes besides the above, as accepting it
         /// writes it: its goal, end, commands, memory and policy.
-        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        #[serde(default, skip_serializing_if = "JsonObject::is_empty")]
         template: JsonObject,
     },
 }

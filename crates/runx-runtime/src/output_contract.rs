@@ -2,12 +2,12 @@
 //! source. Agent, JavaScript, CLI, native-tool, and nested-skill results must
 //! cross the same typed boundary before a successful receipt can be sealed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use runx_contracts::{
-    JsonObject, JsonValue, OutputField, output_contract_digest,
-    parse_output_contract as parse_contract_outputs, validate_output_value,
+    JsonObject, JsonValue, output_contract_digest, parse_output_contract as parse_contract_outputs,
+    validate_output_value,
 };
 use runx_parser::OutputArtifacts;
 
@@ -63,11 +63,11 @@ pub(crate) fn project_declared_output_claim(
 /// The outputs a producer returns as fields of its result: every declared
 /// output but the one `result_as` names, which is the whole result.
 pub(crate) fn result_fields(
-    mut outputs: BTreeMap<String, OutputField>,
+    mut outputs: runx_contracts::DeclaredOutputs,
     artifacts: Option<&OutputArtifacts>,
-) -> BTreeMap<String, OutputField> {
+) -> runx_contracts::DeclaredOutputs {
     if let Some(whole) = artifacts.and_then(|artifacts| artifacts.result_as.as_deref()) {
-        outputs.remove(whole);
+        outputs.shift_remove(whole);
     }
     outputs
 }
@@ -173,7 +173,7 @@ pub(crate) fn method_contract_checks(
 pub(crate) fn output_contract_checks(
     skill_name: &str,
     payload: &JsonValue,
-    output: Option<&BTreeMap<String, OutputField>>,
+    output: Option<&runx_contracts::DeclaredOutputs>,
     artifacts: Option<&OutputArtifacts>,
     skill_directory: &Path,
 ) -> Result<ContractChecks, RuntimeError> {
@@ -193,7 +193,10 @@ pub(crate) fn output_contract_checks(
             .and_then(|whole| output.get_key_value(whole))
         {
             validate_output_value(
-                Some(&BTreeMap::from([(whole.clone(), field.clone())])),
+                Some(&runx_contracts::DeclaredOutputs::from([(
+                    whole.clone(),
+                    field.clone(),
+                )])),
                 &JsonValue::Object(JsonObject::from([(whole.clone(), payload.clone())])),
             )
             .map_err(violation)?;
@@ -231,7 +234,7 @@ pub(crate) fn artifact_contract_checks(
 
 pub(crate) fn parse_output_contract(
     raw: &JsonObject,
-) -> Result<BTreeMap<String, OutputField>, RuntimeError> {
+) -> Result<runx_contracts::DeclaredOutputs, RuntimeError> {
     parse_contract_outputs(raw).map_err(|source| RuntimeError::ReceiptInvalid {
         message: format!("method output contract is invalid: {source}"),
     })

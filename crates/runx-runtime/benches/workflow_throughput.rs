@@ -138,7 +138,7 @@ fn recorded_journeys() -> Result<Option<JsonObject>, Box<dyn std::error::Error>>
         return Ok(None);
     };
     Ok(Some(match fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<JsonObject>(&bytes)?.remove("journeys") {
+        Ok(bytes) => match serde_json::from_slice::<JsonObject>(&bytes)?.shift_remove("journeys") {
             Some(JsonValue::Object(journeys)) => journeys,
             _ => JsonObject::new(),
         },
@@ -166,7 +166,7 @@ fn record_journey_measure(
     let Some(mut journeys) = recorded_journeys()? else {
         return Ok(());
     };
-    let mut measures = match journeys.remove(journey) {
+    let mut measures = match journeys.shift_remove(journey) {
         Some(JsonValue::Object(measures)) => measures,
         _ => JsonObject::new(),
     };

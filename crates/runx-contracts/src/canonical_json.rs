@@ -30,7 +30,17 @@ pub fn canonical_stable_json<T: Serialize + ?Sized>(
     })
 }
 
-/// `sha256:<hex>` over the canonical encoding of `value`.
+/// A canonical encoding that failed, where a caller carries JSON errors.
+impl From<CanonicalJsonError> for serde_json::Error {
+    fn from(error: CanonicalJsonError) -> Self {
+        serde::ser::Error::custom(error)
+    }
+}
+
+/// `sha256:<hex>` over the canonical encoding of `value`. A digest, a receipt
+/// or an identity over a JSON value is taken from these bytes and never from
+/// `serde_json`'s own, which follow the order an object's fields were written
+/// in ([`crate::JsonObject`]).
 pub fn canonical_digest<T: Serialize + ?Sized>(value: &T) -> Result<String, CanonicalJsonError> {
     to_canonical_bytes(value).map(|bytes| sha256_prefixed(&bytes))
 }
@@ -132,8 +142,8 @@ mod tests {
         leaf.prop_recursive(depth, 32, 6, |inner| {
             prop_oneof![
                 proptest::collection::vec(inner.clone(), 0..6).prop_map(JsonValue::Array),
-                proptest::collection::btree_map("[a-zA-Z0-9_-]{1,8}", inner, 0..6)
-                    .prop_map(JsonValue::Object),
+                proptest::collection::vec(("[a-zA-Z0-9_-]{1,8}", inner), 0..6)
+                    .prop_map(|fields| JsonValue::Object(fields.into_iter().collect())),
             ]
         })
         .boxed()

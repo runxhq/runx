@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use runx_contracts::{InputDefinition, JsonObject, PacketId};
+use runx_contracts::{JsonObject, PacketId};
 use runx_parser::{
     SkillPackageError, ValidatedSkillPackage, ValidatedTool, validate_input_examples,
 };
@@ -101,7 +101,7 @@ fn package_uses_packet_inputs(package: &ValidatedSkillPackage) -> bool {
         .any(|tool| inputs_use_packets(&tool.tool.inputs))
 }
 
-fn inputs_use_packets(inputs: &BTreeMap<String, InputDefinition>) -> bool {
+fn inputs_use_packets(inputs: &runx_contracts::DeclaredInputs) -> bool {
     inputs.values().any(|input| input.packet.is_some())
 }
 
@@ -120,7 +120,7 @@ fn package_input_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<PacketI
 }
 
 fn hydrate_inputs(
-    inputs: &mut BTreeMap<String, InputDefinition>,
+    inputs: &mut runx_contracts::DeclaredInputs,
     declared_by: &str,
     schemas: &PacketSchemas,
 ) -> Result<(), SkillPackageError> {

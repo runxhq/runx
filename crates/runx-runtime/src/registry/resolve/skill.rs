@@ -6,11 +6,11 @@ use runx_contracts::PaidSkillListing;
 use runx_contracts::sha256_prefixed;
 
 use super::{RegistryTarget, ResolveError, resolve_registry_target};
-use crate::skill_package::Fixtures;
 use crate::registry::{
     InstallCandidate, InstallError, InstallLocalSkillOptions, UnreadVersion, parse_registry_ref,
     split_skill_id,
 };
+use crate::skill_package::Fixtures;
 
 #[derive(Clone, Copy)]
 pub struct SkillResolverOptions<'a> {

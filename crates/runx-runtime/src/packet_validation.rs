@@ -131,7 +131,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
-    use runx_contracts::{JsonValue, PacketId};
+    use runx_contracts::{JsonObject, JsonValue, PacketId};
     use runx_parser::OutputArtifacts;
 
     use super::verify_declared_packets;
@@ -169,7 +169,7 @@ mod tests {
     }
 
     fn payload(value: JsonValue) -> JsonValue {
-        JsonValue::Object(BTreeMap::from([("plan".to_owned(), value)]))
+        JsonValue::Object(JsonObject::from([("plan".to_owned(), value)]))
     }
 
     fn write_schema(skill: &std::path::Path) -> Result<(), std::io::Error> {
@@ -276,7 +276,7 @@ mod tests {
     fn declared_packet_schema_is_verified_and_pinned() -> Result<(), Box<dyn std::error::Error>> {
         let skill = temp_skill()?;
         write_schema(skill.path())?;
-        let value = payload(JsonValue::Object(BTreeMap::from([(
+        let value = payload(JsonValue::Object(JsonObject::from([(
             "decision".to_owned(),
             JsonValue::String("ready".to_owned()),
         )])));
@@ -297,7 +297,7 @@ mod tests {
     fn invalid_packet_output_cannot_seal() -> Result<(), Box<dyn std::error::Error>> {
         let skill = temp_skill()?;
         write_schema(skill.path())?;
-        let value = payload(JsonValue::Object(BTreeMap::from([(
+        let value = payload(JsonValue::Object(JsonObject::from([(
             "decision".to_owned(),
             JsonValue::Bool(true),
         )])));
@@ -318,7 +318,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let skill = temp_skill()?;
         write_wrapped_schema(skill.path())?;
-        let value = payload(JsonValue::Object(BTreeMap::from([(
+        let value = payload(JsonValue::Object(JsonObject::from([(
             "decision".to_owned(),
             JsonValue::Bool(true),
         )])));
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn missing_packet_schema_cannot_seal() -> Result<(), Box<dyn std::error::Error>> {
         let skill = temp_skill()?;
-        let value = payload(JsonValue::Object(BTreeMap::from([(
+        let value = payload(JsonValue::Object(JsonObject::from([(
             "decision".to_owned(),
             JsonValue::String("ready".to_owned()),
         )])));

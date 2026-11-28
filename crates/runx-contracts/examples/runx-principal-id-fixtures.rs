@@ -131,8 +131,9 @@ fn fixture_document() -> io::Result<Value> {
     }))
 }
 
+/// Sorted keys at every depth, as the contract fixture checks require.
 fn canonical_bytes(value: &Value) -> io::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    let mut bytes = runx_contracts::to_canonical_bytes(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
     Ok(bytes)
 }

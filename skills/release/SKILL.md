@@ -117,6 +117,8 @@ the version, the run does not claim a successful release.
 
 ## Agent task: release-notes
 
+Uses: nothing else of this manual.
+
 Draft only consumer-facing release notes from the admitted profile, exact version, preparation
 checks, last tag, and operator context. Return headline, summary, changelog with
 added/fixed/changed/removed/ breaking arrays, upgrade_guidance, and risks. Do not claim a tag,

@@ -768,6 +768,12 @@ fn render_request(
     }
     let body = match (body, request.body_encoding) {
         (Some(JsonValue::Object(fields)), runx_contracts::connector::HttpBodyEncoding::Form) => {
+            // A form body is bytes a provider reads, never a model: its
+            // fields go in name order, the same bytes whatever order the
+            // object was built in, so the payload a person approved and the
+            // exchange a replay holds match byte for byte.
+            let mut fields: Vec<(String, JsonValue)> = fields.into_iter().collect();
+            fields.sort_by(|(left, _), (right, _)| left.cmp(right));
             let mut form = url::form_urlencoded::Serializer::new(String::new());
             for (name, value) in fields {
                 let value = match value {

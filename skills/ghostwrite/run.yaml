@@ -110,7 +110,7 @@ shared_inputs:
     optional: true
   quoted:
     type: array
-    description: The sender's own words the draft may state that aren't evidence, such as the offer it makes. The writer and its reader take them as the sender's own, and the numbers they hold count as admitted.
+    description: The sender's own words the draft may state that aren't evidence, such as the offer it makes. The writer and its reader take them as the sender's own.
     maxItems: 10
     items: {type: string, maxLength: 3000}
     optional: true
@@ -294,7 +294,9 @@ methods:
           standing_only: $input.memory_recall.inputs.standing_only
       - id: author
         agent: ghostwrite-draft
+        # The writer writes in the workspace's voice, so it is given it.
         context:
+          voice: true
           entries: [$steps.recall.entries]
         inputs:
           evidence_context: $input.evidence_context
@@ -468,7 +470,7 @@ methods:
           evidence_context: {type: object}
           profile_schema: {type: object}
   verify:
-    description: Finish a draft with its sign-off and the subject of the thread it follows, then check its claim and writing-context bindings against the admitted evidence, withholding unsupported quantities and a follow-up that repeats what the thread said.
+    description: Finish a draft with its sign-off and the subject of the thread it follows, then check each statement's words against what it cites and its claim and writing-context bindings against the admitted evidence.
     inputs:
       evidence_context:
         description: Evidence context returned by `admit`, the authority for source digests and context rules.

@@ -1,6 +1,6 @@
 ---
 name: github-issue-triage
-description: Read, analyze, and draft high-signal GitHub issue responses from bounded provider evidence without silently mutating the repository.
+description: Read GitHub issues from bounded provider evidence, rank a queue, and answer what an issue asks from what the maintainer can say, as an unsent comment in those words or a hold, without silently mutating the repository.
 ---
 
 # GitHub Issue Triage
@@ -13,8 +13,8 @@ thread snapshot.
 Discovery and response are separate jobs. The default `provider-respond` method
 reads one issue through the GitHub instance selected here, the signed-in `gh`
 session or a stored token, binds the returned snapshot and readback into the
-receipt, and turns it into a concise profile,
-recommended posture, draft reply, and follow-up plan. `discover` and `respond`
+receipt, and answers what it asks from what the maintainer can say: an
+unsent comment in those words, or the open asks held for the maintainer. `discover` and `respond`
 remain explicit supplied-evidence lanes for offline queues and replay. Every
 analysis lane stops at a draft. Select `post` explicitly to consume that exact
 packet under a scoped comment grant and require provider readback without
@@ -24,7 +24,7 @@ repeating triage.
 
 <!-- Generated from the native closure; run pnpm core-skills:composes:generate. -->
 
-- `ghostwrite#draft`
+- `reply#read`
 
 ## When to use it
 
@@ -49,10 +49,12 @@ through `github/comments.create`, which completes only when the read-back
 comment matches the exact accepted body. Supplied snapshots are labelled as
 such rather than promoted to provider readback.
 
-Ground the assessment in the thread, repository facts, receipts, and supplied
-maintainer context. Do not infer contributor intent, reproduce hostile language
-unnecessarily, or claim a fix, release, or investigation exists unless the
-snapshot proves it.
+A comment is never written by a model. `reply#read` reads the issue once: it
+lists what the issue asks, each ask quoted, and matches each to the `facts`
+the maintainer supplied. Every ask answered gives a comment made of those
+facts' own words, in the order asked. An ask none of them answers holds the
+issue for the maintainer, with the open ask quoted. So a comment can't claim
+a fix, a release or an investigation the maintainer didn't state.
 
 ## Inputs and result
 
@@ -60,20 +62,22 @@ snapshot proves it.
 optional maintainer constraints. It returns a ranked triage queue whose ids and
 rationales bind to the admitted snapshot index.
 
-`provider-respond` accepts `owner/name`, an issue number, and optional objective
-and maintainer context. `respond` accepts the same analysis context with one
-already obtained `issue_snapshot`. Both return the issue profile, response
-strategy, unsent response draft, and concrete follow-up actions with
-`delivery_status: not_sent`; the provider status distinguishes live readback
-from supplied evidence.
+`provider-respond` accepts `owner/name`, an issue number, and `facts`: what
+the maintainer can say, each as it would be posted, such as a confirmed
+cause, a fix, a release or a passage of the project's docs. `respond` accepts
+the same facts with one already obtained `issue_snapshot`. Both return the
+issue's profile, each ask as it was settled, the open asks and the unsent
+comment, with `delivery_status: not_sent`. `decision` is `draft_ready` when
+every ask is answered, `held` when one is open, and `nothing` when the issue
+asks nothing. The provider status distinguishes live readback from supplied
+evidence.
 
 ## Stop conditions
 
-- Return `needs_more_evidence` or `needs_human` when a thread is ambiguous,
-  hostile, unsafe, underspecified, or outside declared maintainer posture.
+- An issue that asks what no supplied fact answers is `held`: the maintainer
+  answers it, and nothing is drafted in their place.
 - Reject issue ids, repository state, labels, commitments, or completed work not
   present in the admitted snapshot.
-- Do not turn maintainer context into provider evidence.
 - Refuse when no GitHub instance is selected, or the selected one cannot read
   the issue; the skill never handles a raw token.
 - Keep mutation out of the analysis lanes. An accepted draft moves explicitly
@@ -83,34 +87,17 @@ from supplied evidence.
 ## Example
 
 A queue contains a reproducible regression, a broad feature request, and a stale
-question. Discovery can prioritize the regression and explain why. Response can
-draft a concise request for the missing version detail or describe a verified
-workaround. It cannot say “fixed in the next release” unless the snapshot or
-other admitted evidence establishes that fact. Posting requires the separate
-`post` invocation and its comment-scoped grant.
+question. Discovery can prioritize the regression and explain why. Given the
+fact "Fixed in 2.3.1: upgrade, or restart the agent", a response to "is this
+known?" is that sentence. With no such fact the issue is held with the
+question quoted: it can't say "fixed in the next release" unless the
+maintainer supplied it. Posting requires the separate `post` invocation and
+its comment-scoped grant.
 
 ## Agent task: github-issue-triage-discover
+
+Uses: nothing else of this manual.
 
 Rank only issues in the supplied index. Return bounded candidates and the
 selection rationale an operator needs to review the ranking. Never invent issue
 ids, provider state, promises, or completed work.
-
-## Agent task: github-issue-triage-respond
-
-Judge the maintainer's next action from the admitted issue evidence: the
-issue's profile, the response's stance and the follow-up actions. Preserve
-repository, issue number, title, and state exactly. The comment itself is
-written after this judgment by `ghostwrite#draft`, answering the issue's own
-words from its identity and any `facts` the maintainer gives, so it states no
-fix, cause or completed work those don't hold. Nothing is sent.
-
-Prepared-evidence drafting (`respond`) and queue judgment (`discover`) offer no
-provider operations or other tool calls. The default’s workflow owns its one issue
-read; `post` owns the separate deliberate provider mutation and independent
-readback. No drafting turn may use connector declarations as ambient posting
-authority.
-
-Issue source bodies preserve their exact whitespace and support GitHub’s
-65,536-character body contract. A null provider body means empty text. Keep the
-original provider packet/receipt with a reused snapshot; source digest binding
-does not make a caller-supplied snapshot a newly executed provider read.

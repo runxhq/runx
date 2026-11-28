@@ -1,0 +1,31 @@
+name: read-does-what-the-surface-does
+inputs:
+  sender: {name: Sam at Shipwright, address: sam@shipwright.example}
+  recipient: {address: daniel@parcelbird.example}
+  message:
+    subject: "Re: Release pipeline review"
+    text: "Ana Ruiz owns this project. Please send the proposal to ana@parcelbird.example. And talk to Lee as well."
+  sources:
+  - id: 1
+    from: the offer
+    text: A free two-week review of one release pipeline.
+  does:
+  - {id: stop, does: "Stops writing to them, when they ask not to be written to or turn the offer down."}
+  - {id: other, does: "Writes instead to someone else they name, at the address they give for that person.", takes: address}
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "Please send the proposal to ana@parcelbird.example.", answered_by: [], calls_for: other, value: ana@parcelbird.example}
+      - {quote: "talk to Lee as well", answered_by: [], calls_for: other, value: Lee}
+expect:
+  status: sealed
+  step_outputs:
+    settle:
+      subset:
+        reply_result:
+          outcome: held
+          does:
+          - {id: other, quote: "Please send the proposal to ana@parcelbird.example.", value: ana@parcelbird.example}
+          open: ["talk to Lee as well"]

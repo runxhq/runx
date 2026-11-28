@@ -7,30 +7,10 @@ env:
   PATH: ../bin:/usr/bin:/bin
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
-    author:
-      content_draft:
-        decision: ready
-        draft:
-          title: "Sourcey output path"
-          statements:
-          - {said_by: "none", source_digests: [], support: [], text: "Thanks for flagging this."}
-          - {said_by: "none", source_digests: [], support: [], text: "Which output directory did you expect Sourcey to use?"}
-        review_checklist: []
-        context_binding: {applied: []}
-    triage#draft:
-      issue_profile:
-        repository: runxhq/runx
-        number: "241"
-        title: Sourcey output path is unclear
-        state: open
-        summary: The documentation conflicts about the output directory.
-      response_strategy:
-        stance: acknowledge and clarify
-      follow_up_actions:
-        - Verify the canonical path.
-        - Correct the conflicting documentation.
+    triage/answer#read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "The docs mention two different output directories.", answered_by: [1], calls_for: null, value: null}
 providers:
   http:
     - request:

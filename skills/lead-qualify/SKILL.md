@@ -59,6 +59,8 @@ continuing work.
 
 ## Agent task: lead-qualify-assess
 
+Uses: [Procedure](#procedure).
+
 Apply each supplied criterion to the admitted facts. Return one assessment per
 criterion ID, with status, rationale and exact `fact_fields`. Use `unknown`
 when the required evidence is absent or contradictory; it may cite no field.

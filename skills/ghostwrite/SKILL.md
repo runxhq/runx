@@ -34,10 +34,10 @@ publishes, posts, sends, or claims provider acknowledgement.
 - Prefer one sharp, useful artifact over several thin sections.
 - Narrow the claim or return `needs_more_evidence` rather than filling a gap
   with plausible prose.
-- State only numbers the evidence holds, counting what it counts. Code
-  withholds a draft that states a number nothing admitted holds of the same
-  thing: "40 pipelines" never makes "40 dollars", and a time, price, date or
-  metric is the evidence's or it isn't written.
+- State only numbers the evidence holds, counting what it counts: "40
+  pipelines" never makes "40 dollars", and a time, price, date or metric is
+  the evidence's or it isn't written. Its reader quotes each one the draft
+  states, and one whose words nothing admitted holds is revised.
 
 ## Methods and chain boundaries
 
@@ -47,9 +47,10 @@ ready research packet or the exact supplied facts by its native digest and
 optionally admits digest-bound `brand-voice` context.
 `write` is one writing turn and its reader's read: the writer bases each
 material claim on admitted evidence, and the reader holds a draft with a real
-problem for its reader. `verify` finishes the draft with its footer and the
-thread's subject, checks the declared claim and context bindings, and
-withholds unsupported quantities and a follow-up that repeats the thread.
+problem for its reader, a statement that says more than what it rests on
+among them. `verify` finishes the draft with its footer and the thread's
+subject, and checks each statement's words against what it cites and the
+declared claim and context bindings.
 What verification finds, or what the reader held it for, is revised once. A
 calling skill keeps its own judgment (who to write to, whether to answer)
 and gives the writer the objective, the evidence and the thread.
@@ -95,7 +96,8 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   messages alone, with what's specific in it in their words, quoted: You
   quoted "A$900". A statement made for the sender never rests on it, so a
   price, a discount, a date or a term only their messages hold can be
-  reported as theirs and never agreed to: "Yes, 50% off stands" is withheld.
+  reported as theirs and never agreed to: the reader holds "Yes, 50% off
+  stands".
 - `earlier`, optional, is the messages before the one a reply answers,
   oldest first, each with who wrote it and when. Each is admitted by its own
   digest: the sender's are the sender's evidence, which a statement of theirs
@@ -103,17 +105,17 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
 - `follows`, optional, is the sender's earlier messages in the thread this
   one follows, oldest first, with what has passed between them since, said
   plainly. It's the writer's and the reader's context, never evidence. The
-  draft keeps the first message's subject, and one that repeats a run of
-  words an earlier message said is revised or withheld.
+  draft keeps the first message's subject, and its reader holds one that
+  repeats what an earlier message said.
 - `footer`, optional, is the sender's exact sign-off and any notice the
   sending policy requires. It's appended unchanged after the writer's last
-  line, a sign-off the writer added that it repeats goes, and the numbers it
-  holds count as admitted.
+  line, and a last paragraph the writer ended on one of its lines, a
+  sign-off of their own, goes.
 - `quoted`, optional, is the sender's own words the draft may state that
   aren't evidence, such as the offer it makes. The writer and its reader
   take them as the sender's to give, so the draft may make that offer in
-  its own terms, and the numbers they hold count as admitted. They say
-  nothing of the reader, so a claim about the reader still rests on evidence.
+  its own terms. They say nothing of the reader, so a claim about the
+  reader still rests on evidence.
 - `requires_claim`, optional, says the draft must make at least one claim its
   evidence holds, and is withheld without one. The skill that asks for the
   draft knows: a first email, a brief or a post needs one, and a reply that
@@ -128,9 +130,8 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
 The writer returns a draft as its statements, each saying whose it is,
 citing what it rests on and giving those words, and runx joins them into the
 body, so what's read is what was checked. Verification binds each
-statement's words to what it cites, as extract binds a quotation, and holds
-any number, date, day or time a statement states to the words it rests on; a
-statement nothing supports withholds the draft, saying which. The draft
+statement's words to what it cites, as extract binds a quotation, and a
+statement whose words aren't there withholds the draft, saying which. The draft
 result contains the content brief, the reader-facing body, its claims and
 statements, review checklist, distribution notes, and writing-context
 bindings.
@@ -187,8 +188,8 @@ what it rests on that say it. One that reports what they said (`them`)
 cites their messages and gives their words. A greeting and a question you
 ask are `none`, with no support, and hold no number, date or time. Then
 `text` is the sentence as its reader reads it, `starts_paragraph` marks
-the first of a paragraph, and `starts_line` one that starts a line within
-it, as a list item does. A sentence no statement holds isn't in the draft. When writing contexts are present,
+the first of a paragraph, the one after the greeting among them, and
+`starts_line` one that starts a line within it, as a list item does. A sentence no statement holds isn't in the draft. When writing contexts are present,
 record each exact packet digest and only rules actually applied. Return
 `decision: needs_more_evidence` with `draft: null` when the requested artifact
 cannot be supported, and explain why in `review_checklist`. Do not
@@ -301,12 +302,13 @@ thread's subject are added after this read.
 
 Hold for a real problem that would matter to the reader: a subject that
 names something else, a statement the sender can't vouch for from the
-evidence or their own words, a recap of the reader followed by a generic pitch, an ask that
-doesn't say what the reader should do, or, for a follow-up, a note that
-repeats the earlier messages or implies an answer, a call or a meeting the
-history doesn't hold. A supported offer of a specific job, a proof or an
-answer can pass when the reader can tell what it is and how to respond.
-Apply the person's standing rules.
+evidence or their own words, one that says more than the words it rests on,
+such as a promise they don't give, a recap of the reader followed by a
+generic pitch, an ask that doesn't say what the reader should do, or, for a
+follow-up, a note that repeats the earlier messages or implies an answer, a
+call or a meeting the history doesn't hold. A supported offer of a specific
+job, a proof or an answer can pass when the reader can tell what it is and
+how to respond. Apply the person's standing rules.
 
 Return `reading` with `decision: ready` and an empty `reason`, or `hold` with
 the exact problem words quoted and the one fix that matters most, in one

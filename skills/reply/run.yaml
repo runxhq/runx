@@ -1,0 +1,252 @@
+version: "0.1.0"
+minimum_runx: 0.12.0
+default_method: read
+visibility: public
+category: ops
+tags:
+- reply
+- correspondence
+- provenance
+shared_inputs:
+  sources:
+    type: array
+    description: Everything the sender can say in a reply, each as it will be sent.
+    maxItems: 200
+    items:
+      type: object
+      additionalProperties: false
+      required: [id, from, text]
+      properties:
+        id: {type: integer, minimum: 1}
+        from: {type: string, minLength: 1, maxLength: 1000, description: "Where it comes from: a document and its heading, the sender's own answer, the offer."}
+        text: {type: string, minLength: 1, maxLength: 20000}
+        answered: {type: string, maxLength: 4000, description: The question an answer of the sender's was given to.}
+methods:
+  read:
+    description: Read one message as what it asks, match each ask to what the sender can say or to what the surface does itself, and settle it as a reply assembled from those words, the open asks held for the person, or nothing asked.
+    inputs:
+      sender:
+        type: object
+        additionalProperties: true
+        description: Who the reply is said for, as the surface names them.
+      recipient:
+        type: object
+        additionalProperties: true
+        description: Who wrote the message and will read the reply.
+      conversation:
+        type: array
+        description: What passed between them before the message, oldest first.
+        maxItems: 100
+        default: []
+        items:
+          type: object
+          additionalProperties: false
+          required: [from, text]
+          properties:
+            from: {enum: [sender, recipient]}
+            at: {type: string, maxLength: 64}
+            text: {type: string, maxLength: 65536}
+      message:
+        type: object
+        description: The latest message, to be answered.
+        additionalProperties: false
+        required: [text]
+        properties:
+          at: {type: string, maxLength: 64}
+          subject: {type: string, maxLength: 2000}
+          text: {type: string, minLength: 1, maxLength: 262144}
+      sources: {}
+      does:
+        type: array
+        description: What the surface does itself when a message calls for it.
+        maxItems: 12
+        default: []
+        items:
+          type: object
+          additionalProperties: false
+          required: [id, does]
+          properties:
+            id: {type: string, pattern: "^[a-z][a-z0-9_-]*$", maxLength: 40}
+            does: {type: string, minLength: 1, maxLength: 500, description: What the surface does, in a sentence the read matches an ask to.}
+            takes: {enum: [address, url], description: What it needs from the message.}
+      footer:
+        type: string
+        description: The sign-off an assembled reply ends with.
+        maxLength: 2000
+        optional: true
+    result_from: [settle]
+    examples:
+    - sender: {name: Driftwood support}
+      recipient: {name: a customer}
+      message:
+        subject: Team plan
+        text: How often does Team check a monitor? And could you raise our API limit this week?
+      sources:
+      - id: 1
+        from: docs/plans.md
+        text: "Team: US$29 a month, 50 monitors, checked every minute, with SSO."
+      does:
+      - id: engineering
+        does: Passes a fault in the product to engineering.
+    steps:
+    - id: given
+      tool: {module: reply.mjs, export: given}
+      inputs:
+        does: $input.does
+      outputs:
+        does: {type: array, description: What the surface does, as the read is told it.}
+        calls_for: {type: object, additionalProperties: true, description: "Where an ask names one of them: the ids declared, or none."}
+    - id: read
+      agent: read
+      requires: [fresh_context]
+      # The read is given its task, the clock, the person's rules and what it
+      # reads, in the order it reads them: what is asked before what could
+      # answer it. Its task says it uses nothing else of this manual, and it
+      # writes nothing in the workspace's voice, so it isn't given it.
+      context:
+        inherit: false
+      inputs:
+        sender: $input.sender
+        recipient: $input.recipient
+        conversation: $input.conversation
+        message: $input.message
+        does: $steps.given.does
+        sources: $input.sources
+      outputs:
+        asks:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [quote, answered_by, calls_for, value]
+            properties:
+              quote:
+                type: string
+                minLength: 1
+                description: The ask, copied exactly from the message.
+              answered_by:
+                type: array
+                items: {type: integer, minimum: 1}
+                description: Ids of the sources whose words give what was asked. Empty when none does.
+              calls_for: $steps.given.calls_for
+              value:
+                type: [string, "null"]
+                description: What that thing takes, where it names something. Null otherwise.
+    - id: settle
+      tool: {module: reply.mjs, export: settle}
+      inputs:
+        message: $input.message
+        sources: $input.sources
+        does: $input.does
+        footer: $input.footer
+        asks: $steps.read.asks
+      outputs:
+        reply_result:
+          type: object
+          packet: runx/reply.result.v1
+  compose:
+    description: Settle a read again with the person's answers to its open asks, each said as they gave it where its ask stood. Reads nothing.
+    inputs:
+      asks:
+        type: array
+        description: The asks of a read's result, as it settled them.
+        maxItems: 50
+        items:
+          type: object
+          additionalProperties: false
+          required: [quote, state]
+          properties:
+            quote: {type: string, minLength: 1}
+            state: {enum: [answered, does, open]}
+            answered_by: {type: array, items: {type: integer, minimum: 1}}
+            answer: {type: integer, minimum: 0}
+            calls_for: {type: string}
+            value: {type: string}
+            why: {type: string}
+      answers:
+        type: array
+        description: The person's answers, each with the asks it was given for, as the read quoted them.
+        maxItems: 50
+        items:
+          type: object
+          additionalProperties: false
+          required: [asks, text]
+          properties:
+            asks: {type: array, items: {type: string}, minItems: 1}
+            text: {type: string, minLength: 1, maxLength: 20000}
+      sources: {}
+      footer:
+        type: string
+        maxLength: 2000
+        optional: true
+    result_from: [settle]
+    steps:
+    - id: settle
+      tool: {module: reply.mjs, export: compose}
+      inputs:
+        asks: $input.asks
+        answers: $input.answers
+        sources: $input.sources
+        footer: $input.footer
+      outputs:
+        reply_result:
+          type: object
+          packet: runx/reply.result.v1
+  prepare:
+    description: Put each source that isn't fit to send as it stands as sentences saying the same, and have the person approve each, once, at setup.
+    inputs:
+      sources: {}
+    result_from: [kept, approved]
+    steps:
+    - id: reader
+      agent: sendable
+      requires: [fresh_context]
+      # It writes sentences the sender will send, so it is given the
+      # workspace's voice.
+      context:
+        inherit: false
+        voice: true
+      inputs:
+        sources: $input.sources
+      outputs:
+        rewrites:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, text]
+            properties:
+              id: {type: integer, minimum: 1}
+              text: {type: string, minLength: 1, maxLength: 20000, description: The same facts as full sentences.}
+    - id: proposals
+      tool: {module: reply.mjs, export: proposals}
+      inputs:
+        sources: $input.sources
+        rewrites: $steps.reader.rewrites
+      outputs:
+        asks: {type: boolean}
+        proposed: {type: array, items: {type: object, additionalProperties: true}}
+        questions: {type: array, items: {type: object, additionalProperties: true}}
+    - id: kept
+      when: {value: $steps.proposals.asks, equals: false}
+      tool: {module: reply.mjs, export: approved}
+      inputs:
+        sources: $input.sources
+      outputs:
+        sources: {type: array, items: {type: object, additionalProperties: true}}
+    - id: asked
+      when: {value: $steps.proposals.asks, equals: true}
+      ask: {gate: reply.sources, reason: "These are how what you wrote down would be sent in a reply.", type: questions}
+      inputs:
+        questions: $steps.proposals.questions
+    - id: approved
+      when: {value: $steps.proposals.asks, equals: true}
+      tool: {module: reply.mjs, export: approved}
+      inputs:
+        sources: $input.sources
+        proposed: $steps.proposals.proposed
+        answers: $steps.asked.answers
+      outputs:
+        sources: {type: array, items: {type: object, additionalProperties: true}}

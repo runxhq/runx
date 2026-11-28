@@ -232,6 +232,12 @@ pub(crate) fn brief(
     if let Some(now) = shape.now {
         opening.push(block("now", now));
     }
+    // The inputs are read in the order their skill wrote them, at every depth,
+    // which the value itself keeps (`JsonObject`). What a turn is asked has to
+    // be read before what could answer it: the same read sent a reply its
+    // person was needed for 4 times in 132 with a message before its sources,
+    // and 37 times with the sources first (`plans/0.12/contracts/turn-brief.md`,
+    // "What a read is given, and in what order").
     if !envelope.inputs.is_empty() {
         let mut inputs = envelope.inputs.clone();
         digests::shorten_object(&mut inputs);
@@ -449,7 +455,7 @@ fn what(entry: &ContextEntry) -> &str {
 /// as the text it is, after a blank line.
 fn guidance_text(entry: &ContextEntry) -> Result<String, String> {
     let mut data = for_model(entry);
-    let manual = match data.remove("content") {
+    let manual = match data.shift_remove("content") {
         Some(JsonValue::String(manual)) => Some(manual),
         Some(other) => {
             data.insert("content".to_owned(), other);
@@ -757,6 +763,30 @@ mod tests {
                 now: None,
             },
         )
+    }
+
+    /// What a turn is given reads in the order it was written, at every
+    /// depth, whatever its names sort to: what it is asked before what could
+    /// answer it.
+    #[test]
+    fn a_turn_reads_its_given_in_the_order_it_was_written() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let manual = "# Reply\n\n## Agent task: read\n\nList what the message asks.\n";
+        let built = brief_of(
+            &envelope(
+                manual,
+                serde_json::json!({
+                    "message": {"subject": "Re: review", "at": "2026-11-28", "text": "What does it cost?"},
+                    "does": [{"id": "stop", "what": "Stops writing."}],
+                    "sources": [{"id": 1, "from": "docs/pricing.md", "text": "AUD 4,000."}],
+                }),
+                Vec::new(),
+            )?,
+            "read",
+        )?;
+        let given = r#"{"message":{"subject":"Re: review","at":"2026-11-28","text":"What does it cost?"},"does":[{"id":"stop","what":"Stops writing."}],"sources":[{"id":1,"from":"docs/pricing.md","text":"AUD 4,000."}]}"#;
+        assert!(built.opening.contains(given), "{}", built.opening);
+        Ok(())
     }
 
     /// A skill's turn opens on its goal and its task, the rest of its manual

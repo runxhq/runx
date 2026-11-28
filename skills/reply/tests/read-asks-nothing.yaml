@@ -1,0 +1,27 @@
+name: read-asks-nothing
+inputs:
+  sender: {name: Driftwood}
+  recipient: {name: a customer}
+  conversation:
+  - {from: recipient, text: "How many requests a minute can one token make?"}
+  - {from: sender, text: "Each token may make 120 requests a minute."}
+  message:
+    text: Perfect, thanks! All sorted now.
+  sources:
+  - id: 1
+    from: docs/api.md
+    text: Each token may make 120 requests a minute.
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks: []
+expect:
+  status: sealed
+  step_outputs:
+    settle:
+      subset:
+        reply_result:
+          outcome: nothing
+          asks: []
+          reply: null

@@ -1291,7 +1291,7 @@ fn call_outcome(
             let receipt_id = store.blob_json::<ReceiptId>(&receipt)?.id.into();
             // A field an artifact holds is the artifact's alone.
             for part in &outputs {
-                contract.remove(part.output.as_str());
+                contract.shift_remove(part.output.as_str());
             }
             RunCallOutcome::Completed {
                 succeeded: outcome.succeeded(),

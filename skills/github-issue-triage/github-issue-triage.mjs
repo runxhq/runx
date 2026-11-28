@@ -101,60 +101,32 @@ export function admitIssue(inputs) {
 }
 
 /**
- * What ghostwrite is given to write the maintainer's comment: the issue's
- * identity and any facts the maintainer may state, answering the issue's own
- * words, in the repository's norms.
+ * The issue as `reply#read` takes it: its title and body as the message, and
+ * the maintainer's facts as what they can say. An issue with no body asks
+ * what its title says.
  */
-export function writing({ issue_evidence, objective, maintainer_context, facts }) {
+export function asked({ issue_evidence, facts }) {
   const issue = object(issue_evidence);
-  const known = [
-    `${issue.repository}#${issue.number} is ${issue.state}, titled "${issue.title}".`,
-    ...(Array.isArray(facts) ? facts : []),
-  ];
+  const given = Array.isArray(facts) ? facts : [];
   return {
-    writing: {
-      objective: text(objective) || "Draft the next helpful maintainer response.",
-      audience: "the issue's reporter and the people following it",
-      channel: "github_issue_comment",
-      facts: known,
-      ...(issue.body ? { replying_to: issue.body } : {}),
-      ...(text(maintainer_context) ? { voice_guide: text(maintainer_context) } : {}),
-    },
+    sender: { name: `the maintainers of ${issue.repository}` },
+    recipient: { name: "the issue's reporter" },
+    message: { subject: issue.title, text: issue.body.trim() === "" ? issue.title : issue.body },
+    sources: given.map((fact, index) => ({ id: index + 1, from: "what the maintainer can say", text: fact })),
   };
 }
 
-export function finalizeResponse(inputs) {
-  const evidence = object(inputs.issue_evidence);
-  const profile = object(inputs.issue_profile);
-  const findings = [];
-  for (const field of ["repository", "number", "title", "state"]) {
-    if (text(profile[field]) !== text(evidence[field])) {
-      findings.push({
-        code: "issue_triage.identity_mismatch",
-        field,
-        message: `issue_profile.${field} does not match supplied evidence`,
-      });
-    }
-  }
-  // ghostwrite wrote the comment, or withheld it for its reasons.
-  const written = object(inputs.written?.data ?? inputs.written);
-  const ready = written.decision === "ready" && object(written.validation).status === "pass";
+/**
+ * The triage, from the read as `reply` settled it: a comment ready when
+ * every ask is answered from the maintainer's facts, in their own words;
+ * held when an ask is open, each quoted for the maintainer; nothing when the
+ * issue asks nothing.
+ */
+export function finalizeResponse({ issue_evidence, read }) {
+  const evidence = object(issue_evidence);
   const channel = "github_issue_comment";
-  const body = ready ? text(object(written.draft).body) : "";
-  if (!ready) {
-    const reasons = Array.isArray(written.review_checklist) ? written.review_checklist.map(text).filter(Boolean) : [];
-    findings.push({
-      code: "issue_triage.reply_withheld",
-      field: "response_draft.body",
-      message: `the reply was withheld: ${reasons[0] ?? "the issue evidence doesn't support one"}`,
-    });
-  } else if (!body) {
-    findings.push({
-      code: "issue_triage.body_missing",
-      field: "response_draft.body",
-      message: "response_draft.body is required",
-    });
-  }
+  const body = read.outcome === "reply" ? read.reply.text : "";
+  const findings = [];
   if (body.length > 10_000) {
     findings.push({
       code: "issue_triage.body_too_large",
@@ -162,18 +134,20 @@ export function finalizeResponse(inputs) {
       message: "response_draft.body exceeds 10000 characters",
     });
   }
-  const actions = Array.isArray(inputs.follow_up_actions)
-    ? inputs.follow_up_actions.map((value) => text(value)).filter(Boolean)
-    : [];
   const passed = findings.length === 0;
   return {
     issue_triage_packet: {
       schema: "runx/github-issue-triage.triage.v1",
-      decision: passed ? "draft_ready" : "blocked",
-      issue_profile: profile,
-      response_strategy: object(inputs.response_strategy),
-      response_draft: { channel, body },
-      follow_up_actions: actions,
+      decision: !passed || read.outcome === "held" ? "held" : read.outcome === "reply" ? "draft_ready" : "nothing",
+      issue_profile: {
+        repository: evidence.repository,
+        number: evidence.number,
+        title: evidence.title,
+        state: evidence.state,
+      },
+      asks: read.asks,
+      open: read.open,
+      response_draft: { channel, body: passed ? body : "" },
       evidence_digests: text(evidence.digest) ? [evidence.digest] : [],
       delivery_status: "not_sent",
       provider_status: text(evidence.provider_status) || "supplied_snapshot",

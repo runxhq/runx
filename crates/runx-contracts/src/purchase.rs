@@ -369,11 +369,11 @@ impl RunxSchema for EmbeddedOfferVersionBinding {
     fn json_schema() -> Value {
         let mut schema = OfferVersionBinding::json_schema();
         if let Some(object) = schema.as_object_mut() {
-            object.remove("$id");
-            object.remove("$schema");
-            object.remove("x-runx-schema");
+            object.shift_remove("$id");
+            object.shift_remove("$schema");
+            object.shift_remove("x-runx-schema");
             if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
-                properties.remove("schema");
+                properties.shift_remove("schema");
             }
         }
         titled(schema, "EmbeddedOfferVersionBinding")

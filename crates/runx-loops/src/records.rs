@@ -392,7 +392,7 @@ pub(crate) fn split<E: Serialize>(event: &E) -> Result<(String, Value), serde_js
         .to_owned();
     let data = whole
         .as_object_mut()
-        .and_then(|object| object.remove("data"))
+        .and_then(|object| object.shift_remove("data"))
         .unwrap_or(Value::Null);
     Ok((kind, data))
 }

@@ -1,0 +1,28 @@
+name: github-issue-triage-holds-what-nothing-answers
+method: respond
+inputs:
+  issue_snapshot:
+    repository: runxhq/runx
+    number: "241"
+    title: Sourcey output path is unclear
+    state: open
+    body: The docs mention two different output directories.
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "The docs mention two different output directories.", answered_by: [], calls_for: null, value: null}
+expect:
+  status: sealed
+  steps: [digest-snapshot, admit, asked, answer, finalize]
+  step_outputs:
+    finalize:
+      subset:
+        issue_triage_packet:
+          decision: held
+          open: ["The docs mention two different output directories."]
+          response_draft: {channel: github_issue_comment, body: ""}
+          delivery_status: not_sent
+          validation: {status: pass}
+  receipt: {schema: runx.receipt.v1}

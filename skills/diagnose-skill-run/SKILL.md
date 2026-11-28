@@ -117,6 +117,8 @@ replays the failed work.
 
 ## Agent task: diagnose-skill-run
 
+Uses: [Diagnose Skill Run](#diagnose-skill-run), [Agent-mediated suspension is not a failure](#agent-mediated-suspension-is-not-a-failure), [Output](#output).
+
 Return a `diagnosis` object with verdict, failure_summary, improvement_proposals
 and next_test_checks. Optional `evidence` entries are exact source references;
 they are reviewer references, not self-authenticating proof. The deterministic

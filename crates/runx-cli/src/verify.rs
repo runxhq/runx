@@ -1609,10 +1609,10 @@ mod tests {
             "home-signed",
             1,
             &InvocationOutput::runtime_success(
-                runx_contracts::JsonValue::Object(BTreeMap::new()),
+                runx_contracts::JsonValue::Object(runx_contracts::JsonObject::new()),
                 1,
             ),
-            &BTreeMap::new(),
+            &runx_contracts::JsonObject::new(),
             "2026-10-11T00:00:00Z",
             signature.signature_policy(),
         )
@@ -1723,7 +1723,7 @@ mod tests {
     fn production_signed_receipt(signer: &Ed25519ReceiptSigner) -> Result<Receipt, RuntimeError> {
         let verifier = Ed25519ReceiptVerifier::new([signer.trusted_key()]);
         let output = InvocationOutput::runtime_success(
-            runx_contracts::JsonValue::Object(BTreeMap::from([(
+            runx_contracts::JsonValue::Object(runx_contracts::JsonObject::from([(
                 "message".to_owned(),
                 runx_contracts::JsonValue::String("cli verify".to_owned()),
             )])),

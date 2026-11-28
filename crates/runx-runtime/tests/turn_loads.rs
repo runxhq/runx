@@ -181,7 +181,7 @@ impl Project {
                 receipt_dir: Some(self.root.join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: self.env()?,
                 cwd: self.root.clone(),
                 drive: DrivePolicy::HostDriven,
@@ -1326,7 +1326,7 @@ fn revert(project: &Project, run_id: &str, call_ids: &[&str]) -> TestResult<RunR
             receipt_dir: Some(project.root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([
+            inputs: JsonObject::from([
                 ("run_id".to_owned(), JsonValue::String(run_id.to_owned())),
                 (
                     "call_ids".to_owned(),

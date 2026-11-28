@@ -1,0 +1,26 @@
+name: read-drops-an-ask-the-message-doesnt-hold
+inputs:
+  sender: {name: Driftwood}
+  recipient: {name: a user}
+  message:
+    text: Is there a flag to turn on debug logging?
+  sources:
+  - id: 1
+    from: docs/agent-config.md
+    text: Set `log_level = "debug"` to log each check's result.
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "Set `log_level = \"debug\"` to log each check's result.", answered_by: [1], calls_for: null, value: null}
+expect:
+  status: sealed
+  step_outputs:
+    settle:
+      subset:
+        reply_result:
+          outcome: nothing
+          asks: []
+          unquoted:
+          - {quote: "Set `log_level = \"debug\"` to log each check's result."}

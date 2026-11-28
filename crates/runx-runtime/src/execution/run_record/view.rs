@@ -218,20 +218,23 @@ impl Reducer for Traces {
             for event in page {
                 sealed |=
                     event.key == *run_id && matches!(event.recorded.event, RunEvent::Sealed(_));
+                // Where a call's input is kept: its blob, as its event names
+                // it. The fact's `input_digest` is the input's identity, its
+                // canonical digest, which is no address of the bytes kept.
+                let kept = match &event.recorded.event {
+                    RunEvent::Call(call) => Some(call.input.clone()),
+                    _ => None,
+                };
                 if let Some(record) =
                     super::read::project(fold, &self.paths, &event.key, event.recorded)?
                 {
                     // What a call acted on is read from the input it was
                     // made with, once for each input.
-                    let subject = match &record.event {
-                        RunEventFact::Call {
-                            target,
-                            input_digest,
-                            ..
-                        } => traced
+                    let subject = match (&record.event, kept) {
+                        (RunEventFact::Call { target, .. }, Some(kept)) => traced
                             .subjects
-                            .entry(input_digest.to_string())
-                            .or_insert_with(|| subject(fold, target, input_digest.as_str()))
+                            .entry(kept.clone())
+                            .or_insert_with(|| subject(fold, target, kept.as_str()))
                             .clone(),
                         _ => None,
                     };

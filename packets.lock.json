@@ -31,7 +31,7 @@
     },
     {
       "id": "runx/conversation-review.review.v1",
-      "digest": "sha256:1c5e8546a000f9076b01ecf61cd9bb69da9bd5173de45787fa51fa1d5ff75c7a"
+      "digest": "sha256:5165611d677a5c540d43a425bf72918cb47dd1dcca3ba155742e96d0a01bcb0c"
     },
     {
       "id": "runx/crm-update-plan.proposal.v1",
@@ -95,7 +95,7 @@
     },
     {
       "id": "runx/github-issue-triage.triage.v1",
-      "digest": "sha256:b7367c269df060ab65196b02a86a4e88143b6fb5ba4d1d432513116dcc475909"
+      "digest": "sha256:c5496ea85dc7d218cdcd4301ad20ace88877e5c0e31aa7c00a68d18b63618048"
     },
     {
       "id": "runx/github-pr-review.context.v1",
@@ -194,6 +194,10 @@
       "digest": "sha256:f2ac0213001cd8b9ae89b05060e12b2c04e91cecd1314e62587ab2071fa611dd"
     },
     {
+      "id": "runx/reply.result.v1",
+      "digest": "sha256:3ea7efb98142ee475089f0f4388b204581f87630cb8cb5581937f3a876712071"
+    },
+    {
       "id": "runx/research.packet.v1",
       "digest": "sha256:6b0564813d7530d6102a60a3d3080c9bda96fd9186213db45fe3af2e66e33a4e"
     },
@@ -227,7 +231,7 @@
     },
     {
       "id": "runx/support-triage.reply.v1",
-      "digest": "sha256:0b18d0dba2eb0a9e7a26c2795bf9121cd56fc35435dc91ae9c09ece83d64b9de"
+      "digest": "sha256:5c2ea2008e6227f79bd4f15efc6c246637a1d51e3ec0b5a5788567b47d7540c0"
     },
     {
       "id": "runx/team-delegate.delegation.v1",

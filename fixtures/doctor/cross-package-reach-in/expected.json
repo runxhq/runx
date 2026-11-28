@@ -14,17 +14,17 @@
       "title": "Cross-package src reach-in is forbidden",
       "message": "packages/sample/src/index.ts imports ../../core/src/index.js, reaching into packages/core/src directly.",
       "target": {
-        "id": "packages/sample/src/index.ts",
-        "kind": "workspace"
+        "kind": "workspace",
+        "id": "packages/sample/src/index.ts"
       },
       "location": {
         "path": "packages/sample/src/index.ts"
       },
       "evidence": {
-        "resolved_path": "packages/core/src/index.js",
-        "source_package": "sample",
         "specifier": "../../core/src/index.js",
-        "target_package": "core"
+        "source_package": "sample",
+        "target_package": "core",
+        "resolved_path": "packages/core/src/index.js"
       },
       "repairs": [
         {

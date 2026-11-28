@@ -129,7 +129,7 @@ pub struct SkillMethodDefinition {
     /// The new operator runs this method may enter. An empty list is a part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launches: Option<Vec<runx_contracts::views::SkillLaunch>>,
-    pub inputs: BTreeMap<String, SkillInput>,
+    pub inputs: runx_contracts::DeclaredInputs,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prerequisites: Vec<runx_contracts::MethodPrerequisite>,
     /// JSON Schema the whole input object must also satisfy, across its
@@ -292,7 +292,7 @@ impl SkillMethodDefinition {
 /// the field schema never writes, so merging them overwrites nothing.
 #[must_use]
 pub fn constrained_input_schema(
-    inputs: &BTreeMap<String, SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
     constraints: &JsonObject,
 ) -> JsonObject {
     let mut schema = runx_contracts::input_contract_schema(inputs);

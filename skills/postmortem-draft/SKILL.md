@@ -63,6 +63,8 @@ provider readback. Incident tasks remain with the selected task owner.
 
 ## Agent task: postmortem-draft-draft
 
+Uses: [From evidence to a useful report](#from-evidence-to-a-useful-report), [Completion and continuation](#completion-and-continuation).
+
 For `postmortem-draft-draft`, return exactly `postmortem_draft` with
 `summary`, `impact`, `timeline` (entry, fragment_id, quote), `root_cause`,
 `unknowns` and `action_items` (action, owner). A known impact requires

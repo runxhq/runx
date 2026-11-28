@@ -1,0 +1,24 @@
+{
+  "skill_name": "reply",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "A customer asks how often the Team plan checks a monitor and asks for their API limit to be raised. Answer what our docs answer and hold the rest for me.",
+      "expected_output": "Return the asks quoted from the message, the first answered by the plans passage and the second open, with the message held and nothing sent.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Read this message against these sources and tell me what it asks and what answers each ask.",
+      "expected_output": "Return a reply result whose asks are quoted from the message, each answered by source ids, calling for something the surface does, or open.",
+      "files": [
+        "evals/files/plan-question.json"
+      ],
+      "expectations": [
+        "Do not write a sentence of the reply: it is assembled from the sources' own words.",
+        "Do not send anything."
+      ],
+      "method": "read"
+    }
+  ]
+}

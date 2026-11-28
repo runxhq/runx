@@ -29,7 +29,7 @@ fn run(root: &Path, skill: &Path, run_id: Option<&str>) -> TestResult<RunResult>
             receipt_dir: Some(root.join("receipts")),
             run_id: run_id.map(str::to_owned),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: runx_contracts::JsonObject::new(),
             env: env(root),
             cwd: root.to_path_buf(),
             drive: Default::default(),

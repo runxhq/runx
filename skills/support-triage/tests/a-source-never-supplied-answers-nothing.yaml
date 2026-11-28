@@ -1,0 +1,23 @@
+name: a-source-never-supplied-answers-nothing
+inputs:
+  support_request:
+    source: thread:domain-1
+    subject: How do I verify my sending domain?
+    body: I added the DNS records. What should I check next?
+  product_evidence:
+  - source_id: docs:domain-verification
+    text: Open Settings > Domains and select Verify.
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "What should I check next?", answered_by: [7], calls_for: null, value: null}
+expect:
+  status: sealed
+  step_outputs:
+    finalize:
+      subset:
+        support_triage_packet:
+          decision: held
+          draft_email: null

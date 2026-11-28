@@ -435,7 +435,7 @@ mod tests {
             .as_object()
             .map(|object| {
                 let mut object = object.clone();
-                object.remove("event");
+                object.shift_remove("event");
                 Value::Object(object)
             })
             .unwrap_or_default();
@@ -477,7 +477,7 @@ mod tests {
                     .as_object()
                     .map(|object| {
                         let mut object = object.clone();
-                        object.remove("writer");
+                        object.shift_remove("writer");
                         Value::Object(object)
                     })
                     .unwrap_or_default(),

@@ -1,5 +1,4 @@
 //! Shared execution declarations and governed outcome contracts.
-use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -82,16 +81,12 @@ impl InputDefinition {
     }
 
     /// Produce the complete schema consumed by inspection, adapters, exports,
-    /// and runtime validation from the one authored input declaration.
+    /// and runtime validation from the one authored input declaration. It
+    /// reads as the declaration is written: what the input is, what it
+    /// means, what bounds it, then what it is when left out.
     #[must_use]
     pub fn effective_schema(&self) -> JsonObject {
-        let mut schema = self.schema.clone().unwrap_or_default();
-        if let Some(packet) = &self.packet {
-            schema.insert(
-                "x-runx-packet-id".to_owned(),
-                JsonValue::String(packet.to_string()),
-            );
-        }
+        let mut schema = JsonObject::new();
         if self.input_type != "json" {
             schema.insert(
                 "type".to_owned(),
@@ -104,6 +99,17 @@ impl InputDefinition {
                 JsonValue::String(description.clone()),
             );
         }
+        for (name, value) in self.schema.iter().flatten() {
+            if !schema.contains_key(name) {
+                schema.insert(name.clone(), value.clone());
+            }
+        }
+        if let Some(packet) = &self.packet {
+            schema.insert(
+                "x-runx-packet-id".to_owned(),
+                JsonValue::String(packet.to_string()),
+            );
+        }
         if let Some(default) = &self.default {
             schema.insert("default".to_owned(), default.clone());
         }
@@ -111,11 +117,16 @@ impl InputDefinition {
     }
 }
 
+/// A method's or a tool's inputs as it declares them, in the order they were
+/// written. That order is the order its input schema lists them in, a run's
+/// input is held in, and a turn given the whole input reads it in.
+pub type DeclaredInputs = indexmap::IndexMap<String, InputDefinition>;
+
 /// Build the complete JSON Schema for one method or tool input object. Every
 /// public projection calls this function so required fields, defaults, nested
 /// constraints, and closed-object behavior cannot drift by surface.
 #[must_use]
-pub fn input_contract_schema(inputs: &BTreeMap<String, InputDefinition>) -> JsonObject {
+pub fn input_contract_schema(inputs: &DeclaredInputs) -> JsonObject {
     input_contract_schema_with_examples(inputs, &[])
 }
 
@@ -124,7 +135,7 @@ pub fn input_contract_schema(inputs: &BTreeMap<String, InputDefinition>) -> Json
 /// projection without examples.
 #[must_use]
 pub fn input_contract_schema_with_examples(
-    inputs: &BTreeMap<String, InputDefinition>,
+    inputs: &DeclaredInputs,
     examples: &[JsonObject],
 ) -> JsonObject {
     let properties = inputs
@@ -156,7 +167,7 @@ pub fn input_contract_schema_with_examples(
 /// call of the turn returned for such a packet. An input of that packet
 /// already takes one.
 pub fn call_input_schema(
-    inputs: &BTreeMap<String, InputDefinition>,
+    inputs: &DeclaredInputs,
 ) -> Result<JsonObject, crate::json::JsonValueError> {
     let mut schema = input_contract_schema(inputs);
     let reference = JsonValue::from_serialize(&crate::Artifact::json_schema())?;
@@ -169,7 +180,7 @@ pub fn call_input_schema(
             {
                 continue;
             }
-            if let Some(packet) = properties.remove(name) {
+            if let Some(packet) = properties.shift_remove(name) {
                 let common_type = packet
                     .as_object()
                     .and_then(|schema| schema.get("type"))
@@ -195,9 +206,8 @@ pub fn call_input_schema(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
-    use super::{InputDefinition, JsonValue, call_input_schema};
+    use super::{DeclaredInputs, InputDefinition, JsonValue, call_input_schema};
 
     fn declared(input_type: &str) -> InputDefinition {
         InputDefinition {
@@ -262,7 +272,7 @@ mod tests {
         for input_type in ["object", "string", "json"] {
             let mut input = declared(input_type);
             input.packet = Some(serde_json::from_str(r#""runx.source_packet.v1""#)?);
-            let schema = serde_json::to_value(call_input_schema(&BTreeMap::from([(
+            let schema = serde_json::to_value(call_input_schema(&DeclaredInputs::from([(
                 "source".to_owned(),
                 input,
             )]))?)?;

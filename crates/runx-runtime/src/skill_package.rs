@@ -12,8 +12,8 @@ use runx_parser::{
 use crate::RuntimeError;
 use crate::filesystem::{DirectoryEntry, read_dir_sorted};
 
-mod inspection;
 mod held;
+mod inspection;
 pub(crate) mod kept;
 mod resolve;
 mod shipped_loop;
@@ -28,11 +28,11 @@ pub(crate) use inspection::{
     CaseClosureTarget, LocalClosure, case_closure_connectors, closure_registry_refs,
     inspect_loaded_local_closure, unheld_loaded_registry_refs,
 };
-pub use inspection::{LaunchSetup, inspect_connector_readiness, launch_setup};
 pub use inspection::{
     Fixtures, SkillInspectionError, inspect_skill_package, inspect_skill_readiness,
     unheld_registry_refs_at,
 };
+pub use inspection::{LaunchSetup, inspect_connector_readiness, launch_setup};
 pub(crate) use inspection::{inspect_loaded_closure_binding, project_launch_setup};
 pub use resolve::resolve_local_skill_reference;
 pub use shipped_loop::{OWN_PACKAGE, ShippedLoop, method_commands, shipped_loop};
@@ -298,8 +298,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
 /// package, so a new run binds exactly the CLI's bytes (D30), and no copy is
 /// read back to find out. A run going on from an older version's copy reads
 /// that copy, which is no directory here, and checks it against its record.
-fn own() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<LoadedSkillPackage>>>
-{
+fn own() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<LoadedSkillPackage>>> {
     static OWN: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<LoadedSkillPackage>>>,
     > = std::sync::OnceLock::new();
@@ -393,7 +392,10 @@ pub(crate) fn listing_stamp(
             return Ok(Some(PackageStamp(Vec::new())));
         }
         Err(source) => {
-            return Err(RuntimeError::io(format!("reading {}", dir.display()), source));
+            return Err(RuntimeError::io(
+                format!("reading {}", dir.display()),
+                source,
+            ));
         }
         Ok(_) => {}
     }
@@ -411,8 +413,13 @@ pub(crate) fn file_stamp(path: &Path) -> Result<Option<PackageStamp>, RuntimeErr
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(Some(PackageStamp(Vec::new())))
         }
-        Err(source) => Err(RuntimeError::io(format!("reading {}", path.display()), source)),
-        Ok(metadata) => Ok(entry_stamp(&metadata).map(|stamp| PackageStamp(vec![(String::new(), stamp)]))),
+        Err(source) => Err(RuntimeError::io(
+            format!("reading {}", path.display()),
+            source,
+        )),
+        Ok(metadata) => {
+            Ok(entry_stamp(&metadata).map(|stamp| PackageStamp(vec![(String::new(), stamp)])))
+        }
     }
 }
 

@@ -52,7 +52,7 @@ impl CallAct {
             .get_mut("properties")
             .and_then(serde_json::Value::as_object_mut)
         {
-            properties.remove("previous");
+            properties.shift_remove("previous");
         }
         schema
     }

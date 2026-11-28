@@ -86,6 +86,8 @@ report an incomplete scan as a negative result.
 
 ## Agent task: vuln-triage-assess
 
+Uses: [Keep facts, exposure and judgment separate](#keep-facts-exposure-and-judgment-separate).
+
 Use `triage_context.findings` and the supplied deployment context. Return
 `risk_assessment_draft` with `decision` (`remediate`, `monitor` or `needs_human`),
 `operator_summary.summary`, and `advisory_assessments`. Each assessment contains
@@ -97,6 +99,8 @@ advisory's fixed events. Cover every finding once; do not invent findings,
 deployment evidence, independent verification or completed remediation.
 
 ## Agent task: vuln-triage-advisory
+
+Uses: [Keep facts, exposure and judgment separate](#keep-facts-exposure-and-judgment-separate), [Advisory drafting and recovery](#advisory-drafting-and-recovery).
 
 Return `advisory_draft` with title, summary, body, affected_advisory_ids and
 disclosure_checklist. Cite only admitted ids. Preserve partial coverage and

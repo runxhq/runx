@@ -1,0 +1,21 @@
+minimum_runx: 0.12.0
+visibility: internal
+methods:
+  run:
+    steps:
+    - id: answer
+      skill: ../..
+      inputs:
+        sender: {name: Driftwood support}
+        recipient: {name: a customer}
+        message:
+          subject: Team plan
+          text: How often does Team check a monitor?
+        sources:
+        - id: 1
+          from: docs/plans.md
+          text: "Team: US$29 a month, 50 monitors, checked every minute, with SSO."
+    - id: digest
+      tool: data.digest
+      inputs:
+        value: $steps.answer

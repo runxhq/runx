@@ -1,4 +1,4 @@
-version: "0.5.0"
+version: "0.6.0"
 minimum_runx: 0.12.0
 default_method: provider-respond
 visibility: public
@@ -92,30 +92,20 @@ shared_inputs:
           maxLength: 1024
   facts:
     type: array
-    description: What the maintainer may state in the reply beyond the issue itself, such as a confirmed cause, a fix or a release. The reply is written from these and the issue's own identity alone, so it states no fix, cause or plan they don't hold.
-    minItems: 1
+    description: What the maintainer can say in a comment, each as it would be posted, such as a confirmed cause, a fix, a release or a passage of the project's own docs. A comment says these in their own words and nothing else, so an issue that asks what none of them answers is held for the maintainer.
     maxItems: 50
+    default: []
     items: {type: string, minLength: 1, maxLength: 4000}
-    optional: true
 methods:
   provider-respond:
-    description: Read one issue from GitHub and draft the maintainer's next action, its profile, posture, reply and follow-up. Posts nothing.
+    description: Read one issue from GitHub and answer what it asks from what the maintainer can say, as an unsent comment in those words, or hold what nothing answers for the maintainer. Posts nothing.
     inputs:
       repository: {}
       issue_number: {}
-      objective:
-        type: string
-        description: Desired outcome for the draft response.
-        optional: true
-      maintainer_context:
-        type: string
-        description: Repository norms, tone, and release posture.
-        optional: true
       facts: {}
     examples:
       - repository: runxhq/runx
         issue_number: "241"
-        objective: Draft the next helpful maintainer response.
     result_from:
       - finalize
     steps:
@@ -138,63 +128,28 @@ methods:
           module: github-issue-triage.mjs
           export: admitIssue
         outputs:
-          issue_evidence: {type: object}
-      - id: draft
-        agent: github-issue-triage-respond
-        outputs:
-          issue_profile:
-            type: object
-            properties:
-              repository:
-                type: string
-              number:
-                type: string
-              title:
-                type: string
-              state:
-                type: string
-              summary:
-                type: string
-            required:
-              - repository
-              - number
-              - title
-              - state
-          response_strategy:
-            type: object
-            properties:
-              stance:
-                type: string
-            required:
-              - stance
-          follow_up_actions: {type: array}
-        inputs:
-          objective: $input.objective
-          maintainer_context: $input.maintainer_context
-          issue_evidence: $steps.admit.issue_evidence
-          repository: $input.repository
-          issue_number: $input.issue_number
-      - id: brief
-        tool: {module: github-issue-triage.mjs, export: writing}
+          issue_evidence: {type: object, additionalProperties: true}
+      - id: asked
+        tool: {module: github-issue-triage.mjs, export: asked}
         inputs:
           issue_evidence: $steps.admit.issue_evidence
-          objective: $input.objective
-          maintainer_context: $input.maintainer_context
           facts: $input.facts
         outputs:
-          writing:
-            type: object
-            description: What ghostwrite#draft is given to write the comment, as its inputs.
-      - id: reply
-        skill: ../ghostwrite#draft
-        inputs: $steps.brief.writing
+          sender: {type: object, additionalProperties: true}
+          recipient: {type: object, additionalProperties: true}
+          message: {type: object, additionalProperties: true}
+          sources: {type: array, items: {type: object, additionalProperties: true}}
+      - id: answer
+        skill: ../reply#read
+        inputs:
+          sender: $steps.asked.sender
+          recipient: $steps.asked.recipient
+          message: $steps.asked.message
+          sources: $steps.asked.sources
       - id: finalize
         inputs:
           issue_evidence: $steps.admit.issue_evidence
-          issue_profile: $steps.draft.issue_profile
-          response_strategy: $steps.draft.response_strategy
-          written: $steps.reply.content_draft_packet
-          follow_up_actions: $steps.draft.follow_up_actions
+          read: $steps.answer.reply_result
         tool:
           module: github-issue-triage.mjs
           export: finalizeResponse
@@ -237,7 +192,7 @@ methods:
           module: github-issue-triage.mjs
           export: indexIssues
         outputs:
-          issue_index: {type: object}
+          issue_index: {type: object, additionalProperties: true}
       - id: select
         agent: github-issue-triage-discover
         outputs:
@@ -268,17 +223,9 @@ methods:
         outputs:
           issue_triage_queue: {type: object, packet: runx/github-issue-triage.queue.v1}
   respond:
-    description: Draft the next action for one issue snapshot you already hold, or replay one. Posts nothing.
+    description: Answer what one issue snapshot you already hold asks, from what the maintainer can say, as an unsent comment in those words, or hold what nothing answers. Posts nothing.
     inputs:
       issue_snapshot: {}
-      objective:
-        type: string
-        description: Desired outcome for the draft response.
-        optional: true
-      maintainer_context:
-        type: string
-        description: Repository norms, tone, and release posture.
-        optional: true
       facts: {}
     examples:
       - issue_snapshot:
@@ -287,7 +234,6 @@ methods:
           title: Sourcey output path is unclear
           state: open
           body: The docs name two different output directories.
-        objective: Draft the next helpful maintainer response.
     result_from:
       - finalize
     steps:
@@ -303,62 +249,28 @@ methods:
           module: github-issue-triage.mjs
           export: admitIssue
         outputs:
-          issue_evidence: {type: object}
-      - id: draft
-        agent: github-issue-triage-respond
-        outputs:
-          issue_profile:
-            type: object
-            properties:
-              repository:
-                type: string
-              number:
-                type: string
-              title:
-                type: string
-              state:
-                type: string
-              summary:
-                type: string
-            required:
-              - repository
-              - number
-              - title
-              - state
-          response_strategy:
-            type: object
-            properties:
-              stance:
-                type: string
-            required:
-              - stance
-          follow_up_actions: {type: array}
-        inputs:
-          objective: $input.objective
-          maintainer_context: $input.maintainer_context
-          issue_evidence: $steps.admit.issue_evidence
-          issue_snapshot: $input.issue_snapshot
-      - id: brief
-        tool: {module: github-issue-triage.mjs, export: writing}
+          issue_evidence: {type: object, additionalProperties: true}
+      - id: asked
+        tool: {module: github-issue-triage.mjs, export: asked}
         inputs:
           issue_evidence: $steps.admit.issue_evidence
-          objective: $input.objective
-          maintainer_context: $input.maintainer_context
           facts: $input.facts
         outputs:
-          writing:
-            type: object
-            description: What ghostwrite#draft is given to write the comment, as its inputs.
-      - id: reply
-        skill: ../ghostwrite#draft
-        inputs: $steps.brief.writing
+          sender: {type: object, additionalProperties: true}
+          recipient: {type: object, additionalProperties: true}
+          message: {type: object, additionalProperties: true}
+          sources: {type: array, items: {type: object, additionalProperties: true}}
+      - id: answer
+        skill: ../reply#read
+        inputs:
+          sender: $steps.asked.sender
+          recipient: $steps.asked.recipient
+          message: $steps.asked.message
+          sources: $steps.asked.sources
       - id: finalize
         inputs:
           issue_evidence: $steps.admit.issue_evidence
-          issue_profile: $steps.draft.issue_profile
-          response_strategy: $steps.draft.response_strategy
-          written: $steps.reply.content_draft_packet
-          follow_up_actions: $steps.draft.follow_up_actions
+          read: $steps.answer.reply_result
         tool:
           module: github-issue-triage.mjs
           export: finalizeResponse

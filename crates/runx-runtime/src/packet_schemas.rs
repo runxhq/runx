@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use runx_contracts::PacketId;
 use runx_parser::{
-    OutputArtifacts, PacketSchemaError, SkillInput, SkillMethodDefinition, ValidatedPacketSchema,
+    OutputArtifacts, PacketSchemaError, SkillMethodDefinition, ValidatedPacketSchema,
     ValidatedSkillPackage, ValidatedTool, parse_packet_schema_document,
 };
 use thiserror::Error;
@@ -33,7 +33,7 @@ pub(crate) use input_contracts::{
 /// constrains the complete result unless that output is itself a declared field.
 /// Native receipt verification independently enforces the same packet bytes.
 pub(crate) fn agent_output_contract_schema(
-    output: &BTreeMap<String, runx_contracts::OutputField>,
+    output: &runx_contracts::DeclaredOutputs,
     artifacts: Option<&OutputArtifacts>,
     skill_directory: &Path,
 ) -> Result<runx_contracts::JsonValue, RuntimeError> {
@@ -213,7 +213,7 @@ fn produced(
     if packet.as_str() == runx_contracts::VERDICT_SCHEMA
         && let Some(runx_contracts::JsonValue::Object(properties)) = schema.get_mut("properties")
     {
-        properties.remove(runx_contracts::VERDICT_EVALUATOR);
+        properties.shift_remove(runx_contracts::VERDICT_EVALUATOR);
     }
     Ok(schema)
 }
@@ -313,7 +313,7 @@ fn replace_output_property_schema(
         ));
     };
     let declared = properties
-        .remove(name)
+        .shift_remove(name)
         .ok_or_else(agent_packet_shape_error)?;
     properties.insert(name.to_owned(), intersect_output_schema(declared, schema));
     Ok(())
@@ -764,7 +764,7 @@ pub(crate) fn declared_tool_packet_ids(tool: &ValidatedTool) -> BTreeSet<PacketI
 }
 
 pub(crate) fn declared_input_packet_ids(
-    inputs: &BTreeMap<String, SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
 ) -> BTreeSet<PacketId> {
     inputs
         .values()
@@ -788,7 +788,7 @@ fn extend_packet_ids(artifacts: Option<&OutputArtifacts>, packet_ids: &mut BTree
 }
 
 fn extend_input_packet_ids(
-    inputs: &BTreeMap<String, SkillInput>,
+    inputs: &runx_contracts::DeclaredInputs,
     packet_ids: &mut BTreeSet<PacketId>,
 ) {
     packet_ids.extend(inputs.values().filter_map(|input| input.packet.clone()));
@@ -1118,7 +1118,7 @@ mod tests {
             optional: false,
             packet: None,
         };
-        let output = BTreeMap::from([
+        let output = runx_contracts::DeclaredOutputs::from([
             ("change_draft".to_owned(), object()),
             ("verdict".to_owned(), object()),
             ("note".to_owned(), object()),

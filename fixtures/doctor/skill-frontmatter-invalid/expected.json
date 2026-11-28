@@ -14,8 +14,8 @@
       "title": "Skill frontmatter breaks the Agent Skills rules",
       "message": "Skill category-in-manual has invalid SKILL.md frontmatter: SKILL.md.runx is not supported; allowed fields: name, description, license, compatibility, metadata, allowed-tools.",
       "target": {
-        "id": "category-in-manual",
-        "kind": "skill"
+        "kind": "skill",
+        "id": "category-in-manual"
       },
       "location": {
         "path": "skills/category-in-manual/SKILL.md"
@@ -40,8 +40,8 @@
       "title": "Skill frontmatter breaks the Agent Skills rules",
       "message": "Skill renamed-directory has invalid SKILL.md frontmatter: name 'original-name' must match its directory 'renamed-directory'.",
       "target": {
-        "id": "renamed-directory",
-        "kind": "skill"
+        "kind": "skill",
+        "id": "renamed-directory"
       },
       "location": {
         "path": "skills/renamed-directory/SKILL.md"

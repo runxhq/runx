@@ -123,7 +123,7 @@ mod tests {
     fn an_omitted_array_is_refused_not_filled_in() -> TestResult {
         let mut document = written()?;
         if let Some(seal) = document["seal"].as_object_mut() {
-            seal.remove("criteria");
+            seal.shift_remove("criteria");
         }
         assert!(matches!(
             decode_receipt_value(document),

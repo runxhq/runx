@@ -39,6 +39,7 @@ pub fn now() -> SystemTime {
 /// turn told the instant in UTC reads the wrong day for half of every day
 /// east or west of it, and one told nothing takes the date from its
 /// training.
+#[cfg(feature = "agent")]
 #[must_use]
 pub(crate) fn now_in_words() -> String {
     in_words(now(), &jiff::tz::TimeZone::system())
@@ -47,6 +48,7 @@ pub(crate) fn now_in_words() -> String {
 /// The instant `at` in `zone`, in words: `Saturday 28 November 2026, 08:30,
 /// Australia/Hobart (UTC+11)`. A zone with no name, a fixed offset, is its
 /// offset alone.
+#[cfg(any(feature = "agent", test))]
 pub(crate) fn in_words(at: SystemTime, zone: &jiff::tz::TimeZone) -> String {
     let Ok(instant) = jiff::Timestamp::try_from(at) else {
         let millis = at.duration_since(UNIX_EPOCH).map_or(0, |since| {

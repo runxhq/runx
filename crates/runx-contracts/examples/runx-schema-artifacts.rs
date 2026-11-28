@@ -65,8 +65,11 @@ fn print_types() -> Result<(), std::io::Error> {
             "upstreamCommit": runx_contracts::X402_UPSTREAM_COMMIT,
         },
     });
+    // The generated schema files are stored bytes: their keys stay sorted,
+    // whatever order a type declares its fields in.
+    let canonical = runx_contracts::to_canonical_bytes(&document).map_err(std::io::Error::other)?;
     let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &document).map_err(std::io::Error::other)?;
+    stdout.write_all(&canonical)?;
     writeln!(stdout)
 }
 

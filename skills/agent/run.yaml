@@ -69,8 +69,11 @@ methods:
           entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
       - id: write
         agent: write
+        # A write turn may write the project's own words, so it is given the
+        # workspace's voice. A read or a conversation turn writes none.
         context:
           inherit: true
+          voice: true
           entries: [$steps.recall.entries]
         calls:
           tools: [fs.read, fs.read_bundle, fs.list, fs.search, git.status, git.current_branch, git.diff_name_only, git.log, git.show, git.diff, skill.search, skill.inspect, run.list, run.read, call.read, receipt.query, receipt.read, receipt.prove, artifact.open, artifact.read, fs.edit, fs.write, fs.apply_bundle, command.execute]

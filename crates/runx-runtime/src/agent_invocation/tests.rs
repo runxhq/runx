@@ -44,6 +44,7 @@ fn invocation(skill_directory: PathBuf, outputs: Option<JsonObject>) -> SkillInv
             requires: Default::default(),
             context_kinds: Default::default(),
             context_inherit: None,
+            context_voice: false,
             context_entries: Default::default(),
         }),
         outputs,
@@ -59,7 +60,7 @@ fn invocation(skill_directory: PathBuf, outputs: Option<JsonObject>) -> SkillInv
 }
 
 fn outputs() -> JsonObject {
-    BTreeMap::from([(
+    JsonObject::from([(
         "plan".to_owned(),
         JsonValue::Object(JsonObject::from([(
             "type".to_owned(),
@@ -68,9 +69,11 @@ fn outputs() -> JsonObject {
     )])
 }
 
+/// The workspace chooses the voice, never the skill's package, and only a
+/// step that says it writes in it is given it.
 #[test]
-fn voice_profiles_are_selected_by_the_workspace_not_the_skill()
--> Result<(), Box<dyn std::error::Error>> {
+fn the_workspaces_voice_goes_to_a_step_that_writes_in_it() -> Result<(), Box<dyn std::error::Error>>
+{
     let workspace = tempfile::tempdir()?;
     let skill = temp_skill("Derive context only from the supplied evidence.")?;
     fs::write(
@@ -82,6 +85,12 @@ fn voice_profiles_are_selected_by_the_workspace_not_the_skill()
         "RUNX_CWD".to_owned(),
         workspace.path().to_string_lossy().into_owned(),
     );
+    let writes_in_the_voice = |request: &mut SkillInvocation, writes: bool| {
+        if let Executable::Agent(task) = &mut request.executable {
+            task.context_voice = writes;
+        }
+    };
+    writes_in_the_voice(&mut request, true);
     let resolve = |request: &SkillInvocation| {
         build_turn_invocation(request, &package_of(request)?, None, "agent".to_owned())
     };
@@ -90,6 +99,10 @@ fn voice_profiles_are_selected_by_the_workspace_not_the_skill()
         workspace.path().join("VOICE.md"),
         "The operator's workspace style.",
     )?;
+    // A step that writes nothing in it reads none, whatever the workspace holds.
+    writes_in_the_voice(&mut request, false);
+    assert!(resolve(&request)?.envelope.voice_profile.is_none());
+    writes_in_the_voice(&mut request, true);
     let selected = resolve(&request)?
         .envelope
         .voice_profile
@@ -148,7 +161,11 @@ fn agent_invocation_pins_declared_output_contracts() -> Result<(), Box<dyn std::
     );
     assert!(resolved.envelope.voice_profile.is_none());
     assert_eq!(
-        resolved.envelope.output.as_ref().map(BTreeMap::len),
+        resolved
+            .envelope
+            .output
+            .as_ref()
+            .map(runx_contracts::DeclaredOutputs::len),
         Some(1)
     );
     Ok(())
@@ -193,13 +210,13 @@ fn agent_invocation_hydrates_the_exact_declared_packet_schema()
     );
     let validator =
         jsonschema::draft202012::options().build(&serde_json::to_value(output_schema)?)?;
-    let invalid = JsonValue::Object(BTreeMap::from([(
+    let invalid = JsonValue::Object(JsonObject::from([(
         "plan".to_owned(),
-        JsonValue::Object(BTreeMap::new()),
+        JsonValue::Object(JsonObject::new()),
     )]));
-    let valid = JsonValue::Object(BTreeMap::from([(
+    let valid = JsonValue::Object(JsonObject::from([(
         "plan".to_owned(),
-        JsonValue::Object(BTreeMap::from([(
+        JsonValue::Object(JsonObject::from([(
             "decision".to_owned(),
             JsonValue::String("ready".to_owned()),
         )])),
@@ -358,13 +375,13 @@ fn agent_invocation_applies_a_wrapped_packet_to_the_complete_result()
     );
     let validator =
         jsonschema::draft202012::options().build(&serde_json::to_value(output_schema)?)?;
-    let invalid = JsonValue::Object(BTreeMap::from([(
+    let invalid = JsonValue::Object(JsonObject::from([(
         "plan".to_owned(),
-        JsonValue::Object(BTreeMap::new()),
+        JsonValue::Object(JsonObject::new()),
     )]));
-    let valid = JsonValue::Object(BTreeMap::from([(
+    let valid = JsonValue::Object(JsonObject::from([(
         "plan".to_owned(),
-        JsonValue::Object(BTreeMap::from([(
+        JsonValue::Object(JsonObject::from([(
             "decision".to_owned(),
             JsonValue::String("ready".to_owned()),
         )])),

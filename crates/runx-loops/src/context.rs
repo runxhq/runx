@@ -20,8 +20,8 @@ fn entry(
     source: &str,
     created_at: &str,
 ) -> Result<ContextEntry, LoopError> {
-    let bytes =
-        serde_json::to_vec(&data).map_err(|error| LoopError::json("a loop's context", &error))?;
+    let bytes = runx_contracts::to_canonical_bytes(&data)
+        .map_err(|error| LoopError::json("a loop's context", &error.into()))?;
     let content = digest(&bytes);
     serde_json::from_value(json!({
         "schema": "runx.context_entry.v1",

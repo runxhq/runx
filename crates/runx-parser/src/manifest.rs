@@ -8,8 +8,8 @@ use runx_contracts::{JsonObject, JsonValue, Visibility};
 use serde::{Deserialize, Serialize};
 
 use crate::skill::{
-    ConnectorRequirement, SkillInput, SkillMethodDefinition, bind_operation_steps,
-    connector_requirements, validate_input_fields, validate_method_definition,
+    ConnectorRequirement, SkillMethodDefinition, bind_operation_steps, connector_requirements,
+    validate_input_fields, validate_method_definition,
 };
 use crate::{
     ParseError, ValidationError, assert_execution_profile_yaml_subset, json_fields::JsonFieldReader,
@@ -68,8 +68,11 @@ pub struct SkillMethodManifest {
     pub connectors: BTreeMap<String, ConnectorRequirement>,
     /// Input definitions several methods take. Each method's inputs already
     /// hold the ones it names, so runtime consumers never resolve them again.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub shared_inputs: BTreeMap<String, SkillInput>,
+    #[serde(
+        default,
+        skip_serializing_if = "runx_contracts::DeclaredInputs::is_empty"
+    )]
+    pub shared_inputs: runx_contracts::DeclaredInputs,
     pub methods: BTreeMap<String, SkillMethodDefinition>,
     pub raw: RawMethodManifestIr,
 }

@@ -286,7 +286,7 @@ fn bind_counter_seal_to_projection(
     if let Some(projected_payload_digest) =
         counter_seal.get("payload_digest").and_then(Value::as_str)
     {
-        match serde_json::to_string(payload) {
+        match runx_contracts::canonical_stable_json(payload) {
             Ok(canonical_payload) => {
                 if projected_payload_digest != sha256_prefixed(canonical_payload.as_bytes()) {
                     findings.push(finding(

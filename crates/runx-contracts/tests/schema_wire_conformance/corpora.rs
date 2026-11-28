@@ -714,7 +714,7 @@ fn drop_field(mut value: Value, field: &str) -> Value {
 
 fn remove_field(value: &mut Value, field: &str) {
     if let Some(object) = value.as_object_mut() {
-        object.remove(field);
+        object.shift_remove(field);
     }
 }
 

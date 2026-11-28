@@ -1,0 +1,25 @@
+name: a-wrong-charge-goes-to-billing
+inputs:
+  support_request:
+    source: thread:billing-9
+    subject: Duplicate charge for November
+    body: "We were charged twice for November: INV-3921 and INV-3922. Could you please refund the duplicate charge?"
+  product_evidence:
+  - source_id: docs:billing
+    text: Plans are billed monthly in advance by card.
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "Could you please refund the duplicate charge?", answered_by: [], calls_for: billing, value: null}
+expect:
+  status: sealed
+  step_outputs:
+    finalize:
+      subset:
+        support_triage_packet:
+          decision: held
+          desks: [billing]
+          open: []
+          draft_email: null

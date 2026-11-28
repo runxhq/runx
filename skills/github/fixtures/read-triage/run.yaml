@@ -18,4 +18,4 @@ methods:
             state: $steps.read.provider_operation.result.issues.0.state
             body: $steps.read.provider_operation.result.issues.0.body
             source_locator: $steps.read.provider_operation.result.issues.0.html_url
-          objective: Draft the next helpful maintainer response from the actual existing issue evidence.
+          facts: ["Sourcey writes its site to dist/docs unless --out names another directory."]

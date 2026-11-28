@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use runx_contracts::{ExecutionEvent, JsonValue, ResolutionRequest, ResolutionResponse, RunDriver};
+use runx_contracts::{
+    ExecutionEvent, JsonObject, JsonValue, ResolutionRequest, ResolutionResponse, RunDriver,
+};
 
 use crate::RuntimeError;
 use crate::execution::engine::turn::Turn;
@@ -283,7 +285,7 @@ pub struct DetachedHost {
     /// What works the call's turns, as it works its driver's.
     work: TurnWork,
     /// The answers the drive gave the call's turns, by address.
-    given: BTreeMap<String, JsonValue>,
+    given: JsonObject,
     reported: Vec<ExecutionEvent>,
     logged: Vec<String>,
 }
@@ -302,7 +304,7 @@ impl DetachedHost {
         Self {
             answers: Arc::new(Mutex::new(answers)),
             work,
-            given: BTreeMap::new(),
+            given: JsonObject::new(),
             reported: Vec::new(),
             logged: Vec::new(),
         }
@@ -331,7 +333,7 @@ impl Host for DetachedHost {
         request: ResolutionRequest,
     ) -> Result<Option<ResolutionResponse>, RuntimeError> {
         if let ResolutionRequest::Turn { id, .. } = &request
-            && let Some(answer) = self.given.remove(id.as_str())
+            && let Some(answer) = self.given.shift_remove(id.as_str())
         {
             // Only runx's own drive gives this host's turns their answers.
             return Ok(Some(ResolutionResponse {
@@ -361,7 +363,7 @@ impl Host for DetachedHost {
         Some(Self {
             answers: Arc::clone(&self.answers),
             work: self.work.clone(),
-            given: BTreeMap::new(),
+            given: JsonObject::new(),
             reported: Vec::new(),
             logged: Vec::new(),
         })

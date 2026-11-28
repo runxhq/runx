@@ -1,0 +1,13 @@
+{
+  "sender": {"name": "Driftwood support"},
+  "recipient": {"name": "a customer"},
+  "message": {
+    "subject": "Team plan",
+    "text": "How often does Team check a monitor? And could you raise our API limit to 600 a minute this week?"
+  },
+  "sources": [
+    {"id": 1, "from": "docs/plans.md", "text": "Team: US$29 a month, 50 monitors, checked every minute, with SSO."},
+    {"id": 2, "from": "docs/api.md", "text": "Each token may make 120 requests a minute; over that the API answers 429 with a Retry-After header."}
+  ],
+  "does": [{"id": "engineering", "does": "Passes a fault in the product to engineering."}]
+}

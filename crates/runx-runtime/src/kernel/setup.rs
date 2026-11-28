@@ -15,7 +15,7 @@ use std::time::Instant;
 use runx_contracts::connector::{CredentialName, LocalAuth, Placement, SecretName, SessionKind};
 use runx_contracts::connector_instance::LOCAL_SECRET_PRINCIPAL_PREFIX;
 use runx_contracts::schema::NonEmptyString;
-use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject, sha256_prefixed};
+use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject};
 
 use super::connectors::LoadedConnector;
 use super::instances::{Instances, check_supported, granted_scopes, pinned, served_scopes};
@@ -302,7 +302,7 @@ pub(crate) fn confirm_public(
     }
     let parameters = instance_parameters(connector, parameters)?;
     let digest =
-        sha256_prefixed(&serde_json::to_vec(&parameters).map_err(|error| error.to_string())?);
+        runx_contracts::canonical_digest(&parameters).map_err(|error| error.to_string())?;
     let mut instance = pinned(
         connector,
         super::instances::instance_id(&[

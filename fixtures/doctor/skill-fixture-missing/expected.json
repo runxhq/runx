@@ -14,8 +14,8 @@
       "title": "Skill has no tests",
       "message": "Skill uncovered declares a run.yaml but has no tests: add one as tests/<name>.yaml.",
       "target": {
-        "id": "uncovered",
-        "kind": "skill"
+        "kind": "skill",
+        "id": "uncovered"
       },
       "location": {
         "path": "skills/uncovered/run.yaml"

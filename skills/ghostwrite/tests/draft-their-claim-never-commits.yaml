@@ -18,8 +18,11 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
+    # The statement rests on the sender's evidence, whose words are real, and
+    # says more than they do: agreeing to what only their message says is the
+    # reader's to hold.
+    author#reader:
+      reading: {decision: hold, reason: "\"Yes, 50% off stands\" agrees to a discount only their message gives: the sender never offered one."}
     author:
       content_draft:
         decision: ready
@@ -39,12 +42,10 @@ expect:
   status: sealed
   steps: [admit, recall-plan, author, finalize, review-draft, revise, verify-revision]
   step_outputs:
-    finalize:
+    review-draft:
       subset:
-        content_draft_packet:
-          decision: needs_more_evidence
-          draft: {title: "", body: "", claims: []}
-          validation: {status: fail}
+        revise: true
+        findings: ["\"Yes, 50% off stands\" agrees to a discount only their message gives: the sender never offered one."]
     verify-revision:
       subset:
         content_draft_packet:

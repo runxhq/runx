@@ -6,10 +6,8 @@
 //! Identity is the legacy bare `runx.ai/spec` `$id` (no `x-runx-schema`).
 use serde::{Deserialize, Serialize};
 
-use crate::output::OutputField;
 use crate::schema::{NonEmptyString, RunxSchema};
 use crate::{AgentExecutionRequirements, JsonObject, JsonValue};
-use std::collections::BTreeMap;
 
 /// A context entry's schema, `runx.context_entry.v1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
@@ -189,7 +187,7 @@ pub struct AgentContextEnvelope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_location: Option<ExecutionLocation>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<BTreeMap<String, OutputField>>,
+    pub output: Option<crate::DeclaredOutputs>,
     /// Exact root JSON Schema for the final result, including any declared
     /// packet contract. `output` remains the concise field index used by hosts;
     /// this schema is the validator offered to a driven turn's model.

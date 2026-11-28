@@ -32,9 +32,9 @@ fn output_object(output: InvocationOutput) -> Result<JsonObject, Box<dyn Error>>
 
 fn wrapped_data(mut output: JsonObject, name: &str) -> Result<JsonObject, Box<dyn Error>> {
     output
-        .remove(name)
+        .shift_remove(name)
         .and_then(|value| match value {
-            JsonValue::Object(mut wrapper) => wrapper.remove("data"),
+            JsonValue::Object(mut wrapper) => wrapper.shift_remove("data"),
             _ => None,
         })
         .and_then(|value| match value {

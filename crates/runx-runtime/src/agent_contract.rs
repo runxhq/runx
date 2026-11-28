@@ -7,7 +7,6 @@
 
 use runx_contracts::{JsonValue, ResolutionRequest};
 use runx_parser::OutputArtifacts;
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::RuntimeError;
@@ -35,7 +34,7 @@ pub(crate) fn agent_contract_checks_with_artifacts(
         ));
     };
     let contract_payload = agent_output_contract_payload(payload);
-    let open_output = BTreeMap::new();
+    let open_output = runx_contracts::DeclaredOutputs::new();
     let output = invocation.envelope.output.as_ref().unwrap_or(&open_output);
     let mut checks = output_contract_checks(
         invocation.envelope.skill.as_ref(),
@@ -80,17 +79,16 @@ pub(crate) fn agent_output_contract_payload(payload: &JsonValue) -> JsonValue {
     // runx's own fields, its ending among them, are read by the outcome
     // parser, which checks them; none is a skill output.
     for field in runx_contracts::RESERVED_ANSWER_FIELDS {
-        declared.remove(field);
+        declared.shift_remove(field);
     }
     JsonValue::Object(declared)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use runx_contracts::{
-        AgentContextEnvelope, JsonValue, OutputField, ResolutionRequest, TurnInvocation,
+        AgentContextEnvelope, JsonObject, JsonValue, OutputField, ResolutionRequest, TurnInvocation,
     };
 
     use super::agent_contract_checks;
@@ -128,9 +126,12 @@ mod tests {
     fn an_agent_answer_is_checked_against_its_contract_digest()
     -> Result<(), Box<dyn std::error::Error>> {
         let answer = JsonValue::Object(
-            [("notify_plan".to_owned(), JsonValue::Object(BTreeMap::new()))]
-                .into_iter()
-                .collect(),
+            [(
+                "notify_plan".to_owned(),
+                JsonValue::Object(JsonObject::new()),
+            )]
+            .into_iter()
+            .collect(),
         );
 
         let checks = agent_contract_checks(&request()?, &answer)?;
@@ -147,7 +148,10 @@ mod tests {
     fn undeclared_agent_output_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
         let answer = JsonValue::Object(
             [
-                ("notify_plan".to_owned(), JsonValue::Object(BTreeMap::new())),
+                (
+                    "notify_plan".to_owned(),
+                    JsonValue::Object(JsonObject::new()),
+                ),
                 (
                     "message".to_owned(),
                     JsonValue::String("private".to_owned()),
@@ -168,9 +172,12 @@ mod tests {
             [(
                 "output".to_owned(),
                 JsonValue::Object(
-                    [("notify_plan".to_owned(), JsonValue::Object(BTreeMap::new()))]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "notify_plan".to_owned(),
+                        JsonValue::Object(JsonObject::new()),
+                    )]
+                    .into_iter()
+                    .collect(),
                 ),
             )]
             .into_iter()

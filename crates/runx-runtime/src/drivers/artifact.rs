@@ -398,9 +398,7 @@ fn unperformed(error: HostedApiOperationError) -> Unperformed {
 
 fn observed(value: JsonObject) -> Observed {
     let value = JsonValue::Object(value);
-    let evidence = serde_json::to_vec(&value)
-        .map(|bytes| runx_contracts::sha256_prefixed(&bytes))
-        .unwrap_or_default();
+    let evidence = runx_contracts::canonical_digest(&value).unwrap_or_default();
     Observed {
         value,
         evidence: vec![evidence],

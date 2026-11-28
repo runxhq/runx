@@ -16,6 +16,8 @@ pub enum HistoryCliError {
     InvalidArgs(String),
     Runs(RunRecordError),
     Serialize(serde_json::Error),
+    /// A request a run kept couldn't be read back.
+    Requests(String),
 }
 
 impl fmt::Display for HistoryCliError {
@@ -24,6 +26,7 @@ impl fmt::Display for HistoryCliError {
             Self::InvalidArgs(message) => formatter.write_str(message),
             Self::Runs(error) => write!(formatter, "{error}"),
             Self::Serialize(error) => write!(formatter, "failed to serialize history: {error}"),
+            Self::Requests(message) => formatter.write_str(message),
         }
     }
 }
@@ -38,7 +41,7 @@ impl HistoryCliError {
             Self::InvalidArgs(_) => "invalid_args",
             Self::Runs(RunRecordError::CursorRunMismatch { .. }) => "cursor_run_mismatch",
             Self::Runs(RunRecordError::InvalidCursor) => "invalid_cursor",
-            Self::Runs(_) | Self::Serialize(_) => "history_error",
+            Self::Runs(_) | Self::Serialize(_) | Self::Requests(_) => "history_error",
         }
     }
 }
@@ -57,6 +60,8 @@ struct ParsedHistoryArgs {
     /// The one positional, when there is exactly one: a run it names is read.
     run_id: Option<String>,
     after: Option<String>,
+    /// Print each model request the run kept, as its model read it.
+    requests: bool,
     json: bool,
 }
 
@@ -67,6 +72,18 @@ pub fn run_history_command(
 ) -> Result<HistoryCliResult, HistoryCliError> {
     let parsed = parse_history_args(args)?;
     if let Some(read) = read_named_run(&parsed, env, cwd)? {
+        if parsed.requests {
+            let kept = kept_requests(env, cwd, read.run.run_id.as_str())?;
+            let output = if parsed.json {
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&kept).map_err(HistoryCliError::Serialize)?
+                )
+            } else {
+                render_requests(&kept)
+            };
+            return Ok(successful_result(output));
+        }
         let output = if parsed.json {
             format!(
                 "{}\n",
@@ -80,6 +97,11 @@ pub fn run_history_command(
     if parsed.after.is_some() {
         return Err(invalid_args(
             "--after continues one run's read: runx history <run-id> --after <cursor>",
+        ));
+    }
+    if parsed.requests {
+        return Err(invalid_args(
+            "--requests prints one run's model requests: runx history <run-id> --requests",
         ));
     }
     let listing = at_once(env, cwd, |read| list_runs(read, env, cwd, &parsed.filter))
@@ -130,6 +152,180 @@ fn read_named_run(
     }
 }
 
+/// One model request a run kept: the run that made it, the step whose turn
+/// it was, and the request whole, as it was sent.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+struct KeptRequest {
+    run: String,
+    step: String,
+    request: serde_json::Value,
+}
+
+/// Every model request `run_id` and the runs it started kept under the
+/// workspace's artifacts, oldest first. A skill's author reads here what
+/// each of its calls was given: a call is only as good as its request, and
+/// nothing else shows it whole.
+fn kept_requests(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    run_id: &str,
+) -> Result<Vec<KeptRequest>, HistoryCliError> {
+    let failed = |what: &str, error: std::io::Error| {
+        HistoryCliError::Requests(format!("{what} couldn't be read: {error}"))
+    };
+    let runs = runx_runtime::RunxPaths::resolve(env, cwd)
+        .artifacts()
+        .join("skill-runs");
+    let started = format!("{run_id}_");
+    let mut kept = Vec::new();
+    let listed = match std::fs::read_dir(&runs) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed("the workspace's runs", error)),
+    };
+    for run in listed {
+        let run = run.map_err(|error| failed("the workspace's runs", error))?;
+        let name = run.file_name().to_string_lossy().into_owned();
+        if name != run_id && !name.starts_with(&started) {
+            continue;
+        }
+        let requests = match std::fs::read_dir(run.path().join("model-requests")) {
+            Ok(requests) => requests,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed("a run's model requests", error)),
+        };
+        for request in requests {
+            let request = request.map_err(|error| failed("a run's model requests", error))?;
+            let path = request.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let at = request
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .map_err(|error| failed("a model request", error))?;
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // A request is kept as `<step>-<digest>.json`.
+            let step = stem
+                .rsplit_once('-')
+                .map_or(stem.clone(), |(step, _)| step.to_owned());
+            let bytes = std::fs::read(&path).map_err(|error| failed("a model request", error))?;
+            let request = serde_json::from_slice(&bytes).map_err(|error| {
+                HistoryCliError::Requests(format!("a model request isn't JSON: {error}"))
+            })?;
+            kept.push((
+                at,
+                stem,
+                KeptRequest {
+                    run: name.clone(),
+                    step,
+                    request,
+                },
+            ));
+        }
+    }
+    kept.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    Ok(kept.into_iter().map(|(_, _, request)| request).collect())
+}
+
+/// Each kept request as its model read it: every message whole, in order,
+/// then each tool's name, description and schema.
+fn render_requests(kept: &[KeptRequest]) -> String {
+    use std::fmt::Write as _;
+    if kept.is_empty() {
+        return "\n  This run kept no model request: no step of it called a model.\n\n".to_owned();
+    }
+    let mut out = String::new();
+    let total = kept.len();
+    for (index, kept) in kept.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "\n━━━━ request {} of {total}: {} in {}",
+            index + 1,
+            kept.step,
+            kept.run
+        );
+        let messages = kept
+            .request
+            .get("messages")
+            .and_then(|messages| messages.as_array());
+        for message in messages.into_iter().flatten() {
+            let role = message
+                .get("role")
+                .and_then(|role| role.as_str())
+                .unwrap_or("?");
+            let _ = writeln!(out, "\n──── {role}");
+            match message.get("content") {
+                Some(serde_json::Value::String(text)) => {
+                    let _ = writeln!(out, "{text}");
+                }
+                Some(serde_json::Value::Array(parts)) => {
+                    for part in parts {
+                        match part.get("text").and_then(|text| text.as_str()) {
+                            Some(text) => {
+                                let _ = writeln!(out, "{text}");
+                            }
+                            None => {
+                                let _ = writeln!(out, "{part}");
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let calls = message.get("tool_calls").and_then(|calls| calls.as_array());
+            for call in calls.into_iter().flatten() {
+                let function = call.get("function").unwrap_or(call);
+                let _ = writeln!(
+                    out,
+                    "call {} {}",
+                    function
+                        .get("name")
+                        .and_then(|name| name.as_str())
+                        .unwrap_or("?"),
+                    function
+                        .get("arguments")
+                        .map(|arguments| arguments
+                            .as_str()
+                            .map_or_else(|| arguments.to_string(), str::to_owned))
+                        .unwrap_or_default()
+                );
+            }
+        }
+        let tools = kept.request.get("tools").and_then(|tools| tools.as_array());
+        for tool in tools.into_iter().flatten() {
+            let function = tool.get("function").unwrap_or(tool);
+            let _ = writeln!(
+                out,
+                "\n──── tool {}: {}",
+                function
+                    .get("name")
+                    .and_then(|name| name.as_str())
+                    .unwrap_or("?"),
+                function
+                    .get("description")
+                    .and_then(|description| description.as_str())
+                    .unwrap_or("")
+            );
+            if let Some(schema) = function
+                .get("parameters")
+                .or_else(|| function.get("input_schema"))
+            {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string())
+                );
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
 fn successful_result(output: String) -> HistoryCliResult {
     HistoryCliResult {
         output,
@@ -158,6 +354,13 @@ fn parse_history_args(args: &[OsString]) -> Result<ParsedHistoryArgs, HistoryCli
         }
         let (flag, inline_value) = cli_args::split_flag(token);
         match flag {
+            "--requests" => {
+                if inline_value.is_some() {
+                    return Err(invalid_args(format!("{flag} does not take a value")));
+                }
+                parsed.requests = true;
+                index += 1;
+            }
             "--json" | "-j" => {
                 if inline_value.is_some() {
                     return Err(invalid_args(format!("{flag} does not take a value")));

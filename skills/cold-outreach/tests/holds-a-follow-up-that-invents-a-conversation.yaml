@@ -47,11 +47,14 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    reader:
+    # The first draft says the first email again, which its reader holds
+    # and ghostwrite sends back; the revision drops it but says the two
+    # spoke, which the sequence never held, and extract quotes it from the
+    # draft.
+    write/author#reader:
+      reading: {decision: hold, reason: "\"As I said, we will review one release pipeline for free\" repeats the first email: say what's new."}
+    write/revise#reader:
       reading: {decision: ready, reason: ""}
-    # The first draft says the first email again, which ghostwrite sends
-    # back; the revision drops it but says the two spoke, which the
-    # sequence never held, and extract quotes it from the draft.
     author:
       content_draft:
         decision: ready

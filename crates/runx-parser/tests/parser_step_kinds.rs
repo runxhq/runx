@@ -213,6 +213,7 @@ fn an_agent_step_names_its_task() -> Result<(), String> {
             requires: Default::default(),
             context_kinds: Default::default(),
             context_inherit: None,
+            context_voice: false,
             context_entries: Default::default(),
         })
     );
@@ -681,4 +682,48 @@ fn a_script_step_refuses_what_a_script_cannot_do() {
             .unwrap_or_default();
         assert!(error.contains(refusal), "{step}: {error}");
     }
+}
+
+/// A step's inputs stay in the order its skill wrote them, at every depth,
+/// whatever their names sort to, and so do a method's own: what a turn is
+/// asked is read before what could answer it.
+#[test]
+fn inputs_keep_the_order_they_were_written_in() -> Result<(), String> {
+    let names = |object: &runx_contracts::JsonObject| object.keys().cloned().collect::<Vec<_>>();
+    let written = method(concat!(
+        "      - id: read\n",
+        "        agent: read\n",
+        "        inputs:\n",
+        "          message: $input.message\n",
+        "          does: {stop: {when: asked, takes: nothing}, other: address}\n",
+        "          sources: $input.sources\n",
+        "          about: $input.about\n",
+        "        outputs: {asks: {type: array, items: {type: string}}}\n",
+        "      - id: flow\n",
+        "        agent: read\n",
+        "        inputs: {zebra: $input.message, apple: $input.sources}\n",
+        "        outputs: {asks: {type: array, items: {type: string}}}\n",
+    ))?;
+    let read = &written.workflow.steps[0].inputs;
+    assert_eq!(names(read), ["message", "does", "sources", "about"]);
+    let Some(runx_contracts::JsonValue::Object(does)) = read.get("does") else {
+        return Err("does is an object".to_owned());
+    };
+    assert_eq!(names(does), ["stop", "other"]);
+    let Some(runx_contracts::JsonValue::Object(stop)) = does.get("stop") else {
+        return Err("stop is an object".to_owned());
+    };
+    assert_eq!(names(stop), ["when", "takes"]);
+    assert_eq!(names(&written.workflow.steps[1].inputs), ["zebra", "apple"]);
+    // A method's inputs are declared in the order it wrote them: the order a
+    // step given them whole (`inputs: $input`) reads them in.
+    let whole = method_with(
+        "    inputs:\n      question: {type: string}\n      evidence: {type: string}\n      asked_by: {type: string}\n",
+        "      - id: judge\n        agent: judge\n        inputs: $input\n        outputs: {verdict: {type: string}}\n",
+    )?;
+    assert_eq!(
+        whole.inputs.keys().collect::<Vec<_>>(),
+        ["question", "evidence", "asked_by"]
+    );
+    Ok(())
 }

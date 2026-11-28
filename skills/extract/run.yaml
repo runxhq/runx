@@ -93,7 +93,7 @@ methods:
                 properties:
                   pointer:
                     type: string
-                    description: A JSON Pointer into value, as /disposition for value's disposition field.
+                    description: A JSON Pointer into value, as /status for value's status field.
                     maxLength: 2000
                   quote:
                     type: string
@@ -134,7 +134,7 @@ methods:
           type: object
           packet: runx/extract.result.v1
   quote:
-    description: Select and label exact passages from admitted text by reference, with a digest of the full source.
+    description: Quote and label exact passages of admitted text, each bound to the text word for word, with a digest of the full source.
     inputs:
       content: {type: string, maxLength: 262144, description: Exact admitted plain text.}
       source_id: {type: string, minLength: 1, maxLength: 2000}
@@ -150,18 +150,17 @@ methods:
     - id: source
       tool: data.digest
       inputs: {value: $input.content, encoding: utf8_text}
-    - id: choices
-      tool: {module: extract.mjs, export: quoteChoices}
+    - id: text
+      tool: {module: extract.mjs, export: quotable}
       inputs: {content: $input.content}
       outputs:
-        spans: {type: array}
         available: {type: boolean}
     - id: select
-      when: {value: $steps.choices.available, equals: true}
+      when: {value: $steps.text.available, equals: true}
       agent: extract-quotes
       context: {inherit: false}
       calls: {script: false}
-      inputs: {objective: $input.objective, labels: $input.labels, spans: $steps.choices.spans}
+      inputs: {objective: $input.objective, labels: $input.labels, text: $input.content}
       outputs:
         selected:
           type: array
@@ -169,14 +168,14 @@ methods:
           items:
             type: object
             additionalProperties: false
-            required: [id, label]
+            required: [quote, label]
             properties:
-              id: {type: integer, minimum: 1}
+              quote: {type: string, minLength: 1, description: "The passage's words, copied exactly from the text."}
               label: {type: string, minLength: 1, maxLength: 64}
     - id: resolve
-      when: {value: $steps.choices.available, equals: true}
+      when: {value: $steps.text.available, equals: true}
       tool: {module: extract.mjs, export: resolveQuotes}
-      inputs: {spans: $steps.choices.spans, labels: $input.labels, selected: $steps.select.selected}
+      inputs: {content: $input.content, labels: $input.labels, selected: $steps.select.selected}
       outputs:
         quotes:
           type: array
@@ -187,10 +186,15 @@ methods:
             properties:
               label: {type: string}
               text: {type: string}
+        unquoted:
+          type: array
+          optional: true
+          description: Each passage the turn gave that the text doesn't hold, or under a label it wasn't offered, with why.
+          items: {type: object}
     - id: empty
-      when: {value: $steps.choices.available, equals: false}
+      when: {value: $steps.text.available, equals: false}
       tool: {module: extract.mjs, export: resolveQuotes}
-      inputs: {spans: [], labels: $input.labels, selected: []}
+      inputs: {content: "", labels: $input.labels, selected: []}
       outputs:
         quotes: {type: array, maxItems: 0}
   from-file:

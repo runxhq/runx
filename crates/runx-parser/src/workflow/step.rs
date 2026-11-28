@@ -39,7 +39,7 @@ const SCRIPT_CALLS_FIELDS: &[&str] = &["tools", "operations", "skills"];
 const SCRIPT_FIELDS: &[&str] = &["module", "export", "cpu_seconds", "memory_mb", "stack_mb"];
 
 /// What an agent step's `context` gives it.
-const CONTEXT_FIELDS: &[&str] = &["skills", "kinds", "entries", "inherit"];
+const CONTEXT_FIELDS: &[&str] = &["skills", "kinds", "entries", "inherit", "voice"];
 
 /// An operation step's `result`.
 const RESULT_FIELDS: &[&str] = &["required", "optional", "equals", "ephemeral"];
@@ -379,10 +379,18 @@ fn validate_kind(
                 raw_step.get("context"),
                 &format!("{field}.context.kinds"),
             )?,
-            context_inherit: context_inherit(
+            context_inherit: context_flag(
                 raw_step.get("context"),
+                "inherit",
                 &format!("{field}.context.inherit"),
             )?,
+            context_voice: context_flag(
+                raw_step.get("context"),
+                "voice",
+                &format!("{field}.context.voice"),
+            )?
+            .unwrap_or(false),
+            // Filled from the manifest as written, once its steps are read.
             context_entries: context_entries(
                 raw_step.get("context"),
                 previous_step_ids,
@@ -572,13 +580,16 @@ fn context_kinds(context: Option<&JsonValue>, field: &str) -> Result<Vec<String>
     Ok(kinds)
 }
 
-fn context_inherit(
+/// One of an agent step's `context` settings that is yes or no: `inherit`
+/// or `voice`.
+fn context_flag(
     context: Option<&JsonValue>,
+    name: &str,
     field: &str,
 ) -> Result<Option<bool>, ValidationError> {
     context
         .and_then(JsonValue::as_object)
-        .and_then(|context| context.get("inherit"))
+        .and_then(|context| context.get(name))
         .map(|value| {
             value
                 .as_bool()

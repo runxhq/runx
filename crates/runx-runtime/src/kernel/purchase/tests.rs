@@ -79,9 +79,9 @@ fn quote(network: &str, amount: u64) -> Value {
 fn quoted(amount: u64, balance_micro: Option<u64>) -> Value {
     let mut reading = fixture("purchase-read-fulfilled.json");
     let object = reading.as_object_mut().unwrap();
-    object.remove("receipt");
-    object.remove("result");
-    object.remove("leases");
+    object.shift_remove("receipt");
+    object.shift_remove("result");
+    object.shift_remove("leases");
     let purchase = &mut reading["purchase"];
     purchase["purchase_id"] = json!("paid_1");
     purchase["amount_minor"] = json!(amount);
@@ -93,7 +93,7 @@ fn quoted(amount: u64, balance_micro: Option<u64>) -> Value {
     purchase["outcome_gate"] = json!("open");
     let purchase = purchase.as_object_mut().unwrap();
     for field in ["act_ref", "payment_ref", "settlement_family"] {
-        purchase.remove(field);
+        purchase.shift_remove(field);
     }
     if let Some(balance_micro) = balance_micro {
         purchase.insert(
@@ -115,9 +115,9 @@ fn purchase(outcome: &str) -> Value {
         "refunded" => {
             reading["purchase"]["outcome_gate"] = json!("refund_won");
             let object = reading.as_object_mut().unwrap();
-            object.remove("receipt");
-            object.remove("result");
-            object.remove("leases");
+            object.shift_remove("receipt");
+            object.shift_remove("result");
+            object.shift_remove("leases");
             object.insert(
                 "failure".to_owned(),
                 json!({"code": "execution_failed", "message": "the inbox could not be provisioned"}),
@@ -1178,7 +1178,7 @@ fn a_non_x402_quote_offers_a_compatible_grant_without_evm_terms() {
     challenge
         .as_object_mut()
         .unwrap()
-        .remove("protocol_version");
+        .shift_remove("protocol_version");
     challenge["payment_method"] = json!({"method": "stripe", "pay_to": "acct_merchant"});
     challenge["payload"] = json!({"opaque_protocol_request": "signed-challenge"});
     challenge["payload_digest"] = json!(runx_contracts::sha256_prefixed(
@@ -1239,7 +1239,7 @@ fn unknown_network_terms_do_not_satisfy_a_restricted_grant() {
     offered["value"]["payment_options"][0]
         .as_object_mut()
         .unwrap()
-        .remove("payment_method");
+        .shift_remove("payment_method");
     let runx = Runx::new(offered, vec![]);
     let mut buyer = Buyer::pending();
     let Ok(Bought::Refused { code, .. }) = project.buy(&runx, &mut buyer, None) else {

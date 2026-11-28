@@ -100,9 +100,17 @@ impl PublishedSchemas {
     }
 }
 
-/// The bytes a published document is written as.
+/// The bytes a published document is written as: its keys sorted at every
+/// depth, as stored bytes are, whatever order its type declares its fields in.
+/// A core packet's digest is over these bytes, so they never follow an order.
 pub fn document_text(document: &Value) -> Result<String, serde_json::Error> {
-    serde_json::to_string_pretty(document).map(|text| format!("{text}\n"))
+    let mut sorted = document.clone();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a published document is stored bytes, and stored bytes are sorted"
+    )]
+    sorted.sort_all_objects();
+    serde_json::to_string_pretty(&sorted).map(|text| format!("{text}\n"))
 }
 
 /// Publish `artifacts`, each named type defined once.
@@ -157,7 +165,7 @@ pub fn publish_schema_artifacts(
             let mut definition = publisher.root(&named[name], &at)?;
             if let Value::Object(object) = &mut definition {
                 for keyword in IDENTITY_KEYWORDS {
-                    object.remove(*keyword);
+                    object.shift_remove(*keyword);
                 }
             }
             definitions.insert(name.to_owned(), definition);
@@ -323,7 +331,7 @@ impl Publisher<'_> {
 
 fn without_description(schema: &Map<String, Value>) -> Map<String, Value> {
     let mut shape = schema.clone();
-    shape.remove("description");
+    shape.shift_remove("description");
     shape
 }
 
@@ -355,7 +363,7 @@ mod tests {
                 .clone();
             if let Value::Object(definition) = &mut definition {
                 // A document's packet marker is its own, not its type's.
-                definition.remove("x-runx-packet");
+                definition.shift_remove("x-runx-packet");
             }
             let mut expanded = expand(&definition, documents)?;
             if let (Value::Object(expanded), Some(description)) =

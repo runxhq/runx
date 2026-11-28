@@ -1,0 +1,19 @@
+# A JSON object keeps the order its fields were written in, because that order
+# is what a model reads (docs/composing-skills.md, "Order"). These are the
+# calls that would quietly lose it: a removal that moves the last field into
+# the gap, and a sort. Take a field out with `shift_remove`; a digest, a
+# receipt or a signature gets sorted keys from `runx_contracts::canonical_json`.
+disallowed-methods = [
+    { path = "serde_json::Map::remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
+    { path = "serde_json::Map::remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
+    { path = "serde_json::Map::swap_remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
+    { path = "serde_json::Map::swap_remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
+    { path = "serde_json::Map::sort_keys", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
+    { path = "serde_json::Value::sort_all_objects", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
+    { path = "indexmap::IndexMap::swap_remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
+    { path = "indexmap::IndexMap::swap_remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
+    { path = "indexmap::IndexMap::swap_remove_full", reason = "it moves the last field into the gap; `shift_remove_full` keeps the written order" },
+    { path = "indexmap::IndexMap::swap_remove_index", reason = "it moves the last field into the gap; `shift_remove_index` keeps the written order" },
+    { path = "indexmap::IndexMap::sort_keys", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
+    { path = "indexmap::IndexMap::sort_unstable_keys", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
+]

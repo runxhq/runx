@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::RuntimeError;
@@ -509,7 +508,7 @@ fn diagnostic_instance_id(
     location: &DoctorLocation,
     evidence: Option<&JsonObject>,
 ) -> Result<String, RuntimeError> {
-    let mut material: JsonObject = BTreeMap::new();
+    let mut material: JsonObject = JsonObject::new();
     material.insert("id".to_owned(), JsonValue::String(id.to_owned()));
     material.insert("target".to_owned(), JsonValue::Object(target.clone()));
     material.insert(
@@ -529,7 +528,7 @@ fn diagnostic_instance_id(
 /// omitting `json_pointer` when absent so the hash material matches the
 /// serialized wire shape (which skips `None`).
 fn location_object(location: &DoctorLocation) -> JsonObject {
-    let mut object: JsonObject = BTreeMap::new();
+    let mut object: JsonObject = JsonObject::new();
     object.insert("path".to_owned(), JsonValue::String(location.path.clone()));
     if let Some(json_pointer) = &location.json_pointer {
         object.insert(
@@ -650,7 +649,7 @@ fn project_segments(root: &Path, path: &Path) -> Vec<String> {
 }
 
 fn object(entries: impl IntoIterator<Item = (&'static str, JsonValue)>) -> JsonObject {
-    BTreeMap::from_iter(
+    JsonObject::from_iter(
         entries
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value)),

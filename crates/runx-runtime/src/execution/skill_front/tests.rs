@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use runx_contracts::{JsonNumber, JsonValue};
+use runx_contracts::{JsonNumber, JsonObject, JsonValue};
 
 use super::method_inputs_from_text;
 
@@ -193,7 +193,7 @@ fn a_resume_takes_its_run_whole_once() {
                 receipt_dir: Some(root.path().join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: env.clone(),
                 cwd: root.path().to_path_buf(),
                 drive: Default::default(),
@@ -376,7 +376,7 @@ fn a_resume_reads_each_event_of_its_run_once() {
                 receipt_dir: Some(root.path().join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: env.clone(),
                 cwd: root.path().to_path_buf(),
                 drive: Default::default(),

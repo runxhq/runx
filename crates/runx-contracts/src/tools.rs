@@ -121,7 +121,7 @@ pub struct ToolInspectResult {
     pub description: Option<String>,
     /// How the tool executes: `native` (runx's own code) or `process`.
     pub execution: String,
-    pub inputs: BTreeMap<String, ToolInput>,
+    pub inputs: crate::DeclaredInputs,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime: Option<RuntimeCommand>,
     pub reference_path: String,

@@ -170,8 +170,8 @@ pub struct Presents {
 #[serde(deny_unknown_fields)]
 pub struct Presented {
     pub content: Content,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub unmapped: BTreeMap<String, JsonValue>,
+    #[serde(default, skip_serializing_if = "JsonObject::is_empty")]
+    pub unmapped: JsonObject,
 }
 
 impl Presents {
@@ -239,7 +239,7 @@ impl Presents {
                     },
                 )
             });
-        let mut unmapped = BTreeMap::new();
+        let mut unmapped = JsonObject::new();
         leaves(&wire, String::new(), &reached, &mut unmapped);
         Presented { content, unmapped }
     }
@@ -250,7 +250,7 @@ fn leaves(
     value: &serde_json::Value,
     pointer: String,
     reached: &BTreeSet<String>,
-    unmapped: &mut BTreeMap<String, JsonValue>,
+    unmapped: &mut JsonObject,
 ) {
     if reached.contains(&pointer) {
         return;

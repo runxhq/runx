@@ -638,8 +638,8 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
             "name": "pay",
             "purpose": "Pay for one resource.",
             "inputs": [
-                {"name": "note", "type": "string", "required": false},
                 {"name": "url", "type": "string", "required": true},
+                {"name": "note", "type": "string", "required": false},
             ],
             "input_schema": {"type": "object", "properties": {"note": {"type": "string"}, "url": {"type": "string"}}, "required": ["url"], "additionalProperties": false},
             "step_outputs": [],

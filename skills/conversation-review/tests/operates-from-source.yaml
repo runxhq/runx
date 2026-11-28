@@ -44,25 +44,10 @@ inputs:
     reply: private-reply
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
-    author:
-      content_draft:
-        decision: ready
-        draft:
-          title: "Re: Registry completion status"
-          statements:
-          - {said_by: sender, source_digests: ["sha256:a78351de970b73a33353b7fccfd1f823fd67b97da78b2cacbb4b70bd4da12c4a"], support: ["native fixes passed full local acceptance and independent review."], text: The native fixes are verified locally.}
-          - {said_by: sender, source_digests: ["sha256:a78351de970b73a33353b7fccfd1f823fd67b97da78b2cacbb4b70bd4da12c4a"], support: ["Other exported skill work and final registry parity are still unfinished."], text: "The full registry work is still in progress, including final registry parity."}
-          - {said_by: sender, source_digests: ["sha256:a78351de970b73a33353b7fccfd1f823fd67b97da78b2cacbb4b70bd4da12c4a"], support: ["No CI or release was run."], text: No CI or release has run.}
-        review_checklist: []
-        context_binding: {applied: []}
-    review#judge:
-      draft:
-        kind: reply
-        summary: The requester asks whether registry completion is finished.
-        reason: The supplied checkpoint says the remaining skill work and registry parity are unfinished.
-        request_quote: ""
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "Can you confirm the registry work is finished?", answered_by: [1], calls_for: null, value: null}
 expect:
   status: sealed
   step_outputs:
@@ -74,7 +59,4 @@ expect:
           followups:
             - route_id: private-reply
               target_locator: host://qa/conversation/registry-status
-              inputs:
-                draft_message: The native fixes are verified locally. The full registry work is still in progress, including final registry parity. No CI or release has run.
-                thread_locator: host://qa/conversation/registry-status
               due_at_unix_seconds: 0

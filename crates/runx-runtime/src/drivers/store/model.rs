@@ -212,7 +212,7 @@ pub(super) fn normalize_time(value: &str) -> Result<String, StoreError> {
 }
 
 pub(super) fn digest(value: &JsonValue) -> Result<String, StoreError> {
-    let bytes = serde_json::to_vec(value)
+    let bytes = runx_contracts::to_canonical_bytes(value)
         .map_err(|error| StoreError::invalid(format!("encoding a digest input: {error}")))?;
     Ok(sha256_prefixed(&bytes))
 }

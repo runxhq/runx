@@ -2622,7 +2622,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
             receipt_dir: None,
             run_id: Some("run_older".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: env.clone(),
             cwd: root.path().to_path_buf(),
             drive: crate::execution::orchestrator::DrivePolicy::default(),
@@ -3051,13 +3051,13 @@ fn a_run_its_driver_let_go_is_shown_driven_by_nobody() {
 
 /// The test binary, run as another process, holds the driver lock of run
 /// `RUNX_HOLD_LOCK_RUN` in the workspace at `RUNX_HOLD_LOCK_AT`, says so on
-/// its error output (the test harness writes its own lines to the other),
+/// its error output (the tests' own lines go to the other),
 /// and holds it until it's killed. Run alone, it does nothing.
 #[test]
 fn another_process_drives_a_run() {
-    let (Some(at), Ok(run)) = (
+    let (Some(at), Some(run)) = (
         std::env::var_os("RUNX_HOLD_LOCK_AT"),
-        std::env::var("RUNX_HOLD_LOCK_RUN"),
+        std::env::var_os("RUNX_HOLD_LOCK_RUN").and_then(|run| run.into_string().ok()),
     ) else {
         return;
     };

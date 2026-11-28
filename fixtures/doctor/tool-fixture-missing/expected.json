@@ -14,15 +14,15 @@
       "title": "Tool has no deterministic fixture",
       "message": "Tool demo.echo declares a manifest but has no deterministic fixture.",
       "target": {
-        "id": "demo.echo",
-        "kind": "tool"
+        "kind": "tool",
+        "id": "demo.echo"
       },
       "location": {
         "path": "tools/demo/echo/manifest.json"
       },
       "evidence": {
-        "expected_location": "tools/demo/echo/fixtures",
-        "fixture_count": 0
+        "fixture_count": 0,
+        "expected_location": "tools/demo/echo/fixtures"
       },
       "repairs": [
         {

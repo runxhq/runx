@@ -745,7 +745,7 @@ fn reflection_model(
                 repair["regression"] = serde_json::Value::Null;
             }
             if let Some(fields) = repair.as_object_mut() {
-                fields.remove("schema");
+                fields.shift_remove("schema");
             }
             return complete(repair);
         }

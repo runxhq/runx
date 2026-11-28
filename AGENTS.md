@@ -150,6 +150,45 @@ runtime branches.
 
 No dual-reads, dual-writes, or runtime fallbacks. When changing schemas or identifiers, adopt the new scheme immediately. Use one-off migration scripts, not runtime code.
 
+### Meaning Is Never Read by Pattern
+
+No code in runx, its skills or what's built on them decides anything about
+natural-language text with a regular expression, a word or phrase list, or a
+stemmer: not a day or a time, an intent or a request, a greeting or a
+question, where a sentence ends, or who a sentence is about. Such code is a
+retrofit for one phrasing, one model's habits and one language, and it breaks
+on the next of each. What text means comes from a model's answer bound to
+quotations of its source (`extract`), or from the person. Never match another
+component's message text either: read its structured result. A format that's
+data rather than language, such as a digest, an id or a date in a field, is
+checked by the input's schema. When a model misses, fix what it's given or
+hold the work for the person; never add a pattern that catches the miss.
+
+### Order Is What a Model Reads
+
+Everything a model reads is in the order it was written, at every depth, and
+nothing in runx sorts it: a step's inputs and each object inside them, a
+method's declared inputs, a step's outputs (the order its answer's schema
+lists its properties and `required` names in), a tool's, a script's or a
+provider's result, a context entry, and a model's own answer passed on. A
+provider may hand a model's call back with its arguments in any order, so runx
+puts each call and each answer in the order its schema declares as it receives
+it (`in_declared_order`), and that is the order it is recorded and read in.
+The value itself keeps its order (`runx_contracts::JsonObject`, and serde_json
+with `preserve_order`), through every parse, store and serialization; no list
+of names is kept beside it. Keys are sorted only in bytes a machine checks and
+no model reads: the canonical bytes (`runx_contracts::canonical_json`) every
+digest, receipt, signature and identity over a JSON value is taken from; a
+document stored to be checked against its digest, such as a published schema,
+a contract fixture and a pending request's file; and an HTTP form body, whose
+fields go in name order. Never hash `serde_json::to_vec` of a value. Take a field
+out with `shift_remove`; `crates/clippy.toml` refuses the calls that would
+lose the order. A turn is given only what is its business: its task's own
+section and the sections its `Uses:` line names, and the workspace's voice
+only when its step says it writes in it (`context.voice: true`). A change to
+what a model is given is read whole in a real request before it lands
+(`runx history <run-id> --requests`).
+
 ### Architecture Admission
 
 Use the canonical `skill-lab` skill for skill design, creation, improvement, and

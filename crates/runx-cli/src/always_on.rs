@@ -2125,7 +2125,7 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
                 receipt_dir: None,
                 run_id: Some(run.to_owned()),
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: runx_contracts::JsonObject::new(),
                 env: workspace.env().clone(),
                 cwd: workspace.cwd().to_path_buf(),
                 drive,

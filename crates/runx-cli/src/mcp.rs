@@ -210,7 +210,7 @@ fn session(
                 receipt_dir: plan.receipt_dir.clone(),
                 run_id: None,
                 answers: None,
-                inputs: std::collections::BTreeMap::new(),
+                inputs: runx_contracts::JsonObject::new(),
                 env: workspace.env().clone(),
                 cwd: workspace.cwd().to_path_buf(),
                 drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,

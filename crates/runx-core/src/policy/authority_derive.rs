@@ -281,7 +281,7 @@ fn derive_term_id(
     });
     NonEmptyString::from(format!(
         "exec-{}",
-        sha256_hex(preimage.to_string().as_bytes())
+        sha256_hex(&super::authority_mint::preimage_bytes(&preimage))
     ))
 }
 

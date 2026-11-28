@@ -1,4 +1,3 @@
-use std::collections::btree_map;
 use std::fmt;
 use std::vec;
 
@@ -217,7 +216,7 @@ impl<'de> SeqAccess<'de> for ArrayAccess {
 }
 
 struct ObjectAccess {
-    values: btree_map::IntoIter<String, JsonValue>,
+    values: indexmap::map::IntoIter<String, JsonValue>,
     current_value: Option<JsonValue>,
 }
 

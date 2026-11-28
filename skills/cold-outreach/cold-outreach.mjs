@@ -49,9 +49,6 @@ export function history(follows, prospect) {
   ].join(" ");
 }
 
-/** A line as a sentence, ending as one. */
-const sentence = (line) => (/[.!?]$/u.test(line.trim()) ? line.trim() : `${line.trim()}.`);
-
 /** Who the email goes to, as its writer is told: their name and company, or their address. */
 function addressee(prospect) {
   const name = prospect.name ?? prospect.email;
@@ -85,9 +82,11 @@ export function admitContact({
   // of them; the person's standing rules come with every turn.
   const them = addressee(prospect);
   const writing = {
-    objective: follows
-      ? `${sender.name} follows up with ${them}, in a cold sequence they haven't answered. ${sentence(purpose)}`
-      : `${sender.name} writes to ${them} for the first time. ${sentence(purpose)} The offer, in the sender's words to put in a sentence of your own: "${sentence(offer)}"`,
+    // The caller's words each on a line of their own, as they wrote them.
+    objective: (follows
+      ? [`${sender.name} follows up with ${them}, in a cold sequence they haven't answered.`, purpose.trim()]
+      : [`${sender.name} writes to ${them} for the first time.`, purpose.trim(), `The offer, in the sender's words to put in a sentence of your own: "${offer.trim()}"`]
+    ).join("\n"),
     audience,
     channel: "email",
     ...(evidence_pack !== undefined ? { evidence_pack } : {}),

@@ -108,7 +108,8 @@ pub use eval_evidence::{
     EvalEvidenceSchema, EvalResults, HostEvidence, QuerySelection, Tally,
 };
 pub use execution::{
-    InputDefinition, call_input_schema, input_contract_schema, input_contract_schema_with_examples,
+    DeclaredInputs, InputDefinition, call_input_schema, input_contract_schema,
+    input_contract_schema_with_examples,
 };
 pub use execution_boundary::{ExecutionBoundaryKind, ExecutionBoundaryObservation};
 pub use execution_requirements::{
@@ -182,9 +183,9 @@ pub use orchestrator_handoff::{
     OrchestratorReceiverValidation,
 };
 pub use output::{
-    Output, OutputContractParseError, OutputField, OutputValidationError, output_contract_digest,
-    output_value_schema, parse_output_contract, validate_output_schema_value,
-    validate_output_value,
+    DeclaredOutputs, Output, OutputContractParseError, OutputField, OutputValidationError,
+    output_contract_digest, output_value_schema, parse_output_contract,
+    validate_output_schema_value, validate_output_value,
 };
 pub use packet_id::{
     PACKET_ID_EXPECTED, PACKET_ID_MAX_LENGTH, PACKET_ID_PATTERN, PacketId, is_packet_id,

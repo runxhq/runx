@@ -348,7 +348,7 @@ fn a_malformed_verdict_does_not_parse() -> Result<(), String> {
     let mut no_evaluator = base(json!({"id": "window_moved", "verdict": "met", "evidence": []}));
     no_evaluator
         .as_object_mut()
-        .and_then(|verdict| verdict.remove("evaluator"))
+        .and_then(|verdict| verdict.shift_remove("evaluator"))
         .ok_or("the base names an evaluator")?;
     assert!(serde_json::from_value::<Verdict>(no_evaluator).is_err());
     Ok(())
@@ -378,7 +378,7 @@ fn the_schemas_accept_and_refuse_what_the_types_do() -> Result<(), String> {
     let mut no_failure = written.clone();
     no_failure["assessments"][1]
         .as_object_mut()
-        .and_then(|assessment| assessment.remove("failure"))
+        .and_then(|assessment| assessment.shift_remove("failure"))
         .ok_or("the not_met answer has a failure")?;
     assert!(!verdict_schema.is_valid(&no_failure));
     let mut failed_met = written;

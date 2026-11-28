@@ -42,17 +42,17 @@ fn references_bind_at_any_depth_and_literals_stay() {
                 },
             },
             Binding {
-                at: at(&["ids", "0"]),
-                source: Source::Step {
-                    step: "packet".to_owned(),
-                    path: at(&["data", "ids", "0"])
-                },
-            },
-            Binding {
                 at: at(&["request", "artifacts"]),
                 source: Source::Step {
                     step: "packet".to_owned(),
                     path: at(&["data", "artifacts"])
+                },
+            },
+            Binding {
+                at: at(&["ids", "0"]),
+                source: Source::Step {
+                    step: "packet".to_owned(),
+                    path: at(&["data", "ids", "0"])
                 },
             },
         ]
@@ -134,18 +134,18 @@ fn only_an_operation_idempotency_key_reads_the_run_id() {
         bindings,
         [
             Binding {
-                at: at(&["idempotency_key"]),
-                source: Source::RunId,
-            },
-            Binding {
                 at: at(&["input", "seconds"]),
                 source: Source::Input {
                     path: at(&["seconds"])
                 },
             },
+            Binding {
+                at: at(&["idempotency_key"]),
+                source: Source::RunId,
+            },
         ]
     );
-    assert_eq!(bindings[0].source.reference(), "$run.id");
+    assert_eq!(bindings[1].source.reference(), "$run.id");
     assert_eq!(
         template["idempotency_key"],
         JsonValue::String("$run.id".to_owned())

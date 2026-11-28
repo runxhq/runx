@@ -46,6 +46,9 @@ Every public skill must have:
 - provenance for material facts, state, amounts, actors, and recommendations;
 - replayable proof appropriate to its archetype;
 - no hidden credentials, implicit consent, or unsupported provider claims;
+- no meaning read from text by pattern: no regular expression, word list or
+  phrase table decides anything about language (`AGENTS.md`, "Meaning Is Never
+  Read by Pattern");
 - a concise package containing only files the skill consumes or emits.
 
 Weak implementation is normally an improvement finding, not a deletion
@@ -153,6 +156,15 @@ sequence, which other skills it composes with, what authority and evidence it
 needs, what it returns, and where it will stop. The document should teach the
 capability's mental model and preserve its product voice; it is not an internal
 prompt stub.
+
+Each `## Agent task: <name>` section begins with what the task uses of the
+manual: a `Uses:` line naming the sections that hold rules its turn applies,
+or `Uses: nothing else of this manual.` The turn is given its task and those
+sections alone, so name what the task's own judgment needs and leave out what
+is for a caller: when to use the skill, its inputs and methods, its examples.
+A step's `inputs` and `outputs` are written in the order its turn reads and
+answers them, what is asked before what could answer it, and a step that
+writes in the workspace's voice says so with `context.voice: true`.
 
 Its frontmatter description owns triggering. Its body owns the capability
 overview, operating model, non-obvious procedure, chain relationships, input

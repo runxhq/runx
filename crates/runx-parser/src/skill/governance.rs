@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use runx_contracts::{JsonObject, JsonValue, PACKET_ID_EXPECTED, PacketId};
 
 use crate::ValidationError;
@@ -15,7 +13,7 @@ const FIELD_TYPES: &[&str] = &["array", "boolean", "integer", "number", "object"
 pub(crate) fn validate_input_fields(
     inputs: &JsonObject,
     field_prefix: &str,
-) -> Result<BTreeMap<String, SkillInput>, ValidationError> {
+) -> Result<runx_contracts::DeclaredInputs, ValidationError> {
     inputs
         .iter()
         .map(|(name, value)| {
@@ -27,7 +25,7 @@ pub(crate) fn validate_input_fields(
                 )));
             }
             let mut schema = FIELDS.required_object(Some(value), &field)?.clone();
-            let input_type = match schema.remove("type") {
+            let input_type = match schema.shift_remove("type") {
                 None => "json".to_owned(),
                 Some(JsonValue::String(input_type))
                     if FIELD_TYPES.contains(&input_type.as_str()) =>
@@ -41,7 +39,7 @@ pub(crate) fn validate_input_fields(
                     )));
                 }
             };
-            let optional = match schema.remove("optional") {
+            let optional = match schema.shift_remove("optional") {
                 None => false,
                 Some(JsonValue::Bool(optional)) => optional,
                 Some(_) => {
@@ -51,13 +49,13 @@ pub(crate) fn validate_input_fields(
                 }
             };
             let description = schema
-                .remove("description")
+                .shift_remove("description")
                 .map(|description| {
                     FIELDS.required_string(Some(&description), &format!("{field}.description"))
                 })
                 .transpose()?;
             let packet = schema
-                .remove("packet")
+                .shift_remove("packet")
                 .map(|packet| {
                     FIELDS
                         .required_string(Some(&packet), &format!("{field}.packet"))
@@ -68,7 +66,7 @@ pub(crate) fn validate_input_fields(
                 input_type,
                 required: !optional,
                 description,
-                default: schema.remove("default"),
+                default: schema.shift_remove("default"),
                 packet,
                 schema: (!schema.is_empty()).then_some(schema),
             };

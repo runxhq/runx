@@ -119,7 +119,7 @@ pub(super) fn invoke(
             offset,
         )?;
         let control = result
-            .remove(PAGE_CONTROL)
+            .shift_remove(PAGE_CONTROL)
             .and_then(|value| match value {
                 JsonValue::Object(value) => Some(value),
                 _ => None,
@@ -183,8 +183,8 @@ pub(super) fn invoke(
 }
 
 fn take_string_input(request: &mut SkillInvocation, name: &str) -> Result<String, RuntimeError> {
-    request.resolved_inputs.remove(name);
-    match request.inputs.remove(name) {
+    request.resolved_inputs.shift_remove(name);
+    match request.inputs.shift_remove(name) {
         Some(JsonValue::String(value)) if !value.trim().is_empty() => Ok(value),
         _ => Err(page_error(format!(
             "paged JavaScript input {name:?} must be a non-empty string"

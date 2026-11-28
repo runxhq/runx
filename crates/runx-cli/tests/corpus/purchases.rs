@@ -281,7 +281,7 @@ fn reading(id: &str, paid: bool) -> TestResult<Value> {
         .join("../../fixtures/contracts/purchase/purchase-read-fulfilled.json");
     let mut reading = serde_json::from_str::<Value>(&fs::read_to_string(path)?)?["payload"].clone();
     let object = reading.as_object_mut().ok_or("the template is no object")?;
-    object.remove("leases");
+    object.shift_remove("leases");
     let purchase = &mut reading["purchase"];
     purchase["purchase_id"] = json!(id);
     purchase["amount_minor"] = json!(PRICE_MINOR);
@@ -302,11 +302,11 @@ fn reading(id: &str, paid: bool) -> TestResult<Value> {
             .as_object_mut()
             .ok_or("the purchase is no object")?;
         for field in ["act_ref", "payment_ref", "settlement_family"] {
-            purchase.remove(field);
+            purchase.shift_remove(field);
         }
         let object = reading.as_object_mut().ok_or("the reading is no object")?;
-        object.remove("receipt");
-        object.remove("result");
+        object.shift_remove("receipt");
+        object.shift_remove("result");
         object.insert("balance_micro".to_owned(), json!(BALANCE_MICRO));
     }
     Ok(reading)

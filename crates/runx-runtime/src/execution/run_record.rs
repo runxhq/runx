@@ -2007,7 +2007,7 @@ impl RunLog {
         setup: Option<&JsonValue>,
         connections: &runx_contracts::admission::ConnectionSelections,
     ) -> Result<(), RunRecordError> {
-        let setup = setup.map(Blob::json).transpose()?;
+        let setup = setup.map(setup_blob).transpose()?;
         let inputs = Blob::json(started.inputs)?;
         // Any of it the run holds is kept, so a continuation holds the same:
         // the person's rules and its goal too, though its host gave none.
@@ -2067,7 +2067,7 @@ impl RunLog {
         request: &JsonValue,
         prior: &PendingRequest,
     ) -> Result<(), RunRecordError> {
-        let blob = Blob::json(request)?;
+        let blob = setup_blob(request)?;
         if blob.digest() == prior.digest {
             return Ok(());
         }
@@ -3371,11 +3371,23 @@ pub(crate) fn request_digest(request: &ResolutionRequest) -> Result<String, RunR
     request_blob(request).map(|(_, _, digest)| digest)
 }
 
+/// A launch's setup request, kept as its canonical bytes: their digest is the
+/// one a setup answer binds to, the same whatever order a copy of the request
+/// holds its fields in.
+fn setup_blob(request: &JsonValue) -> Result<Blob, RunRecordError> {
+    let bytes = runx_contracts::to_canonical_bytes(request)
+        .map_err(|error| KernelStoreError::Codec(error.to_string()))?;
+    Ok(Blob::new(bytes))
+}
+
 fn request_blob(request: &ResolutionRequest) -> Result<(String, Blob, String), RunRecordError> {
-    let codec = |error: serde_json::Error| KernelStoreError::Codec(error.to_string());
-    let value = serde_json::to_value(request).map_err(codec)?;
-    let bytes = serde_json::to_vec(&value).map_err(codec)?;
-    let digest = runx_contracts::sha256_prefixed(&bytes);
+    // The request is kept as it was written, which is how a host reads it.
+    // An answer binds to its canonical digest, the same whatever order a copy
+    // of the request holds its fields in.
+    let bytes =
+        serde_json::to_vec(request).map_err(|error| KernelStoreError::Codec(error.to_string()))?;
+    let digest = runx_contracts::canonical_digest(request)
+        .map_err(|error| KernelStoreError::Codec(error.to_string()))?;
     let id = match request {
         ResolutionRequest::Input { id, .. }
         | ResolutionRequest::Approval { id, .. }

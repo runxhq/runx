@@ -278,7 +278,7 @@ fn sealed(root: &Path, run: &str, skill: &str, method: &str) -> TestResult<serde
         receipt_dir: None,
         run_id: Some(run.to_owned()),
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: runx_contracts::JsonObject::new(),
         env: env(root),
         cwd: root.to_path_buf(),
         drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,

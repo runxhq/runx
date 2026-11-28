@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use runx_contracts::tools::{
-    ToolInput, ToolInspectOrigin, ToolInspectProvenance, ToolInspectReport, ToolInspectResult,
+    ToolInspectOrigin, ToolInspectProvenance, ToolInspectReport, ToolInspectResult,
     ToolSearchResult,
 };
 use runx_contracts::{
@@ -83,7 +83,7 @@ fn inspect_report(
     name: &str,
     source: &str,
     description: &str,
-    inputs: BTreeMap<String, ToolInput>,
+    inputs: runx_contracts::DeclaredInputs,
     root: &Path,
 ) -> ToolInspectReport {
     ToolInspectReport {

@@ -139,7 +139,7 @@ fn output_mode(value: &str) -> Result<CommandOutputMode, RuntimeError> {
 }
 
 fn digest_json(value: &JsonValue) -> Result<String, RuntimeError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|source| RuntimeError::json("serializing command identity", source))?;
+    let bytes = runx_contracts::to_canonical_bytes(value)
+        .map_err(|source| RuntimeError::json("serializing command identity", source.into()))?;
     Ok(runx_contracts::sha256_prefixed(&bytes))
 }

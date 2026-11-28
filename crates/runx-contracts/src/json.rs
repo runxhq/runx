@@ -1,5 +1,5 @@
-//! Boundary JSON model: deterministic value, object, and number types for cross-language contracts.
-use std::collections::BTreeMap;
+//! Boundary JSON model: value, object, and number types for cross-language contracts. An object
+//! keeps the order its fields were written in; only `canonical_json` sorts.
 use std::fmt;
 
 use serde::de::{self, Visitor};
@@ -10,11 +10,11 @@ use crate::canonical_json::ecmascript_number;
 use crate::schema::RunxSchema;
 
 mod deserializer;
+mod object;
 mod serializer;
 
+pub use object::JsonObject;
 pub use serializer::Error as JsonValueError;
-
-pub type JsonObject = BTreeMap<String, JsonValue>;
 
 /// Largest integer that survives every supported JSON boundary without loss.
 pub const MAX_PORTABLE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -274,6 +274,58 @@ mod tests {
         flags: Vec<bool>,
     }
 
+    /// The order a model reads: an object keeps the order its fields were
+    /// written in through every parse, serialization and typed conversion,
+    /// at every depth, and only the canonical writer sorts.
+    #[test]
+    fn an_object_keeps_the_order_it_was_written_in() -> Result<(), Box<dyn std::error::Error>> {
+        let written =
+            r#"{"message":"hi","does":{"stop":1,"other":2},"about":[{"zebra":1,"apple":2}]}"#;
+        let value: JsonValue = serde_json::from_str(written)?;
+        assert_eq!(serde_json::to_string(&value)?, written);
+        // Through serde_json's own value, a typed conversion and YAML.
+        let through: JsonValue = serde_json::from_value(serde_json::to_value(&value)?)?;
+        assert_eq!(serde_json::to_string(&through)?, written);
+        let typed: JsonValue = JsonValue::from_serialize(&value)?.deserialize_into()?;
+        assert_eq!(serde_json::to_string(&typed)?, written);
+        // A digest never follows it: canonical bytes are sorted at every depth.
+        assert_eq!(
+            crate::canonical_stable_json(&value)?,
+            r#"{"about":[{"apple":2,"zebra":1}],"does":{"other":2,"stop":1},"message":"hi"}"#
+        );
+        // The same fields in another order are the same object, with the same digest.
+        let other: JsonValue = serde_json::from_str(
+            r#"{"about":[{"apple":2,"zebra":1}],"does":{"other":2,"stop":1},"message":"hi"}"#,
+        )?;
+        assert_eq!(value, other);
+        assert_eq!(
+            crate::canonical_digest(&value)?,
+            crate::canonical_digest(&other)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn changing_an_object_keeps_its_other_fields_in_place() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let JsonValue::Object(mut object) = serde_json::from_str(r#"{"c":1,"a":2,"b":3,"d":4}"#)?
+        else {
+            return Err("an object".into());
+        };
+        // A field set again keeps its place; a new one goes last.
+        object.insert("a".to_owned(), JsonValue::Null);
+        object.insert("z".to_owned(), JsonValue::Null);
+        object.shift_remove("c");
+        assert_eq!(object.keys().collect::<Vec<_>>(), ["a", "b", "d", "z"]);
+        Ok(())
+    }
+
+    /// An object sits behind one pointer, so holding one costs a value nothing.
+    #[test]
+    fn a_value_is_no_larger_for_holding_an_object() {
+        assert!(std::mem::size_of::<JsonValue>() <= 32);
+    }
+
     #[test]
     fn numbers_are_equal_when_they_serialize_alike() {
         assert_eq!(JsonNumber::U64(200), JsonNumber::I64(200));
@@ -347,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn json_value_round_trips_objects_with_sorted_keys() -> Result<(), serde_json::Error> {
+    fn json_value_round_trips_objects_as_they_were_built() -> Result<(), serde_json::Error> {
         let value = JsonValue::Object(
             [
                 ("z".to_owned(), JsonValue::String("last".to_owned())),
@@ -360,7 +412,7 @@ mod tests {
         let json = serde_json::to_string(&value)?;
         let decoded: JsonValue = serde_json::from_str(&json)?;
 
-        assert_eq!(json, r#"{"a":1,"z":"last"}"#);
+        assert_eq!(json, r#"{"z":"last","a":1}"#);
         assert_eq!(decoded, value);
         Ok(())
     }

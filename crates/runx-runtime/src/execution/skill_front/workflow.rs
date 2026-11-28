@@ -1637,6 +1637,7 @@ mod tests {
                 requires: Default::default(),
                 context_kinds: Default::default(),
                 context_inherit: None,
+                context_voice: false,
                 context_entries: Default::default(),
             }),
             outputs: None,

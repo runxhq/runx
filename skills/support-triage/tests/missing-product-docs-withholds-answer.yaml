@@ -7,18 +7,10 @@ inputs:
   product_evidence: []
 host:
   answers:
-    judge:
-      draft:
-        classification: how_to
-        severity: low
-        recommended_path: reply_draft
-        rationale: The customer asks for a documented next step.
-        request_evidence:
-          quote: I added the DNS records.
-        product_evidence: []
-        missing_context: []
-        operator_notes:
-        - No account state was read.
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "What should I check next?", answered_by: [], calls_for: null, value: null}
 expect:
   status: sealed
   step_outputs:
@@ -26,4 +18,6 @@ expect:
       subset:
         support_triage_packet:
           decision: held
+          open: ["What should I check next?"]
+          draft_email: null
           delivery_status: not_sent

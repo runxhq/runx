@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { admitIssue, finalizeResponse, indexIssues, writing } from "./github-issue-triage.mjs";
+import { admitIssue, asked, finalizeResponse, indexIssues } from "./github-issue-triage.mjs";
 const digest = "sha256:" + "a".repeat(64);
 const snapshot = {
   repository: "runxhq/runx",
@@ -49,21 +49,25 @@ test("source character bounds agree for Unicode, and malformed bodies do not bec
   );
 });
 
-test("ghostwrite writes the comment from the issue's identity and the maintainer's facts, answering the issue's words", () => {
-  const issue_evidence = { repository: "runxhq/runx", number: "241", title: "Sourcey output path is unclear", state: "open", body: "The docs name two output directories.", digest: `sha256:${"a".repeat(64)}` };
-  assert.deepEqual(writing({ issue_evidence, maintainer_context: "Short, friendly replies.", facts: ["The canonical directory is dist/."] }).writing, {
-    objective: "Draft the next helpful maintainer response.",
-    audience: "the issue's reporter and the people following it",
-    channel: "github_issue_comment",
-    facts: ['runxhq/runx#241 is open, titled "Sourcey output path is unclear".', "The canonical directory is dist/."],
-    replying_to: issue_evidence.body,
-    voice_guide: "Short, friendly replies.",
-  });
-  const profile = { repository: "runxhq/runx", number: "241", title: issue_evidence.title, state: "open" };
-  const ready = finalizeResponse({ issue_evidence, issue_profile: profile, written: { decision: "ready", validation: { status: "pass" }, draft: { body: "Thanks. It's dist/." } } }).issue_triage_packet;
+test("an issue is read as a message, with the maintainer's facts as what they can say", () => {
+  const evidence = { repository: "runxhq/runx", number: "241", title: "Output path is unclear", state: "open", body: "The docs name two output directories.", digest };
+  const given = asked({ issue_evidence: evidence, facts: ["The site is written to dist/docs."] });
+  assert.deepEqual(given.message, { subject: evidence.title, text: evidence.body });
+  assert.deepEqual(given.sources, [{ id: 1, from: "what the maintainer can say", text: "The site is written to dist/docs." }]);
+  // An issue with no body asks what its title says.
+  assert.equal(asked({ issue_evidence: { ...evidence, body: "" } }).message.text, evidence.title);
+  const read = (more) => ({ outcome: "nothing", asks: [], open: [], does: [], reply: null, ...more });
+  const triage = (given) => finalizeResponse({ issue_evidence: evidence, read: given }).issue_triage_packet;
+  const ready = triage(read({ outcome: "reply", asks: [{ quote: evidence.body, state: "answered", answered_by: [1] }], reply: { text: "The site is written to dist/docs.", sources: [1], answers: [] } }));
   assert.equal(ready.decision, "draft_ready");
-  assert.deepEqual(ready.response_draft, { channel: "github_issue_comment", body: "Thanks. It's dist/." });
-  const held = finalizeResponse({ issue_evidence, issue_profile: profile, written: { decision: "needs_more_evidence", review_checklist: ["Nothing says the fix shipped."] } }).issue_triage_packet;
-  assert.equal(held.decision, "blocked");
-  assert.equal(held.validation.findings[0].message, "the reply was withheld: Nothing says the fix shipped.");
+  assert.deepEqual(ready.response_draft, { channel: "github_issue_comment", body: "The site is written to dist/docs." });
+  assert.deepEqual(ready.issue_profile, { repository: "runxhq/runx", number: "241", title: evidence.title, state: "open" });
+  assert.deepEqual(ready.evidence_digests, [digest]);
+  const held = triage(read({ outcome: "held", asks: [{ quote: evidence.body, state: "open" }], open: [evidence.body] }));
+  assert.equal(held.decision, "held");
+  assert.equal(held.response_draft.body, "");
+  assert.equal(triage(read()).decision, "nothing");
+  const long = triage(read({ outcome: "reply", reply: { text: "x".repeat(10_001), sources: [1], answers: [] } }));
+  assert.equal(long.decision, "held");
+  assert.equal(long.validation.status, "fail");
 });

@@ -734,7 +734,7 @@ fn a_reference_is_read_through_the_managers_cli_and_listing_reads_nothing() -> T
         let mut authority = listed["instances"][0]["authority"].clone();
         let proof = authority
             .as_object_mut()
-            .and_then(|authority| authority.remove("proof"))
+            .and_then(|authority| authority.shift_remove("proof"))
             .ok_or("the binding carries no proof")?;
         assert!(
             proof

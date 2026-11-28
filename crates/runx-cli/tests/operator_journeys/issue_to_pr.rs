@@ -98,7 +98,7 @@ printf '%s\n' '{"ok":true,"command":"verify"}'
     input
         .as_object_mut()
         .ok_or("issue fixture is an object")?
-        .remove("about");
+        .shift_remove("about");
     input["host_result"]["commit"] = json!(head);
     input["host_result"]["files"] = json!(["README.md"]);
     input["host_result"]["tests"] = json!([{

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
 use runx_contracts::JsonNumber;
@@ -6,7 +5,7 @@ use runx_contracts::{JsonObject, JsonValue};
 use runx_parser::SkillInput;
 
 /// Apply manifest defaults without overwriting a value the caller supplied.
-pub(crate) fn apply_defaults(declared: &BTreeMap<String, SkillInput>, inputs: &mut JsonObject) {
+pub(crate) fn apply_defaults(declared: &runx_contracts::DeclaredInputs, inputs: &mut JsonObject) {
     for (name, input) in declared {
         if !inputs.contains_key(name)
             && let Some(default) = &input.default
@@ -18,7 +17,7 @@ pub(crate) fn apply_defaults(declared: &BTreeMap<String, SkillInput>, inputs: &m
 
 /// Return required manifest inputs that aren't given ([`given`]).
 pub(crate) fn missing_required(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     inputs: &JsonObject,
 ) -> Vec<String> {
     declared
@@ -51,7 +50,7 @@ fn accepts_null(input: &SkillInput) -> bool {
 /// values are not ambient tool input. Defaults, required fields, artifact
 /// projection, and declared JSON types are enforced before any process starts.
 pub(crate) fn materialize_tool_inputs(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     static_inputs: &JsonObject,
     resolved_inputs: &JsonObject,
 ) -> Result<JsonObject, InputContractError> {
@@ -71,7 +70,7 @@ pub(crate) fn materialize_tool_inputs(
 /// workflow's ambient parameter map. Parent-only parameters are not child input;
 /// explicitly mapped values still receive the child's complete validation.
 pub(crate) fn materialize_nested_method_inputs(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     constraints: &JsonObject,
     supplied: &JsonObject,
 ) -> Result<JsonObject, InputContractError> {
@@ -88,7 +87,7 @@ pub(crate) fn materialize_nested_method_inputs(
 /// Validate and normalize all values already supplied by a caller while
 /// preserving absent required inputs for the existing resolution flow.
 pub(crate) fn materialize_present_method_inputs(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     supplied: &JsonObject,
 ) -> Result<JsonObject, InputContractError> {
     reject_unknown_inputs(declared, supplied, "method")?;
@@ -107,7 +106,7 @@ pub(crate) fn materialize_present_method_inputs(
 /// test replay must receive every required value and must reject ambient,
 /// undeclared inputs.
 pub(crate) fn materialize_complete_method_inputs(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     constraints: &JsonObject,
     supplied: &JsonObject,
 ) -> Result<JsonObject, InputContractError> {
@@ -126,7 +125,7 @@ pub(crate) fn materialize_complete_method_inputs(
 /// fields (`input_constraints`), once each field has passed its own check,
 /// so a call that breaks them is refused before anything runs.
 fn admit_constraints(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     constraints: &JsonObject,
     inputs: &JsonObject,
 ) -> Result<(), InputContractError> {
@@ -208,7 +207,7 @@ pub(crate) fn admit_input_value(
 }
 
 fn materialize_declared_inputs<'a>(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     supplied: impl Fn(&str) -> Option<&'a JsonValue>,
     declared_by: &'static str,
     missing_required: MissingRequired,
@@ -226,7 +225,7 @@ fn materialize_declared_inputs<'a>(
 /// An explicit call has arguments, not an ambient parameter map. Reject an
 /// unknown name before projection could discard a misspelled constraint.
 pub(crate) fn reject_unknown_inputs(
-    declared: &BTreeMap<String, SkillInput>,
+    declared: &runx_contracts::DeclaredInputs,
     supplied: &JsonObject,
     declared_by: &'static str,
 ) -> Result<(), InputContractError> {
@@ -556,7 +555,6 @@ impl std::error::Error for InputContractError {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use runx_contracts::{InputDefinition, JsonNumber, JsonObject, JsonValue};
 
@@ -591,7 +589,8 @@ mod tests {
     /// An input a method doesn't declare is refused by the inputs it does.
     #[test]
     fn an_undeclared_input_is_refused_by_what_the_method_takes() {
-        let declared = BTreeMap::from([("feed".to_owned(), string_input(true))]);
+        let declared =
+            runx_contracts::DeclaredInputs::from([("feed".to_owned(), string_input(true))]);
         let supplied: JsonObject =
             serde_json::from_value(serde_json::json!({"daily_spending_limit": 5}))
                 .unwrap_or_default();
@@ -626,7 +625,8 @@ mod tests {
         let supplied = JsonObject::from([("value".to_owned(), JsonValue::Null)]);
         for default in [None, Some(JsonValue::Null), Some(JsonValue::Bool(false))] {
             definition.default = default;
-            let declared = BTreeMap::from([("value".to_owned(), definition.clone())]);
+            let declared =
+                runx_contracts::DeclaredInputs::from([("value".to_owned(), definition.clone())]);
             assert!(missing_required(&declared, &supplied).is_empty());
             for actual in [
                 materialize_present_method_inputs(&declared, &supplied)?,
@@ -647,12 +647,14 @@ mod tests {
     fn a_null_is_a_value_only_where_the_input_accepts_one() -> Result<(), Box<dyn std::error::Error>>
     {
         let supplied = JsonObject::from([("value".to_owned(), JsonValue::Null)]);
-        let optional = BTreeMap::from([("value".to_owned(), string_input(false))]);
+        let optional =
+            runx_contracts::DeclaredInputs::from([("value".to_owned(), string_input(false))]);
         assert_eq!(
             materialize_complete_method_inputs(&optional, &JsonObject::new(), &supplied)?,
             JsonObject::new()
         );
-        let required = BTreeMap::from([("value".to_owned(), string_input(true))]);
+        let required =
+            runx_contracts::DeclaredInputs::from([("value".to_owned(), string_input(true))]);
         assert_eq!(missing_required(&required, &supplied), ["value"]);
         let refused = materialize_complete_method_inputs(&required, &JsonObject::new(), &supplied)
             .err()
@@ -668,7 +670,8 @@ mod tests {
             (serde_json::json!({"type": "object"}), false),
         ] {
             definition.schema = Some(serde_json::from_value(schema)?);
-            let declared = BTreeMap::from([("value".to_owned(), definition.clone())]);
+            let declared =
+                runx_contracts::DeclaredInputs::from([("value".to_owned(), definition.clone())]);
             assert_eq!(missing_required(&declared, &supplied).is_empty(), accepted);
             assert_eq!(
                 materialize_complete_method_inputs(&declared, &JsonObject::new(), &supplied).ok(),
@@ -684,17 +687,19 @@ mod tests {
         let mut definition = string_input(false);
         definition.input_type = "json".to_owned();
         let absent = JsonObject::new();
-        let declared = BTreeMap::from([("value".to_owned(), definition.clone())]);
+        let declared =
+            runx_contracts::DeclaredInputs::from([("value".to_owned(), definition.clone())]);
         assert_eq!(
             materialize_present_method_inputs(&declared, &absent)?,
             absent
         );
         definition.required = true;
-        let declared = BTreeMap::from([("value".to_owned(), definition.clone())]);
+        let declared =
+            runx_contracts::DeclaredInputs::from([("value".to_owned(), definition.clone())]);
         assert_eq!(missing_required(&declared, &absent), ["value"]);
         assert!(materialize_complete_method_inputs(&declared, &absent, &absent).is_err());
         definition.default = Some(JsonValue::Null);
-        let declared = BTreeMap::from([("value".to_owned(), definition)]);
+        let declared = runx_contracts::DeclaredInputs::from([("value".to_owned(), definition)]);
         assert!(missing_required(&declared, &absent).is_empty());
         assert_eq!(
             materialize_complete_method_inputs(&declared, &absent, &absent)?,
@@ -706,7 +711,8 @@ mod tests {
     #[test]
     fn nested_method_projects_its_contract_from_parent_workflow_parameters()
     -> Result<(), Box<dyn std::error::Error>> {
-        let declared = BTreeMap::from([("objective".to_owned(), string_input(true))]);
+        let declared =
+            runx_contracts::DeclaredInputs::from([("objective".to_owned(), string_input(true))]);
         let supplied = JsonObject::from([
             (
                 "objective".to_owned(),
@@ -731,7 +737,8 @@ mod tests {
     #[test]
     fn workflow_tool_inputs_still_project_ambient_parameters()
     -> Result<(), Box<dyn std::error::Error>> {
-        let declared = BTreeMap::from([("objective".to_owned(), string_input(true))]);
+        let declared =
+            runx_contracts::DeclaredInputs::from([("objective".to_owned(), string_input(true))]);
         let supplied = JsonObject::from([
             (
                 "objective".to_owned(),
@@ -790,7 +797,7 @@ mod tests {
                 ),
             ])),
         };
-        let declared = BTreeMap::from([("resources".to_owned(), resources)]);
+        let declared = runx_contracts::DeclaredInputs::from([("resources".to_owned(), resources)]);
         let supplied = JsonObject::from([(
             "resources".to_owned(),
             JsonValue::Object(JsonObject::from([(
@@ -882,7 +889,7 @@ mod tests {
             ])),
         };
         let direction = string_input(true);
-        let declared = BTreeMap::from([
+        let declared = runx_contracts::DeclaredInputs::from([
             ("direction".to_owned(), direction),
             ("resources".to_owned(), resources),
         ]);
@@ -925,7 +932,7 @@ mod tests {
     #[test]
     fn a_method_admits_only_inputs_that_meet_its_constraints_across_fields()
     -> Result<(), Box<dyn std::error::Error>> {
-        let declared = BTreeMap::from([
+        let declared = runx_contracts::DeclaredInputs::from([
             ("url".to_owned(), string_input(false)),
             ("owner".to_owned(), string_input(false)),
             ("name".to_owned(), string_input(false)),

@@ -155,6 +155,12 @@ pub struct AgentTask {
     /// caller's history. False keeps only the step's explicitly selected context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_inherit: Option<bool>,
+    /// The step writes in the workspace's voice, so its turn is given the
+    /// voice file: the step's `context.voice: true`. The workspace chooses
+    /// the voice; a step says only that it writes in it. A turn that writes
+    /// nothing in it isn't given it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_voice: bool,
     /// The earlier steps' outputs of context entries the turn is given: the
     /// step's `context.entries`, each a step's field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

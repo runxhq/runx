@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use runx_contracts::JsonValue;
+use runx_contracts::{JsonObject, JsonValue};
 use runx_receipts::ReceiptTreeConfig;
 use runx_runtime::{
     DrivePolicy, LocalOrchestrator, LocalReceiptStore, RUNX_RECEIPT_DIR_ENV, ResumeRequest,
@@ -210,7 +210,7 @@ fn configured_model_credentials_do_not_enable_drive_without_run_consent()
         receipt_dir: None,
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -241,7 +241,7 @@ fn native_agent_task_skill_run_infers_bundled_tool_roots() -> Result<(), Box<dyn
         receipt_dir: None,
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -296,7 +296,7 @@ fn native_skill_run_resumes_and_seals_receipt() -> Result<(), Box<dyn std::error
             receipt_dir: Some(receipt_dir.clone()),
             run_id: Some("code-intake-run".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -385,7 +385,7 @@ fn native_skill_run_treats_structured_stdout_as_claim_not_receipt_proof()
             receipt_dir: Some(receipt_dir.clone()),
             run_id: Some("malicious-stdout-run".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -449,7 +449,7 @@ fn native_skill_run_preserves_deferred_outcome() -> Result<(), Box<dyn std::erro
             receipt_dir: Some(receipt_dir.clone()),
             run_id: Some("code-intake-deferred".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -495,7 +495,7 @@ fn native_skill_run_uses_runtime_receipt_path_resolution() -> Result<(), Box<dyn
             receipt_dir: None,
             run_id: Some("env-receipt-run".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: [(
                 RUNX_RECEIPT_DIR_ENV.to_owned(),
                 env_receipt_dir.to_string_lossy().into_owned(),
@@ -555,7 +555,7 @@ methods:
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: [
             (
                 RUNX_RECEIPT_VERIFY_KID_ENV.to_owned(),
@@ -647,7 +647,7 @@ methods:
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::from([("value".to_owned(), JsonValue::String("runx".to_owned()))]),
+        inputs: JsonObject::from([("value".to_owned(), JsonValue::String("runx".to_owned()))]),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -764,7 +764,7 @@ methods:
             receipt_dir: Some(temp.path().join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([("shape".to_owned(), JsonValue::String(shape.to_owned()))]),
+            inputs: JsonObject::from([("shape".to_owned(), JsonValue::String(shape.to_owned()))]),
             env: path_env(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -881,7 +881,7 @@ methods:
             receipt_dir: Some(temp.path().join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::from([("value".to_owned(), JsonValue::String("runx".to_owned()))]),
+            inputs: JsonObject::from([("value".to_owned(), JsonValue::String("runx".to_owned()))]),
             env: path_env(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -1024,7 +1024,7 @@ methods:
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -1071,7 +1071,7 @@ fn native_skill_run_uses_production_receipt_signing_env() -> Result<(), Box<dyn 
             receipt_dir: Some(receipt_dir.clone()),
             run_id: Some("production-signed-run".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: env.clone(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -1119,7 +1119,7 @@ fn native_skill_run_signs_with_the_selected_home_key() -> Result<(), Box<dyn std
             receipt_dir: Some(receipt_dir.clone()),
             run_id: Some("home-signed-run".to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: env.clone(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -1188,7 +1188,7 @@ fn native_workflow_skill_run_pauses_and_resumes_agent_task()
         JsonValue::String("Workflow bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let initial = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -1369,7 +1369,7 @@ fn native_workflow_transition_gate_allows_declared_agent_output()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -1399,7 +1399,7 @@ fn native_workflow_transition_gate_allows_declared_agent_output()
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -1449,28 +1449,28 @@ methods:
     )?;
     let receipt_dir = temp.path().join("receipts");
     let evidence_root = temp.path().join("evidence").to_string_lossy().into_owned();
-    let request = |answers: Option<runx_contracts::ResumeDocument>,
-                   inputs: BTreeMap<String, JsonValue>| SkillRunRequest {
-        current_context: Vec::new(),
-        historical_context: Vec::new(),
-        run_authority: None,
-        act: None,
-        skill_path: skill_dir.clone(),
-        receipt_dir: Some(receipt_dir.clone()),
-        run_id: Some("run_continuation".to_owned()),
-        answers: answers.map(|document| runx_runtime::Answers {
-            document,
-            by: runx_contracts::Answerers::terminal("person".into()),
-        }),
-        inputs,
-        env: BTreeMap::new(),
-        cwd: temp.path().to_path_buf(),
-        drive: Default::default(),
-    };
+    let request =
+        |answers: Option<runx_contracts::ResumeDocument>, inputs: JsonObject| SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir.clone(),
+            receipt_dir: Some(receipt_dir.clone()),
+            run_id: Some("run_continuation".to_owned()),
+            answers: answers.map(|document| runx_runtime::Answers {
+                document,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            }),
+            inputs,
+            env: BTreeMap::new(),
+            cwd: temp.path().to_path_buf(),
+            drive: Default::default(),
+        };
 
     let paused = run_skill(request(
         None,
-        BTreeMap::from([("evidence_root".to_owned(), JsonValue::String(evidence_root))]),
+        JsonObject::from([("evidence_root".to_owned(), JsonValue::String(evidence_root))]),
     ))?;
     assert_eq!(paused.status, runx_runtime::RunStatus::NeedsAgent);
     let answers = crate::support::bind_resume(
@@ -1480,7 +1480,7 @@ methods:
         serde_json::json!({ "approvals": { "continuation": true } }),
     )?;
 
-    let resumed = run_skill(request(Some(answers), BTreeMap::new()))?;
+    let resumed = run_skill(request(Some(answers), JsonObject::new()))?;
     assert_eq!(resumed.status, runx_runtime::RunStatus::Sealed);
     Ok(())
 }
@@ -1500,7 +1500,7 @@ fn native_workflow_guard_rejects_skill_claim_as_fact() -> Result<(), Box<dyn std
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -1530,7 +1530,7 @@ fn native_workflow_guard_rejects_skill_claim_as_fact() -> Result<(), Box<dyn std
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -1565,7 +1565,7 @@ fn native_workflow_skill_run_pauses_and_resumes_nested_agent_skill()
         JsonValue::String("Nested agent bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let initial = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -1680,7 +1680,7 @@ methods:
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -1782,7 +1782,7 @@ fn run_context_entries_skill(
         receipt_dir: Some(root.join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: path_env(),
         cwd: root.to_path_buf(),
         drive: Default::default(),
@@ -1886,7 +1886,7 @@ fn turn_context_inheritance_preserves_the_steps_explicit_selection()
             receipt_dir: Some(temp.path().join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: path_env(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -2057,7 +2057,7 @@ fn a_child_turn_of_the_hosts_package_is_given_its_shareable_context_and_none_kep
                 receipt_dir: Some(temp.path().join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env: path_env(),
                 cwd: temp.path().to_path_buf(),
                 drive: Default::default(),
@@ -2407,7 +2407,7 @@ fn an_output_naming_the_context_entry_packet_is_checked_against_it()
             receipt_dir: Some(root.join("receipts")),
             run_id: None,
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: path_env(),
             cwd: root.to_path_buf(),
             drive: Default::default(),
@@ -2478,7 +2478,7 @@ fn waiting_reason(root: &Path, skill_dir: PathBuf) -> Result<String, Box<dyn std
         receipt_dir: Some(root.join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: path_env(),
         cwd: root.to_path_buf(),
         drive: Default::default(),
@@ -2548,7 +2548,7 @@ fn run_workspace_echo(
         receipt_dir: Some(root.join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: cwd.to_path_buf(),
         drive: Default::default(),
@@ -2649,7 +2649,7 @@ fn a_run_whose_runx_home_fell_back_reads_no_workspace_id_whatever_the_workspace_
                 receipt_dir: Some(temp.path().join("receipts")),
                 run_id: None,
                 answers: None,
-                inputs: BTreeMap::new(),
+                inputs: JsonObject::new(),
                 env,
                 cwd: workspace.clone(),
                 drive: Default::default(),
@@ -2733,7 +2733,7 @@ fn context_skill_refusal(
         receipt_dir: Some(root.join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: root.to_path_buf(),
         drive: Default::default(),
@@ -2755,7 +2755,7 @@ fn native_workflow_skill_run_executes_local_tool_step() -> Result<(), Box<dyn st
         JsonValue::String("Workflow tool bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
     let env = [(
         "RUNX_TOOL_ROOTS".to_owned(),
         tool_root.to_string_lossy().into_owned(),
@@ -2811,7 +2811,7 @@ fn configured_model_credentials_do_not_enable_workflow_agent_without_run_consent
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -2855,7 +2855,7 @@ fn native_workflow_skill_run_resolves_agent_task_tool_output_context()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: env.clone(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -2879,7 +2879,7 @@ fn native_workflow_skill_run_resolves_agent_task_tool_output_context()
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -2932,7 +2932,7 @@ fn native_workflow_skill_resume_preserves_initial_inputs_for_later_tool_steps()
         ),
     ]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let pending = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -2967,7 +2967,7 @@ fn native_workflow_skill_resume_preserves_initial_inputs_for_later_tool_steps()
             document: answers.clone(),
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::from([(
+        inputs: JsonObject::from([(
             "evidence_root".to_owned(),
             JsonValue::String("/evidence/other".to_owned()),
         )]),
@@ -2993,7 +2993,7 @@ fn native_workflow_skill_resume_preserves_initial_inputs_for_later_tool_steps()
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3046,7 +3046,7 @@ fn native_workflow_skill_run_refuses_agent_output_envelope_claim()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: env.clone(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3075,7 +3075,7 @@ fn native_workflow_skill_run_refuses_agent_output_envelope_claim()
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: env.clone(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3097,7 +3097,7 @@ fn native_workflow_skill_run_refuses_agent_output_envelope_claim()
         receipt_dir: Some(receipt_dir),
         run_id: Some(run_id),
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3150,9 +3150,9 @@ methods:
     for (method, inputs) in [
         (
             "run",
-            BTreeMap::from([("value".to_owned(), JsonValue::Null)]),
+            JsonObject::from([("value".to_owned(), JsonValue::Null)]),
         ),
-        ("defaulted", BTreeMap::new()),
+        ("defaulted", JsonObject::new()),
     ] {
         let request = with_test_signing_env(SkillRunRequest {
             current_context: Vec::new(),
@@ -3197,7 +3197,7 @@ fn native_workflow_skill_run_omits_missing_optional_workflow_input_references()
         JsonValue::String("Workflow optional JSON bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
     let env = [(
         "RUNX_TOOL_ROOTS".to_owned(),
         tool_root.to_string_lossy().into_owned(),
@@ -3248,7 +3248,7 @@ fn native_workflow_skill_run_requires_declared_workflow_inputs()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3300,7 +3300,7 @@ fn native_workflow_skill_resume_applies_approval_before_completing_step()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3327,7 +3327,7 @@ fn native_workflow_skill_resume_applies_approval_before_completing_step()
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3363,7 +3363,7 @@ fn native_workflow_skill_resume_approves_only_what_the_run_waits_on()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: Some(run_id.clone()),
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3428,7 +3428,7 @@ fn native_workflow_skill_resume_rejects_agent_answer_for_approval()
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3451,7 +3451,7 @@ fn native_workflow_skill_resume_rejects_agent_answer_for_approval()
             document: answers,
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3484,7 +3484,7 @@ fn native_workflow_skill_run_uses_canonical_tool_root() -> Result<(), Box<dyn st
         JsonValue::String("Workflow tool bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let result = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -3521,7 +3521,7 @@ fn native_workflow_skill_run_merges_imported_workflow_skill_tool_roots()
         JsonValue::String("Workflow tool bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let result = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -3610,7 +3610,7 @@ fn native_workflow_skill_run_executes_nested_process_tool_skill()
         JsonValue::String("Nested workflow bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let result = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -3705,7 +3705,7 @@ fn native_workflow_skill_run_executes_nested_registry_skill()
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3807,7 +3807,7 @@ fn native_workflow_skill_run_rejects_unsigned_nested_registry_skill()
     let registry = registry_child()?;
     registry.tamper("acme/registry-child", "1.0.0", |record| {
         if let Some(record) = record.as_object_mut() {
-            record.remove("signed_manifest");
+            record.shift_remove("signed_manifest");
         }
     })?;
     let skill_dir = write_workflow_nested_registry_skill(temp.path())?;
@@ -3863,7 +3863,7 @@ fn native_workflow_skill_run_rejects_a_nested_registry_skill_the_project_does_no
         receipt_dir: Some(receipt_dir),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -3892,7 +3892,7 @@ fn native_workflow_skill_run_does_not_rerun_final_step() -> Result<(), Box<dyn s
         JsonValue::String(count_file.to_string_lossy().into_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let request = SkillRunRequest {
         current_context: Vec::new(),
@@ -3991,7 +3991,7 @@ fn native_workflow_skill_run_executes_workflow_stage_process_tool_skill()
         JsonValue::String("Stage workflow bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let result = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -4035,7 +4035,7 @@ fn native_workflow_skill_run_executes_nested_x_yaml_method_skill()
         JsonValue::String("Method manifest bug".to_owned()),
     )]
     .into_iter()
-    .collect::<BTreeMap<_, _>>();
+    .collect::<JsonObject>();
 
     let result = run_skill(SkillRunRequest {
         current_context: Vec::new(),
@@ -4076,7 +4076,7 @@ fn native_skill_run_accepts_named_start_and_requires_identity_for_answers()
         receipt_dir: None,
         run_id: Some("code-intake-run".to_owned()),
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -4097,7 +4097,7 @@ fn native_skill_run_accepts_named_start_and_requires_identity_for_answers()
             document: runx_contracts::ResumeDocument::default(),
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -4123,7 +4123,7 @@ fn native_skill_run_accepts_named_start_and_requires_identity_for_answers()
             document: runx_contracts::ResumeDocument::default(),
             by: runx_contracts::Answerers::terminal("person".into()),
         }),
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -5121,7 +5121,7 @@ fn native_workflow_when_skips_unselected_branch() -> Result<(), Box<dyn std::err
         receipt_dir: Some(receipt_dir.clone()),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::new(),
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -5149,7 +5149,7 @@ fn native_workflow_when_skips_unselected_branch() -> Result<(), Box<dyn std::err
                 )?,
                 by: runx_contracts::Answerers::terminal("person".into()),
             }),
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
             drive: Default::default(),
@@ -5305,7 +5305,7 @@ fn a_candidates_test_reads_its_registry_children_without_running_host_processes(
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -5385,7 +5385,7 @@ fn a_candidates_cases_come_out_one_by_one_and_cannot_start_a_process()
             run_id: None,
             answers: None,
             inputs: allow
-                .map(|value| BTreeMap::from([("allow".to_owned(), JsonValue::Bool(value))]))
+                .map(|value| JsonObject::from([("allow".to_owned(), JsonValue::Bool(value))]))
                 .unwrap_or_default(),
             env: path_env(),
             cwd: temp.path().to_path_buf(),
@@ -5540,7 +5540,7 @@ fn a_registry_reference_validates_the_released_copy_without_adding_it_to_the_wor
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: None,
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env,
         cwd: temp.path().to_path_buf(),
         drive: Default::default(),
@@ -5633,7 +5633,7 @@ fn a_second_driver_of_a_run_never_runs_its_step_again() -> Result<(), Box<dyn st
         receipt_dir: Some(root.path().join("receipts")),
         run_id: Some("run_race".to_owned()),
         answers: None,
-        inputs: BTreeMap::new(),
+        inputs: JsonObject::new(),
         env: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
         cwd: root.path().to_path_buf(),
         drive: Default::default(),
@@ -5691,7 +5691,7 @@ fn two_asks(root: &Path, run_id: &str) -> Result<PathBuf, Box<dyn std::error::Er
             receipt_dir: Some(root.join("receipts")),
             run_id: Some(run_id.to_owned()),
             answers: None,
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: BTreeMap::new(),
             cwd: root.to_path_buf(),
             drive: DrivePolicy::HostDriven,
@@ -5911,7 +5911,7 @@ impl Gate {
                 document,
                 by: runx_contracts::Answerers::terminal("person".into()),
             }),
-            inputs: BTreeMap::new(),
+            inputs: JsonObject::new(),
             env: self.env.clone(),
             cwd: self.temp.path().to_path_buf(),
             drive: Default::default(),

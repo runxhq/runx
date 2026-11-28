@@ -68,7 +68,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use runx_contracts::JsonValue;
+    use runx_contracts::{JsonObject, JsonValue};
 
     use crate::execution::run_record::{Replayed, RunLog};
     use crate::kernel::store::KernelStore;
@@ -120,7 +120,7 @@ methods:
                     receipt_dir: Some(root.join("receipts")),
                     run_id: None,
                     answers: None,
-                    inputs: BTreeMap::from([(
+                    inputs: JsonObject::from([(
                         "value".to_owned(),
                         JsonValue::String("same".to_owned()),
                     )]),

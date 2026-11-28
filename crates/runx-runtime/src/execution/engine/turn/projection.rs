@@ -686,8 +686,8 @@ pub(crate) fn model_view(result: &TurnCallResult) -> TurnCallView {
     if let (CallTarget::Load, TurnCallViewOutcome::Completed { output, .. }) =
         (&result.target, &mut view.outcome)
     {
-        output.remove("manual");
-        output.remove("tools");
+        output.shift_remove("manual");
+        output.shift_remove("tools");
     }
     project_operation(&mut view);
     view
@@ -971,12 +971,12 @@ mod tests {
         let offered = Offered::new(&tools, Some(&complete), false, None)?;
         assert_eq!(
             offered.whose("script", &given).as_deref(),
-            Some("contents and path are fs_write's: call fs_write with them")
+            Some("path and contents are fs_write's: call fs_write with them")
         );
         let answering = Offered::new(&tools[..1], Some(&complete), false, None)?;
         assert_eq!(
             answering.whose("script", &given).as_deref(),
-            Some("contents and path are turn_complete's, inside draft.writes[]: give them there")
+            Some("path and contents are turn_complete's, inside draft.writes[]: give them there")
         );
         let source: JsonObject = serde_json::from_value(serde_json::json!({"source": "x"}))?;
         assert_eq!(offered.whose("script", &source), None);

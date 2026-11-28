@@ -596,11 +596,11 @@ fn block_on<T>(deadline: Option<Duration>, future: impl Future<Output = T>) -> R
 /// A tool result as one value: its structured content, else its one JSON
 /// text content, else its content.
 fn tool_value(mut answer: JsonObject) -> JsonValue {
-    if let Some(structured @ JsonValue::Object(_)) = answer.remove("structuredContent") {
+    if let Some(structured @ JsonValue::Object(_)) = answer.shift_remove("structuredContent") {
         return structured;
     }
     let content = answer
-        .remove("content")
+        .shift_remove("content")
         .unwrap_or(JsonValue::Array(Vec::new()));
     if let Some([JsonValue::Object(item)]) = content.as_array().map(Vec::as_slice)
         && item.get("type").and_then(JsonValue::as_str) == Some("text")

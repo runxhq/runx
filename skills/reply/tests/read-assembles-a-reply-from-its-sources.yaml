@@ -1,0 +1,35 @@
+name: read-assembles-a-reply-from-its-sources
+inputs:
+  sender: {name: Driftwood support}
+  recipient: {name: a customer}
+  message:
+    subject: Questions about the Team plan
+    text: "Hi there,\n\n1. How often does Driftwood check a monitor on this plan?\n2. Can we password protect a status page on the Team plan?\n\nThanks!"
+  sources:
+  - id: 1
+    from: docs/plans.md
+    text: "Team: US$29 a month, 50 monitors, checked every minute, with SSO."
+  - id: 2
+    from: docs/status-pages.md
+    text: Pages are public unless a password is set, which only Business allows.
+  footer: Driftwood support
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "How often does Driftwood check a monitor on this plan?", answered_by: [1], calls_for: null, value: null}
+      - {quote: "Can we password protect a status page on the Team plan?", answered_by: [2], calls_for: null, value: null}
+expect:
+  status: sealed
+  steps: [given, read, settle]
+  step_outputs:
+    settle:
+      subset:
+        reply_result:
+          outcome: reply
+          open: []
+          reply:
+            text: "Team: US$29 a month, 50 monitors, checked every minute, with SSO.\n\nPages are public unless a password is set, which only Business allows.\n\nDriftwood support"
+            sources: [1, 2]
+            answers: []

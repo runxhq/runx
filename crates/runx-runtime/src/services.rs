@@ -26,11 +26,11 @@ pub(crate) use workspace_files::{
     ArtifactPageEncoding, ArtifactRecordPage, DEFAULT_ARTIFACT_PAGE_BYTES, FileSecrets, InputPaths,
     LocalArtifactService, MAX_ARTIFACT_BYTES, PACKAGE_BASE, Rooted, ScopedRead, WorkspaceFile,
     admit_non_secret, admit_relative, is_project_artifact, is_secret_path, package_path,
-    persist_canonical_json_artifact, persist_json_bytes, resolve_read_root, resolve_scoped_root,
-    rooted,
+    persist_json_bytes, resolve_read_root, resolve_scoped_root, rooted,
 };
 pub use workspace_files::{
-    WorkspaceFileError, persist_json_artifact, read_json_artifact, read_workspace_text,
+    WorkspaceFileError, persist_canonical_json_artifact, persist_json_artifact, read_json_artifact,
+    read_workspace_text,
 };
 
 #[cfg(test)]

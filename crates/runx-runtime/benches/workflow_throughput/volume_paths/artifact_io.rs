@@ -227,7 +227,7 @@ impl ToolCalls {
 
 fn admit(calls: &ToolCalls, input: &JsonObject) -> Result<String, Box<dyn Error>> {
     wrapped_data(calls.call("artifact.admit", input.clone())?, "artifact")?
-        .remove("ref")
+        .shift_remove("ref")
         .and_then(|value| match value {
             JsonValue::String(value) => Some(value),
             _ => None,

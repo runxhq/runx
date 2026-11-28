@@ -986,7 +986,7 @@ impl Host for FixtureHost<'_> {
                 };
                 let response = self
                     .worked
-                    .remove(address)
+                    .shift_remove(address)
                     .or_else(|| answers.get(id).cloned())
                     .map(|answer| ResolutionResponse {
                         by: case_agent(),

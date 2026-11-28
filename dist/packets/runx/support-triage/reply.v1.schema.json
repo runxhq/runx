@@ -4,15 +4,46 @@
   "x-runx-packet-id": "runx/support-triage.reply.v1",
   "additionalProperties": false,
   "properties": {
-    "classification": {
-      "enum": [
-        "how_to",
-        "billing",
-        "account_access",
-        "bug",
-        "abuse",
-        "unknown"
-      ]
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "quote",
+          "state"
+        ],
+        "properties": {
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "answered",
+              "does",
+              "open"
+            ]
+          },
+          "answered_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "desk": {
+            "enum": [
+              "engineering",
+              "billing",
+              "account",
+              "abuse"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
     },
     "context_digest": {
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -21,46 +52,58 @@
     "decision": {
       "enum": [
         "ready",
-        "held"
+        "held",
+        "nothing"
       ]
     },
     "delivery_status": {
       "const": "not_sent"
     },
+    "desks": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "engineering",
+          "billing",
+          "account",
+          "abuse"
+        ]
+      }
+    },
     "draft_email": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "maxLength": 20000,
-          "minLength": 1,
-          "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
         },
-        "subject": {
-          "maxLength": 2000,
-          "minLength": 1,
-          "type": "string"
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "subject": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "subject",
+            "body"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "subject",
-        "body"
-      ],
-      "type": [
-        "object",
-        "null"
       ]
     },
     "evidence": {
+      "type": "array",
       "items": {
         "additionalProperties": false,
         "properties": {
           "quote": {
-            "maxLength": 4000,
             "minLength": 1,
             "type": "string"
           },
           "source_id": {
-            "maxLength": 1000,
             "minLength": 1,
             "type": "string"
           }
@@ -70,43 +113,13 @@
           "quote"
         ],
         "type": "object"
-      },
-      "maxItems": 50,
-      "type": "array"
+      }
     },
-    "missing_context": {
+    "open": {
+      "type": "array",
       "items": {
-        "maxLength": 2000,
-        "minLength": 1,
         "type": "string"
-      },
-      "maxItems": 30,
-      "type": "array"
-    },
-    "operator_notes": {
-      "items": {
-        "maxLength": 2000,
-        "minLength": 1,
-        "type": "string"
-      },
-      "maxItems": 30,
-      "type": "array"
-    },
-    "rationale": {
-      "maxLength": 5000,
-      "minLength": 1,
-      "type": "string"
-    },
-    "recommended_path": {
-      "enum": [
-        "reply_draft",
-        "request_info",
-        "engineering_intake",
-        "billing_review",
-        "account_review",
-        "abuse_review",
-        "manual_review"
-      ]
+      }
     },
     "request_digest": {
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -114,53 +127,19 @@
     },
     "schema": {
       "const": "runx/support-triage.reply.v1"
-    },
-    "severity": {
-      "enum": [
-        "low",
-        "medium",
-        "high",
-        "critical"
-      ]
-    },
-    "validation": {
-      "additionalProperties": false,
-      "properties": {
-        "findings": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "status": {
-          "enum": [
-            "pass",
-            "fail"
-          ]
-        }
-      },
-      "required": [
-        "status",
-        "findings"
-      ],
-      "type": "object"
     }
   },
   "required": [
-    "classification",
-    "severity",
-    "recommended_path",
-    "rationale",
-    "evidence",
-    "missing_context",
-    "operator_notes",
-    "draft_email",
     "schema",
     "decision",
+    "asks",
+    "open",
+    "desks",
+    "evidence",
+    "draft_email",
     "delivery_status",
     "request_digest",
-    "context_digest",
-    "validation"
+    "context_digest"
   ],
   "type": "object"
 }

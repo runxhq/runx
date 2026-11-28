@@ -646,7 +646,7 @@ impl ToolExecutor for TurnCalls<'_> {
             Ok(()) => Ok(answer),
             Err(message) => Err(Unresolved {
                 message,
-                again: serde_json::to_vec(input).ok().map(|bytes| {
+                again: runx_contracts::to_canonical_bytes(input).ok().map(|bytes| {
                     format!(
                         "{}@{}",
                         runx_contracts::sha256_prefixed(&bytes),
@@ -1090,10 +1090,10 @@ fn build_prompt(
     turns.push(AgentTurn::System(brief.system));
     turns.extend(brief.earlier.into_iter().map(|said| match said {
         brief::Said::Person(text) => AgentTurn::User(text),
-        brief::Said::Runx(text) => AgentTurn::Assistant(super::agent_loop::ModelReply {
+        brief::Said::Runx(text) => AgentTurn::Assistant(Box::new(super::agent_loop::ModelReply {
             text: Some(text),
             ..Default::default()
-        }),
+        })),
     }));
     turns.push(AgentTurn::User(brief.opening));
     Ok(Prompt {
@@ -1286,7 +1286,7 @@ mod tests {
             JsonValue::String("bug report".to_owned()),
         );
         let mut envelope = prompt_envelope("Triage", inputs, Vec::new());
-        envelope.output = Some(BTreeMap::from([(
+        envelope.output = Some(runx_contracts::DeclaredOutputs::from([(
             "classification".to_owned(),
             OutputField {
                 schema: JsonObject::from([(

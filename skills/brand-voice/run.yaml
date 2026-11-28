@@ -106,6 +106,9 @@ methods:
           value: $steps.index.source_index.decision
           equals: ready
         agent: brand-voice-synthesize
+        # The brand's own VOICE.md is the guide this turn derives from.
+        context:
+          voice: true
         outputs:
           brand_voice_draft:
             type: object

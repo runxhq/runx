@@ -10,10 +10,10 @@ use thiserror::Error;
 mod artifacts;
 mod project_artifacts;
 
-pub(crate) use project_artifacts::{
-    is_project_artifact, persist_canonical_json_artifact, persist_json_bytes,
+pub(crate) use project_artifacts::{is_project_artifact, persist_json_bytes};
+pub use project_artifacts::{
+    persist_canonical_json_artifact, persist_json_artifact, read_json_artifact,
 };
-pub use project_artifacts::{persist_json_artifact, read_json_artifact};
 
 pub(crate) use artifacts::{
     ArtifactPageEncoding, ArtifactRecordPage, DEFAULT_ARTIFACT_PAGE_BYTES, LocalArtifactService,

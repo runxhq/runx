@@ -189,7 +189,7 @@ impl Loops {
         }
         if let Some(authority) = edit.authority {
             if authority.is_empty() {
-                map.remove("authority");
+                map.shift_remove("authority");
             } else {
                 map.insert("authority".to_owned(), Value::String(authority.to_owned()));
             }
@@ -220,7 +220,7 @@ impl Loops {
                 map.insert("goal".to_owned(), Value::Object(goal.clone()));
             }
             Some(None) => {
-                map.remove("goal");
+                map.shift_remove("goal");
             }
             None => {}
         }
@@ -230,7 +230,7 @@ impl Loops {
                 map.insert("ends".to_owned(), Value::String(ends.to_owned()));
             }
             Some(None) => {
-                map.remove("ends");
+                map.shift_remove("ends");
             }
             None => {}
         }
@@ -397,7 +397,7 @@ pub(crate) fn merged_inputs(
     for (name, value) in edit {
         match value {
             JsonValue::Null => {
-                written.remove(name);
+                written.shift_remove(name);
             }
             value => {
                 written.insert(name.clone(), json(value)?);

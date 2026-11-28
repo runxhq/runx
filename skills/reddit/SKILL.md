@@ -72,6 +72,8 @@ no universal safe number of posts and no guarantee against account action.
 
 ## Agent task: reddit-research
 
+Uses: [Reddit](#reddit), [Browser operation](#browser-operation), [Write in the account's voice](#write-in-the-accounts-voice), [Host task contracts](#host-task-contracts).
+
 The research turn resolves high-value targets before anything is written.
 
 When the operator asks *where* to contribute, target discovery is part of the

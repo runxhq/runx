@@ -21,12 +21,12 @@
 // one cohesive unit; splitting them would scatter the single source of truth for
 // the tool-use protocol.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use runx_contracts::{
-    JsonObject, JsonValue, OutputField, OutputValidationError, SealReason, validate_output_value,
+    JsonObject, JsonValue, OutputValidationError, SealReason, validate_output_value,
 };
 
 use super::agent::{AgentExecutionTelemetry, AgentToolExecutionTrace};
@@ -167,7 +167,7 @@ pub enum AgentTurn {
     /// ordinary tool results never get this role, even when they claim it.
     System(String),
     User(String),
-    Assistant(ModelReply),
+    Assistant(Box<ModelReply>),
     ToolResults(Vec<AgentToolResult>),
 }
 
@@ -701,7 +701,7 @@ pub struct AgentLoopConfig {
     /// The exact semantic output contract presented to the model and enforced
     /// before the loop accepts a final-result tool call. `None` is the canonical
     /// open-object contract, not an opt-out from validation.
-    pub final_result_output: Option<BTreeMap<String, OutputField>>,
+    pub final_result_output: Option<runx_contracts::DeclaredOutputs>,
     /// Exact root schema when packet contracts refine or wrap the field map.
     pub final_result_schema: Option<JsonValue>,
     /// The sizes of the parts its prompt was assembled from.
@@ -917,7 +917,8 @@ where
         *model_calls = model_calls.saturating_add(1);
         let started_at = crate::time::now_iso8601();
         match model.reply(tools, transcript, &ask) {
-            Ok(reply) => {
+            Ok(mut reply) => {
+                in_declared_order(&mut reply, tools);
                 executor.model_called(
                     meter.ended(
                         (started_at, sent),
@@ -1215,12 +1216,20 @@ where
         };
         if reply.schema_response {
             let mixed = !reply.tool_uses.is_empty();
+            let declared = offered
+                .definitions()
+                .iter()
+                .find(|tool| tool.name == config.final_result_tool);
             let submitted = reply
                 .text
                 .as_deref()
                 .and_then(|text| serde_json::from_str::<JsonValue>(text).ok())
-                .filter(|value| matches!(value, JsonValue::Object(_)));
-            transcript.push(AgentTurn::Assistant(reply));
+                .filter(|value| matches!(value, JsonValue::Object(_)))
+                .map(|value| match declared {
+                    Some(tool) => in_schema_order(value, &tool.input_schema),
+                    None => value,
+                });
+            transcript.push(AgentTurn::Assistant(Box::new(reply)));
             if mixed || ask.required_tool.as_ref() != Some(&config.final_result_tool) {
                 return Err(AgentLoopFailure::new(
                     AgentLoopFailureReason::ProviderFailed,
@@ -1305,7 +1314,7 @@ where
             ));
         }
         seen_tool_call_ids.extend(round_ids.into_iter().map(str::to_owned));
-        transcript.push(AgentTurn::Assistant(reply));
+        transcript.push(AgentTurn::Assistant(Box::new(reply)));
         // The whole batch is admitted before any of it runs, so no call has
         // effects a later call's refusal would strand. A batch that can't be
         // admitted whole runs nothing: each of its calls is answered with why,
@@ -1642,6 +1651,72 @@ impl CompletionRejection {
 }
 
 /// Resolve the submitted value and apply the same contract in either wire format.
+/// Put each call of `reply` in the order its tool's schema declares its
+/// fields in. A provider may hand a call's arguments back in any order, and
+/// what a model called or answered is recorded, and read by every step after
+/// it, in the order its schema was written in.
+fn in_declared_order(reply: &mut ModelReply, tools: &AgentToolNameMap) {
+    for use_ in &mut reply.tool_uses {
+        let Some(tool) = tools
+            .definitions()
+            .iter()
+            .find(|tool| tool.name == use_.name)
+        else {
+            continue;
+        };
+        let input = std::mem::replace(&mut use_.input, JsonValue::Null);
+        use_.input = in_schema_order(input, &tool.input_schema);
+    }
+}
+
+/// `value` with each object's fields in the order `schema` declares them, at
+/// every depth its `properties`, `additionalProperties` and `items` reach.
+/// Fields the schema doesn't name follow those it does, as they came, and a
+/// value its schema says nothing of is left as it is.
+fn in_schema_order(value: JsonValue, schema: &JsonValue) -> JsonValue {
+    let Some(schema) = schema.as_object() else {
+        return value;
+    };
+    match value {
+        JsonValue::Object(mut fields) => {
+            let further = schema.get("additionalProperties");
+            let Some(properties) = schema.get("properties").and_then(JsonValue::as_object) else {
+                return JsonValue::Object(match further {
+                    Some(further) => fields
+                        .into_iter()
+                        .map(|(name, field)| (name, in_schema_order(field, further)))
+                        .collect(),
+                    None => fields,
+                });
+            };
+            let mut ordered = runx_contracts::JsonObject::with_capacity(fields.len());
+            for (name, property) in properties.iter() {
+                if let Some(field) = fields.shift_remove(name) {
+                    ordered.insert(name.clone(), in_schema_order(field, property));
+                }
+            }
+            for (name, field) in fields {
+                let field = match further {
+                    Some(further) => in_schema_order(field, further),
+                    None => field,
+                };
+                ordered.insert(name, field);
+            }
+            JsonValue::Object(ordered)
+        }
+        JsonValue::Array(items) => match schema.get("items") {
+            Some(item) => JsonValue::Array(
+                items
+                    .into_iter()
+                    .map(|value| in_schema_order(value, item))
+                    .collect(),
+            ),
+            None => JsonValue::Array(items),
+        },
+        value => value,
+    }
+}
+
 fn check_completion<T: ToolExecutor + ?Sized>(
     config: &AgentLoopConfig,
     executor: &mut T,
@@ -1664,10 +1739,9 @@ fn check_completion<T: ToolExecutor + ?Sized>(
             format!("Final result does not match the declared output contract at {error}"),
             |message, other| format!("{message}; and at {other}"),
         ) + ".",
-        // A value's object keys are kept in order, so its bytes are its own.
-        failed: serde_json::to_vec(&value)
-            .ok()
-            .map(|bytes| runx_contracts::sha256_prefixed(&bytes)),
+        // Its canonical bytes: the same value is the same failure whatever
+        // order it was written in.
+        failed: runx_contracts::canonical_digest(&value).ok(),
     })?;
     Ok(value)
 }
@@ -1695,6 +1769,36 @@ mod tests {
             Ok(JsonValue::Object(usage)) => usage,
             _ => JsonObject::new(),
         }
+    }
+
+    /// A provider hands a call's arguments back in any order. What the model
+    /// answered is held in the order its schema declares, at every depth, so
+    /// the step after it reads it as its skill wrote it.
+    #[test]
+    fn a_reply_is_held_in_the_order_its_schema_declares() -> Result<(), serde_json::Error> {
+        let schema: JsonValue = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "asks": {"type": "array", "items": {"type": "object", "properties": {
+                    "quote": {"type": "string"},
+                    "answered_by": {"type": "array", "items": {"type": "integer"}},
+                    "calls_for": {"type": ["string", "null"]},
+                }}},
+                "by_name": {"type": "object", "additionalProperties": {"type": "object", "properties": {
+                    "first": {"type": "string"},
+                    "second": {"type": "string"},
+                }}},
+                "open": {"type": "object"},
+            },
+        }))?;
+        let came: JsonValue = serde_json::from_str(
+            r#"{"extra":1,"open":{"z":1,"a":2},"by_name":{"k":{"second":"b","first":"a"}},"asks":[{"calls_for":null,"answered_by":[2,1],"quote":"q","more":true}]}"#,
+        )?;
+        assert_eq!(
+            serde_json::to_string(&in_schema_order(came, &schema))?,
+            r#"{"asks":[{"quote":"q","answered_by":[2,1],"calls_for":null,"more":true}],"by_name":{"k":{"first":"a","second":"b"}},"open":{"z":1,"a":2},"extra":1}"#
+        );
+        Ok(())
     }
 
     #[test]
@@ -2424,7 +2528,7 @@ mod tests {
             max_empty_turn_resamples: 0,
             prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
-            final_result_output: Some(BTreeMap::from([(
+            final_result_output: Some(runx_contracts::DeclaredOutputs::from([(
                 "change_draft".to_owned(),
                 OutputField {
                     schema: JsonObject::from([(
@@ -2517,7 +2621,7 @@ mod tests {
             max_empty_turn_resamples: 0,
             prompt: PromptParts::default(),
             final_result_tool: FINAL.to_owned(),
-            final_result_output: Some(BTreeMap::from([(
+            final_result_output: Some(runx_contracts::DeclaredOutputs::from([(
                 "change_draft".to_owned(),
                 OutputField {
                     schema: JsonObject::from([(
@@ -2609,7 +2713,7 @@ mod tests {
                 }]))
             }
         }
-        let output = BTreeMap::from([
+        let output = runx_contracts::DeclaredOutputs::from([
             (
                 "draft".to_owned(),
                 OutputField {

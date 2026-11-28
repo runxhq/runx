@@ -185,7 +185,7 @@ impl IndexedSource {
 
     pub(super) fn index_material(&self) -> JsonValue {
         let mut value = self.as_json().as_object().cloned().unwrap_or_default();
-        value.remove("extracted");
+        value.shift_remove("extracted");
         value.insert(
             "extracted_digest".to_owned(),
             JsonValue::String(sha256_prefixed(self.extracted.as_bytes())),

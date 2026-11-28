@@ -1,0 +1,30 @@
+name: read-holds-an-ask-nothing-answers
+inputs:
+  sender: {name: Driftwood support}
+  recipient: {name: a customer}
+  message:
+    subject: Slack alerts & API limit increase
+    text: "Could you point me in the right direction for setting up alerts to a Slack channel?\n\nAlso, can you bump our rate limit up to 600 requests a minute for the next few days?"
+  sources:
+  - id: 1
+    from: docs/alerts.md
+    text: Alerts go by email, Slack or webhook, set per monitor under Alerts.
+  - id: 2
+    from: docs/api.md
+    text: Each token may make 120 requests a minute.
+host:
+  answers:
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "point me in the right direction for setting up alerts to a Slack channel?", answered_by: [1], calls_for: null, value: null}
+      - {quote: "can you bump our rate limit up to 600 requests a minute for the next few days?", answered_by: [], calls_for: null, value: null}
+expect:
+  status: sealed
+  step_outputs:
+    settle:
+      subset:
+        reply_result:
+          outcome: held
+          open: ["can you bump our rate limit up to 600 requests a minute for the next few days?"]
+          reply: null

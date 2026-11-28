@@ -3031,7 +3031,7 @@ fn applied(outcomes: Vec<JsonValue>) -> Result<Vec<JsonValue>, String> {
             match outcome.get("status").and_then(JsonValue::as_str) {
                 Some("applied") => Some(
                     outcome
-                        .remove("acknowledgement")
+                        .shift_remove("acknowledgement")
                         .ok_or_else(|| "an applied item carries no answer".to_owned()),
                 ),
                 Some(_) => None,

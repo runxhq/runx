@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use runx_contracts::{JsonValue, Receipt, RunOutcome};
+use runx_contracts::{JsonObject, JsonValue, Receipt, RunOutcome};
 use thiserror::Error;
 
 use super::prepared_skill::{
@@ -120,7 +120,7 @@ pub struct SkillRunRequest {
     /// person's approvals, each bound to the request it answers, or a close,
     /// and who they come from.
     pub answers: Option<Answers>,
-    pub inputs: BTreeMap<String, JsonValue>,
+    pub inputs: JsonObject,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
     /// Explicit consent for an in-process drive loop. The default is

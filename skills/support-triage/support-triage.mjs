@@ -1,101 +1,65 @@
-// Domain checks bind the support judgment to supplied evidence. Delivery and
-// its approval remain the responsibility of the downstream message operation.
+// A support request, answered through `reply`: the request and the product
+// evidence go in as a message and what the desk can say, the desks a request
+// can be passed to are what the desk does itself, and what comes back is
+// packed as the desk's decision. Nothing here reads the request's words.
 
-/** The customer's message, as the one a reply answers. */
-function theirMessage(request) {
-  const who = request.customer_name || request.customer_email;
-  return `${who ?? "The customer"} wrote${request.subject ? ` about "${request.subject}"` : ""}:\n\n${request.body}`;
-}
+/** The desks a request is passed to, each as the read is told it. */
+const DESKS = [
+  { id: "engineering", does: "Passes a fault in the product to engineering." },
+  { id: "billing", does: "Passes a wrong charge, a refund or an invoice to billing." },
+  { id: "account", does: "Passes a locked or lost sign-in to account review." },
+  { id: "abuse", does: "Passes abuse of the service to abuse review." },
+];
 
-/** The product passages the judgment quoted that its named supplied source holds. */
-function boundQuotes(request, documents, draft) {
-  const texts = new Map(documents.map((document) => [document.source_id, document.text]));
-  return (Array.isArray(draft.product_evidence) ? draft.product_evidence : [])
-    .filter((item) => item.source_id !== request.source && typeof item.quote === "string" && item.quote.trim() && texts.get(item.source_id)?.includes(item.quote))
-    .map((item) => item.quote);
-}
-
-/**
- * Why the judgment can't be answered with a reply: only a documented how-to
- * answer, with nothing missing, from supplied product passages it quoted, is.
- */
-function unanswerable(request, documents, draft) {
-  if (draft.recommended_path !== "reply_draft") return [];
-  const reasons = [];
-  if (draft.classification !== "how_to") reasons.push("This reply needs specialist review before customer drafting.");
-  if (draft.missing_context.length) reasons.push("Resolve missing context before presenting a definitive reply.");
-  const quoted = Array.isArray(draft.product_evidence) ? draft.product_evidence.length : 0;
-  const bound = boundQuotes(request, documents, draft).length;
-  if (bound === 0 || bound !== quoted) reasons.push("A product answer requires supplied product evidence.");
-  return reasons;
-}
-
-/**
- * What ghostwrite is given to write the reply, from the product passages the
- * judgment quoted, answering the customer's own message.
- */
-export function writing({ support_request: request, product_evidence: documents = [], policy, draft }) {
-  const write = draft.recommended_path === "reply_draft" && unanswerable(request, documents, draft).length === 0;
-  const who = request.customer_name || request.customer_email;
-  const whose = who ? who + "'s" : "the customer's";
-  const tone = typeof policy === "string" ? policy : typeof policy?.tone === "string" ? policy.tone : null;
+/** The request as `reply#read` takes it: a message, and each document a source by its place. */
+export function asked({ support_request: request, product_evidence: documents = [] }) {
+  const seen = new Set([request.source]);
+  for (const document of documents) {
+    if (seen.has(document.source_id)) throw new Error("support source references must be unique");
+    seen.add(document.source_id);
+  }
   return {
-    write,
-    writing: write ? {
-      objective: `Answer ${whose} support request with what the product documentation says.`,
-      audience: "the customer",
-      channel: "email",
-      facts: boundQuotes(request, documents, draft),
-      replying_to: theirMessage(request),
-      ...(tone ? { voice_guide: tone } : {}),
-    } : {},
+    sender: { name: "the support desk" },
+    recipient: {
+      name: request.customer_name || "the customer",
+      ...(request.customer_email ? { address: request.customer_email } : {}),
+    },
+    message: { ...(request.subject ? { subject: request.subject } : {}), text: request.body },
+    sources: documents.map((document, index) => ({ id: index + 1, from: document.source_id, text: document.text })),
+    does: DESKS,
   };
 }
 
-export default function finalize(inputs) {
-  const { support_request: request, product_evidence: documents = [], draft, written } = inputs;
-  const sources = new Map([[request.source, `${request.subject || ""}\n${request.body}`]]);
-  for (const document of documents) {
-    if (sources.has(document.source_id)) throw new Error("support source references must be unique");
-    sources.set(document.source_id, document.text);
-  }
-  const findings = [];
-  const requestQuote = draft.request_evidence?.quote;
-  const products = Array.isArray(draft.product_evidence) ? draft.product_evidence : [];
-  const evidence = typeof requestQuote === "string" && requestQuote.trim()
-    ? [{ source_id: request.source, quote: requestQuote }, ...products]
-    : [...products];
-  if (typeof requestQuote !== "string" || !requestQuote.trim()) findings.push("Customer request evidence is missing.");
-  if (products.some(item => item.source_id === request.source)) findings.push("Product evidence must name a supplied product source.");
-  for (const item of evidence) {
-    if (typeof item.quote !== "string" || !item.quote.trim() || !sources.get(item.source_id)?.includes(item.quote)) findings.push(`Unbound support evidence: ${item.source_id}`);
-  }
-  // ghostwrite wrote the reply, or withheld it for its reasons.
-  const reply = written?.data ?? written;
-  let draft_email = null;
-  findings.push(...unanswerable(request, documents, draft));
-  if (reply) {
-    if (reply.decision === "ready" && reply.validation?.status === "pass") {
-      draft_email = { subject: reply.draft.title, body: reply.draft.body };
-    } else {
-      const reasons = (Array.isArray(reply.review_checklist) ? reply.review_checklist : []).filter((reason) => typeof reason === "string" && reason.trim());
-      findings.push(`The reply was withheld: ${reasons[0] ?? "it isn't supported by the product evidence"}`);
-    }
-  }
+/**
+ * The desk's decision, from the read as `reply` settled it: a reply ready
+ * when every ask is answered from the documentation, held when an ask is
+ * open or a desk is called for, and nothing when the request asks nothing.
+ * Each ask keeps the customer's words and the documents that answer it.
+ */
+export default function finalize({ support_request: request, product_evidence: documents = [], read, request_digest, context_digest }) {
+  const named = (id) => documents[id - 1].source_id;
+  const asks = read.asks.map(({ quote, state, answered_by: by, calls_for: desk, why }) => ({
+    quote,
+    state,
+    ...(by ? { answered_by: by.map(named) } : {}),
+    ...(desk ? { desk } : {}),
+    ...(why ? { why } : {}),
+  }));
+  const desks = [...new Set(read.does.map((called) => called.id))];
+  const ready = read.outcome === "reply";
   return { support_triage_packet: {
     schema: "runx/support-triage.reply.v1",
-    decision: findings.length ? "held" : "ready",
-    classification: draft.classification,
-    severity: draft.severity,
-    recommended_path: findings.length ? "manual_review" : draft.recommended_path,
-    rationale: draft.rationale,
-    evidence,
-    missing_context: draft.missing_context,
-    operator_notes: draft.operator_notes,
-    draft_email: findings.length ? null : draft_email,
+    decision: ready ? "ready" : read.open.length > 0 || desks.length > 0 ? "held" : "nothing",
+    asks,
+    open: read.open,
+    desks,
+    evidence: [
+      ...read.asks.map((ask) => ({ source_id: request.source, quote: ask.quote })),
+      ...(ready ? read.reply.sources.map((id) => ({ source_id: named(id), quote: documents[id - 1].text })) : []),
+    ],
+    draft_email: ready ? { subject: request.subject ?? "", body: read.reply.text } : null,
     delivery_status: "not_sent",
-    request_digest: inputs.request_digest,
-    context_digest: inputs.context_digest,
-    validation: { status: findings.length ? "fail" : "pass", findings },
+    request_digest,
+    context_digest,
   }};
 }

@@ -9,40 +9,21 @@ inputs:
     text: Open Settings > Domains and select Verify. Pending records may take up to 24 hours to resolve.
 host:
   answers:
-    reader:
-      reading: {decision: ready, reason: ""}
-    author:
-      content_draft:
-        decision: ready
-        draft:
-          title: "Re: How do I verify my sending domain?"
-          statements:
-          - {said_by: "sender", source_digests: ["sha256:89a61cfbc42caf42ad05917ebb519591e75c9b7dd0024336dea689ae41018968"], support: ["Open Settings > Domains and select Verify."], text: "Open Settings > Domains and select Verify."}
-        review_checklist: []
-        context_binding: {applied: []}
-    judge:
-      draft:
-        classification: how_to
-        severity: low
-        recommended_path: reply_draft
-        rationale: The customer asks for a documented next step.
-        request_evidence:
-          quote: I added the DNS records.
-        product_evidence:
-        - source_id: docs:domain-verification
-          quote: Open Settings > Domains and select Verify.
-        missing_context: []
-        operator_notes:
-        - No account state was read.
+    read:
+      requirements: [fresh_context]
+      asks:
+      - {quote: "What should I check next?", answered_by: [1], calls_for: null, value: null}
 expect:
   status: sealed
-  steps: [request-digest, context-digest, judge, brief, reply, finalize-reply]
+  steps: [request-digest, context-digest, asked, answer, finalize]
   step_outputs:
-    finalize-reply:
+    finalize:
       subset:
         support_triage_packet:
           decision: ready
+          desks: []
+          open: []
           draft_email:
-            subject: 'Re: How do I verify my sending domain?'
-            body: Open Settings > Domains and select Verify.
+            subject: How do I verify my sending domain?
+            body: Open Settings > Domains and select Verify. Pending records may take up to 24 hours to resolve.
           delivery_status: not_sent

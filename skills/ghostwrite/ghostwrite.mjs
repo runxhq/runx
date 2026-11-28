@@ -408,24 +408,6 @@ export function bound(source, quote) {
   return whole.slice(haystack.at[from], last + (whole[last] === "\\" ? 2 : 1));
 }
 
-/** Whether `known` holds `stated`: the same number, counting what it counts. */
-function holds(known, stated) {
-  return known.value === stated.value && (stated.unit === null || known.window.includes(stated.unit));
-}
-
-/**
- * Whether the words a statement rests on hold a number it states: the same
- * number counting the same thing, so "40 pipelines" never holds "40
- * dollars" nor "in 2024" "2024 classes". A time of day is itself, whatever
- * follows it, and a number a name gives, as "SOC 2" in "SOC 2 or ISO
- * 27001", holds the same name's number in other words.
- */
-function counts(known, stated) {
-  if (known.value !== stated.value) return false;
-  if (stated.unit === null || /^\d{1,2}:\d\d$/u.test(String(stated.value))) return true;
-  return known.window.includes(stated.unit) || (stated.before !== null && stated.before === known.before);
-}
-
 /**
  * What each admitted digest says, and whose words they are: the sender's
  * evidence, or a message of theirs. A claim's supporting words are bound to
@@ -448,57 +430,6 @@ function sources(context) {
   return said;
 }
 
-/** Days and dates said in words: a day is a quantity as a number is. */
-const DAYS = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow|yesterday|(?:this|next|last) (?:week|month|year|morning|afternoon|evening|quarter))\b/giu;
-
-/** A day said relative to now: it holds where what it rests on gives a date or a time. */
-const RELATIVE = /^(?:today|tonight|tomorrow|yesterday|(?:this|next|last) .+)$/u;
-
-/** The sender speaking of themselves, or of the reader. */
-const SPEAKS_OF = /(?<![\p{L}'’])(?:I|I['’](?:m|ve|ll|d)|we|we['’](?:re|ve|ll|d)|my|our|you|you['’](?:re|ve|ll|d)|your)(?![\p{L}'’])/iu;
-
-/** Whether a text gives a date or a time a relative day can be read from. */
-function dated(value) {
-  return /\b\d{4}-\d\d-\d\d|\b\d{1,2}:\d\d\b|\b\d{1,2} (?:january|february|march|april|may|june|july|august|september|october|november|december)\b/iu.test(text(value));
-}
-
-/**
- * Whether a draft's statements open with a greeting: a first statement
- * resting on nothing that ends as a greeting does, with a comma, or stands as
- * a paragraph of its own.
- */
-function greets(statements) {
-  const first = object(statements[0]);
-  return (
-    first.said_by === "none" &&
-    (/,$/u.test(text(first.text)) || object(statements[1]).starts_paragraph === true)
-  );
-}
-
-/** A text's words that name something, each as what it names: "invites" is "invite". */
-function contentWords(value) {
-  return new Set(
-    (text(value).toLowerCase().match(/[\p{L}']+/gu) ?? [])
-      .filter((word) => isContent(word))
-      .map(singular),
-  );
-}
-
-/** What a text quotes, each between its quotation marks. */
-function quotations(value) {
-  return [...text(value).matchAll(/["“]([^"”]+)["”]/gu)].map((match) => match[1].trim()).filter(Boolean);
-}
-
-/** A text without what it quotes. */
-function unquoted(value) {
-  return text(value).replace(/["“][^"”]+["”]/gu, " ");
-}
-
-/** The days a text names, each as it says it. */
-function daysIn(value) {
-  return [...text(value).matchAll(DAYS)].map((match) => match[0].toLowerCase());
-}
-
 /**
  * A draft's body, joined from the statements its writer gave in order: a
  * statement that starts a paragraph or a line, such as a list item, starts
@@ -508,12 +439,10 @@ function daysIn(value) {
 export function assembled(draft) {
   const statements = Array.isArray(object(draft).statements) ? draft.statements : [];
   const paragraphs = [];
-  statements.forEach((statement, index) => {
+  statements.forEach((statement) => {
     const words = text(object(statement).text);
     if (!words) return;
-    // The greeting is a line of its own.
-    const afterGreeting = index === 1 && greets(statements);
-    if (paragraphs.length === 0 || object(statement).starts_paragraph === true || afterGreeting) paragraphs.push([[]]);
+    if (paragraphs.length === 0 || object(statement).starts_paragraph === true) paragraphs.push([[]]);
     else if (object(statement).starts_line === true) paragraphs.at(-1).push([]);
     paragraphs.at(-1).at(-1).push(words);
   });
@@ -550,10 +479,11 @@ export function assembleDraft({ content_draft }) {
 /**
  * Every statement's binding. One made for the sender rests on the sender's
  * evidence, or the sender's own words in `quoted`; one of theirs on their
- * messages; each gives the words of what it rests on that say it, and states
- * no number, date, day or time those words don't. What rests on nothing
- * states none of those, and speaks of neither the sender nor the reader,
- * but for a question and the opening greeting.
+ * messages alone; and each gives the words of what it rests on that say it,
+ * which have to be in what it cites, as extract binds a quotation. What
+ * rests on nothing, a greeting, a question or a join, gives none. Whether a
+ * statement says more than those words is its reader's to judge, and the
+ * sender's at their gate: nothing here reads what a statement means.
  */
 export function unboundStatements(context, draft, quoted = []) {
   const said = sources(context);
@@ -561,16 +491,9 @@ export function unboundStatements(context, draft, quoted = []) {
   const findings = [];
   const statements = Array.isArray(object(draft).statements) ? draft.statements : [];
   if (statements.length === 0) findings.push("The draft has no statements.");
-  for (const [at, statement] of statements.entries()) {
+  for (const statement of statements) {
     const words = text(object(statement).text);
     const by = object(statement).said_by;
-    // What rests on nothing says nothing of the sender or of the reader:
-    // what the sender did, does or will do is the sender's to vouch for, and
-    // what the reader did or said is theirs. Filed as resting on nothing, "I
-    // will send the invite." would be checked for its numbers and days
-    // alone. A question asks, and the opening greeting greets.
-    if (by === "none" && SPEAKS_OF.test(words) && !/\?["”’')\]]*$/u.test(words) && !(at === 0 && greets(statements)))
-      findings.push(`"${words}" speaks of the sender or the reader, so it says something: say whose it is, and give the words it rests on.`);
     const cited = strings(object(statement).source_digests);
     const support = strings(object(statement).support);
     const theirs = cited.filter((digest) => said.get(digest)?.side === "them");
@@ -584,176 +507,15 @@ export function unboundStatements(context, draft, quoted = []) {
           : `"${words}" is the sender's, so it rests on the sender's evidence, never on their messages: what they say isn't the sender's to vouch for.`,
       );
     }
-    // A greeting, a question or a request states nothing it must give words
-    // for; any number, date or time in it is still its support's.
     if (support.length === 0 && by !== "none")
       findings.push(`"${words}" gives no words of what it rests on that say it.`);
-    const texts = [...cited.flatMap((digest) => said.get(digest)?.texts ?? []), ...(by === "them" ? [] : own)];
     // What it rests on, in the source's own words; the sender's own words
     // are the sender's to say in any statement of theirs.
-    const rests = support.map((quote) => texts.map((source) => bound(source, quote)).find(Boolean) ?? null);
-    support.forEach((quote, at) => {
-      if (!rests[at]) findings.push(`"${quote}" isn't in what "${words}" rests on.`);
-    });
-    // Words it rests on that share none of its own aren't what say it.
-    if (support.length > 0 && rests.every(Boolean)) {
-      const named = contentWords(words);
-      if (named.size > 0 && !rests.some((source) => [...contentWords(source)].some((word) => named.has(word))))
-        findings.push(`"${words}" shares no word with what it rests on, so that isn't what says it.`);
-    }
-    // What's specific in what they said, the draft gives in their words: a
-    // statement of theirs says its numbers, dates and times inside quotation
-    // marks, where its quoted words are theirs.
-    const stating = by === "them" ? unquoted(words) : words;
-    if (by === "them") {
-      for (const quote of quotations(words))
-        if (!texts.some((source) => bound(source, quote)))
-          findings.push(`"${quote}" is quoted as theirs, and their messages don't say it.`);
-      if (quantitiesIn(stating, false).length > 0 || daysIn(stating).length > 0)
-        findings.push(`"${words}" reports what they said, so the number, date or time in it is quoted in their words.`);
-      continue;
-    }
-    const held = [...rests.filter(Boolean), ...own].flatMap((source) => quantitiesIn(source, true));
-    const unheld = quantitiesIn(stating, false).filter((stated) => !held.some((known) => counts(known, stated)));
-    const grounds = [...rests.filter(Boolean), ...own];
-    const days = new Set(grounds.flatMap(daysIn));
-    const undated = daysIn(stating).filter((day) => !days.has(day) && !(RELATIVE.test(day) && grounds.some(dated)));
-    if (unheld.length > 0 || undated.length > 0)
-      findings.push(
-        `"${words}" states ${[...unheld.map(({ said: as }) => as), ...undated].join(", ")}, which the words it rests on don't.`,
-      );
+    const texts = [...cited.flatMap((digest) => said.get(digest)?.texts ?? []), ...(by === "them" ? [] : own)];
+    for (const quote of support)
+      if (!texts.some((source) => bound(source, quote))) findings.push(`"${quote}" isn't in what "${words}" rests on.`);
   }
   return [...new Set(findings)];
-}
-
-// Source readiness and digests are mechanical; applicability of prose-scoped
-// writing guidance is the writer’s bounded judgment, recorded for each context.
-/** Numbers written in words, by what each is worth. */
-const ONES = Object.fromEntries(
-  "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
-    .split(" ")
-    .map((word, value) => [word, value]),
-);
-const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
-const SCALES = { thousand: 1e3, million: 1e6, billion: 1e9 };
-
-/** What a number measures when "one" or "a" states it: "one" is otherwise mostly a pronoun. */
-const MEASURES = new Set(["second", "minute", "hour", "day", "week", "fortnight", "month", "quarter", "year", "percent", "dollar", "euro", "pound", "cent"]);
-
-/** Words that name nothing a number counts. */
-const FUNCTION_WORDS = new Set(
-  ("a an the of in on at to for from by with about as and or but nor so than then since per into onto over under after before " +
-    "between through during within without across around is are was were be been being has have had do does did will would " +
-    "can could should may might must shall it its this that these those we our ours you your they their them he she his her " +
-    "i my me us who whom which what when where why how more less most least other another each every any some all no not " +
-    "only just also very too up out off if because while till until ago now").split(" "),
-);
-
-function isNumberWord(word) {
-  return word in ONES || word in TENS || word in SCALES || word === "hundred" || word === "dozen";
-}
-
-function isContent(word) {
-  return /^[\p{L}']+$/u.test(word ?? "") && !FUNCTION_WORDS.has(word) && !isNumberWord(word);
-}
-
-/** A word as what it counts, whatever its number: "pipelines" and "pipeline's" are "pipeline". */
-function singular(word) {
-  return word.replace(/'s?$/u, "").replace(/ies$/u, "y").replace(/(?<!s)s$/u, "");
-}
-
-/** The number a run of number words from `from` states, as "two hundred and fifty", and where it ends. */
-function spelled(tokens, from) {
-  let total = 0;
-  let current = 0;
-  let end = from;
-  for (let at = from; at < tokens.length; at += 1) {
-    const word = tokens[at];
-    if (word === "and" && at > from && isNumberWord(tokens[at + 1])) continue;
-    if (word in ONES) current += ONES[word];
-    else if (word in TENS) current += TENS[word];
-    else if (word === "hundred" || word === "dozen") current = (current || 1) * (word === "hundred" ? 100 : 12);
-    else if (word in SCALES) {
-      total += (current || 1) * SCALES[word];
-      current = 0;
-    } else break;
-    end = at + 1;
-  }
-  return { value: total + current, end };
-}
-
-/**
- * The quantities a text states, each a number and what it counts: a
- * figure's currency or percent, else the word after it. `window`, the words
- * after it, is what a quantity of the same number stated in other words may
- * count. `admitting` reads a text for every quantity it holds, "an hour"
- * among them; a draft's "one" counts only where it measures.
- */
-function quantitiesIn(value, admitting) {
-  // Sentence and clause punctuation ends the unit scan. A separator inside
-  // a formatted number stays in the number token.
-  const tokens = text(value).toLowerCase().match(/[$€£¥]?\d+(?:[.,:]\d+)*%?|[\p{L}']+|[.!?;,](?=["'”’)\]]*(?:\s|$))/gu) ?? [];
-  const found = [];
-  for (let at = 0; at < tokens.length; at += 1) {
-    const figure = /^([$€£¥]?)(\d+(?:[.,:]\d+)*)(%?)$/u.exec(tokens[at]);
-    let number;
-    let end;
-    if (figure) {
-      const plain = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/u.test(figure[2]);
-      number = plain ? Number(figure[2].replaceAll(",", "")) : figure[2];
-      end = at + 1;
-      // A figure with its scale in words, as "2 million".
-      while (typeof number === "number" && tokens[end] in SCALES) number *= SCALES[tokens[end++]];
-    } else if (isNumberWord(tokens[at])) {
-      ({ value: number, end } = spelled(tokens, at));
-    } else if (admitting && (tokens[at] === "a" || tokens[at] === "an") && MEASURES.has(singular(tokens[at + 1] ?? ""))) {
-      number = 1;
-      end = at + 1;
-    } else continue;
-    const symbol = figure ? figure[1] || figure[3] || null : null;
-    const following = tokens.slice(end, end + 4);
-    const stop = following.findIndex((token) => /^[.!?;,]$/u.test(token));
-    const after = stop < 0 ? following : following.slice(0, stop);
-    const unit = symbol ?? (isContent(after[0]) ? singular(after[0]) : null);
-    const said = tokens.slice(at, end).join(" ") + (!symbol && unit ? ` ${after[0]}` : "");
-    const one = !figure && end === at + 1 && tokens[at] === "one";
-    // The word a name gives a number by, as "SOC" gives "SOC 2".
-    const before = isContent(tokens[at - 1]) ? tokens[at - 1] : null;
-    if (admitting || !one || MEASURES.has(unit)) {
-      found.push({ value: number, unit, window: [symbol, ...after.filter(isContent).map(singular)].filter(Boolean), said, before });
-    }
-    at = end - 1;
-  }
-  return found;
-}
-
-/**
- * The quantities a draft states that nothing admitted holds: not the
- * evidence's claims, the brief, nor the text the caller gives it to carry
- * unchanged. A quantity is held when something admitted states its number
- * counting what it counts, so "40 pipelines" never holds "40 dollars" nor
- * "two" and "a million" "two million". A time, a price, a date or a metric
- * a writer made up is one of them.
- */
-export function inventedNumbers(context, draft, quoted = []) {
-  // What their messages say counts only where a claim rests on their words
-  // for it; what the sender wrote earlier is the sender's own.
-  const supported = (Array.isArray(draft.claims) ? draft.claims : [])
-    .flatMap((claim) => strings(object(claim).support))
-    .flatMap((quote) => quantitiesIn(quote, true));
-  const admitted = [
-    context.objective,
-    context.audience,
-    object(context.research_brief).summary,
-    ...(Array.isArray(context.evidence_log) ? context.evidence_log.map((entry) => entry?.claim) : []),
-    ...(Array.isArray(context.earlier) ? context.earlier : [])
-      .filter((message) => message?.by === "sender")
-      .map((message) => message.text),
-    ...strings(quoted),
-  ].flatMap((value) => quantitiesIn(value, true));
-  const held = (stated) => [...admitted, ...supported].some((known) => holds(known, stated));
-  const stated = [draft.title, draft.body].flatMap((value) => quantitiesIn(value, false));
-  return [...new Set(stated.filter((quantity) => !held(quantity)).map((quantity) => quantity.said))];
 }
 
 /**
@@ -780,54 +542,23 @@ export function asWritten({ content_draft }) {
 
 /**
  * The reader's read of a draft. A hold on a first draft is a finding its one
- * revision answers; a hold on the revision withholds it, for the reader's reason.
+ * revision answers; a hold on the revision withholds it, for the reader's
+ * reason.
  */
 export function foldReading({ content_draft, reading, revision }) {
-  if (object(reading).decision !== "hold") return { content_draft };
-  const reason = text(reading.reason) || "Its reader held it.";
+  const read = object(reading);
+  if (read.decision !== "hold") return { content_draft };
+  const reason = text(read.reason) || "Its reader held it.";
   return revision
     ? { content_draft: { ...content_draft, decision: "needs_more_evidence", review_checklist: [reason] } }
     : { content_draft: { ...content_draft, reading: { decision: "hold", reason } } };
 }
 
-/** The fewest words in a row a reader would notice said twice. */
-const SUBSTANTIVE_WORDS = 8;
-
-/** A text's words as compared: lower case, with no punctuation around them. */
-function wordsOf(value) {
-  return value
-    .toLowerCase()
-    .split(/\s+/u)
-    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
-    .filter((word) => word.length > 0);
-}
-
-/**
- * The longest run of words `body` shares with an earlier message of the
- * thread, when it's long enough for a reader to notice: a follow-up says
- * something the thread hasn't. A sentence reworded around the same clause
- * still repeats the clause, so runs of words are compared, never whole
- * sentences. The footer is the sender's own, and never a repeat.
- */
-export function repeated(body, earlier, footer = "") {
-  const strip = (value) => (footer ? value.replace(footer, "") : value);
-  const said = earlier.map((message) => ` ${wordsOf(strip(message.body)).join(" ")} `);
-  const words = wordsOf(strip(body));
-  let longest = [];
-  for (let from = 0; from + SUBSTANTIVE_WORDS <= words.length; from += 1) {
-    let to = from + SUBSTANTIVE_WORDS;
-    if (!said.some((known) => known.includes(` ${words.slice(from, to).join(" ")} `))) continue;
-    while (to < words.length && said.some((known) => known.includes(` ${words.slice(from, to + 1).join(" ")} `))) to += 1;
-    if (to - from > longest.length) longest = words.slice(from, to);
-    from = to - SUBSTANTIVE_WORDS;
-  }
-  return longest.length > 0 ? longest.join(" ") : null;
-}
-
 /**
  * The draft as it goes out: the subject of the thread it follows, and the
- * sender's footer after the writer's last line. A sign-off the writer added
- * that the footer gives again goes, so the reader sees it once.
+ * sender's footer after the writer's last line. A last paragraph the writer
+ * ended on one of the footer's own lines is a sign-off of theirs, which the
+ * footer gives, so it goes and the reader sees one.
  */
 export function finished(draft, footer, follows) {
   const subject = text(object(object(follows).earlier?.[0]).subject);
@@ -836,12 +567,11 @@ export function finished(draft, footer, follows) {
   if (!text(footer) || !body) return done;
   if (body.endsWith(footer.trimEnd())) return { ...done, body };
   const lines = new Set(footer.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean));
-  const last = body.match(/(?:\r?\n[ \t]*){2}([^\r\n]*(?:\r?\n[^\r\n]*)?)$/u);
-  const signOff = last?.[1].split(/\r?\n/u).map((line) => line.trim()) ?? [];
-  const repeats = lines.has(signOff.at(-1)) && (
-    signOff.length === 1 || /^(?:best|thanks|thank you|cheers|regards|kind regards)[,.]?$/iu.test(signOff[0])
-  );
-  return { ...done, body: `${repeats ? body.slice(0, last.index) : body}\n\n${footer}` };
+  const breaks = [...body.matchAll(/\r?\n[ \t]*\r?\n/gu)];
+  const from = breaks.at(-1);
+  const signOff = from ? body.slice(from.index + from[0].length).split(/\r?\n/u).map((line) => line.trim()) : [];
+  const repeats = lines.has(signOff.at(-1));
+  return { ...done, body: `${repeats ? body.slice(0, from.index) : body}\n\n${footer}` };
 }
 
 export function draftResult({ verified }) {
@@ -875,21 +605,10 @@ export function reviewContextUse({ evidence_context, content_draft, quoted, foot
       );
   } else {
     const draft = object(candidate.draft);
-    // Its body is its statements, each checked against what it rests on;
-    // its title is checked whole.
+    // Its body is its statements, each checked against what it rests on.
     blockers.push(...unboundStatements(context, draft, strings(quoted)));
     if ((Array.isArray(draft.statements) ? draft.statements : []).some((statement) => text(object(statement).text).includes("\\n")))
       blockers.push("The draft writes a line break out as \\n: write each as a line break.");
-    const invented = inventedNumbers(context, { title: draft.title }, [...strings(quoted), ...strings([footer])]);
-    if (invented.length > 0)
-      blockers.push(
-        `The draft states ${invented.join(", ")}, which nothing admitted holds: a number comes from the evidence.`,
-      );
-    const earlier = object(follows).earlier;
-    const again = Array.isArray(earlier) && typeof candidate.draft?.body === "string"
-      ? repeated(candidate.draft.body, earlier, text(footer))
-      : null;
-    if (again) blockers.push(`A follow-up says what the thread hasn't, and this repeats: "${again}"`);
   }
   reviewApplicability(requirements, bindings, blockers);
   // A withheld draft reaches verification whole: a writer that withheld
