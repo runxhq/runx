@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { HISTORIES, HISTORY_ACTS, historiesOf, historyEntry, sentOf } from "./reflect.mjs";
+import { HISTORIES, HISTORY_ACTS, historiesOf, historyEntry, report, sentOf, windowNotice } from "./reflect.mjs";
 
 // A send as a sealed run's record holds it: a call to the mail slot's
 // message.send, its recorded output naming the recipient and subject.
@@ -68,4 +68,20 @@ test("a history is kept under the person, saying what was sent and where it's re
   assert.deepEqual(entry.sources, ["sha256:aa"]);
   assert.match(entry.text, /2026-11-23: outreach sent "Foiling your printed cartons", receipt sha256:aa\./);
   assert.ok(entry.summary.length <= 120);
+});
+
+
+test("a healthy sampled success asks for no report and sends no notice", async () => {
+  const survey = {
+    runs: 1,
+    resistance: [],
+    sampled: [{ skill: "example", method: "read", purpose: "Read a metric.", evidence: "sha256:sampled" }],
+  };
+  const findings = [{ criterion: "sampled_1", finding: { met: true, evidence: ["sha256:sampled"] } }];
+  const ctx = { skill() { assert.fail("A healthy sample does not need a reporting turn"); } };
+  const result = await report(ctx, { survey, findings });
+  assert.deepEqual(result.report, { quiet: true });
+  assert.deepEqual(windowNotice({
+    survey, proposals: [], observed: [], closed: [], report: result.report,
+  }), { changed: false, notices: [] });
 });

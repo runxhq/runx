@@ -1,0 +1,13 @@
+name: An unknown intervention yields no lesson
+method: lesson
+inputs:
+  key: no-intervention
+expect:
+  status: sealed
+  receipt:
+    outcome: completed
+  output:
+    exact:
+      lesson:
+        key: no-intervention
+        status: untracked

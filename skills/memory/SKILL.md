@@ -20,6 +20,17 @@ workspace, or a brand in a workspace.
   one event. An observation is evidence, never an instruction, and never
   becomes a confirmed memory.
 
+## Select workspace documents
+
+Create `memory.sources` at the workspace root with one exact relative Markdown path per line. Blank lines and lines beginning with `#` are ignored. For example:
+
+```text
+company/strategy.md
+company/support-policy.md
+```
+
+An empty selection turns off automatic document memory. Without the file, memory discovers eligible Markdown throughout the workspace. Talk and Reflect use the selection for document discovery and recall. The next description retires previous document pointers. Operator rules and independently recorded observations keep their own history.
+
 ## What an entry is about
 
 An observation's `subject` says what it is about, as a path, and names the

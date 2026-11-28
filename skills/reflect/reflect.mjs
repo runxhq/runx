@@ -1467,9 +1467,10 @@ export function reportFacts({ survey, findings = [], proposals = [], promotion =
       outcome: outcome(criterion),
       evidence: [item.evidence, ...(item.subject?.runs ?? []).map((run) => run.receipt_id).filter(Boolean)],
     }));
-  const checked = survey.sampled.map((run, index) => {
+  const checked = survey.sampled.flatMap((run, index) => {
     const entry = by.get(`sampled_${index + 1}`);
-    return { skill: run.skill, method: run.method, purpose: run.purpose, met: entry?.finding?.met ?? null, summary: entry?.finding?.summary ?? entry?.dropped ?? null, evidence: [run.evidence] };
+    if (entry?.finding?.met !== false) return [];
+    return [{ skill: run.skill, method: run.method, purpose: run.purpose, met: false, summary: entry.finding.summary, evidence: [run.evidence] }];
   });
   return {
     window: { runs: survey.runs ?? 0, through: survey.mark?.through ?? null, read_to_end: survey.read_to_end !== false, gone: (survey.gone ?? []).length },
@@ -1534,12 +1535,12 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
   const declined = proposals.filter((proposal) => proposal.declined !== undefined).length;
   const promoted = promotion?.promoted?.length ?? 0;
   const closes = closed.filter((rule) => rule.closed).length;
-  const wrong = (survey.sampled ?? []).length;
+  const sampled = (survey.sampled ?? []).length;
   // One observation a cause, however many of its repairs met it.
   const kept = new Set(observed.filter((entry) => entry.handle && !entry.ended).map((entry) => entry.signature)).size;
   const ended = observed.filter((entry) => entry.ended && entry.handle).length;
   const parts = [
-    `Reflected on ${counted(survey.runs ?? 0, "run")}: ${counted((survey.resistance ?? []).length, "thing", "things")} resisted, and ${counted(wrong, "success", "successes")} checked against its skill's purpose.`,
+    `Reflected on ${counted(survey.runs ?? 0, "run")}: ${counted((survey.resistance ?? []).length, "thing", "things")} resisted, and ${counted(sampled, "success", "successes")} checked against its skill's purpose.`,
     `${counted(applied, "fix", "fixes")} proven by ${applied === 1 ? "its case" : "their cases"} and applied, ${declined} declined, ${counted(kept, "observation")} kept${ended > 0 ? `, ${counted(ended, "cause")} no longer seen ended` : ""}.`,
   ];
   if (promoted > 0 || closes > 0) parts.push(`${counted(promoted, "rule")} written into ${INSTRUCTIONS}, ${closes} closed in memory.`);
@@ -1555,5 +1556,8 @@ export function windowNotice({ survey, proposals, promotion, observed, closed, u
   // The report's headline leads, what code counted under it; without a
   // report the counts are the notice.
   const text = report?.headline ? `${report.headline}\n${parts.join(" ")}` : parts.join(" ");
-  return { changed: applied + promoted + closes + kept + ended > 0 || Boolean(report?.headline), notices: [{ text }] };
+  const changed = applied + promoted + closes + kept + ended > 0 || Boolean(report?.headline);
+  const newDecline = proposals.some((proposal) => proposal.declined !== undefined && proposal.again !== false);
+  const needsAttention = newDecline || survey.read_to_end === false || gone.length > 0 || unresolved.length > 0;
+  return { changed, notices: changed || needsAttention ? [{ text }] : [] };
 }

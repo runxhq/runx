@@ -311,7 +311,7 @@ fn summary(
             .transpose()?,
         runs: run_counts(state),
         next_wake: loops
-            .next(name, state, now)?
+            .next(read, name, state, now)?
             .inspect(|next| read.observe_deadline((*next).into()))
             .map(stamp),
         retry_at: state.retry_at.map(stamp),

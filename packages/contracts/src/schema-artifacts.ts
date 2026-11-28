@@ -13985,6 +13985,25 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
+            "description": "The configured paid model needs a spending allowance in this loop.",
+            "properties": {
+              "guidance": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "kind": {
+                "const": "loop_budget",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "guidance"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "environment",

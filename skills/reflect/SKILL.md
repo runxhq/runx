@@ -1,6 +1,6 @@
 ---
 name: reflect
-description: Read the record since this reader's mark, lay out the checks it will be judged against, and keep what holds up as a change to the workspace the person approves.
+description: Evaluate the outcomes of deliberate changes, retain evidence for the next decision, and prove worthwhile workspace repairs before asking to apply them.
 ---
 # reflect
 
@@ -14,6 +14,50 @@ Use `repair` with a run and the event address of a declined operation to
 investigate one case. It follows the recorded decision receipt and uses the
 same proof and approval as the reflection window. An operator can name the
 original decision receipt for records made before the link was recorded.
+
+## Learn from an intervention
+
+Reflect can answer whether a deliberate change moved a real outcome enough to
+reuse it. The project supplies the measurement method and the evidence of
+application. Runx keeps the decision under one key in the workspace store.
+These methods require no model and perform no intervention themselves.
+
+1. Run an independent measurement and call `runx/reflect#track` with its run
+   ID, a stable intervention key, what will change, the desired direction,
+   the minimum material change, and the minimum sample count. Register
+   before applying. Choose the same key for retries and a new key for a
+   deliberately different experiment.
+2. Apply the change through its normal authority and approval path. Its readback
+   run returns an `intervention` object in one successful top-level step, with
+   `key`, `status: applied`, and `applied_at` from the system that applied it.
+3. After the full follow-up period, run the same measurement method and call
+   `runx/reflect#learn` with the intervention and follow-up run IDs. This is
+   the point to call it from the owning loop, when its measurement arrives
+   or its evaluation window is due. Only a new measured decision sends a
+   loop notice. Too few samples leave the experiment open and quiet.
+4. Call `runx/reflect#lesson` in the next decision that could repeat the
+   intervention. A measured result carries `reuse_in_cohort` or
+   `avoid_repeating`, the values and time ranges, and the exact run and step
+   receipts. The project decides where that lesson applies. Retries of a
+   completed experiment read the same result.
+
+The independent measurement method returns a `measurement` object from one
+successful top-level step. Give it a stable `metric` and `cohort` (a cohort
+definition, not a list of people), `from` and exclusive `until` with time zone,
+a finite numeric `value`, and integer `samples`. Reflect checks that the runs
+sealed successfully in this workspace, the evaluator path, method and
+execution closure match before and after, and the windows have equal length
+with the follow-up entirely after the intervention. The action readback uses
+a separate method. The project owns data quality, cohort selection, metric
+units, confounding checks, and any control group or required guardrails;
+a before-and-after measurement alone shows an observed change.
+
+For example, an onboarding skill could enroll a different verification screen
+against seven-day first-send conversion in brands that reach verification.
+A later onboarding run reads the lesson for that cohort and can avoid
+repeating a change that made no material difference. Raw event rows and
+customer messages stay with their source; the outcome stores the bounded
+measurement and its receipt references.
 
 ## survey
 

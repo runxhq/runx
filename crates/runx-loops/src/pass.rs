@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome};
-use runx_runtime::Read;
+use runx_runtime::{At, Read};
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
 use runx_runtime::registry::resolve::resolve_skill_path;
 use runx_runtime::run_record::{RunJudged, RunStanding, RunWaits};
@@ -213,7 +213,7 @@ impl Loops {
                 passed.next = match (
                     match passed.next {
                         Some(next) => Some(next),
-                        None => self.next_due(name, &state, &file, now)?,
+                        None => self.next_due(self.store(), name, &state, &file, now)?,
                     },
                     Self::check_due(&state, &file).map(|due| due.max(now)),
                 ) {
@@ -444,10 +444,11 @@ impl Loops {
         self.written(name)?.map(|written| written.file).transpose()
     }
 
-    /// When loop `name`, at `state`, is next due, when it runs: its next
-    /// clock time, a proposed wake, or a retry of events waiting.
-    pub fn next(
+    /// When loop `name`, at `state`, is next due, reading its inbox at the
+    /// same moment as that state.
+    pub(crate) fn next(
         &self,
+        at: &impl At,
         name: &LoopName,
         state: &LoopState,
         now: DateTime<Utc>,
@@ -456,7 +457,7 @@ impl Loops {
             return Ok(None);
         }
         match state.active_file().transpose()? {
-            Some(file) => self.next_due(name, state, &file, now),
+            Some(file) => self.next_due(at, name, state, &file, now),
             None => Ok(None),
         }
     }
@@ -475,6 +476,7 @@ impl Loops {
     /// When something of the loop is next due.
     fn next_due(
         &self,
+        at: &impl At,
         name: &LoopName,
         state: &LoopState,
         file: &LoopFile,
@@ -493,7 +495,7 @@ impl Loops {
         for wake in state.wakes.values() {
             consider(wake.at);
         }
-        if state.live.is_none() && self.inbox_version(self.store(), name)? > state.position {
+        if state.live.is_none() && self.inbox_version(at, name)? > state.position {
             consider(state.retry_at.unwrap_or(now).max(now));
         }
         // Nothing wakes a loop past its end, which stops it (§20).

@@ -4484,6 +4484,9 @@ export type SetupRequirementContract = {
   readonly guidance: string;
   readonly kind: "model";
 } | {
+  readonly guidance: string;
+  readonly kind: "loop_budget";
+} | {
   readonly kind: "environment";
   readonly method: string;
   readonly skill: string;

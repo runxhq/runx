@@ -382,7 +382,7 @@ methods:
         script: { module: memory.mjs, export: describe }
         inputs: { path: $input.path, after: $input.after, most: $input.most, only_whole: $input.only_whole, workspace_id: $run.workspace_id }
         calls:
-          tools: [fs.list, fs.search]
+          tools: [fs.list, fs.read, fs.search]
           operations: [private/keys.search, private/key.inspect, private/events.append]
         max_calls: 8192
         effects: none
@@ -413,8 +413,8 @@ methods:
         inputs: { levels: $input.levels, place: $run.memory, max_characters: $input.max_characters, focus: $input.focus, standing_only: $input.standing_only, workspace_id: $run.workspace_id }
         calls:
           operations: [private/keys.list, private/keys.search, private/key.inspect]
-          tools: [data.digest]
-        max_calls: 192
+          tools: [data.digest, fs.list, fs.read]
+        max_calls: 194
         effects: none
         outputs:
           entries: { type: array, packet: runx/memory.entries.v1, description: "runx.context_entry.v1 values, one per stream and purpose: its header and lines as its summary, its entries whole as its data." }
@@ -432,8 +432,8 @@ methods:
         inputs: { levels: $input.levels, place: $run.memory, query: $input.query, limit: $input.limit, workspace_id: $run.workspace_id }
         calls:
           operations: [private/keys.search]
-          tools: [fs.search]
-        max_calls: 48
+          tools: [fs.search, fs.list, fs.read]
+        max_calls: 50
         effects: none
         outputs:
           entries: { type: array, packet: runx/memory.entries.v1, description: "runx.context_entry.v1 values, best match first." }
@@ -474,8 +474,8 @@ methods:
         script: { module: memory.mjs, export: withDocument }
         inputs: { entry: $steps.context.entry }
         calls:
-          tools: [fs.read]
-        max_calls: 1
+          tools: [fs.list, fs.read]
+        max_calls: 3
         effects: none
         outputs:
           entry: { type: object, packet: runx.context_entry.v1 }

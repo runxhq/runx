@@ -471,6 +471,11 @@ fn woken_by(
         _ => None,
     });
     let (kind, named, by) = match events.first().map(|(_, event)| event) {
+        Some(InboxEvent::Clock {
+            identity,
+            why: Some(why),
+            ..
+        }) if identity.starts_with("clock/") => (WakeKind::Clock, Some(why.clone()), None),
         Some(InboxEvent::Clock { why: Some(why), .. }) => {
             (WakeKind::Proposed, Some(why.clone()), None)
         }

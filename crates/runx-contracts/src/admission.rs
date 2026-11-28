@@ -155,6 +155,10 @@ pub enum SetupRequirement {
     Model {
         guidance: NonEmptyString,
     },
+    /// The configured paid model needs a spending allowance in this loop.
+    LoopBudget {
+        guidance: NonEmptyString,
+    },
     Environment {
         skill: String,
         method: String,

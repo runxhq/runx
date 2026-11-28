@@ -42,10 +42,71 @@ const READ_LEVELS = [{ level: "personal" }, { level: "workspace" }];
 const readLevels = (levels, place) => levels ?? place ?? READ_LEVELS;
 /// The most subjects one question or focus is looked up under exactly.
 const NAMED_SUBJECTS = 4;
+/// The native store's maximum full-text query size in UTF-8 bytes.
+const MAX_QUERY_BYTES = 512;
+
+function boundedQuery(words) {
+  const query = [];
+  let bytes = 0;
+  for (const word of words) {
+    let size = 0;
+    for (const character of word) {
+      const point = character.codePointAt(0);
+      size += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      if (size > MAX_QUERY_BYTES) break;
+    }
+    if (size > MAX_QUERY_BYTES) continue;
+    const separator = query.length ? 1 : 0;
+    if (bytes + separator + size > MAX_QUERY_BYTES) break;
+    query.push(word);
+    bytes += separator + size;
+  }
+  return query.join(" ");
+}
+
 /// Where a document's entry is kept: `docs/<its path>`.
 const DOCS = "docs";
 /// The one entry that says what memory holds and where.
 const MAP = "memory/map";
+// Optional workspace-owned selection. An empty file selects no documents.
+// Discover its presence independently of reading its contents so a broken
+// selection cannot accidentally admit the whole repository.
+const SOURCES = "memory.sources";
+async function documentSources(ctx) {
+  const root = await ctx.read((await ctx.tool("fs.list", { path: ".", depth: 1, max_entries: 5000 })).file_list);
+  const selection = root.entries.find((entry) => entry.path === SOURCES);
+  if (!selection) {
+    if (root.truncated) throw new Error("Cannot determine whether the workspace has a memory.sources file.");
+    return null;
+  }
+  if (selection.kind !== "file") throw new Error("memory.sources must be a regular file.");
+  const read = await ctx.read((await ctx.tool("fs.read", { path: SOURCES, max_bytes: 16384 })).file_read);
+  if (read.truncated) throw new Error("memory.sources exceeds 16 KiB.");
+  const paths = new Set();
+  for (const line of read.contents.split(/\r?\n/u)) {
+    const path = line.trim();
+    if (!path || path.startsWith("#")) continue;
+    if (!/^[\p{L}\p{N}._ /-]+\.(md|markdown)$/iu.test(path) || path.split("/").some((part) => !part || part === "." || part === "..") || INSTRUCTION_FILES.has(path)) {
+      throw new Error("memory.sources needs one literal workspace-relative Markdown path per line.");
+    }
+    paths.add(path);
+  }
+  return paths;
+}
+
+function selectedEvent(event, sources) {
+  const subject = event?.data?.subject;
+  return !subject?.startsWith(`${DOCS}/`) || (sources === null || (!event.valid_until && sources.has(subject.slice(DOCS.length + 1))));
+}
+
+// The native glob matcher accepts literal alternatives. Source names above
+// exclude glob metacharacters so they cannot widen a selected path.
+function documentGlob(sources) {
+  if (sources === null) return "**/*.{md,markdown}";
+  if (sources.size === 1) return [...sources][0];
+  return `{${[...sources].join(",")}}`;
+}
+
 /// A markdown file's lines that say what it is: where its frontmatter opens
 /// and closes, what it names itself and whose page it is, and its headings.
 const DESCRIBING = "^(---\\s*$|#{1,3} |(title|name|description|aliases|tags|email|domain):)";
@@ -176,7 +237,7 @@ function aboutOf(text) {
     }
     words.push(written);
   }
-  const rest = words.join(" ");
+  const rest = boundedQuery(words);
   return { subjects, words: /[\p{L}\p{N}]/u.test(rest) ? rest : undefined };
 }
 
@@ -629,6 +690,8 @@ export async function withDocument(ctx, { entry }) {
   const path = subject.slice(DOCS.length + 1);
   const said = (more) => ({ entry: { ...entry, data: { ...entry.data, ...more } } });
   try {
+    const sources = await documentSources(ctx);
+    if (sources !== null && !sources.has(path)) return said({ next: "This file is outside the workspace memory selection." });
     const read = await ctx.read((await ctx.tool("fs.read", { path, max_bytes: DOCUMENT_PAGE })).file_read);
     return said({
       document: read.contents,
@@ -912,6 +975,7 @@ export async function index(ctx, { levels: named, place, max_characters = 4096, 
   const levels = readLevels(named, place);
   const streams = streamsOf(levels, workspace_id);
   const documentStreams = streamsOf(levels.filter(({ level }) => level === "workspace"), workspace_id).observed;
+  const selection = documentStreams.length && !standing_only ? await documentSources(ctx) : null;
   const valid_at = today(ctx);
   const budget = max_characters;
   const shown = new Lines();
@@ -960,6 +1024,7 @@ export async function index(ctx, { levels: named, place, max_characters = 4096, 
   const room = () => budget - shown.used;
   // A fact's line whole while it fits; the first that doesn't ends the facts.
   const fact = (stream, key, event) => {
+    if (!selectedEvent(event, selection)) return true;
     const item = { stream, key, event, purpose: purposeOf({ stream, event }) };
     if (!shown.add(item, room())) {
       omitted = true;
@@ -981,7 +1046,7 @@ export async function index(ctx, { levels: named, place, max_characters = 4096, 
   // under the map, best first.
   const documents = { types: KINDS.observed.types, standing: true, valid_at };
   // A document is matched by the focus's words that say what it's about.
-  const topic = askedWords(about.words).join(" ");
+  const topic = boundedQuery(askedWords(about.words));
   if (topic && !standing_only && !omitted) {
     const matched = [];
     for (const [order, stream] of documentStreams.entries()) {
@@ -993,7 +1058,7 @@ export async function index(ctx, { levels: named, place, max_characters = 4096, 
       }
     }
     matched.sort((left, right) => right.score - left.score || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0) || left.order - right.order);
-    for (const match of matched.slice(0, FOCUS_DOCUMENTS)) {
+    for (const match of matched.filter((item) => selectedEvent(item.last_event, selection)).slice(0, FOCUS_DOCUMENTS)) {
       if (seen.has(`${match.stream}#${match.key}`)) continue;
       if (!shown.add({ stream: match.stream, key: match.key, event: match.last_event, purpose: purposeOf({ stream: match.stream, event: match.last_event }), ...workspace }, room())) break;
       seen.add(`${match.stream}#${match.key}`);
@@ -1042,7 +1107,7 @@ export async function index(ctx, { levels: named, place, max_characters = 4096, 
       const most = pageKeysFor(room());
       const page = await resultOf(ctx, await ctx.operation("private/keys.list", { stream, ...documents, limit: Math.min(MAX_PAGE_KEYS, most + 1) }));
       const listed = (page?.keys ?? [])
-        .filter((item) => !seen.has(`${stream}#${item.key}`) && item.last_event.data?.subject?.startsWith(`${DOCS}/`))
+        .filter((item) => selectedEvent(item.last_event, selection) && !seen.has(`${stream}#${item.key}`) && item.last_event.data?.subject?.startsWith(`${DOCS}/`))
         .sort((left, right) => (left.last_event.data.subject < right.last_event.data.subject ? -1 : 1));
       const needed = listed.reduce((sum, item) => sum + 1 + length(Lines.text({ key: item.key, event: item.last_event, keyLength: SHORTEST_KEY + 2, whole: true })), 0);
       if (page?.next_cursor || listed.length === 0 || needed > room()) continue;
@@ -1129,7 +1194,8 @@ export async function search(ctx, { levels: named, place, query, limit = 10, wor
   // A workspace's documents are the workspace's: a search that reads its
   // level reads them, and one of the person's own memory alone doesn't.
   const reads_workspace = workspace_id !== null && workspace_id !== undefined && levels.some((level) => level.level === "workspace");
-  if (asked.length > 0 && reads_workspace) {
+  const selection = reads_workspace ? await documentSources(ctx) : null;
+  if (asked.length > 0 && reads_workspace && selection?.size !== 0) {
     try {
       // A word so common that its lines fill the search's bound says
       // nothing of what the question is about: it's left out, the most
@@ -1139,7 +1205,7 @@ export async function search(ctx, { levels: named, place, query, limit = 10, wor
       let read;
       for (;;) {
         read = await ctx.read(
-          (await ctx.tool("fs.search", { path: ".", glob: "**/*.{md,markdown}", pattern: words.join("|"), regex: true, case_sensitive: false, context_lines: 0, max_results: SEARCHED_LINES })).file_search,
+          (await ctx.tool("fs.search", { path: ".", glob: documentGlob(selection), pattern: words.join("|"), regex: true, case_sensitive: false, context_lines: 0, max_results: SEARCHED_LINES })).file_search,
         );
         if (read?.truncated !== true || words.length === 1) break;
         const texts = (read.matches ?? []).map((match) => match.text.toLowerCase());
@@ -1164,7 +1230,7 @@ export async function search(ctx, { levels: named, place, query, limit = 10, wor
           );
       const files = new Map();
       for (const match of read?.matches ?? []) {
-        if (match.path === SKILL_MANUAL || inPackage(match.path, packages)) continue;
+        if (INSTRUCTION_FILES.has(match.path) || (selection !== null && !selection.has(match.path)) || inPackage(match.path, packages)) continue;
         const text = match.text.toLowerCase();
         const holds = words.reduce((sum, word) => sum + (text.includes(word) ? weight.get(word) : 0), 0);
         if (!files.has(match.path)) files.set(match.path, []);
@@ -1190,7 +1256,7 @@ export async function search(ctx, { levels: named, place, query, limit = 10, wor
   const first = [...exact, ...documents.filter((match) => !exact.some((held) => alike(held, match)))];
   const ranked = found.filter((match) => !first.some((held) => alike(held, match)));
   return {
-    entries: [...first, ...ranked].slice(0, limit).map(({ stream, key, last_event, lines, file }) => {
+    entries: [...first, ...ranked].filter((item) => selectedEvent(item.last_event, selection)).slice(0, limit).map(({ stream, key, last_event, lines, file }) => {
       if (file !== undefined) return fileEntry(ctx, file, lines);
       const entry = entryOf({ stream, key, event: last_event, method: "search" });
       if (lines) entry.data.matching_lines = lines;
@@ -1348,7 +1414,8 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
     documents, looked_at: 0, written: 0, ended: 0, unchanged: 0, disabled: 0, left: 0,
     described_by_name: 0, folders_past_a_listing: 0, after: null, complete: false,
   });
-  if (only_whole && (kept_map?.event.data?.documents ?? 0) > most) return left_whole(kept_map.event.data.documents);
+  const selection = await documentSources(ctx);
+  if (selection === null && only_whole && (kept_map?.event.data?.documents ?? 0) > most) return left_whole(kept_map.event.data.documents);
   // Every markdown file under `path`: one listing where it holds the whole,
   // else a folder at a time, so a large workspace is walked complete.
   const list = async (under, depth) =>
@@ -1374,9 +1441,9 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
   const packages = skillPackages(paths);
   // Why memory no longer holds a file it described.
   const left_out = (file) =>
-    inPackage(file, packages) ? `${file} is part of a skill package, which memory doesn't hold as a document.` : `${file} is no longer in the workspace.`;
+    selection !== null && !selection.has(file) ? `${file} is outside the workspace memory selection.` : inPackage(file, packages) ? `${file} is part of a skill package, which memory doesn't hold as a document.` : `${file} is no longer in the workspace.`;
   const files = paths
-    .filter((file) => /\.(md|markdown)$/iu.test(file) && !INSTRUCTION_FILES.has(file) && !inPackage(file, packages))
+    .filter((file) => /\.(md|markdown)$/iu.test(file) && !INSTRUCTION_FILES.has(file) && !inPackage(file, packages) && (selection === null || selection.has(file)))
     .sort();
   const folders = new Map();
   for (const file of files) {
@@ -1528,7 +1595,7 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
     const take = (matches) => {
       for (const match of matches ?? []) lines.get(match.path)?.push({ line: match.line, text: match.text, after: match.after });
     };
-    const found = await search({ path: folder, glob: "**/*.{md,markdown}" });
+    const found = await search({ path: folder, glob: documentGlob(selection === null ? null : new Set(own)) });
     if (!found?.truncated) take(found?.matches);
     else {
       for (const file of own) {

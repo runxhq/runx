@@ -291,6 +291,31 @@ fn sealed(root: &Path, run: &str, skill: &str, method: &str) -> TestResult<serde
 }
 
 #[test]
+fn a_loop_view_reads_its_next_wake_at_the_same_moment_as_its_state() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non: []\n",
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let now = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), now)?;
+
+    let earlier = loops.moment(|read| {
+        loops.run_now(&acme, &kam())?;
+        runx_loops::loop_view(&loops, read, "proof", &acme, &off(), now)
+    })?;
+    assert_eq!(earlier.summary.next_wake, None);
+    let latest = loop_view(&loops, "proof", &acme, &off(), now)?;
+    assert!(latest.summary.next_wake.is_some());
+    Ok(())
+}
+
+#[test]
 fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_records_apart()
 -> TestResult {
     let temp = tempfile::tempdir()?;
@@ -417,8 +442,8 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
         [
             (WakeKind::Manual, 1),
             (WakeKind::Proposed, 1),
-            (WakeKind::Proposed, 2),
-            (WakeKind::Proposed, 2)
+            (WakeKind::Clock, 2),
+            (WakeKind::Clock, 2)
         ]
     );
     assert_eq!(

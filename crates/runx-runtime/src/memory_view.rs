@@ -96,6 +96,16 @@ fn entry(events: &[OwnedEvent]) -> Option<MemoryEntry> {
             .map(str::to_owned)
     };
     let data = &current.data;
+    // Ended document pointers remain available by historical handle. The
+    // current workspace view only lists files memory still describes.
+    if current.valid_until.is_some()
+        && data
+            .get("subject")
+            .and_then(|value| value.as_str())
+            .is_some_and(|subject| subject.starts_with("docs/"))
+    {
+        return None;
+    }
     Some(MemoryEntry {
         handle: format!("memory:{}#{}@{}", newest.stream, newest.key, newest.version).into(),
         kind: place.kind,

@@ -1898,3 +1898,52 @@ fn a_shipped_workspace_id_reads_nothing_of_another() -> TestResult {
     assert_ne!(theirs, minted);
     Ok(())
 }
+
+#[test]
+fn document_selection_constrains_index_search_and_historical_file_reads() -> TestResult {
+    let memory = Memory::new("runx-memory-selected-documents")?;
+    fs::write(memory.root.join("plan.md"), "# Plan\nCompany milestones.")?;
+    fs::write(
+        memory.root.join("notes.md"),
+        "# Notes\nUnique old cormorant details.",
+    )?;
+    memory.completed("describe", json!({}))?;
+    let workspace = json!([{"level":"workspace"}]);
+    let query = json!({"levels":workspace, "query":"unique cormorant"});
+    let before = memory.completed("search", query.clone())?;
+    let handle = before["entries"][0]["data"]["handle"]
+        .as_str()
+        .ok_or("missing document handle")?;
+    fs::write(memory.root.join("memory.sources"), "plan.md\n")?;
+    assert!(
+        memory.completed("search", query.clone())?["entries"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    let old = memory.completed("read", json!({"handle":handle}))?;
+    assert!(old["entry"]["data"].get("document").is_none());
+    let narrowed = memory.completed("describe", json!({"only_whole":true}))?;
+    assert_eq!(narrowed["documents"], 1);
+    assert_eq!(narrowed["ended"], 1);
+    let again = memory.completed("describe", json!({}))?;
+    assert_eq!(again["written"], 0);
+    assert_eq!(again["ended"], 0);
+    fs::write(memory.root.join("memory.sources"), "")?;
+    assert_eq!(memory.completed("describe", json!({}))?["documents"], 0);
+    assert!(memory.root.join("notes.md").is_file());
+    Ok(())
+}
+
+#[test]
+fn long_talk_focus_fits_the_store_query_without_losing_a_named_subject() -> TestResult {
+    let memory = Memory::new("bounded-focus")?;
+    let observed = memory.completed(
+        "observe",
+        json!({"level": "workspace", "subject": "company/product/digest", "text": "Digest delivery has a known source.", "summary": "Digest delivery has a known source.", "sources": ["operator"], "date": "2026-11-24"}),
+    )?;
+    let focus = format!("{} {} company/product/digest", "界".repeat(180), "review ".repeat(20));
+    let response = memory.completed("index", json!({"focus": focus}))?;
+    let report = response.to_string();
+    assert!(report.contains(observed["handle"].as_str().ok_or("missing observation handle")?));
+    Ok(())
+}

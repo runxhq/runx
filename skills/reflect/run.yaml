@@ -119,6 +119,54 @@ methods:
         outputs:
           kept: { type: object, description: "closed, each rule AGENTS.md holds, closed at memory's gate with its reason naming the commit that holds it, or declined with the person's reason; edited, each rule whose handle AGENTS.md holds under other words, its memory left active, with what the person said and what the file says; and the mark." }
           loop: { type: object, description: "runx/loop.result.v1, for a loop that reflects: whether the window changed anything, and notices of what it read, proved, applied, promoted and kept." }
+  track:
+    description: Register a completed baseline and a material improvement threshold before applying an intervention.
+    launches: [run, loop]
+    inputs:
+      key: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", description: "Stable identifier for this intervention in the workspace."}
+      intervention: {type: string, minLength: 1, maxLength: 400, description: "The specific change being measured."}
+      baseline_run: {type: string, minLength: 1, maxLength: 200, description: "A completed workspace run with one top-level measurement output for the baseline."}
+      direction: {type: string, enum: [increase, decrease], description: "Which direction improves the metric."}
+      minimum_improvement: {type: number, exclusiveMinimum: 0, description: "Minimum material benefit in the metric's units."}
+      minimum_samples: {type: integer, minimum: 1, description: "Minimum sample count in each observation window."}
+    steps:
+      - id: track
+        script: {module: outcomes.mjs, export: track}
+        inputs: $input
+        calls: {tools: [run.read], operations: [store/events.append]}
+        max_calls: 50
+        outputs:
+          tracking: {type: object}
+  learn:
+    description: Evaluate a tracked intervention using its applied readback and an independent, comparable follow-up measurement.
+    launches: [run, loop]
+    inputs:
+      key: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", description: "Stable identifier for this intervention in the workspace."}
+      intervention_run: {type: string, minLength: 1, maxLength: 200, description: "A completed workspace run with one top-level intervention output confirming application."}
+      followup_run: {type: string, minLength: 1, maxLength: 200, description: "A completed workspace run with one top-level measurement output for the follow-up."}
+    steps:
+      - id: learn
+        script: {module: outcomes.mjs, export: learn}
+        inputs: $input
+        calls: {tools: [run.read], operations: [store/key.inspect, store/events.append]}
+        max_calls: 102
+        outputs:
+          lesson: {type: object}
+          loop: {type: object}
+  lesson:
+    description: Read the existing decision for an intervention before repeating it in its measured cohort.
+    launches: [run, loop]
+    inputs:
+      key: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", description: "Stable identifier for this intervention in the workspace."}
+    steps:
+      - id: lesson
+        script: {module: outcomes.mjs, export: lesson}
+        inputs: $input
+        calls: {operations: [store/key.inspect]}
+        max_calls: 2
+        effects: none
+        outputs:
+          lesson: {type: object}
   repair:
     description: Investigate a recorded decline and prove a repair before asking to apply it.
     inputs:
