@@ -37,24 +37,36 @@ pub enum Watch {
     Tree { kind: String, root: String },
     /// Every stream of a kind, as a listing reads them.
     Kind { kind: String },
+    /// The root streams of a kind, their keys holding no `/`, as a listing of
+    /// roots reads them.
+    Roots { kind: String },
+    /// Which streams of a kind there are, as a listing of their keys reads
+    /// them: moved only by a stream that begins.
+    Keys { kind: String },
 }
 
 impl Watch {
     /// Each watch a commit to `moved` moves.
-    fn moved(moved: &MovedStream) -> [Self; 3] {
-        [
+    fn moved(moved: &MovedStream) -> Vec<Self> {
+        let kind = || moved.stream.clone();
+        let mut watches = vec![
             Self::Stream {
-                kind: moved.stream.clone(),
+                kind: kind(),
                 key: moved.key.clone(),
             },
             Self::Tree {
-                kind: moved.stream.clone(),
+                kind: kind(),
                 root: moved.tree.clone(),
             },
-            Self::Kind {
-                kind: moved.stream.clone(),
-            },
-        ]
+            Self::Kind { kind: kind() },
+        ];
+        if !moved.key.contains('/') {
+            watches.push(Self::Roots { kind: kind() });
+        }
+        if moved.began {
+            watches.push(Self::Keys { kind: kind() });
+        }
+        watches
     }
 
     /// Whether a commit to `moved` moves what this watches.
@@ -64,6 +76,8 @@ impl Watch {
             Self::Stream { kind, key } => moved.stream == *kind && moved.key == *key,
             Self::Tree { kind, root } => moved.stream == *kind && moved.tree == *root,
             Self::Kind { kind } => moved.stream == *kind,
+            Self::Roots { kind } => moved.stream == *kind && !moved.key.contains('/'),
+            Self::Keys { kind } => moved.stream == *kind && moved.began,
         }
     }
 }

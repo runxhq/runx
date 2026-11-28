@@ -284,16 +284,15 @@ impl Loops {
         let mut names = written_names(&self.cwd)?;
         let mut after: Option<String> = None;
         loop {
-            let heads = self.streams.heads(after.as_deref(), 500)?;
-            let Some(last) = heads.last() else {
+            let keys = self.streams.keys(after.as_deref(), 500)?;
+            let Some(last) = keys.last() else {
                 break;
             };
-            after = Some(last.key.clone());
-            for head in &heads {
+            after = Some(last.clone());
+            for key in &keys {
                 // A loop whose file has gone still lists, its trouble shown,
                 // unless the person removed it.
-                if let Some(name) = head
-                    .key
+                if let Some(name) = key
                     .strip_suffix("/record")
                     .and_then(|name| LoopName::new(name).ok())
                     && !names.contains(&name)

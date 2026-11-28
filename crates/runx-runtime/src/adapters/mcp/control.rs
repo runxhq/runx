@@ -230,8 +230,8 @@ struct Watch {
 /// What a view showed, held while it stands: nothing its read read in the
 /// stores its documents name has moved since they were worked out, what it
 /// read that no commit moves reads as it read, and nothing told every view
-/// it moved. Only a view whose every document names the stores it shows is
-/// held.
+/// it moved. A view is held when its documents name the stores they show,
+/// or what its read read is known.
 #[derive(Clone)]
 struct Shown {
     documents: Vec<Value>,
@@ -240,6 +240,9 @@ struct Shown {
     /// none when that isn't known, and then any commit to a store it names
     /// may have moved it.
     read: Option<crate::kernel::read_model::ReadSet>,
+    /// Where each store its read read that its documents don't name was as
+    /// the read ended: any commit to one moves what it shows.
+    unnamed: BTreeMap<String, u64>,
 }
 
 impl Shown {
@@ -252,24 +255,41 @@ impl Shown {
         anything: u64,
         read: Option<crate::kernel::read_model::ReadSet>,
     ) -> Option<Self> {
+        // A document that names its stores names each at the position it was
+        // at as the work began; one that names none is held only while what
+        // its read read is known.
         let held = !documents.is_empty()
             && documents.iter().all(|document| {
-                document
-                    .get("at")
-                    .and_then(Value::as_object)
-                    .is_some_and(|at| {
-                        !at.is_empty()
-                            && at.iter().all(|(store, position)| {
-                                position.as_u64().is_some()
-                                    && position.as_u64() == before.get(store).copied()
-                            })
-                    })
+                match document.get("at").and_then(Value::as_object) {
+                    Some(at) if !at.is_empty() => at.iter().all(|(store, position)| {
+                        position.as_u64().is_some()
+                            && position.as_u64() == before.get(store).copied()
+                    }),
+                    _ => read.is_some(),
+                }
             });
+        let named = positions(documents);
+        let unnamed = read
+            .iter()
+            .flat_map(crate::kernel::read_model::ReadSet::stores)
+            .map(crate::KernelStore::key_of)
+            .filter(|key| !named.contains_key(key))
+            .filter_map(|key| Some((key.clone(), crate::KernelStore::position_of_key(&key)?)))
+            .collect();
         held.then(|| Self {
             documents: documents.to_vec(),
             anything,
             read,
+            unnamed,
         })
+    }
+
+    /// Each store it shows or read, by key.
+    fn stores(&self) -> BTreeSet<String> {
+        positions(&self.documents)
+            .into_keys()
+            .chain(self.unnamed.keys().cloned())
+            .collect()
     }
 
     /// What it shows now, while it still shows what is: nothing told every
@@ -306,10 +326,18 @@ impl Shown {
                 }
             }
         }
+        if self
+            .unnamed
+            .iter()
+            .any(|(key, at)| crate::KernelStore::position_of_key(key) != Some(*at))
+        {
+            return None;
+        }
         Some(Self {
             documents,
             anything,
             read: self.read.clone(),
+            unnamed: self.unnamed.clone(),
         })
     }
 }
@@ -420,8 +448,13 @@ impl Subscribers {
         {
             watch.reading = watch.reading.saturating_sub(1);
             if let Some(documents) = documents {
-                watch.stores = Some(positions(documents).into_keys().collect());
                 watch.shown = Shown::of(documents, &before, anything, read);
+                watch.stores = Some(
+                    watch
+                        .shown
+                        .as_ref()
+                        .map_or_else(|| positions(documents).into_keys().collect(), Shown::stores),
+                );
             } else {
                 watch.stores = None;
                 watch.shown = None;

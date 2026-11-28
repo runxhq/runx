@@ -466,6 +466,8 @@ pub struct MovedStream {
     pub key: String,
     pub tree: String,
     pub sequence: u64,
+    /// Whether the stream began in the range.
+    pub began: bool,
 }
 
 impl std::fmt::Debug for KernelStore {
@@ -1082,26 +1084,34 @@ impl KernelStore {
         self.read_range(E::KIND, key, after, Some(limit))
     }
 
-    /// Stream heads of one kernel kind, most recently advanced first by the
+    /// Stream heads of one kernel kind, its root streams alone when `roots`
+    /// says so, their keys holding no `/`: most recently advanced first by the
     /// store's commit order, strictly before the `before` head when one is
-    /// given, and only those advanced at or after `since`, a time as the
-    /// store writes one, when it's given: so a listing back to a time reads
-    /// the heads since it and no row before. Heads advanced in one instant
-    /// still page once each.
+    /// given, and only those advanced at or after `since`, a time as the store
+    /// writes one, when it's given, so a listing back to a time reads the heads
+    /// since it and no row before. Heads advanced in one instant still page
+    /// once each.
     pub(crate) fn recent_heads<E: StreamEvent>(
         &self,
         before: Option<&Head>,
         limit: usize,
         since: Option<&str>,
+        roots: bool,
     ) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Kind {
-            kind: E::KIND.to_owned(),
+        self.watch(|| {
+            let kind = E::KIND.to_owned();
+            if roots {
+                super::read_model::Watch::Roots { kind }
+            } else {
+                super::read_model::Watch::Kind { kind }
+            }
         });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
                 "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND (?2 IS NULL OR sequence < ?2) AND (?4 IS NULL OR updated_at >= ?4)
+                 WHERE stream = ?1 AND (?5 = 0 OR instr(key, '/') = 0)
+                   AND (?2 IS NULL OR sequence < ?2) AND (?4 IS NULL OR updated_at >= ?4)
                  ORDER BY sequence DESC LIMIT ?3",
             )
             .map_err(|source| self.database("preparing a recent head listing", source))?;
@@ -1111,7 +1121,8 @@ impl KernelStore {
                     E::KIND,
                     before.map(|head| head.sequence as i64),
                     limit.min(1000) as i64,
-                    since
+                    since,
+                    roots
                 ],
                 head_row,
             )
@@ -1132,7 +1143,7 @@ impl KernelStore {
     /// The heads of root runs still open, oldest activity first, from the
     /// partial head index.
     pub(crate) fn open_run_heads(&self) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Kind {
+        self.watch(|| super::read_model::Watch::Roots {
             kind: "run".to_owned(),
         });
         let connection = self.read_lock()?;
@@ -1423,7 +1434,7 @@ impl KernelStore {
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT stream, key, tree, MAX(sequence) FROM kernel_events
+                "SELECT stream, key, tree, MAX(sequence), MIN(version) FROM kernel_events
                  WHERE sequence > ?1 AND sequence <= ?2 GROUP BY stream, key",
             )
             .map_err(|source| self.database("preparing what moved", source))?;
@@ -1435,6 +1446,7 @@ impl KernelStore {
                     key: row.get(1)?,
                     tree: row.get(2)?,
                     sequence: row.get::<_, i64>(3)? as u64,
+                    began: row.get::<_, i64>(4)? == 1,
                 })
             })
             .and_then(Iterator::collect)
@@ -1458,6 +1470,35 @@ impl KernelStore {
             .optional()
             .map(|version| version.map_or(0, |version| version as u64))
             .map_err(|source| self.database("reading a stream version", source))
+    }
+
+    /// At most `limit` keys of the streams of `kind`, in key order after
+    /// `after`: which streams there are, read without their heads.
+    pub(crate) fn keys_of(
+        &self,
+        kind: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Keys {
+            kind: kind.to_owned(),
+        });
+        let connection = self.read_lock()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT key FROM kernel_keys WHERE stream = ?1 AND key > ?2 ORDER BY key LIMIT ?3",
+            )
+            .map_err(|source| self.database("preparing a key listing", source))?;
+        statement
+            .query_map(
+                params![kind, after.unwrap_or(""), limit.min(1000) as i64],
+                |row| {
+                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+                    row.get(0)
+                },
+            )
+            .and_then(Iterator::collect)
+            .map_err(|source| self.database("listing stream keys", source))
     }
 
     pub(crate) fn heads_of(

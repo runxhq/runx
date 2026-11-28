@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use runx_contracts::JsonValue;
 
-use super::store::{Expected, Head, KernelStore, KernelStoreError};
+use super::store::{Expected, KernelStore, KernelStoreError};
 use crate::paths::RunxPaths;
 
 /// A host's name: lowercase letters, digits and hyphens, starting with a
@@ -176,9 +176,10 @@ impl HostStreams {
             .collect()
     }
 
-    /// The host's streams, in key order after `after`, at most `limit`.
-    pub fn heads(&self, after: Option<&str>, limit: usize) -> Result<Vec<Head>, HostStreamError> {
-        Ok(self.store.heads_of(&self.host.kind(), after, limit)?)
+    /// The keys of the host's streams, in key order after `after`, at most
+    /// `limit`: which streams it keeps.
+    pub fn keys(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>, HostStreamError> {
+        Ok(self.store.keys_of(&self.host.kind(), after, limit)?)
     }
 
     /// Append every event or none, durably, each at the version its writer

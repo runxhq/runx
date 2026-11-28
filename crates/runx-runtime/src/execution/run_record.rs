@@ -4301,10 +4301,12 @@ pub fn list_runs(
             heads.reverse();
             (heads, true)
         } else {
+            // Child runs share the kind; they are listed through their parent.
             let heads = store.recent_heads::<RunEvent>(
                 cursor.as_ref(),
                 RUN_PAGE,
                 scanned_back_to.as_deref(),
+                true,
             )?;
             let exhausted = heads.len() < RUN_PAGE;
             (heads, exhausted)
@@ -4315,10 +4317,6 @@ pub fn list_runs(
                 crate::time::millis_of(&head.updated_at).is_some_and(|updated| updated < since)
             }) {
                 return Ok(listing(runs, unreadable));
-            }
-            // Child runs share the kind; they are listed through their parent.
-            if head.key.contains('/') {
-                continue;
             }
             let summary = match standing::standing_in(&store, &paths, &head.key, bound)
                 .map(|standing| standing.map(list_entry))
