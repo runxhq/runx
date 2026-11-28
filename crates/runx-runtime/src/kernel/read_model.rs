@@ -68,10 +68,62 @@ impl Watch {
     }
 }
 
-/// What a reader read of each store, by the store's path.
+/// What a reader read of each store, by the store's path; what it read that
+/// no commit moves, as it read it; and whether it read anything neither
+/// says, which only reading it again tells.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadSet {
     stores: HashMap<PathBuf, HashSet<Watch>>,
+    observed: HashMap<PathBuf, Observed>,
+    /// The first instant, on runx's clock, at which what it shows changes
+    /// with nothing else moving: a loop's next wake, a mark that comes due.
+    deadline: Option<std::time::SystemTime>,
+    polled: bool,
+}
+
+/// Something a reader read that no commit moves, as it read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Observed {
+    /// A file or a directory, by its stamp: none while there's none.
+    File(Option<FileStamp>),
+    /// Whether a process held a lock file.
+    Lock(bool),
+}
+
+/// What says a file changed: its size and when it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// The stamp of the file or directory at `path`, none when there's none.
+#[must_use]
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+/// Whether a process holds the lock file at `path` now: one that isn't
+/// there is held by none.
+///
+/// # Errors
+///
+/// Returns why the file couldn't be opened or tried.
+pub fn lock_held(path: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 impl ReadSet {
@@ -86,6 +138,30 @@ impl ReadSet {
         for (store, watches) in other.stores {
             self.stores.entry(store).or_default().extend(watches);
         }
+        // What was first read stands for the read.
+        for (path, observed) in other.observed {
+            self.observed.entry(path).or_insert(observed);
+        }
+        self.deadline = earliest(self.deadline, other.deadline);
+        self.polled |= other.polled;
+    }
+
+    /// Whether everything it read that no commit moves still reads as it
+    /// read, and its deadline hasn't come.
+    #[must_use]
+    pub fn observations_stand(&self) -> bool {
+        self.deadline
+            .is_none_or(|deadline| crate::time::now() < deadline)
+            && self.observed.iter().all(|(path, observed)| match observed {
+                Observed::File(stamp) => file_stamp(path) == *stamp,
+                Observed::Lock(held) => lock_held(path).ok() == Some(*held),
+            })
+    }
+
+    /// Whether it read something only reading it again tells of.
+    #[must_use]
+    pub const fn polled(&self) -> bool {
+        self.polled
     }
 
     /// The stores it read, by path.
@@ -109,6 +185,8 @@ thread_local! {
     /// What each read this thread is making has read so far, the innermost
     /// last.
     static RECORDING: RefCell<Vec<ReadSet>> = const { RefCell::new(Vec::new()) };
+    /// How many models this thread is working out.
+    static FOLDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Run `read`, and say what it read of every store with what it returned.
@@ -145,6 +223,62 @@ pub(crate) fn observe(store: &Path, watch: impl FnOnce() -> Watch) {
     RECORDING.with(|recording| {
         if let Some(set) = recording.borrow_mut().last_mut() {
             set.add(store, watch());
+        }
+    });
+}
+
+/// Record that a read read the file or directory at `path`, as it is now.
+pub fn observe_file(path: &Path) {
+    observing(|set| {
+        set.observed
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Observed::File(file_stamp(path)));
+    });
+}
+
+/// Record that a read found the lock file at `path` held, or not.
+pub fn observe_lock(path: &Path, held: bool) {
+    observing(|set| {
+        set.observed
+            .entry(path.to_path_buf())
+            .or_insert(Observed::Lock(held));
+    });
+}
+
+/// Record that what a read shows changes at `at`, on runx's clock, with
+/// nothing else moving.
+pub fn observe_deadline(at: std::time::SystemTime) {
+    observing(|set| set.deadline = earliest(set.deadline, Some(at)));
+}
+
+fn earliest(
+    left: Option<std::time::SystemTime>,
+    right: Option<std::time::SystemTime>,
+) -> Option<std::time::SystemTime> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (left, right) => left.or(right),
+    }
+}
+
+/// Record that a read read something no commit moves and no observation
+/// says, which only reading it again tells.
+pub fn polled() {
+    observing(|set| set.polled = true);
+}
+
+/// Record what a read observed, for each read this thread is making. A
+/// model never holds what no commit moves, so nothing is observed while one
+/// is worked out.
+fn observing(record: impl FnOnce(&mut ReadSet)) {
+    debug_assert_eq!(
+        FOLDING.with(std::cell::Cell::get),
+        0,
+        "a model holds only what commits move: whoever shows it reads the rest"
+    );
+    RECORDING.with(|recording| {
+        if let Some(set) = recording.borrow_mut().last_mut() {
+            record(set);
         }
     });
 }
@@ -215,7 +349,9 @@ pub fn pull<R: Reducer>(
             || (0, R::Model::default(), HashSet::new()),
             |kept| (kept.at, (*kept.model).clone(), kept.watches.clone()),
         );
+        FOLDING.with(|folding| folding.set(folding.get() + 1));
         let (advanced, read) = recording(|| reducer.advance(store, key, &mut model, from, at));
+        FOLDING.with(|folding| folding.set(folding.get().saturating_sub(1)));
         advanced?;
         if let Some(read) = read.stores.get(store.path()) {
             watches.extend(read.iter().cloned());

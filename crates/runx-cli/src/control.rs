@@ -56,6 +56,8 @@ impl Host {
     /// views across what it serves.
     fn view(&self, by: &Answerers, uri: &str, now: DateTime<Utc>) -> Result<Vec<Value>, String> {
         if uri == SETTINGS.uri {
+            // Settings read the home's config, which nothing records.
+            runx_runtime::kernel::read_model::polled();
             return serde_json::to_value(crate::settings::settings_view(&self.home)?)
                 .map(|view| vec![view])
                 .map_err(|error| error.to_string());

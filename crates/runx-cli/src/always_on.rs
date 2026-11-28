@@ -416,9 +416,9 @@ struct Told {
 }
 
 impl Told {
-    /// Whether what a view shows may have moved since without a store
+    /// Whether what every view shows may have moved since without a store
     /// moving: what runx keeps of itself changed, the day turned, the loops
-    /// it serves changed, a loop's time came, or a longest wait passed.
+    /// it serves changed, or a loop's time came.
     fn stale(
         &self,
         state: &[(std::path::PathBuf, u64, Option<std::time::SystemTime>)],
@@ -432,9 +432,6 @@ impl Told {
             || served
                 .values()
                 .any(|entry| entry.next > self.at && entry.next <= at)
-            || (at - self.at)
-                .to_std()
-                .is_ok_and(|since| since >= MOST_WAIT)
     }
 }
 
@@ -1063,6 +1060,8 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // views it moved.
     let mut told: Option<Told> = None;
     let tell = port.teller();
+    // When views that read what only reading again tells of were last told.
+    let mut polled_at: Option<DateTime<Utc>> = None;
     // Each feed being read, by its loop, and the word that stops it.
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
@@ -1121,8 +1120,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         // A store this process commits to tells its views as it commits; one
         // another process moved is told here. Every view is told it all moved
         // when what runx keeps of itself moved (what it serves, its troubles,
-        // the link), the day turned or a loop's time came, and once each
-        // longest wait, which reaches a file a person edits by hand.
+        // the link), the day turned or a loop's time came. What views read
+        // that no commit moves, a file a person edits by hand or a driver's
+        // lock, is asked again each turn, and a view that read what only
+        // reading it again tells of is told once each longest wait.
         let state = own_state(&dir);
         let day = runx_loops::home::day_of(now);
         let at = runx_loops::now();
@@ -1137,6 +1138,16 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 at,
                 served: served.keys().cloned().collect(),
             });
+        }
+        if polled_at.is_none_or(|polled_at| {
+            (now - polled_at)
+                .to_std()
+                .is_ok_and(|since| since >= MOST_WAIT)
+        }) {
+            polled_at = Some(now);
+            tell(runx_runtime::adapters::mcp::Moved::Polled);
+        } else {
+            tell(runx_runtime::adapters::mcp::Moved::Observed);
         }
         let mut moved = false;
         for (location, store) in &stores {

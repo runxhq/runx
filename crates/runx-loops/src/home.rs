@@ -190,10 +190,24 @@ pub fn read(
                     .map_err(|error| error.to_string())?,
             ))
         }
-        ["skills"] => one(serde_json::to_value(skills(home)?)),
-        ["connectors"] => one(serde_json::to_value(connectors(home)?)),
-        ["memory"] => one(serde_json::to_value(memory(home)?)),
-        ["registry"] => one(serde_json::to_value(registry(home, &query)?)),
+        // Skills and connectors read packages on disk, memory reads the
+        // private store and the registry the network: nothing records them.
+        ["skills"] => {
+            runx_runtime::kernel::read_model::polled();
+            one(serde_json::to_value(skills(home)?))
+        }
+        ["connectors"] => {
+            runx_runtime::kernel::read_model::polled();
+            one(serde_json::to_value(connectors(home)?))
+        }
+        ["memory"] => {
+            runx_runtime::kernel::read_model::polled();
+            one(serde_json::to_value(memory(home)?))
+        }
+        ["registry"] => {
+            runx_runtime::kernel::read_model::polled();
+            one(serde_json::to_value(registry(home, &query)?))
+        }
         ["runs", workspace, run] => {
             let at = workspace_of(home, workspace)?;
             let loops = home.loops(&at)?;

@@ -574,13 +574,19 @@ impl KernelStore {
     /// process holds no such store, or its position can't be read.
     #[must_use]
     pub fn position_of_key(key: &str) -> Option<u64> {
-        let store = open_stores()
+        Self::held_of_key(key)?.position().ok()
+    }
+
+    /// The store this process holds open whose key is `key`, if it holds
+    /// one.
+    #[must_use]
+    pub fn held_of_key(key: &str) -> Option<Arc<Self>> {
+        open_stores()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|(path, _)| Self::key_of(path) == key)
-            .and_then(|(_, store)| store.upgrade())?;
-        store.position().ok()
+            .and_then(|(_, store)| store.upgrade())
     }
 
     /// The authoritative project state directory this store was opened in.
@@ -1409,11 +1415,11 @@ impl KernelStore {
     /// Each stream committed to after position `after`, up to and at
     /// `through`, with its last commit there: one range of the commit order,
     /// whichever process committed.
-    pub(crate) fn moved(
-        &self,
-        after: u64,
-        through: u64,
-    ) -> Result<Vec<MovedStream>, KernelStoreError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns why the store couldn't be read.
+    pub fn moved(&self, after: u64, through: u64) -> Result<Vec<MovedStream>, KernelStoreError> {
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(

@@ -56,12 +56,19 @@ impl Loops {
     }
 
     /// Run `read` with every read it makes of the workspace's store at one
-    /// moment.
+    /// moment, as a view of the loops reads it. The loops' files are read as
+    /// they stand: `loops/`, and each file in it, are recorded for whoever
+    /// shows the view ([`runx_runtime::kernel::read_model`]).
     ///
     /// # Errors
     ///
     /// Returns why the store couldn't be read, or what `read` returned.
     pub fn at_once<T>(&self, read: impl FnOnce() -> Result<T, LoopError>) -> Result<T, LoopError> {
+        let dir = self.cwd.join(crate::LOOPS_DIR);
+        runx_runtime::kernel::read_model::observe_file(&dir);
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            runx_runtime::kernel::read_model::observe_file(&entry.path());
+        }
         self.streams.store().snapshot(|_| read())
     }
 

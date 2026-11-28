@@ -87,18 +87,12 @@ impl Drop for DriverLock {
 }
 
 /// Whether a process holds `run_id`'s driver lock now.
+/// What's read is recorded for whoever shows it ([`crate::kernel::read_model`]).
 pub fn driven(paths: &RunxPaths, run_id: &str) -> Result<bool, RunRecordError> {
-    let failed = unavailable(run_id);
-    let file = match File::open(lock_path(paths, run_id)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(failed(error)),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(error)) => Err(failed(error)),
-    }
+    let path = lock_path(paths, run_id);
+    let held = crate::kernel::read_model::lock_held(&path).map_err(unavailable(run_id))?;
+    crate::kernel::read_model::observe_lock(&path, held);
+    Ok(held)
 }
 
 /// A run id may hold characters a file name cannot, so the name is a digest.

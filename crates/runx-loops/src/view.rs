@@ -295,7 +295,10 @@ fn summary(
             })
             .transpose()?,
         runs: run_counts(state),
-        next_wake: loops.next(name, state, now)?.map(stamp),
+        next_wake: loops
+            .next(name, state, now)?
+            .inspect(|next| runx_runtime::kernel::read_model::observe_deadline((*next).into()))
+            .map(stamp),
         retry_at: state.retry_at.map(stamp),
         failing: failing(name, state, &host.troubles),
         notice: state.notices.last().map(notice),

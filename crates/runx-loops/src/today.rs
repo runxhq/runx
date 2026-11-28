@@ -120,6 +120,16 @@ pub fn today_part(
                 last.at.clone(),
             ));
         }
+        // A loop due and not yet overdue is overdue once its mark comes.
+        if state.status == Status::Running
+            && state.live.is_none()
+            && let Some(due) = summary.next_wake.as_deref().and_then(instant)
+            && due + Duration::seconds(OVERDUE_AFTER) >= now
+        {
+            runx_runtime::kernel::read_model::observe_deadline(
+                (due + Duration::seconds(OVERDUE_AFTER)).into(),
+            );
+        }
         if state.status == Status::Running
             && state.live.is_none()
             && let Some(due) = summary.next_wake.as_deref().and_then(instant)
@@ -211,6 +221,10 @@ pub fn today_part(
         })
         .collect::<Vec<_>>();
     next.sort_by(|left, right| left.at.cmp(&right.at));
+    // The next wake shown is another once its time comes.
+    if let Some(first) = next.first().and_then(|wake| instant(wake.at.as_str())) {
+        runx_runtime::kernel::read_model::observe_deadline(first.into());
+    }
     // What the loops did: a check of a goal is none of their work.
     let ran = lanes
         .iter()
