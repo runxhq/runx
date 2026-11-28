@@ -475,6 +475,20 @@ impl KernelStore {
         runx_contracts::sha256_prefixed(path.as_os_str().as_encoded_bytes())
     }
 
+    /// The position of the store this process holds open whose key is
+    /// `key`, as every process's commits have moved it: None when this
+    /// process holds no such store, or its position can't be read.
+    #[must_use]
+    pub fn position_of_key(key: &str) -> Option<u64> {
+        let store = open_stores()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(path, _)| Self::key_of(path) == key)
+            .and_then(|(_, store)| store.upgrade())?;
+        store.position().ok()
+    }
+
     /// The authoritative project state directory this store was opened in.
     #[must_use]
     pub(crate) fn project_dir(&self) -> PathBuf {

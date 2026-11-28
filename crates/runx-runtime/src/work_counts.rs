@@ -66,6 +66,9 @@ pub(crate) enum Work {
     /// A skill package installed, or a bundled one materialized into the
     /// home: checked against what's there and written where it differs.
     PackageInstall,
+    /// A package's closure walked: each package it reaches resolved and
+    /// each binding it makes verified.
+    ClosureWalk,
 }
 
 static PROCESS_SPAWNS: AtomicU64 = AtomicU64::new(0);
@@ -93,6 +96,7 @@ static SCRIPT_PASSES: AtomicU64 = AtomicU64::new(0);
 static SCRIPT_SETTLEMENTS_DELIVERED: AtomicU64 = AtomicU64::new(0);
 static STORE_OPENS: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_INSTALLS: AtomicU64 = AtomicU64::new(0);
+static CLOSURE_WALKS: AtomicU64 = AtomicU64::new(0);
 
 /// The points an artifact's bytes are copied at, from the store to a worker
 /// and to a result.
@@ -160,6 +164,7 @@ pub(crate) fn count_many(work: Work, units: usize) {
         Work::ScriptSettlementDelivered => &SCRIPT_SETTLEMENTS_DELIVERED,
         Work::StoreOpen => &STORE_OPENS,
         Work::PackageInstall => &PACKAGE_INSTALLS,
+        Work::ClosureWalk => &CLOSURE_WALKS,
     };
     counter.fetch_add(u64::try_from(units).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
@@ -284,6 +289,8 @@ pub struct WorkCounts {
     pub store_opens: u64,
     /// Skill packages installed or bundled ones materialized.
     pub package_installs: u64,
+    /// Package closures walked.
+    pub closure_walks: u64,
 }
 
 #[must_use]
@@ -328,6 +335,7 @@ pub fn snapshot() -> WorkCounts {
         script_settlements_delivered: SCRIPT_SETTLEMENTS_DELIVERED.load(Ordering::Relaxed),
         store_opens: STORE_OPENS.load(Ordering::Relaxed),
         package_installs: PACKAGE_INSTALLS.load(Ordering::Relaxed),
+        closure_walks: CLOSURE_WALKS.load(Ordering::Relaxed),
     }
 }
 

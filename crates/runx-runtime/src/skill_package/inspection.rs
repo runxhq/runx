@@ -17,6 +17,7 @@ use super::LoadedSkillPackage;
 pub(super) use closure::ClosureInspector;
 use closure::inspect_local_closure;
 use closure::unheld_registry_refs;
+pub use closure::Fixtures;
 pub(crate) use closure::{CaseClosureTarget, LocalClosure};
 use closure::{UnheldRegistryRefs, inspect_closures, inspect_method_closure};
 use method::{fixture_examples, inspect_method};
@@ -1043,22 +1044,25 @@ pub(crate) fn inspect_loaded_closure_binding(
 }
 
 /// The registry refs the package at `skill_path` names that the project
-/// does not hold: what `runx skill` fetches before the run.
+/// does not hold: what `runx skill` fetches before the run, its test
+/// fixtures' included when `fixtures` says so.
 pub fn unheld_registry_refs_at(
     skill_path: &Path,
     env: &std::collections::BTreeMap<String, String>,
+    fixtures: Fixtures,
 ) -> Result<Vec<String>, SkillInspectionError> {
     let loaded = super::load_validated_skill_package(skill_path)?;
-    unheld_loaded_registry_refs(&loaded, env)
+    unheld_registry_refs(Arc::new(loaded), env, fixtures).map(|refs| refs.into_iter().collect())
 }
 
-/// The registry refs a loaded package names that `env`'s project does not
-/// hold.
+/// The registry refs a loaded package and its test fixtures name that
+/// `env`'s project does not hold: what a publish installs.
 pub(crate) fn unheld_loaded_registry_refs(
     loaded: &LoadedSkillPackage,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Vec<String>, SkillInspectionError> {
-    unheld_registry_refs(Arc::new(loaded.clone()), env).map(|refs| refs.into_iter().collect())
+    unheld_registry_refs(Arc::new(loaded.clone()), env, Fixtures::Walked)
+        .map(|refs| refs.into_iter().collect())
 }
 
 /// Every registry ref a loaded package's closure names, through the

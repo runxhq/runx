@@ -13,6 +13,7 @@ use crate::RuntimeError;
 use crate::filesystem::{DirectoryEntry, read_dir_sorted};
 
 mod inspection;
+mod held;
 pub(crate) mod kept;
 mod resolve;
 mod shipped_loop;
@@ -29,7 +30,8 @@ pub(crate) use inspection::{
 };
 pub use inspection::{LaunchSetup, inspect_connector_readiness, launch_setup};
 pub use inspection::{
-    SkillInspectionError, inspect_skill_package, inspect_skill_readiness, unheld_registry_refs_at,
+    Fixtures, SkillInspectionError, inspect_skill_package, inspect_skill_readiness,
+    unheld_registry_refs_at,
 };
 pub(crate) use inspection::{inspect_loaded_closure_binding, project_launch_setup};
 pub use resolve::resolve_local_skill_reference;
@@ -161,6 +163,7 @@ impl AdmittedPackages {
 
 /// What a run binds to: its closure's digest, when the closure is
 /// fully bound, and every package the closure binds.
+#[derive(Clone)]
 pub(crate) struct ExecutionBinding {
     pub(crate) closure_digest: Option<String>,
     pub(crate) packages: AdmittedPackages,
@@ -250,6 +253,10 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
             source,
         )
     })?;
+    // runx's own skill is the binary's bytes, whatever its home copy holds.
+    if let Some(own) = own_package(&directory) {
+        return Ok((*own).clone());
+    }
     let package_root = resolve_owning_package_root(&directory)?;
     // Read once a process while its bytes stand: a load whose files the file
     // system says are as they were is the load it made then.
@@ -284,6 +291,61 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         loads().keep(&loaded.directory, stamp, &loaded);
     }
     Ok(loaded)
+}
+
+/// The skills runx carries, by the directory of the home's copy of each
+/// version this binary carries: a load of that directory is the binary's own
+/// package, so a new run binds exactly the CLI's bytes (D30), and no copy is
+/// read back to find out. A run going on from an older version's copy reads
+/// that copy, which is no directory here, and checks it against its record.
+fn own() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<LoadedSkillPackage>>>
+{
+    static OWN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<LoadedSkillPackage>>>,
+    > = std::sync::OnceLock::new();
+    OWN.get_or_init(std::sync::Mutex::default)
+}
+
+/// runx's own package at `directory`, the home's copy of a version this
+/// binary carries, when it's one.
+pub(crate) fn own_package(directory: &Path) -> Option<Arc<LoadedSkillPackage>> {
+    own()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(directory)
+        .cloned()
+}
+
+/// Hold `loaded`, built from the binary's bytes, as what a load of its
+/// directory gives.
+pub(crate) fn hold_own(loaded: LoadedSkillPackage) {
+    own()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(loaded.directory.clone(), Arc::new(loaded));
+}
+
+/// The package runx carries at its home copy `directory`, from `package`,
+/// the binary's bytes validated: rooted there and resolving its packets from
+/// there, as a load of the copy does.
+pub(crate) fn own_loaded(
+    directory: PathBuf,
+    mut package: ValidatedSkillPackage,
+) -> Result<LoadedSkillPackage, runx_parser::SkillPackageError> {
+    let profile_path = package
+        .manifest_at(runx_parser::PROFILE_FILE)
+        .is_some()
+        .then(|| runx_parser::PROFILE_FILE.to_owned());
+    let resolved_input_packet_schemas =
+        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &directory)?;
+    Ok(LoadedSkillPackage {
+        package_root: directory.clone(),
+        directory,
+        profile_path,
+        package,
+        resolved_input_packet_schemas,
+        kept_signature: None,
+    })
 }
 
 /// What a package's bytes are, as the file system says without their being
@@ -325,11 +387,32 @@ pub(crate) fn listing_stamp(
     dir: &Path,
     depth: usize,
 ) -> Result<Option<PackageStamp>, RuntimeError> {
+    // A directory that isn't there lists nothing, until it is.
+    match fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(PackageStamp(Vec::new())));
+        }
+        Err(source) => {
+            return Err(RuntimeError::io(format!("reading {}", dir.display()), source));
+        }
+        Ok(_) => {}
+    }
     let mut entries = Vec::new();
     if list_entries(dir, dir, depth, &mut entries)? {
         Ok(Some(PackageStamp(entries)))
     } else {
         Ok(None)
+    }
+}
+
+/// The stamp of the one file at `path`: none of it when it isn't there.
+pub(crate) fn file_stamp(path: &Path) -> Result<Option<PackageStamp>, RuntimeError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Some(PackageStamp(Vec::new())))
+        }
+        Err(source) => Err(RuntimeError::io(format!("reading {}", path.display()), source)),
+        Ok(metadata) => Ok(entry_stamp(&metadata).map(|stamp| PackageStamp(vec![(String::new(), stamp)]))),
     }
 }
 
@@ -425,12 +508,29 @@ impl Loads {
             .map(|(_, loaded)| loaded.clone())
     }
 
+    /// The stamp the package this process last loaded from `directory` was
+    /// read under, when it was kept and has `package_digest`.
+    fn stamp_of(&self, directory: &Path, package_digest: &str) -> Option<PackageStamp> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(directory)
+            .filter(|(_, loaded)| loaded.package.package_digest == package_digest)
+            .map(|(stamp, _)| stamp.clone())
+    }
+
     fn keep(&self, directory: &Path, stamp: PackageStamp, loaded: &LoadedSkillPackage) {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(directory.to_path_buf(), (stamp, loaded.clone()));
     }
+}
+
+/// The stamp `loaded`'s bytes were read under, when this process read them
+/// from its directory and still keeps them.
+pub(crate) fn loaded_stamp(loaded: &LoadedSkillPackage) -> Option<PackageStamp> {
+    loads().stamp_of(&loaded.directory, &loaded.package.package_digest)
 }
 
 /// Every file of the package at `directory`'s root, as a load reads it: its

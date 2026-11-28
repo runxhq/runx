@@ -108,23 +108,44 @@ pub(crate) struct Bound {
 
 impl Bound {
     /// Bind its `method` against `pins`. Bound fresh and fully, the closure
-    /// is kept under `project`, so whatever continues the run binds this code.
+    /// is kept under the project `paths` names, so whatever continues the run
+    /// binds this code. A fresh binding is made once a process and given
+    /// again while all it read stands (`held`).
     pub(crate) fn bind(
         &self,
         method: &str,
         env: &BTreeMap<String, String>,
-        project: &Path,
+        paths: &crate::RunxPaths,
         pins: Pins<'_>,
     ) -> Result<ExecutionBinding, BindError> {
-        let binding = super::verify_binding(
-            Arc::clone(&self.loaded),
-            method,
-            env,
-            pins,
-            self.kept.as_ref(),
-        )
-        .map_err(BindError::Binding)?;
-        if self.kept.is_none()
+        let project = paths.project();
+        let fresh = self.kept.is_none();
+        let held = fresh
+            .then(|| super::held::binding(&self.loaded, method, env, project, pins))
+            .flatten();
+        let binding = match held {
+            Some(binding) => binding,
+            None => {
+                let before = if fresh {
+                    super::held::listed(env, paths)
+                } else {
+                    Vec::new()
+                };
+                let binding = super::verify_binding(
+                    Arc::clone(&self.loaded),
+                    method,
+                    env,
+                    pins,
+                    self.kept.as_ref(),
+                )
+                .map_err(BindError::Binding)?;
+                if fresh {
+                    super::held::hold(&self.loaded, method, env, paths, pins, &binding, before);
+                }
+                binding
+            }
+        };
+        if fresh
             && pins.closure_digest.is_none()
             && let Some(closure_digest) = &binding.closure_digest
         {

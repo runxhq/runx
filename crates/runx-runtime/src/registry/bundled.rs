@@ -15,7 +15,7 @@ use super::install::{InstallCandidate, InstallLocalSkillOptions, install_bundled
 use super::package_files::registry_bundle_digest;
 use super::{InstallLocalSkillResult, InstallStatus, RegistryPublishPackageParts};
 use crate::RunxPaths;
-use crate::skill_package::{PackageStamp, listing_stamp, package_stamp};
+use crate::skill_package::{PackageStamp, listing_stamp};
 
 static BUNDLE: LazyLock<Result<BundledSkills, String>> = LazyLock::new(|| {
     let mut bundle: BundledSkills = serde_json::from_str(include_str!("../../bundled-skills.json"))
@@ -238,17 +238,19 @@ impl BundledSkill {
     }
 
     /// Its copy in the home, materialized once a process: what it gave is
-    /// given again while the copy's files read as they did when it was made,
-    /// and the project's added connectors list the same names and versions
-    /// (a carried connector is written only where its version isn't), and
-    /// made again once either changes.
+    /// given again while the copy is there and the project's added connectors
+    /// list the same names and versions (a carried connector is written only
+    /// where its version isn't), and made again once either changes. A load
+    /// of the copy is the binary's own package (`own_package`), so nothing
+    /// reads the copy back: it's kept for a run that goes on across an
+    /// upgrade, which checks it against its record.
     fn materialize(
         &self,
         paths: &RunxPaths,
         expected_digest: Option<&str>,
     ) -> Result<InstallLocalSkillResult, String> {
         type Key = (PathBuf, PathBuf, String, Option<String>);
-        type Made = (PackageStamp, PackageStamp, InstallLocalSkillResult);
+        type Made = (PackageStamp, InstallLocalSkillResult);
         static MADE: LazyLock<Mutex<HashMap<Key, Made>>> = LazyLock::new(Mutex::default);
         let key = (
             paths.bundled_skills(),
@@ -256,18 +258,15 @@ impl BundledSkill {
             self.skill_id.clone(),
             expected_digest.map(str::to_owned),
         );
-        let stamps = |made: &InstallLocalSkillResult| -> Option<(PackageStamp, PackageStamp)> {
-            let copy = package_stamp(made.destination.parent()?).ok()??;
-            let carried = listing_stamp(&key.1, 2).ok()??;
-            Some((copy, carried))
-        };
+        let carried = || listing_stamp(&key.1, 2).ok().flatten();
         let made = MADE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .cloned();
-        if let Some((copy, carried, made)) = made
-            && stamps(&made) == Some((copy, carried))
+        if let Some((was, made)) = made
+            && made.destination.is_file()
+            && carried().as_ref() == Some(&was)
         {
             return Ok(InstallLocalSkillResult {
                 status: InstallStatus::Unchanged,
@@ -275,10 +274,25 @@ impl BundledSkill {
             });
         }
         let made = self.install(paths, expected_digest)?;
-        if let Some((copy, carried)) = stamps(&made) {
+        let copy = made
+            .destination
+            .parent()
+            .ok_or_else(|| format!("{} has no package directory", made.destination.display()))
+            .and_then(|copy| {
+                std::fs::canonicalize(copy)
+                    .map_err(|error| format!("resolving {}: {error}", copy.display()))
+            })?;
+        if crate::skill_package::own_package(&copy).is_none() {
+            let package = self.validated_package().map_err(|error| error.to_string())?;
+            crate::skill_package::hold_own(
+                crate::skill_package::own_loaded(copy, package)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+        if let Some(was) = carried() {
             MADE.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, (copy, carried, made.clone()));
+                .insert(key, (was, made.clone()));
         }
         Ok(made)
     }
@@ -369,5 +383,30 @@ mod tests {
             .expect("it materializes once more")
             .expect("it's bundled");
         assert!(back.destination.is_file(), "{}", back.destination.display());
+    }
+
+    /// A load of a bundled skill's home copy is the binary's own package,
+    /// whatever the copy holds: a new run binds the CLI's bytes (D30), and
+    /// nothing reads the copy back to find that out.
+    #[test]
+    fn a_bundled_skills_copy_loads_as_the_binarys_own_bytes() {
+        let temp = tempfile::tempdir().expect("temporary home and workspace");
+        let env = BTreeMap::from([(
+            crate::paths::RUNX_HOME_ENV.to_owned(),
+            temp.path().join("home").display().to_string(),
+        )]);
+        let paths = RunxPaths::resolve(&env, temp.path());
+        let skill = &super::bundled_skills().expect("the bundle")[0];
+        let made = super::materialize_bundled_skill(&skill.skill_id, &paths, None)
+            .expect("it materializes")
+            .expect("it's bundled");
+        let copy = made.destination.parent().expect("its copy's directory");
+        std::fs::write(&made.destination, "---\nname: changed\n---\n# Changed\n")
+            .expect("its copy's manual written over");
+        let loaded = crate::load_validated_skill_package(copy).expect("its copy loads");
+        assert_eq!(
+            loaded.package.package_digest,
+            skill.validated_package().expect("its package").package_digest
+        );
     }
 }

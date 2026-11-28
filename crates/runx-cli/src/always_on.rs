@@ -406,6 +406,65 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
     }
 }
 
+/// What every view was last told it all moved for: what runx kept of
+/// itself, the day, when, and the loops it served.
+struct Told {
+    state: Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>,
+    day: runx_loops::Range,
+    at: DateTime<Utc>,
+    served: BTreeSet<Key>,
+}
+
+impl Told {
+    /// Whether what a view shows may have moved since without a store
+    /// moving: what runx keeps of itself changed, the day turned, the loops
+    /// it serves changed, a loop's time came, or a longest wait passed.
+    fn stale(
+        &self,
+        state: &[(std::path::PathBuf, u64, Option<std::time::SystemTime>)],
+        day: &runx_loops::Range,
+        at: DateTime<Utc>,
+        served: &BTreeMap<Key, Served>,
+    ) -> bool {
+        self.state != state
+            || self.day != *day
+            || !served.keys().eq(self.served.iter())
+            || served
+                .values()
+                .any(|entry| entry.next > self.at && entry.next <= at)
+            || (at - self.at).to_std().is_ok_and(|since| since >= MOST_WAIT)
+    }
+}
+
+/// What runx keeps of itself in `dir`, two levels deep, as its views read it:
+/// each entry's path, size and when it was written, its heartbeat aside,
+/// which moves as it turns and is read for its age.
+fn own_state(dir: &Path) -> Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)> {
+    let mut state = Vec::new();
+    let list = |at: &Path, state: &mut Vec<_>| -> Vec<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.file_name().is_some_and(|name| name == ALIVE) {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                dirs.push(path.clone());
+            }
+            state.push((path, metadata.len(), metadata.modified().ok()));
+        }
+        dirs
+    };
+    for inner in list(dir, &mut state) {
+        list(&inner, &mut state);
+    }
+    state.sort();
+    state
+}
+
 /// The line saying runx isn't on for `workspace`, when it isn't: what a
 /// command that asks for a wake says with its answer, since nothing wakes
 /// until it is.
@@ -998,6 +1057,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     runx_runtime::adapters::javascript::keep_a_spare_worker();
     let attention = attender(workspace.clone(), link.clone());
     let mut attended_day = None;
+    // What every view was last told it all moved for, and what tells a store's
+    // views it moved.
+    let mut told: Option<Told> = None;
+    let tell = port.teller();
     // Each feed being read, by its loop, and the word that stops it.
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
@@ -1053,16 +1116,33 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             sessions_at = Some(now);
         }
         take_ended(&mut served);
-        // A pass that ended or a ring moved a store, here or from another
-        // process, or time or what runx serves moved: whoever watches a view
-        // reads it again.
-        port.changed();
+        // A store this process commits to tells its views as it commits; one
+        // another process moved is told here. Every view is told it all moved
+        // when what runx keeps of itself moved (what it serves, its troubles,
+        // the link), the day turned or a loop's time came, and once each
+        // longest wait, which reaches a file a person edits by hand.
+        let state = own_state(&dir);
+        let day = runx_loops::home::day_of(now);
+        let at = runx_loops::now();
+        if told
+            .as_ref()
+            .is_none_or(|told| told.stale(&state, &day, at, &served))
+        {
+            port.changed();
+            told = Some(Told {
+                state,
+                day,
+                at,
+                served: served.keys().cloned().collect(),
+            });
+        }
         let mut moved = false;
         for (location, store) in &stores {
             if let Ok(at) = store.position()
                 && positions.insert(location.clone(), at) != Some(at)
             {
                 moved = true;
+                tell(runx_runtime::adapters::mcp::Moved::Store(store.key()));
             }
         }
         link.kick();

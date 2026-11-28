@@ -290,7 +290,7 @@ fn bind_skill(
             .bind(
                 method,
                 env,
-                paths.project(),
+                paths,
                 crate::skill_package::kept::Pins::default(),
             )
             .map_err(|error| format!("{reference}#{method}: {error}"))?;

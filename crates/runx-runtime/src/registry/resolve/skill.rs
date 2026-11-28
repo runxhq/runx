@@ -6,6 +6,7 @@ use runx_contracts::PaidSkillListing;
 use runx_contracts::sha256_prefixed;
 
 use super::{RegistryTarget, ResolveError, resolve_registry_target};
+use crate::skill_package::Fixtures;
 use crate::registry::{
     InstallCandidate, InstallError, InstallLocalSkillOptions, UnreadVersion, parse_registry_ref,
     split_skill_id,
@@ -142,38 +143,59 @@ pub fn find_skill_ref(
     let Some(resolved) = resolve_skill_ref(skill_ref, cwd, options, false)? else {
         return Ok(None);
     };
-    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
+    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options, Fixtures::Walked)?;
     Ok(Some(resolved))
 }
 
 /// Resolve a workspace command's callable package. A versioned registry
 /// reference already installed in the workspace uses those verified bytes.
-/// Missing packages and nested dependencies use the same resolver.
+/// Each registry skill its methods name that the project doesn't hold is
+/// fetched before its run, as a top-level ref is; its tests' fixtures are
+/// no run's. A package that is runx's own names, through its whole closure,
+/// what the binary carries, which is worked out once a process.
 pub fn resolve_skill_path(
     skill_ref: &Path,
     cwd: &Path,
     env: &BTreeMap<String, String>,
 ) -> Result<PathBuf, String> {
     let options = command_options(env);
-    let resolved = resolve_skill_ref(skill_ref, cwd, options, true)?
+    let path = resolve_skill_ref(skill_ref, cwd, options, true)?
+        .map(|resolved| resolved.runnable_path)
         .ok_or_else(|| unresolved(skill_ref, cwd, options.env))?;
-    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options)?;
-    Ok(resolved.runnable_path)
+    if !names_no_registry_skill(&path, env)? {
+        fetch_unheld_registry_refs(&path, cwd, options, Fixtures::Passed)?;
+    }
+    Ok(path)
 }
 
-/// The package a workspace command's `skill_ref` names, as
-/// [`resolve_skill_path`] resolves it, with nothing of its closure fetched:
-/// what reads only the package itself, such as one of its methods, never
-/// waits on the skills it calls.
-pub fn resolve_skill_package(
-    skill_ref: &Path,
-    cwd: &Path,
-    env: &BTreeMap<String, String>,
-) -> Result<PathBuf, String> {
-    let options = command_options(env);
-    resolve_skill_ref(skill_ref, cwd, options, true)?
-        .map(|resolved| resolved.runnable_path)
-        .ok_or_else(|| unresolved(skill_ref, cwd, options.env))
+/// Whether the package at `path` is runx's own and its closure names no
+/// registry skill: a bundled skill reaches only what the binary carries at
+/// every depth (D30), so what it names is the binary's to say, once.
+fn names_no_registry_skill(path: &Path, env: &BTreeMap<String, String>) -> Result<bool, String> {
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static NAMES_NONE: LazyLock<Mutex<std::collections::HashMap<PathBuf, bool>>> =
+        LazyLock::new(Mutex::default);
+    let Some(own) = std::fs::canonicalize(path)
+        .ok()
+        .and_then(|directory| crate::skill_package::own_package(&directory))
+    else {
+        return Ok(false);
+    };
+    if let Some(none) = NAMES_NONE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&own.directory)
+    {
+        return Ok(*none);
+    }
+    let none = crate::skill_package::closure_registry_refs(&own, env)
+        .map_err(|error| error.to_string())?
+        .is_empty();
+    NAMES_NONE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(own.directory.clone(), none);
+    Ok(none)
 }
 
 const fn command_options(env: &BTreeMap<String, String>) -> SkillResolverOptions<'_> {
@@ -195,13 +217,14 @@ fn fetch_unheld_registry_refs(
     skill_path: &Path,
     cwd: &Path,
     options: SkillResolverOptions<'_>,
+    fixtures: Fixtures,
 ) -> Result<(), String> {
     if options.holder == Holder::Cache {
         return Ok(());
     }
     let mut absent = BTreeSet::new();
     for _ in 0..=MAX_NESTED_FETCH_DEPTH {
-        let unheld = crate::unheld_registry_refs_at(skill_path, options.env)
+        let unheld = crate::unheld_registry_refs_at(skill_path, options.env, fixtures)
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|reference| !absent.contains(reference))

@@ -416,9 +416,10 @@ fn load_rule_label(rule: &runx_contracts::LoadRule) -> String {
 pub(super) fn unheld_registry_refs(
     loaded: Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
+    fixtures: Fixtures,
 ) -> Result<BTreeSet<String>, SkillInspectionError> {
     // An unresolved edge reads `<ref>#<method>`.
-    Ok(closure_accumulators(loaded, env)?
+    Ok(closure_accumulators(loaded, env, fixtures)?
         .into_iter()
         .flat_map(|accumulator| {
             let context = accumulator.unheld_context_registry_refs;
@@ -444,23 +445,36 @@ pub(super) fn closure_registry_refs(
     loaded: Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>, SkillInspectionError> {
-    Ok(closure_accumulators(loaded, env)?
+    Ok(closure_accumulators(loaded, env, Fixtures::Walked)?
         .into_iter()
         .flat_map(|accumulator| accumulator.registry_refs)
         .collect())
 }
 
-/// The closure of each of a package's methods and test workflows, walked in
-/// `env`, with registry refs it does not hold reported.
+/// Whether a walk of a package reaches the fixture packages its tests run:
+/// testing and publishing do, and a run never does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fixtures {
+    Walked,
+    Passed,
+}
+
+/// The closure of each of a package's methods, and of its test workflows
+/// when `fixtures` says so, walked in `env`, with registry refs it does not
+/// hold reported.
 fn closure_accumulators(
     loaded: Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
+    fixtures: Fixtures,
 ) -> Result<Vec<ClosureAccumulator>, SkillInspectionError> {
     let method_names = loaded
         .manifest()
         .map(|manifest| manifest.methods.keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-    let packages = fixture_packages(&loaded);
+    let packages = match fixtures {
+        Fixtures::Walked => fixture_packages(&loaded),
+        Fixtures::Passed => BTreeSet::new(),
+    };
     let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
     let mut accumulators = Vec::new();
     for method_name in method_names {
@@ -519,6 +533,10 @@ pub(crate) struct ClosureInspector<'a> {
     /// Whether a bundled child skill is recorded rather than walked: what it
     /// can do is weighed apart, so a walk here never materializes one.
     bundled_apart: bool,
+    /// The package each reference from a workflow directory reached, and
+    /// what its signature says it is: read once a walk, however many of its
+    /// methods the walk's steps name.
+    reached: BTreeMap<(PathBuf, String), (Arc<LoadedSkillPackage>, Option<SignedPackage>)>,
 }
 
 impl<'a> ClosureInspector<'a> {
@@ -581,6 +599,7 @@ impl<'a> ClosureInspector<'a> {
             kept: None,
             started: None,
             bundled_apart: false,
+            reached: BTreeMap::new(),
         })
     }
 
@@ -697,6 +716,7 @@ impl<'a> ClosureInspector<'a> {
         &mut self,
         method_name: &str,
     ) -> Result<ClosureAccumulator, SkillInspectionError> {
+        crate::work_counts::count(crate::work_counts::Work::ClosureWalk);
         let mut closure = ClosureAccumulator::default();
         let mut visited = BTreeSet::new();
         let mut walk = ExecutionWalkState {
@@ -1176,33 +1196,42 @@ impl<'a> ClosureInspector<'a> {
         }
         let empty_env = BTreeMap::new();
         let env = self.env.unwrap_or(&empty_env);
-        if self.unheld_registry_refs == UnheldRegistryRefs::Report
-            && runx_parser::registry_ref(reference).is_some()
-            && !crate::execution::workflow::registry_holds_step_skill(reference, env)?
-        {
-            return Ok(Some(ResolvedStepSkill {
-                edge: format!("{reference}#{requested_method}"),
-                static_external_name: registry_skill_name(reference),
-                nested: None,
-            }));
-        }
-        let loaded_step = crate::execution::workflow::load_step_skill_package(
-            workflow_directory,
-            step,
-            crate::execution::workflow::StepSkillLoadOptions {
-                env,
-                // A bundled skill is runx's own, bound from the runtime as it
-                // is now, never from a kept closure (D30), and so are the
-                // skills it calls: a kept closure gives the children of the
-                // packages it holds.
-                packages: self.kept.filter(|kept| {
-                    !crate::registry::is_bundled_reference(reference)
-                        && kept.holds(workflow_directory)
-                }),
-            },
-        )?;
-        let signed = loaded_step.registry.map(|registry| registry.signed);
-        let nested = loaded_step.package;
+        let reached = (workflow_directory.to_path_buf(), reference.to_owned());
+        let (nested, signed) = if let Some(reached) = self.reached.get(&reached) {
+            reached.clone()
+        } else {
+            if self.unheld_registry_refs == UnheldRegistryRefs::Report
+                && runx_parser::registry_ref(reference).is_some()
+                && !crate::execution::workflow::registry_holds_step_skill(reference, env)?
+            {
+                return Ok(Some(ResolvedStepSkill {
+                    edge: format!("{reference}#{requested_method}"),
+                    static_external_name: registry_skill_name(reference),
+                    nested: None,
+                }));
+            }
+            let loaded_step = crate::execution::workflow::load_step_skill_package(
+                workflow_directory,
+                step,
+                crate::execution::workflow::StepSkillLoadOptions {
+                    env,
+                    // A bundled skill is runx's own, bound from the runtime as
+                    // it is now, never from a kept closure (D30), and so are
+                    // the skills it calls: a kept closure gives the children
+                    // of the packages it holds.
+                    packages: self.kept.filter(|kept| {
+                        !crate::registry::is_bundled_reference(reference)
+                            && kept.holds(workflow_directory)
+                    }),
+                },
+            )?;
+            let found = (
+                loaded_step.package,
+                loaded_step.registry.map(|registry| registry.signed),
+            );
+            self.reached.insert(reached, found.clone());
+            found
+        };
         let canonical_directory = canonical_directory(&nested.directory, "referenced sub-skill")?;
         let manifest =
             nested

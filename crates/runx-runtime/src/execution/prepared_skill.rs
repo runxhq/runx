@@ -331,12 +331,7 @@ impl PreparedSkillRun {
             crate::services::WorkspaceEnv::new(self.request.env.clone(), self.request.cwd.clone())
                 .map_err(RuntimeError::from)?;
         bound
-            .bind(
-                &self.selected_method,
-                workspace.env(),
-                paths.project(),
-                pins,
-            )
+            .bind(&self.selected_method, workspace.env(), &paths, pins)
             .map(|binding| (std::sync::Arc::clone(&bound.loaded), binding.packages))
             .map_err(|error| match error {
                 crate::skill_package::kept::BindError::Binding(error) => drift(error.to_string()),
@@ -400,7 +395,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
         .map_err(RuntimeError::from)?;
     let closure_digest = bound
-        .bind(&method.name, workspace.env(), paths.project(), pins)
+        .bind(&method.name, workspace.env(), &paths, pins)
         .map_err(super::skill_front::bind_error)?
         .closure_digest;
     if entry.closure_digest.is_none() {

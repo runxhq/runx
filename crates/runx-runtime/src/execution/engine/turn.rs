@@ -639,7 +639,7 @@ where
         };
         let package = std::sync::Arc::clone(&kept.loaded);
         let binding = kept
-            .bind(method, &options.env, paths.project(), pins)
+            .bind(method, &options.env, &paths, pins)
             .map_err(|error| changed(error.to_string()))?;
         let mut skill = step_skill(
             step,

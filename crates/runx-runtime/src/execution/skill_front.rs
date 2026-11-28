@@ -549,7 +549,7 @@ fn bind_pinned(
     // admits is what the run's steps reach.
     let workspace =
         WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
-    let binding = match bound.bind(&method.name, workspace.env(), paths.project(), pins) {
+    let binding = match bound.bind(&method.name, workspace.env(), paths, pins) {
         Ok(binding) => binding,
         Err(crate::skill_package::kept::BindError::Binding(
             crate::skill_package::SkillInspectionError::PackageDigestMismatch { .. },

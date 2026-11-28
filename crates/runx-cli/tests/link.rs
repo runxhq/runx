@@ -811,13 +811,13 @@ fn a_linked_person_sets_the_conversations_budget_and_hears_its_turn_at_work() ->
 }
 
 /// A message on the always-on (performance.md, journey 10): once its first
-/// message has been answered, a message reads, verifies and installs no
-/// package, and opens no store. Always-ons in turn serve one workspace: the
+/// message has been answered, a message walks no closure, reads, verifies
+/// and installs no package, and opens no store. Always-ons in turn serve one workspace: the
 /// first makes its conversation, then one answers one message and the next
 /// two, each from a start alike, so they differ by a message after the
 /// first.
 #[test]
-fn a_message_after_the_first_reads_no_package_and_opens_no_store() -> TestResult {
+fn a_message_after_the_first_walks_no_closure_and_opens_no_store() -> TestResult {
     use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env};
 
     let root = temp_root("runx-link-message-work");
@@ -837,6 +837,7 @@ fn a_message_after_the_first_reads_no_package_and_opens_no_store() -> TestResult
     let one = answered(&root, &env, 1)?;
     let two = answered(&root, &env, 2)?;
     for work in [
+        "closure_walks",
         "packages_read",
         "package_verifications",
         "package_installs",

@@ -134,7 +134,11 @@ impl ControlPort {
                 Moved::Store(key) => {
                     held.stores.insert(key);
                 }
-                Moved::Anything => held.anything = true,
+                Moved::Anything => {
+                    // What any view showed before now may show what's moved.
+                    subscribers.anything.fetch_add(1, Ordering::SeqCst);
+                    held.anything = true;
+                }
             }
             if std::mem::replace(&mut held.on_its_way, true) {
                 return;
@@ -185,26 +189,99 @@ pub fn serve_control_port(
 }
 
 /// Who's subscribed to which view, across every session: when what a view
-/// shows moves, each session watching it hears so. How often it reads again
-/// is the client's: a burst of commits is one telling while it's on its way.
+/// shows may have moved, each session watching it hears so, and a read while
+/// what it last showed stands is given that. How often it reads again is the
+/// client's: a burst of commits is one telling while it's on its way.
 #[derive(Clone, Default)]
-struct Subscribers(Arc<Mutex<BTreeMap<u64, Subscribed>>>);
+struct Subscribers {
+    sessions: Arc<Mutex<BTreeMap<u64, Subscribed>>>,
+    /// How many times every view has been told that anything moved: what a
+    /// view showed before the last of them may show what's moved since.
+    anything: Arc<AtomicU64>,
+}
 
 /// A session's peer, and the views it watches.
-type Subscribed = (Peer<RoleServer>, BTreeMap<String, Watch>);
+struct Subscribed {
+    peer: Peer<RoleServer>,
+    watching: BTreeMap<String, Watch>,
+}
 
-/// A view a session watches: the stores its last read named, None until it
-/// has read one naming a store, and how many reads of it are on their way.
+/// A view a session watches: the stores its last read named, None until a
+/// read of it succeeded; how many reads of it are on their way; and what it
+/// last showed, held while it stands ([`Shown`]).
 #[derive(Clone, Default)]
 struct Watch {
     stores: Option<BTreeSet<String>>,
     reading: usize,
+    shown: Option<Shown>,
+}
+
+/// What a view showed, held while it stands: every store its documents name
+/// is where it was when they were worked out, and nothing else has moved
+/// since. Only a view whose every document names the stores it shows is held.
+#[derive(Clone)]
+struct Shown {
+    documents: Vec<Value>,
+    anything: u64,
+}
+
+impl Shown {
+    /// What `documents`, worked out from the stores at `before` with
+    /// `anything` told, show while they stand: None unless each document
+    /// names its stores, each at the position it was at as the work began.
+    fn of(documents: &[Value], before: &BTreeMap<String, u64>, anything: u64) -> Option<Self> {
+        let held = !documents.is_empty()
+            && documents.iter().all(|document| {
+                document
+                    .get("at")
+                    .and_then(Value::as_object)
+                    .is_some_and(|at| {
+                        !at.is_empty()
+                            && at.iter().all(|(store, position)| {
+                                position.as_u64().is_some() && position.as_u64() == before.get(store).copied()
+                            })
+                    })
+            });
+        held.then(|| Self {
+            documents: documents.to_vec(),
+            anything,
+        })
+    }
+
+    /// Whether it still shows what is: nothing told it all moved, and every
+    /// store it names is where it was, whichever process commits to it.
+    fn stands(&self, anything: u64) -> bool {
+        self.anything == anything && positions(&self.documents).iter().all(|(store, position)| {
+            crate::KernelStore::position_of_key(store) == Some(*position)
+        })
+    }
+
+}
+
+/// Each store `documents` name, at the position they name it at.
+fn positions(documents: &[Value]) -> BTreeMap<String, u64> {
+    documents
+        .iter()
+        .filter_map(|document| document.get("at").and_then(Value::as_object))
+        .flat_map(|at| {
+            at.iter()
+                .filter_map(|(store, position)| Some((store.clone(), position.as_u64()?)))
+        })
+        .collect()
+}
+
+/// Where each of `stores` is now.
+fn now_at(stores: &BTreeSet<String>) -> BTreeMap<String, u64> {
+    stores
+        .iter()
+        .filter_map(|store| Some((store.clone(), crate::KernelStore::position_of_key(store)?)))
+        .collect()
 }
 
 impl Watch {
     /// Whether what moved is something this view shows: a store its last
-    /// read named; for one that named none, or one being read, which may name
-    /// another, any store.
+    /// read named, none for a view whose documents name none; for one not yet
+    /// read, or one being read, which may name another, any store.
     fn shows(&self, moved: &Pending) -> bool {
         moved.anything
             || match &self.stores {
@@ -218,86 +295,123 @@ impl Watch {
 
 impl Subscribers {
     fn add(&self, session: u64, peer: Peer<RoleServer>, uri: String) {
-        if let Ok(mut held) = self.0.lock() {
+        if let Ok(mut held) = self.sessions.lock() {
             held.entry(session)
-                .or_insert_with(|| (peer, BTreeMap::new()))
-                .1
+                .or_insert_with(|| Subscribed {
+                    peer,
+                    watching: BTreeMap::new(),
+                })
+                .watching
                 .entry(uri)
                 .or_default();
         }
     }
 
     fn remove(&self, session: u64, uri: &str) {
-        if let Ok(mut held) = self.0.lock()
-            && let Some((_, uris)) = held.get_mut(&session)
+        if let Ok(mut held) = self.sessions.lock()
+            && let Some(subscribed) = held.get_mut(&session)
         {
-            uris.remove(uri);
+            subscribed.watching.remove(uri);
         }
+    }
+
+    /// What session `session` holds of `uri`, when it stands.
+    fn held(&self, session: u64, uri: &str) -> Option<Vec<Value>> {
+        let anything = self.anything.load(Ordering::SeqCst);
+        let shown = self
+            .sessions
+            .lock()
+            .ok()?
+            .get(&session)?
+            .watching
+            .get(uri)?
+            .shown
+            .clone()?;
+        shown.stands(anything).then_some(shown.documents)
     }
 
     /// Session `session` begins to read `uri`: until the read is done, any
-    /// store that moves is told, since the read may name it.
-    fn reading(&self, session: u64, uri: &str) {
-        if let Ok(mut held) = self.0.lock()
+    /// store that moves is told, since the read may name it. Where the stores
+    /// it last named are now, and how many times anything has moved.
+    fn reading(&self, session: u64, uri: &str) -> (BTreeMap<String, u64>, u64) {
+        let anything = self.anything.load(Ordering::SeqCst);
+        let mut stores = BTreeSet::new();
+        if let Ok(mut held) = self.sessions.lock()
             && let Some(watch) = held
                 .get_mut(&session)
-                .and_then(|(_, uris)| uris.get_mut(uri))
+                .and_then(|subscribed| subscribed.watching.get_mut(uri))
         {
             watch.reading += 1;
+            stores = watch.stores.clone().unwrap_or_default();
         }
+        (now_at(&stores), anything)
     }
 
-    /// Session `session` read `uri` as `documents`: the view shows what the
-    /// stores their positions (`at`) name hold, and is told again when one of
-    /// them moves.
-    fn read(&self, session: u64, uri: &str, documents: &[Value]) {
-        let named = documents
-            .iter()
-            .filter_map(|document| document.get("at").and_then(Value::as_object))
-            .flat_map(|at| at.keys().cloned())
-            .collect::<BTreeSet<_>>();
-        if let Ok(mut held) = self.0.lock()
+    /// Session `session` read `uri` as `documents`, begun with the stores at
+    /// `before` and anything told `anything` times: the view shows what the
+    /// stores their positions (`at`) name hold, is told again when one of
+    /// them moves, and is held while they stand.
+    fn read(
+        &self,
+        session: u64,
+        uri: &str,
+        documents: Option<&[Value]>,
+        (before, anything): (BTreeMap<String, u64>, u64),
+    ) {
+        if let Ok(mut held) = self.sessions.lock()
             && let Some(watch) = held
                 .get_mut(&session)
-                .and_then(|(_, uris)| uris.get_mut(uri))
+                .and_then(|subscribed| subscribed.watching.get_mut(uri))
         {
-            watch.stores = (!named.is_empty()).then_some(named);
             watch.reading = watch.reading.saturating_sub(1);
+            if let Some(documents) = documents {
+                watch.stores = Some(positions(documents).into_keys().collect());
+                watch.shown = Shown::of(documents, &before, anything);
+            } else {
+                watch.stores = None;
+                watch.shown = None;
+            }
         }
     }
 
     /// Tell each session of each view it watches that shows what `moved`
-    /// names. A session that's gone is dropped.
+    /// names, unless what it last showed still stands, as a store this
+    /// process told twice. A session that's gone is dropped.
     async fn changed(&self, moved: &Pending) {
-        let told = match self.0.lock() {
+        let anything = self.anything.load(Ordering::SeqCst);
+        let told = match self.sessions.lock() {
             Ok(held) => held
                 .iter()
-                .map(|(session, (peer, uris))| {
-                    let uris = uris
+                .map(|(session, subscribed)| {
+                    let uris = subscribed
+                        .watching
                         .iter()
                         .filter(|(_, watch)| watch.shows(moved))
-                        .map(|(uri, _)| uri.clone())
+                        .map(|(uri, watch)| (uri.clone(), watch.shown.clone()))
                         .collect::<Vec<_>>();
-                    (*session, peer.clone(), uris)
+                    (*session, subscribed.peer.clone(), uris)
                 })
                 .filter(|(_, _, uris)| !uris.is_empty())
                 .collect::<Vec<_>>(),
             Err(_) => return,
         };
-        let mut gone = Vec::new();
+        let mut gone = BTreeSet::new();
         for (session, peer, uris) in told {
-            for uri in uris {
+            for (uri, shown) in uris {
+                if shown.is_some_and(|shown| shown.stands(anything)) {
+                    continue;
+                }
                 if peer
                     .notify_resource_updated(ResourceUpdatedNotificationParam::new(uri))
                     .await
                     .is_err()
                 {
-                    gone.push(session);
+                    gone.insert(session);
                     break;
                 }
             }
         }
-        if let Ok(mut held) = self.0.lock() {
+        if let Ok(mut held) = self.sessions.lock() {
             held.retain(|session, _| !gone.contains(session));
         }
     }
@@ -402,15 +516,22 @@ impl ServerHandler for ControlSession {
             Arc::clone(&self.by),
             request.uri.clone(),
         );
-        self.control.subscribers.reading(self.id, &request.uri);
-        let read = apart(move || host.read(&by, &uri)).await;
-        let documents = read.as_ref().ok().and_then(|read| read.as_ref().ok());
-        self.control.subscribers.read(
-            self.id,
-            &request.uri,
-            documents.map_or(&[][..], Vec::as_slice),
-        );
-        let documents = read?.map_err(failed)?;
+        // What the port holds of the view, while it stands, is what it shows.
+        let documents = match self.control.subscribers.held(self.id, &request.uri) {
+            Some(documents) => documents,
+            None => {
+                let began = self.control.subscribers.reading(self.id, &request.uri);
+                let read = apart(move || host.read(&by, &uri)).await;
+                let documents = read.as_ref().ok().and_then(|read| read.as_ref().ok());
+                self.control.subscribers.read(
+                    self.id,
+                    &request.uri,
+                    documents.map(Vec::as_slice),
+                    began,
+                );
+                read?.map_err(failed)?
+            }
+        };
         Ok(ReadResourceResponse::from(ReadResourceResult::new(
             documents
                 .into_iter()
@@ -474,6 +595,18 @@ impl ServerHandler for ControlSession {
         let arguments = request.arguments.unwrap_or_default();
         let tool = request.name.to_string();
         let called = apart(move || host.call(&by, &tool, arguments)).await?;
+        // A command may change what a view shows without a store moving, as
+        // a setting or a connector does: every view is told it may have.
+        let subscribers = self.control.subscribers.clone();
+        subscribers.anything.fetch_add(1, Ordering::SeqCst);
+        tokio::spawn(async move {
+            subscribers
+                .changed(&Pending {
+                    anything: true,
+                    ..Pending::default()
+                })
+                .await;
+        });
         // A refusal is the tool's answer, said where the person looks, not a
         // protocol failure, with the field it's about.
         Ok(CallToolResponse::from(match called {
