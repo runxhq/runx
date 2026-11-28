@@ -4,13 +4,16 @@
 //! exclusive lock on `.runx/drivers/<digest>.lock` while it does, which the
 //! OS releases however the process ends: a run's binding takes it, and so
 //! does a close. A second driver is refused before it runs a step, in this
-//! process or another. A driver that ends normally removes the file while it
-//! still holds the lock; one that is killed or interrupted leaves it
-//! unlocked, and the run's next driver takes it. A driver that locked a file
-//! another driver had just removed holds nothing, so after locking it checks
-//! that the path still names the file it locked, and takes the path again if
-//! not: two drivers can never hold one run across a handoff. The lock is
-//! also the liveness signal a host waits on after a restart.
+//! process or another. A reader looking whether a driver holds it holds it
+//! shared for as long as it looks, and a driver that finds only that tries
+//! again, so a look never refuses a driver. A driver that ends normally
+//! removes the file while it still holds the lock; one that is killed or
+//! interrupted leaves it unlocked, and the run's next driver takes it. A
+//! driver that locked a file another driver had just removed holds nothing,
+//! so after locking it checks that the path still names the file it locked,
+//! and takes the path again if not: two drivers can never hold one run
+//! across a handoff. The lock is also the liveness signal a host waits on
+//! after a restart.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -52,11 +55,14 @@ impl DriverLock {
                 // The file was removed after this open: lock what the path
                 // names now.
                 Ok(()) => {}
-                Err(TryLockError::WouldBlock) => {
+                Err(TryLockError::WouldBlock) if driver_holds(&file).map_err(&failed)? => {
                     return Err(RunRecordError::Driven {
                         run_id: run_id.to_owned(),
                     });
                 }
+                // Only a reader looking whether a driver holds it, for as
+                // long as it looks: try again.
+                Err(TryLockError::WouldBlock) => std::thread::yield_now(),
                 Err(TryLockError::Error(error)) => return Err(failed(error)),
             }
         }
@@ -66,6 +72,17 @@ impl DriverLock {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+}
+
+/// Whether a driver holds the lock `file` is open on, which refused it: a
+/// driver's hold is exclusive, and a reader looking whether one holds it
+/// ([`driven`]) holds it shared, which this shares.
+fn driver_holds(file: &File) -> io::Result<bool> {
+    match file.try_lock_shared() {
+        Ok(()) => file.unlock().map(|()| false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 
@@ -136,6 +153,27 @@ mod tests {
         drop(lock);
         assert!(!driven("run_a")?);
         assert!(!lock_path(&paths, "run_a").exists());
+        Ok(())
+    }
+
+    /// A reader looking whether a run is driven holds its lock shared for
+    /// as long as it looks: a driver taking the lock then isn't refused as
+    /// if another driver held it.
+    #[test]
+    fn a_reader_looking_whether_a_run_is_driven_is_no_driver()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let paths = RunxPaths::resolve(&Default::default(), root.path());
+        let path = lock_path(&paths, "run_a");
+        fs::create_dir_all(path.parent().ok_or("a parent")?)?;
+        let taking = File::create(&path)?;
+        let looking = File::open(&path)?;
+        looking.lock_shared()?;
+        assert!(!driver_holds(&taking)?, "a reader's look is no driver");
+        drop(looking);
+        let lock = DriverLock::acquire(&paths, "run_a")?;
+        assert!(driver_holds(&taking)?);
+        drop(lock);
         Ok(())
     }
 
