@@ -19,13 +19,13 @@ use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{
     ArtifactLabels, CallRead, CallReadEntry, CallReadSchema, CallTarget, JsonObject, JsonValue,
     LoadedPackage, ResolutionRequest, RunCallOutcome, RunDriver, RunEventFact, RunEventRecord,
-    RunHold, RunRead, RunReadSchema, RunReadSummary, WaitedRequest,
+    RunHold, RunRead, RunReadSchema, WaitedRequest,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     AnswerEvent, CallOutcomeEvent, HoldEvent, RunEvent, RunRecordError, SuspendedEvent,
-    call_input_digest, driven, standing, standing_event, validate_run_id, waiting_requests,
+    call_input_digest, driven, standing_event, validate_run_id, waiting_requests,
 };
 use crate::execution::engine::StepOutcome;
 use crate::kernel::store::Blob;
@@ -297,7 +297,11 @@ fn read_run_page(
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
-    let started = readable_start(&store, run_id)?;
+    let standing =
+        super::standing::standing_in(&store, &paths, run_id, super::standing::bound(env))?
+            .ok_or_else(|| RunRecordError::UnknownRun {
+                run_id: run_id.to_owned(),
+            })?;
     let after = match after {
         Some(cursor) => Cursor::decode(cursor, run_id)?.after,
         None => 0,
@@ -314,13 +318,11 @@ fn read_run_page(
         .into_iter()
         .filter_map(|event| project(&store, &paths, &event.key, event.recorded).transpose())
         .collect::<Result<Vec<_>, _>>()?;
-    let (run, waiting) = project_standing(&store, &paths, run_id, *started)?;
-    let (waiting, turns) = others_turns(&store, run_id, run.driver, waiting)?;
     Ok(RunRead {
         schema: RunReadSchema::V1,
-        run,
-        waiting,
-        turns,
+        run: standing.run,
+        waiting: standing.waiting,
+        turns: standing.turns,
         events,
         cursor: Cursor {
             run: run_id.to_owned(),
@@ -330,19 +332,6 @@ fn read_run_page(
         .into(),
         more,
     })
-}
-
-/// Read the summary and live requests without projecting the run's history.
-pub fn read_run_standing(
-    env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
-    run_id: &str,
-) -> Result<(RunReadSummary, Vec<WaitedRequest>), RunRecordError> {
-    let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
-    let run_id = validate_run_id(run_id)?;
-    let started = readable_start(&store, run_id)?;
-    project_standing(&store, &paths, run_id, *started)
 }
 
 /// Explicit setup choices made for this root run, including its child
@@ -450,7 +439,7 @@ pub fn run_has_inputs(
 /// that another driver works than its root's, `driver`: those are the
 /// skill and method each is a turn of, never its invocation, which only its
 /// own driver reads (surface.md section 4).
-fn others_turns(
+pub(super) fn others_turns(
     store: &KernelStore,
     root: &str,
     driver: RunDriver,
@@ -487,63 +476,6 @@ fn readable_start(
         Some(RunEvent::Started(started)) => Ok(started),
         _ => Err(unknown()),
     }
-}
-
-fn project_standing(
-    store: &KernelStore,
-    paths: &RunxPaths,
-    run_id: &str,
-    started: super::Started,
-) -> Result<(RunReadSummary, Vec<WaitedRequest>), RunRecordError> {
-    let unknown = || RunRecordError::UnknownRun {
-        run_id: run_id.to_owned(),
-    };
-    // An admitted answer updates the run but leaves it where it waits.
-    let updated_at = store
-        .latest::<RunEvent>(run_id)?
-        .ok_or_else(unknown)?
-        .committed_at;
-    let latest = standing_event(store, run_id)?.ok_or_else(unknown)?;
-    let (state, outcome, receipt_id) = standing(&latest.event);
-    let driven = driven(paths, run_id)?;
-    let state = super::truthful(state, driven);
-    let waiting = waiting_requests(store, run_id)?
-        .into_iter()
-        .map(|pending| {
-            let request: ResolutionRequest = serde_json::to_value(&pending.value)
-                .and_then(serde_json::from_value)
-                .map_err(|error| invalid(run_id, format!("a waited request: {error}")))?;
-            Ok(WaitedRequest {
-                address: pending.id.into(),
-                request_digest: pending.digest.into(),
-                request,
-            })
-        })
-        .collect::<Result<Vec<_>, RunRecordError>>()?;
-    let run = RunReadSummary {
-        run_id: run_id.into(),
-        skill: started.skill.into(),
-        skill_path: paths
-            .named(std::path::Path::new(&started.skill_path))
-            .into(),
-        method: started.method.into(),
-        state,
-        outcome,
-        package_digest: started.package_digest.into(),
-        closure_digest: started.closure_digest.into(),
-        driver: started.driver,
-        receipt_id: receipt_id.map(Into::into),
-        why: stop(store, run_id, &latest.event)?
-            .map(|stop| stop.to_string())
-            .or_else(|| {
-                (state == runx_contracts::RunState::Stopped).then(|| super::stopped_why(run_id))
-            })
-            .map(reason),
-        driven,
-        created_at: started.created_at.into(),
-        updated_at: updated_at.into(),
-    };
-    Ok((run, waiting))
 }
 
 /// What a run's tree did in the workspace or at a provider, as its own claims
@@ -791,9 +723,27 @@ pub(crate) fn read_call_pinned(
     from: u32,
     receipt_id: Option<&str>,
 ) -> Result<(CallRead, ArtifactLabels), RunRecordError> {
-    let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
-    let run_id = validate_run_id(run_id)?;
+    let store = KernelStore::for_project(&RunxPaths::resolve(env, cwd))?;
+    call_in(
+        &store,
+        validate_run_id(run_id)?,
+        step_id,
+        index,
+        from,
+        receipt_id,
+    )
+}
+
+/// Call `index` of step `step_id` of run `run_id` in `store`, as
+/// [`read_call_pinned`] reads it.
+pub(super) fn call_in(
+    store: &KernelStore,
+    run_id: &str,
+    step_id: &str,
+    index: u32,
+    from: u32,
+    receipt_id: Option<&str>,
+) -> Result<(CallRead, ArtifactLabels), RunRecordError> {
     let address = format!("{step_id}/{index}");
     let unknown = || RunRecordError::UnknownCall {
         run_id: run_id.to_owned(),
@@ -810,9 +760,9 @@ pub(crate) fn read_call_pinned(
     // The step's calls are on its attempts' streams, and a script call's
     // under it; a call's latest event is how it stands. Only those streams
     // are read, whatever else the run holds.
-    let mut calls = calls_on(&store, &format!("{run_id}/{step_id}@"))?;
+    let mut calls = calls_on(store, &format!("{run_id}/{step_id}@"))?;
     let call = if let Some(receipt_id) = receipt_id {
-        pinned_call(&store, &calls, index, receipt_id)?
+        pinned_call(store, &calls, index, receipt_id)?
             .ok_or_else(|| missing_pin(run_id, step_id, index, receipt_id))?
     } else {
         calls
@@ -822,10 +772,10 @@ pub(crate) fn read_call_pinned(
             .ok_or_else(unknown)?
     };
     let attempt = call.attempt;
-    let turn = call_turn(&store, call)?;
+    let turn = call_turn(store, call)?;
     // Its input is what its maker wrote from all it had seen.
     let mut labels = seen_before(
-        &store,
+        store,
         run_id,
         step_id,
         (attempt, index),
@@ -835,7 +785,7 @@ pub(crate) fn read_call_pinned(
     let call = calls.remove(&(attempt, index)).ok_or_else(unknown)?;
     let mut entry =
         |address: String, event: super::CallEvent| -> Result<CallReadEntry, RunRecordError> {
-            let (outcome, output_labels) = call_outcome(&store, event.outcome)?;
+            let (outcome, output_labels) = call_outcome(store, event.outcome)?;
             labels.push(output_labels);
             labels.extend(event.given);
             Ok(CallReadEntry {
@@ -853,7 +803,7 @@ pub(crate) fn read_call_pinned(
     let stream = super::calls_key(run_id, &address, attempt);
     let mut children = BTreeMap::new();
     visit_calls(
-        &store,
+        store,
         &stream,
         store.version::<RunEvent>(&stream)?,
         |call| {
@@ -1168,7 +1118,7 @@ struct ReceiptId {
 
 /// How a host reads one event of a run's tree; none for the answers a call
 /// used, which the run records beside the call that the read shows.
-fn project(
+pub(super) fn project(
     store: &KernelStore,
     paths: &RunxPaths,
     stream: &str,

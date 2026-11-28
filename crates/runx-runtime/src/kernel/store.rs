@@ -455,7 +455,7 @@ impl Drop for Snapshot<'_> {
 thread_local! {
     /// The snapshot this thread holds of each store, by the store's path:
     /// every read of that store the thread makes while it's held reads in it.
-    static SNAPSHOTS: RefCell<HashMap<PathBuf, Rc<Connection>>> = RefCell::new(HashMap::new());
+    static SNAPSHOTS: RefCell<HashMap<PathBuf, (Rc<Connection>, u64)>> = RefCell::new(HashMap::new());
 }
 
 /// A stream committed to in a range of the store's positions: its kind, its
@@ -1116,17 +1116,27 @@ impl KernelStore {
     /// Root runs still open, from the partial head index in one snapshot.
     /// A head may be an answer, so the caller must still judge readiness.
     pub(crate) fn open_run_keys(&self) -> Result<Vec<String>, KernelStoreError> {
+        Ok(self
+            .open_run_heads()?
+            .into_iter()
+            .map(|head| head.key)
+            .collect())
+    }
+
+    /// The heads of root runs still open, oldest activity first, from the
+    /// partial head index.
+    pub(crate) fn open_run_heads(&self) -> Result<Vec<Head>, KernelStoreError> {
         self.watch(|| super::read_model::Watch::Kind {
             kind: "run".to_owned(),
         });
         let connection = self.read_lock()?;
         let mut statement = connection
-            .prepare_cached(OPEN_RUN_KEYS)
-            .map_err(|source| self.database("preparing open run keys", source))?;
+            .prepare_cached(OPEN_RUN_HEADS)
+            .map_err(|source| self.database("preparing open run heads", source))?;
         statement
-            .query_map([], |row| row.get(0))
+            .query_map([], head_row)
             .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing open run keys", source))
+            .map_err(|source| self.database("listing open run heads", source))
     }
 
     /// The bytes committed under `digest`, verified against it.
@@ -1382,6 +1392,10 @@ impl KernelStore {
     ///
     /// Returns why the store can't be read.
     pub fn position(&self) -> Result<u64, KernelStoreError> {
+        // In a snapshot, the store is where the snapshot holds it.
+        if let Some((_, position)) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
+            return Ok(position);
+        }
         self.read_lock()?
             .query_row(
                 "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
@@ -1476,7 +1490,7 @@ impl KernelStore {
     /// are open than the machine runs threads at once, else the first one
     /// another read gives back.
     fn read_lock(&self) -> Result<Reader<'_>, KernelStoreError> {
-        if let Some(pinned) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
+        if let Some((pinned, _)) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
             return Ok(Reader::pinned(pinned));
         }
         let (readers, connection) = self.lease()?;
@@ -1492,12 +1506,11 @@ impl KernelStore {
     ///
     /// Returns why the transaction couldn't be begun or read, or what `read`
     /// returned.
-    pub(crate) fn snapshot<T, E: From<KernelStoreError>>(
+    pub fn snapshot<T, E: From<KernelStoreError>>(
         &self,
         read: impl FnOnce(u64) -> Result<T, E>,
     ) -> Result<T, E> {
-        if SNAPSHOTS.with(|held| held.borrow().contains_key(&self.path)) {
-            let position = self.position()?;
+        if let Some((_, position)) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
             return read(position);
         }
         let (readers, connection) = self.lease()?;
@@ -1509,12 +1522,23 @@ impl KernelStore {
             readers,
             connection: Some(Rc::new(connection)),
         };
+        // The transaction's first read fixes the moment it reads.
+        let position = {
+            let reader = Reader::pinned(Rc::clone(held.connection()));
+            reader
+                .query_row(
+                    "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|sequence| u64::try_from(sequence).unwrap_or(0))
+                .map_err(|source| self.database("reading the store's position", source))?
+        };
         SNAPSHOTS.with(|snapshots| {
             snapshots
                 .borrow_mut()
-                .insert(self.path.clone(), Rc::clone(held.connection()));
+                .insert(self.path.clone(), (Rc::clone(held.connection()), position));
         });
-        let position = self.position()?;
         let read = read(position);
         drop(held);
         read
@@ -1569,8 +1593,9 @@ impl KernelStore {
     }
 }
 
-const OPEN_RUN_KEYS: &str = "
-SELECT head.key FROM kernel_keys AS head INDEXED BY kernel_open_runs
+const OPEN_RUN_HEADS: &str = "
+SELECT head.key, head.version, head.event_type, head.updated_at, head.sequence
+  FROM kernel_keys AS head INDEXED BY kernel_open_runs
  WHERE head.stream = 'run' AND instr(head.key, '/') = 0 AND head.event_type <> 'sealed'
    AND EXISTS (SELECT 1 FROM kernel_events AS start
                 WHERE start.stream = head.stream AND start.key = head.key

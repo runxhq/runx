@@ -173,7 +173,8 @@ pub fn read(
             .into_iter()
             .map(|(id, workspace)| {
                 let loops = home.loops(&workspace)?;
-                let view = loops_view(&loops, &id, &home.host(&workspace), now)
+                let view = loops
+                    .at_once(|| loops_view(&loops, &id, &home.host(&workspace), now))
                     .map_err(|error| error.to_string())?;
                 serde_json::to_value(view).map_err(|error| error.to_string())
             })
@@ -184,7 +185,8 @@ pub fn read(
             let loops = home.loops(&at)?;
             let name = LoopName::new(name).map_err(|error| error.to_string())?;
             one(serde_json::to_value(
-                loop_view(&loops, workspace, &name, &home.host(&at), now)
+                loops
+                    .at_once(|| loop_view(&loops, workspace, &name, &home.host(&at), now))
                     .map_err(|error| error.to_string())?,
             ))
         }
@@ -194,15 +196,19 @@ pub fn read(
         ["registry"] => one(serde_json::to_value(registry(home, &query)?)),
         ["runs", workspace, run] => {
             let at = workspace_of(home, workspace)?;
-            let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
-                .map_err(|error| error.to_string())?;
             let loops = home.loops(&at)?;
-            view.wake =
-                crate::wake_of(&loops, workspace, run).map_err(|error| error.to_string())?;
-            // What a loop's run told the person is its line.
-            if let Some(told) = crate::told(&loops, run).map_err(|error| error.to_string())? {
-                view.line = Some(told);
-            }
+            let view = loops
+                .at_once(|| {
+                    let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
+                        .map_err(|error| crate::LoopError::Runtime(error.to_string()))?;
+                    view.wake = crate::wake_of(&loops, workspace, run)?;
+                    // What a loop's run told the person is its line.
+                    if let Some(told) = crate::told(&loops, run)? {
+                        view.line = Some(told);
+                    }
+                    Ok(view)
+                })
+                .map_err(|error| error.to_string())?;
             one(serde_json::to_value(view))
         }
         _ => Ok(None),
@@ -315,7 +321,9 @@ fn workspace_today(
         None => None,
     };
     let loops = home.loops(workspace)?;
-    today_part(&loops, id, &home.host(workspace), day, seen, now).map_err(|error| error.to_string())
+    loops
+        .at_once(|| today_part(&loops, id, &home.host(workspace), day, seen, now))
+        .map_err(|error| error.to_string())
 }
 
 /// A served workspace this read couldn't read, as that workspace's trouble
@@ -372,7 +380,9 @@ fn schedule(home: &dyn Home, range: Range, now: DateTime<Utc>) -> Result<Schedul
     };
     for (id, workspace) in home.served()? {
         let loops = home.loops(&workspace)?;
-        let (at, lanes) = schedule_lanes(&loops, &id, range).map_err(|error| error.to_string())?;
+        let (at, lanes) = loops
+            .at_once(|| schedule_lanes(&loops, &id, range))
+            .map_err(|error| error.to_string())?;
         view.at.extend(at);
         view.lanes.extend(lanes);
     }

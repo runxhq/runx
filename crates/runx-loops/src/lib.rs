@@ -16,6 +16,7 @@ mod edits;
 mod feeds;
 mod file;
 mod goal;
+mod history;
 pub mod home;
 mod pass;
 mod proposals;
@@ -39,7 +40,7 @@ pub use file::{
     Calls, DayZone, Goal, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
     Met, OnFailure, Policy, Span, Spend, Trigger, digest,
 };
-pub use pass::{Passed, PersonRunStart, Waiting, Wake, stamp};
+pub use pass::{Passed, PersonRunStart, Wake, stamp};
 pub use proposals::{AskedLoop, GIVE_WHY, NewLoop};
 pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
 pub use schedule::{Range, schedule_lanes, told, wake_of};
@@ -86,6 +87,12 @@ pub enum LoopError {
         #[source]
         source: std::io::Error,
     },
+}
+
+impl From<runx_runtime::KernelStoreError> for LoopError {
+    fn from(error: runx_runtime::KernelStoreError) -> Self {
+        Self::Streams(HostStreamError::Store(error))
+    }
 }
 
 impl LoopError {

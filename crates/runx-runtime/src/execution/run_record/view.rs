@@ -1,5 +1,5 @@
-//! One run as a person reads it (`runx.run.v1`, control §6): a fold of its
-//! whole run read, at the store's position, read first. Each step attempt in
+//! One run as a person reads it (`runx.run.v1`, control §6): its trace, a
+//! model of its whole run read folded on as it moves, at one moment. Each step attempt in
 //! the order it began; an agent step's rounds, each a call at the model and
 //! the calls its reply asked for; how long each call took, from its claim or
 //! a read's start; and what's worth a look in how it spent its model.
@@ -10,9 +10,12 @@ use runx_contracts::views::{
     Finding, Position, RunAnswer, RunCall, RunRound, RunStep, RunView, RunViewSchema, Span,
     StepEnd, WakeUsage,
 };
-use runx_contracts::{ModelCallSent, RunCallOutcome, RunEventFact, RunRead};
+use std::sync::Arc;
 
-use super::{RunEvent, RunRecordError, glance, read_run};
+use runx_contracts::{ModelCallSent, RunCallOutcome, RunEventFact};
+
+use super::{RunEvent, RunRecordError};
+use crate::kernel::read_model::{Reducer, pull};
 use crate::kernel::store::KernelStore;
 use crate::paths::RunxPaths;
 
@@ -83,7 +86,9 @@ pub(super) fn result_at(
     })
 }
 
-/// Run `run_id` of the workspace at `cwd`, in full.
+/// Run `run_id` of the workspace at `cwd`, in full, at one moment: how it
+/// stands, its glance and its trace, each a model of its history, with
+/// whether a driver holds it read now.
 ///
 /// # Errors
 ///
@@ -95,88 +100,187 @@ pub fn run_view(
 ) -> Result<RunView, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
-    let at: Position = BTreeMap::from([(store.key(), store.position()?)]);
-    let mut read = read_run(env, cwd, run_id, None)?;
-    let mut events = std::mem::take(&mut read.events);
-    while read.more {
-        let next = read_run(env, cwd, run_id, Some(read.cursor.as_str()))?;
-        read = next;
-        events.append(&mut read.events);
-    }
-    let RunRead { run, waiting, .. } = read;
-    let glance = glance(env, cwd, run_id)?;
-    let mut fold = Fold::default();
-    for record in events {
-        fold.event(
-            record.stream.as_str(),
-            record.committed_at.as_str(),
-            record.event,
-        );
-    }
-    let mut steps = fold.steps.into_values().collect::<Vec<_>>();
-    for call in steps.iter_mut().flat_map(|step| {
-        step.calls.iter_mut().chain(
-            step.rounds
-                .iter_mut()
-                .flat_map(|round| round.calls.iter_mut()),
-        )
-    }) {
-        call.subject = subject(env, cwd, run_id, call.address.as_str());
-    }
-    let findings = findings(&steps);
-    // Inline the result independently of the trace. Keep a large result in
-    // its sealed record instead of exceeding the control transport frame.
-    let (result, result_too_large) = match run.state {
-        runx_contracts::RunState::Sealed => match sealed_result(&store, run_id, 256 * 1024)? {
-            Some(Returned::Whole(result)) => (Some(result), false),
+    let run_id = super::validate_run_id(run_id)?;
+    let bound = super::standing::bound(env);
+    store.snapshot(|position| {
+        let standing =
+            super::standing::standing_in(&store, &paths, run_id, bound)?.ok_or_else(|| {
+                RunRecordError::UnknownRun {
+                    run_id: run_id.to_owned(),
+                }
+            })?;
+        let glance = super::glance::fold(&store, run_id, bound)?;
+        let traced = pull(
+            &Traces {
+                paths: paths.clone(),
+            },
+            &store,
+            &run_id.to_owned(),
+            bound,
+        )?;
+        let mut steps = traced.fold.steps.values().cloned().collect::<Vec<_>>();
+        for call in steps.iter_mut().flat_map(|step| {
+            step.calls.iter_mut().chain(
+                step.rounds
+                    .iter_mut()
+                    .flat_map(|round| round.calls.iter_mut()),
+            )
+        }) {
+            call.subject = traced
+                .subjects
+                .get(call.address.as_str())
+                .cloned()
+                .flatten();
+        }
+        let findings = findings(&steps);
+        // Inline the result independently of the trace. Keep a large result
+        // in its sealed record instead of exceeding the control transport
+        // frame.
+        let (result, result_too_large) = match &traced.result {
+            Some(Returned::Whole(result)) => (Some(result.clone()), false),
             Some(Returned::TooLarge) => (None, true),
             None => (None, false),
-        },
-        _ => (None, false),
-    };
-    Ok(RunView {
-        schema: RunViewSchema::V1,
-        at,
-        run,
-        line: glance.line(),
-        result,
-        result_too_large,
-        waiting,
-        waiting_since: glance.waiting_since().cloned(),
-        wake: None,
-        usage: (glance.model_calls > 0).then_some(WakeUsage {
-            calls: glance.model_calls,
-            tokens: glance.usage,
-        }),
-        cost_micro_usd: fold.cost,
-        answers: glance
-            .answers
-            .into_iter()
-            .map(|answer| RunAnswer {
-                address: answer.address.into(),
-                at: answer.at.into(),
-                by: answer.by,
-                said: answer.said.label().into(),
-                request: answer.request,
-                value: answer.value,
-            })
-            .collect(),
-        waited: glance
-            .waited
-            .into_iter()
-            .map(|(from, until)| Span {
-                from: from.into(),
-                until: until.into(),
-            })
-            .collect(),
-        steps,
-        findings,
+        };
+        let driven = standing.run.driven;
+        let waiting_since = glance
+            .waiting_since(
+                standing
+                    .waiting
+                    .iter()
+                    .filter(|waited| super::persons(&waited.request, driven))
+                    .map(|waited| waited.address.as_str()),
+            )
+            .cloned();
+        Ok(RunView {
+            schema: RunViewSchema::V1,
+            at: Position::from([(store.key(), position)]),
+            run: standing.run,
+            line: glance.line(),
+            result,
+            result_too_large,
+            waiting: standing.waiting,
+            waiting_since,
+            wake: None,
+            usage: (glance.model_calls > 0).then_some(WakeUsage {
+                calls: glance.model_calls,
+                tokens: glance.usage,
+            }),
+            cost_micro_usd: traced.fold.cost,
+            answers: glance
+                .answers
+                .into_iter()
+                .map(|answer| RunAnswer {
+                    address: answer.address.into(),
+                    at: answer.at.into(),
+                    by: answer.by,
+                    said: answer.said.label().into(),
+                    request: answer.request,
+                    value: answer.value,
+                })
+                .collect(),
+            waited: glance
+                .waited
+                .into_iter()
+                .map(|(from, until)| Span {
+                    from: from.into(),
+                    until: until.into(),
+                })
+                .collect(),
+            steps,
+            findings,
+        })
     })
 }
 
+/// The reducer of a run's trace: its tree's events, as a run read projects
+/// them, folded on in commit order into its steps, with what each call acted
+/// on, read once as it first appears, and the result it sealed.
+struct Traces {
+    paths: RunxPaths,
+}
+
+/// A run's trace as far as it's folded.
+#[derive(Clone, Default)]
+struct Traced {
+    fold: Fold,
+    /// What each call acted on, by its address, from its input.
+    subjects: BTreeMap<String, Option<String>>,
+    /// What it returned, once its own seal is folded.
+    result: Option<Returned>,
+    /// The tree's last commit folded.
+    after: u64,
+}
+
+impl Reducer for Traces {
+    const NAME: &'static str = "run.trace";
+    type Key = String;
+    type Model = Traced;
+    type Error = RunRecordError;
+
+    fn advance(
+        &self,
+        store: &Arc<KernelStore>,
+        run_id: &String,
+        traced: &mut Traced,
+        _from: u64,
+        _to: u64,
+    ) -> Result<(), RunRecordError> {
+        let mut sealed = false;
+        loop {
+            let page = store.tree_after::<RunEvent>(run_id, traced.after, TRACE_PAGE)?;
+            let Some(last) = page.last() else {
+                break;
+            };
+            traced.after = last.sequence;
+            for event in page {
+                sealed |=
+                    event.key == *run_id && matches!(event.recorded.event, RunEvent::Sealed(_));
+                if let Some(record) =
+                    super::read::project(store, &self.paths, &event.key, event.recorded)?
+                {
+                    traced.fold.event(
+                        record.stream.as_str(),
+                        record.committed_at.as_str(),
+                        record.event,
+                    );
+                }
+            }
+        }
+        for address in traced
+            .fold
+            .steps
+            .values()
+            .flat_map(|step| {
+                step.calls
+                    .iter()
+                    .chain(step.rounds.iter().flat_map(|round| round.calls.iter()))
+            })
+            .map(|call| call.address.to_string())
+            .collect::<Vec<_>>()
+        {
+            if let std::collections::btree_map::Entry::Vacant(vacant) =
+                traced.subjects.entry(address)
+            {
+                let subject = subject(store, run_id, vacant.key());
+                vacant.insert(subject);
+            }
+        }
+        if sealed {
+            traced.result = sealed_result(store, run_id, RESULT_MOST)?;
+        }
+        Ok(())
+    }
+}
+
+/// The most events one page of a trace takes.
+const TRACE_PAGE: usize = 500;
+
+/// The most bytes of a sealed result a view holds whole.
+const RESULT_MOST: usize = 256 * 1024;
+
 /// The run's steps as its events fold, with those of the runs its calls
 /// started, keyed by the order each attempt began.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Fold {
     steps: BTreeMap<usize, RunStep>,
     /// Each step attempt's key in `steps`, by its run and `<step>@<attempt>`:
@@ -475,17 +579,13 @@ const SUBJECTS: &[&str] = &[
 const LINE: usize = 120;
 
 /// What the call at `address` acted on, from its input.
-fn subject(
-    env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
-    run_id: &str,
-    address: &str,
-) -> Option<String> {
+fn subject(store: &KernelStore, run_id: &str, address: &str) -> Option<String> {
     // A call of a run under this one is `<path>#<step>/<index>`: its step's
     // calls are on `<run>/<path>/<step>@<attempt>`.
     let (step, index) = address.rsplit_once('/')?;
     let step = step.replace('#', "/");
-    let (read, _) = super::read_call(env, cwd, run_id, &step, index.parse().ok()?, 0).ok()?;
+    let (read, _) =
+        super::read::call_in(store, run_id, &step, index.parse().ok()?, 0, None).ok()?;
     // An operation call's arguments are its `input`; any other call's are
     // its input itself.
     let input = match &read.call.target {

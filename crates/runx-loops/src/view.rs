@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::pass::stamp;
-use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status, Waiting};
+use crate::{LoopError, LoopFile, LoopName, LoopState, Loops, Notice, Status};
 use chrono::{DateTime, Utc};
 use runx_contracts::views::{
     ActsOn, EndedCount, Failing, FailingWhat, FeedRead, GoalStanding, GoalWindow, Holding,
@@ -16,6 +16,7 @@ use runx_contracts::views::{
     LoopsViewSchema, OpenRun, Position, RunCounts, Trigger, WaitsOn, Webhook, WrittenLoopFile,
 };
 use runx_contracts::{JsonObject, VerdictAnswer, loops::Ending};
+use runx_runtime::run_record::RunWaits;
 use serde::{Deserialize, Serialize};
 
 /// Something the always-on runx can't do, for a workspace, a loop of it or
@@ -287,7 +288,7 @@ fn summary(
             .map(|last| {
                 Ok::<_, LoopError>(LastRun {
                     run: last.run.clone().into(),
-                    line: run_line(loops, state, &last.run)?,
+                    line: run_line(loops, name, &last.run)?,
                     at: last.at.clone(),
                     ending: last.ending.clone(),
                 })
@@ -473,17 +474,23 @@ fn failed(ending: &Ending) -> String {
 
 /// What run `run` waits on, and until when when it's a time.
 pub(crate) fn waits_on(loops: &Loops, run: &str) -> Result<(WaitsOn, Option<String>), LoopError> {
-    Ok(match loops.waiting(run)? {
-        Some(Waiting::Person) => (WaitsOn::Person, None),
-        Some(Waiting::Until(at)) => (WaitsOn::Time, Some(stamp(at))),
-        Some(Waiting::Reconciling) => (WaitsOn::Reconciliation, None),
-        Some(Waiting::Turn) => (WaitsOn::Turn, None),
-        Some(Waiting::Orphaned) => (WaitsOn::Orphaned, None),
-        Some(Waiting::Stranded) => (WaitsOn::OlderRunx, None),
+    Ok(waits_on_of(loops.waiting(run)?))
+}
+
+/// What a run that waits on `waits` waits on, as a view says it, and until
+/// when when it's a time.
+pub(crate) fn waits_on_of(waits: RunWaits) -> (WaitsOn, Option<String>) {
+    match waits {
+        RunWaits::Person => (WaitsOn::Person, None),
+        RunWaits::Until(at) => (WaitsOn::Time, Some(stamp(at))),
+        RunWaits::Reconciling => (WaitsOn::Reconciliation, None),
+        RunWaits::Turn => (WaitsOn::Turn, None),
+        RunWaits::Orphaned => (WaitsOn::Orphaned, None),
+        RunWaits::Stranded => (WaitsOn::OlderRunx, None),
         // Driving it, answered and about to be driven, or its run ended
         // and no pass has settled it yet.
-        Some(Waiting::Driving | Waiting::Answered) | None => (WaitsOn::Nothing, None),
-    })
+        RunWaits::Driving | RunWaits::Answered | RunWaits::Ended => (WaitsOn::Nothing, None),
+    }
 }
 
 /// Each feed the loop can't read, and what the always-on runx can't do for
@@ -645,16 +652,11 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
 /// own record says of it.
 pub(crate) fn run_line(
     loops: &Loops,
-    state: &LoopState,
+    name: &LoopName,
     run: &str,
 ) -> Result<Option<String>, LoopError> {
-    if let Some(told) = state
-        .notices
-        .iter()
-        .rev()
-        .find(|notice| notice.run.as_deref() == Some(run))
-    {
-        return Ok(runx_runtime::run_record::first_line(&told.text));
+    if let Some(line) = loops.history(name)?.line(run) {
+        return Ok(Some(line));
     }
     Ok(
         runx_runtime::run_record::glance(&loops.env, &loops.cwd, run)

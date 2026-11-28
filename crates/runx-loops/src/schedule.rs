@@ -3,19 +3,15 @@
 //! clock and its runs' proposals will bring them. Today's chart and a loop's
 //! days are drawn from it.
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
-use runx_contracts::Actor;
-use runx_contracts::loops::Proposal;
 use runx_contracts::views::{
-    AnswerMark, ComingWake, CouldntRun, Late, LoopMessage, Position, RunWake, ScheduleLane,
-    ScheduledWake, Span, WakeEnd, WakeKind, WakeUsage, WokenBy,
+    AnswerMark, ComingWake, CouldntRun, LoopMessage, Position, RunWake, ScheduleLane,
+    ScheduledWake, Span, WakeEnd, WakeKind, WakeUsage,
 };
 
 use crate::pass::stamp;
-use crate::records::{Ending, InboxEvent, RecordEvent};
-use crate::view::{position, runs, state_name, waits_on};
+use crate::records::InboxEvent;
+use crate::view::{position, runs, state_name, waits_on_of};
 use crate::{LoopError, LoopName, Loops, Status, Trigger, clock};
 
 /// The most of one clock trigger's wakes to come a lane shows: a range of
@@ -32,44 +28,6 @@ pub struct Range {
 impl Range {
     pub(crate) fn holds(&self, at: DateTime<Utc>) -> bool {
         self.from <= at && at < self.until
-    }
-}
-
-/// A wake as the record has it so far.
-struct Woke {
-    run: String,
-    started: String,
-    /// The inbox events it took, `from` to `through`; none for a person's
-    /// run of a method.
-    batch: Option<(u64, u64)>,
-    person: Option<(String, Actor)>,
-    /// Whether it's a check of the loop's goal.
-    check: bool,
-    ended: Option<(String, Ending)>,
-    /// Who retried the failed batch it runs again.
-    retried_by: Option<Actor>,
-}
-
-/// Who asked for the loop's next wake by retrying its failed batch, as its
-/// record says it in order: a retry is a `Resumed` alone, and the next
-/// `Woke` is the run it asked for. A skip's `Resumed` follows its `Skipped`
-/// and retries nothing.
-#[derive(Default)]
-struct Retried {
-    by: Option<Actor>,
-    skipped: bool,
-}
-
-impl Retried {
-    fn see(&mut self, event: &RecordEvent) {
-        match event {
-            RecordEvent::Skipped { .. } => self.skipped = true,
-            RecordEvent::Resumed { by, .. } => {
-                self.by = (!self.skipped).then(|| by.clone());
-                self.skipped = false;
-            }
-            _ => {}
-        }
     }
 }
 
@@ -102,99 +60,35 @@ pub(crate) fn lane(
     let state = loops.state(name)?;
     let (file, invalid) = runs(loops, name, &state)?;
     let (state_name, _) = state_name(&state, invalid.as_deref());
-    let mut order = Vec::new();
-    let mut woke: BTreeMap<String, Woke> = BTreeMap::new();
-    let mut couldnt = Vec::new();
-    let mut answers = Vec::new();
-    // What each run told the person, its own line.
-    let mut told: BTreeMap<String, String> = BTreeMap::new();
-    let mut retried = Retried::default();
-    loops.each_fact(name, |_, event| {
-        retried.see(&event);
-        match event {
-            RecordEvent::Proposed {
-                run,
-                proposal: Proposal::Notice { text, .. } | Proposal::Reply { text },
-                ..
-            } => {
-                told.insert(run, text);
+    let history = loops.history(name)?;
+    let in_range = |at: &str| instant(at).is_some_and(|at| range.holds(at));
+    let couldnt = history
+        .couldnt
+        .iter()
+        .filter(|(at, _)| in_range(at))
+        .map(|(at, why)| CouldntRun {
+            at: at.clone().into(),
+            why: why.clone().into(),
+        })
+        .collect();
+    let mut answers = history
+        .answered
+        .iter()
+        .filter(|answer| in_range(&answer.at))
+        .map(|answer| AnswerMark {
+            at: answer.at.clone().into(),
+            by: answer.by.clone(),
+            run: None,
+            said: if answer.accepted {
+                "accepted"
+            } else {
+                "declined"
             }
-            RecordEvent::Woke {
-                run,
-                from,
-                through,
-                at,
-                ..
-            } => {
-                order.push(run.clone());
-                woke.insert(
-                    run.clone(),
-                    Woke {
-                        run,
-                        started: at,
-                        batch: Some((from, through)),
-                        person: None,
-                        check: false,
-                        ended: None,
-                        retried_by: retried.by.take(),
-                    },
-                );
-            }
-            RecordEvent::Ran {
-                run,
-                method,
-                by,
-                at,
-                goal,
-                ..
-            } => {
-                order.push(run.clone());
-                woke.insert(
-                    run.clone(),
-                    Woke {
-                        run,
-                        started: at,
-                        batch: None,
-                        person: Some((method, by)),
-                        check: matches!(goal, Some(crate::records::GoalRun::Check { .. })),
-                        ended: None,
-                        retried_by: None,
-                    },
-                );
-            }
-            RecordEvent::Settled {
-                run, ending, at, ..
-            } => {
-                if let Some(woke) = woke.get_mut(&run) {
-                    woke.ended = Some((at, ending));
-                }
-            }
-            RecordEvent::Couldnt { why, at, .. }
-                if instant(&at).is_some_and(|at| range.holds(at)) =>
-            {
-                couldnt.push(CouldntRun {
-                    at: at.into(),
-                    why: why.into(),
-                });
-            }
-            RecordEvent::Answered {
-                accepted, by, at, ..
-            } if instant(&at).is_some_and(|at| range.holds(at)) => {
-                answers.push(AnswerMark {
-                    at: at.into(),
-                    by,
-                    run: None,
-                    said: if accepted { "accepted" } else { "declined" }.into(),
-                });
-            }
-            _ => {}
-        }
-    })?;
+            .into(),
+        })
+        .collect::<Vec<_>>();
     let mut wakes = Vec::new();
-    for run in &order {
-        let Some(woke) = woke.remove(run) else {
-            continue;
-        };
+    for woke in &history.runs {
         let started = instant(&woke.started);
         let ended = woke.ended.as_ref().and_then(|(at, _)| instant(at));
         if started.is_none_or(|started| started >= range.until)
@@ -205,7 +99,7 @@ pub(crate) fn lane(
         let glance = runx_runtime::run_record::glance(&loops.env, &loops.cwd, &woke.run)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
         for answer in &glance.answers {
-            if instant(&answer.at).is_some_and(|at| range.holds(at)) {
+            if in_range(&answer.at) {
                 answers.push(AnswerMark {
                     at: answer.at.clone().into(),
                     by: answer.by.clone(),
@@ -214,22 +108,35 @@ pub(crate) fn lane(
                 });
             }
         }
-        let (woken_by, late) = woken_by(loops, name, &woke)?;
+        // An open wake's run says what it waits on, and since when on the
+        // person; an ended one waits on nothing.
+        let (open, waiting_since) = match &woke.ended {
+            Some(_) => (None, None),
+            None => {
+                let standing =
+                    runx_runtime::run_record::run_standing(&loops.env, &loops.cwd, &woke.run)
+                        .map_err(|error| LoopError::Runtime(error.to_string()))?;
+                let since = glance
+                    .waiting_since(
+                        standing
+                            .waiting
+                            .iter()
+                            .filter(|waited| loops.persons(&waited.request, standing.run.driven))
+                            .map(|waited| waited.address.as_str()),
+                    )
+                    .cloned();
+                (Some(waits_on_of(loops.waits(&standing)?.0).0), since)
+            }
+        };
         wakes.push(ScheduledWake {
             run: woke.run.clone().into(),
-            line: told
-                .remove(&woke.run)
-                .and_then(|text| runx_runtime::run_record::first_line(&text))
-                .or_else(|| glance.line()),
-            woken_by,
+            line: history.line(&woke.run).or_else(|| glance.line()),
+            woken_by: woke.woken_by.clone(),
             started: woke.started.clone().into(),
-            late,
-            open: match &woke.ended {
-                Some(_) => None,
-                None => Some(waits_on(loops, &woke.run)?.0),
-            },
-            waiting_since: glance.waiting_since().cloned(),
-            ended: woke.ended.map(|(at, ending)| WakeEnd {
+            late: woke.late.clone(),
+            open,
+            waiting_since,
+            ended: woke.ended.clone().map(|(at, ending)| WakeEnd {
                 at: at.into(),
                 ending,
             }),
@@ -294,9 +201,9 @@ pub(crate) fn lane(
         inboxes.push((conversation.clone(), true));
     }
     for (inbox, about_only) in inboxes {
-        let thread = crate::conversation::thread(loops, &inbox)?;
-        let mut answers = crate::conversation::answers_in(&inbox, &thread);
-        for (version, at, event) in thread.messages {
+        let history = loops.history(&inbox)?;
+        let mut answers = crate::conversation::answers_in(&inbox, &history);
+        for (version, at, event) in &history.messages {
             if let InboxEvent::Message {
                 identity,
                 by,
@@ -304,15 +211,15 @@ pub(crate) fn lane(
                 about,
             } = event
                 && (!about_only || about.as_deref() == Some(name.as_str()))
-                && instant(&at).is_some_and(|at| range.holds(at))
+                && in_range(at)
             {
                 messages.push(LoopMessage {
-                    id: identity.into(),
-                    at: at.into(),
-                    by,
-                    text,
-                    about: about.map(Into::into),
-                    answer: answers.remove(&version),
+                    id: identity.clone().into(),
+                    at: at.clone().into(),
+                    by: by.clone(),
+                    text: text.clone(),
+                    about: about.clone().map(Into::into),
+                    answer: answers.remove(version),
                 });
             }
         }
@@ -337,9 +244,6 @@ pub(crate) fn lane(
     })
 }
 
-/// The loop wake run `run` of the workspace `loops` keeps is, shown as
-/// `workspace`; none for a run outside every loop.
-///
 /// What run `run` of a loop told the person, its own line, when it told
 /// them anything.
 ///
@@ -348,83 +252,27 @@ pub(crate) fn lane(
 /// Returns why a loop's record couldn't be read.
 pub fn told(loops: &Loops, run: &str) -> Result<Option<String>, LoopError> {
     for name in loops.names()? {
-        let mut found = None;
-        loops.each_fact(&name, |_, event| {
-            if let RecordEvent::Proposed {
-                run: by,
-                proposal: Proposal::Notice { text, .. } | Proposal::Reply { text },
-                ..
-            } = event
-                && by == run
-            {
-                found = runx_runtime::run_record::first_line(&text);
-            }
-        })?;
-        if found.is_some() {
-            return Ok(found);
+        if let Some(line) = loops.history(&name)?.line(run) {
+            return Ok(Some(line));
         }
     }
     Ok(None)
 }
 
+/// The loop wake run `run` of the workspace `loops` keeps is, shown as
+/// `workspace`; none for a run outside every loop.
+///
 /// # Errors
 ///
 /// Returns why a loop's record or its inbox couldn't be read.
 pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWake>, LoopError> {
     for name in loops.names()? {
-        let mut found = None;
-        let mut retried = Retried::default();
-        loops.each_fact(&name, |_, event| {
-            retried.see(&event);
-            match event {
-                RecordEvent::Woke {
-                    run: woke,
-                    from,
-                    through,
-                    at,
-                    ..
-                } => {
-                    let retried_by = retried.by.take();
-                    if woke == run {
-                        found = Some(Woke {
-                            run: woke,
-                            started: at,
-                            batch: Some((from, through)),
-                            person: None,
-                            check: false,
-                            ended: None,
-                            retried_by,
-                        });
-                    }
-                }
-                RecordEvent::Ran {
-                    run: ran,
-                    method,
-                    by,
-                    at,
-                    goal,
-                    ..
-                } if ran == run => {
-                    found = Some(Woke {
-                        run: ran,
-                        started: at,
-                        batch: None,
-                        person: Some((method, by)),
-                        check: matches!(goal, Some(crate::records::GoalRun::Check { .. })),
-                        ended: None,
-                        retried_by: None,
-                    });
-                }
-                _ => {}
-            }
-        })?;
-        if let Some(woke) = found {
-            let (woken_by, late) = woken_by(loops, &name, &woke)?;
+        if let Some(woke) = loops.history(&name)?.run(run) {
             return Ok(Some(RunWake {
                 workspace: workspace.into(),
                 loop_name: name.as_str().into(),
-                woken_by,
-                late,
+                woken_by: woke.woken_by.clone(),
+                late: woke.late.clone(),
             }));
         }
     }
@@ -456,108 +304,8 @@ fn clock_wakes(
     coming
 }
 
-/// What woke `woke`: the first event of its batch and how many it took,
-/// and, for a clock wake that came late, when it was due and why.
-fn woken_by(
-    loops: &Loops,
-    name: &LoopName,
-    woke: &Woke,
-) -> Result<(WokenBy, Option<Late>), LoopError> {
-    if let Some((method, by)) = &woke.person {
-        return Ok((
-            WokenBy {
-                kind: if woke.check {
-                    WakeKind::Check
-                } else {
-                    WakeKind::Person
-                },
-                name: Some(method.clone()),
-                by: Some(by.clone()),
-                events: 0,
-                retried_by: None,
-            },
-            None,
-        ));
-    }
-    let Some((from, through)) = woke.batch else {
-        return Err(LoopError::Runtime(format!(
-            "loop {name}'s run {} has no batch",
-            woke.run
-        )));
-    };
-    let count = u32::try_from(through.saturating_sub(from) + 1).unwrap_or(u32::MAX);
-    let events = loops.inbox_after(name, from.saturating_sub(1), count, u64::MAX)?;
-    let late = events.iter().find_map(|(_, event)| match event {
-        InboxEvent::Clock {
-            late: Some(_),
-            due,
-            away,
-            ..
-        } => Some(Late {
-            due: due.clone().into(),
-            away: away.clone(),
-        }),
-        _ => None,
-    });
-    let (kind, name, by) = match events.first().map(|(_, event)| event) {
-        Some(InboxEvent::Clock { why: Some(why), .. }) => {
-            (WakeKind::Proposed, Some(why.clone()), None)
-        }
-        Some(InboxEvent::Clock { .. }) | None => (WakeKind::Clock, None, None),
-        Some(InboxEvent::Manual { by, .. }) => (WakeKind::Manual, None, Some(by.clone())),
-        Some(InboxEvent::Message { by, .. }) => (WakeKind::Message, None, Some(by.clone())),
-        Some(InboxEvent::Feed {
-            connector, feed, ..
-        }) => (WakeKind::Feed, Some(format!("{connector}/{feed}")), None),
-        Some(InboxEvent::Gap {
-            connector, feed, ..
-        }) => (WakeKind::Gap, Some(format!("{connector}/{feed}")), None),
-        Some(InboxEvent::Webhook { name, .. }) => (WakeKind::Webhook, Some(name.clone()), None),
-    };
-    Ok((
-        WokenBy {
-            kind,
-            name,
-            by,
-            events: u32::try_from(events.len()).unwrap_or(u32::MAX),
-            retried_by: woke.retried_by.clone(),
-        },
-        late,
-    ))
-}
-
 fn instant(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|at| at.with_timezone(&Utc))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Retried;
-    use crate::records::RecordEvent;
-    use runx_contracts::Actor;
-
-    /// A retry names who gave it for the next wake alone; a skip's resume
-    /// retries nothing.
-    #[test]
-    fn a_retry_names_its_giver_for_the_next_wake_and_a_skip_names_none() {
-        let kam = Actor::run("run_runx-agent_turn");
-        let at = "2026-11-22T10:00:00Z".to_owned();
-        let resumed = RecordEvent::Resumed {
-            by: kam.clone(),
-            at: at.clone(),
-        };
-        let mut retried = Retried::default();
-        retried.see(&resumed);
-        assert_eq!(retried.by.take(), Some(kam.clone()));
-        assert_eq!(retried.by.take(), None, "the wake after it isn't the retry");
-        retried.see(&RecordEvent::Skipped {
-            through: 3,
-            by: kam,
-            at,
-        });
-        retried.see(&resumed);
-        assert_eq!(retried.by, None);
-    }
 }

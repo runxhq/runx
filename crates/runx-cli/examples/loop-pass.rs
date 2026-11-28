@@ -5,8 +5,9 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use chrono::Utc;
-use runx_loops::{LoopName, Loops, Passed, Waiting};
+use runx_loops::{LoopName, Loops, Passed};
 use runx_runtime::WorkspaceEnv;
+use runx_runtime::run_record::RunWaits;
 use serde_json::json;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -43,14 +44,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Passed::default()
     };
     let waiting = match passed.waiting {
-        Some(Waiting::Person) => Some("person"),
-        Some(Waiting::Until(_)) => Some("time"),
-        Some(Waiting::Reconciling) => Some("reconciliation"),
-        Some(Waiting::Stranded) => Some("older_runx"),
-        Some(Waiting::Orphaned | Waiting::Driving | Waiting::Turn | Waiting::Answered) => {
+        Some(RunWaits::Person) => Some("person"),
+        Some(RunWaits::Until(_)) => Some("time"),
+        Some(RunWaits::Reconciling) => Some("reconciliation"),
+        Some(RunWaits::Stranded) => Some("older_runx"),
+        Some(RunWaits::Orphaned | RunWaits::Driving | RunWaits::Turn | RunWaits::Answered) => {
             Some("working")
         }
-        None => None,
+        Some(RunWaits::Ended) | None => None,
     };
     serde_json::to_writer(
         io::stdout().lock(),

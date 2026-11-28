@@ -1051,10 +1051,10 @@ pub(crate) fn woken(
     loop {
         // A wake's commit starts its run, whose record may not be there yet.
         let standing =
-            runx_runtime::run_record::read_run_standing(workspace.env(), workspace.cwd(), &run);
+            runx_runtime::run_record::run_standing(workspace.env(), workspace.cwd(), &run);
         match standing
             .as_ref()
-            .map(|(summary, _)| (summary.state, summary.driven))
+            .map(|standing| (standing.run.state, standing.run.driven))
         {
             // A sealed run is read once its driver lets it go, as it does
             // moments after the seal: before, a read of it reaches only the
@@ -1151,10 +1151,9 @@ fn setup_requirements(
     run: &NonEmptyString,
     request_digest: &runx_contracts::Digest,
 ) -> Result<Vec<runx_contracts::SetupRequirement>, String> {
-    let (_, waiting) =
-        runx_runtime::run_record::read_run_standing(workspace.env(), workspace.cwd(), run.as_str())
-            .map_err(|error| error.to_string())?;
-    waiting
+    runx_runtime::run_record::run_standing(workspace.env(), workspace.cwd(), run.as_str())
+        .map_err(|error| error.to_string())?
+        .waiting
         .into_iter()
         .find_map(|waited| match waited.request {
             runx_contracts::ResolutionRequest::Setup { requirements, .. }

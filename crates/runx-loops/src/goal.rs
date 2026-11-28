@@ -11,11 +11,12 @@ use runx_contracts::views::SkillLaunch;
 use runx_contracts::{Actor, Criteria, Effects, Pinned, VERDICT_SCHEMA, Verdict};
 use runx_contracts::{VerdictAnswer, schema::BoundedString};
 use runx_runtime::orchestrator::DrivePolicy;
+use runx_runtime::run_record::RunWaits;
 use runx_runtime::{HostEvents, HostName, StreamScope};
 use serde_json::{Map, Value, json};
 
 use crate::file::{CHECK_INPUTS, Calls, Goal, LoopFile, LoopName, Met, digest};
-use crate::pass::{Bound, Driven, Judged, Passed, Waiting, declared_inputs, stamp};
+use crate::pass::{Bound, Driven, Judged, Passed, declared_inputs, stamp};
 use crate::records::{Ending, GoalRun, RecordEvent, Window};
 use crate::state::{GoalFailure, LastCheck, LoopState, Status};
 use crate::{LoopError, Loops, context};
@@ -506,7 +507,7 @@ impl Loops {
         // would hold every check after it: either is closed where it stands,
         // and couldn't check, saying why.
         let stuck = match (&judged, &evaluator) {
-            (Judged::Open(Waiting::Person | Waiting::Stranded), _) => {
+            (Judged::Open(RunWaits::Person | RunWaits::Stranded), _) => {
                 Some("it waited on a person, and a check runs with nobody watching".to_owned())
             }
             (Judged::Open(waiting), Err(why)) if self.drives_on(waiting, now) => {
@@ -520,7 +521,7 @@ impl Loops {
         }
         let (ending, spent) = match judged {
             Judged::Open(waiting) => {
-                if let Waiting::Until(at) = waiting {
+                if let RunWaits::Until(at) = waiting {
                     passed.people_until = Some(passed.people_until.map_or(at, |next| next.min(at)));
                 }
                 return Ok(());

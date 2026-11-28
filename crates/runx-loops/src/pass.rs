@@ -6,10 +6,11 @@
 use runx_contracts::Actor;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome, RunState};
+use chrono::{DateTime, SecondsFormat, Utc};
+use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome};
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
 use runx_runtime::registry::resolve::resolve_skill_path;
+use runx_runtime::run_record::{RunJudged, RunStanding, RunWaits};
 use runx_runtime::{HostEvents, HostName, RunAuthority, StreamScope};
 use serde_json::{Map, Value, json};
 
@@ -19,32 +20,6 @@ use crate::records::{Ending, InboxEvent, RecordEvent};
 use crate::state::{LoopState, Status};
 use crate::store::Committed;
 use crate::{LoopError, Loops, context};
-
-/// What an open run that holds a loop's events waits on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Waiting {
-    /// A person's answer: an approval, a question, a purchase.
-    Person,
-    /// A time runx keeps: a script's wait or a bounded retry.
-    Until(DateTime<Utc>),
-    /// A model's turn, the loop's own to drive on a zero-price model: one a
-    /// person's answer handed back, since the resume a person makes doesn't
-    /// drive the loop's model. On any other model it waits on the person.
-    Turn,
-    /// An effect whose end is unknown, until custody settles it.
-    Reconciling,
-    /// The person answered: their answer waits in the run's inbox for a
-    /// driver, which the pass is when nobody else drives it.
-    Answered,
-    /// An earlier runx started it with an act under way, and it goes on only
-    /// under that runx: nothing drives it, and only the person's close ends
-    /// it.
-    Stranded,
-    /// Its driver is working it.
-    Driving,
-    /// No driver, and it never suspended: its process died mid-run.
-    Orphaned,
-}
 
 /// What one pass did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,7 +31,7 @@ pub struct Passed {
     /// Why the loop couldn't run, when it couldn't.
     pub couldnt: Option<String>,
     /// What the live wake waits on, while it's open.
-    pub waiting: Option<Waiting>,
+    pub waiting: Option<RunWaits>,
     /// The earliest time something is next due: a clock time, a proposed
     /// wake, a retry, or the time a live run waits for.
     pub next: Option<DateTime<Utc>>,
@@ -74,7 +49,7 @@ pub enum PersonRunStart {
 
 /// How a run's end was judged.
 pub(crate) enum Judged {
-    Open(Waiting),
+    Open(RunWaits),
     Ended {
         ending: Ending,
         result: Value,
@@ -252,7 +227,7 @@ impl Loops {
                 passed.next = Some(passed.next.map_or(end, |next| next.min(end)));
             }
         }
-        if let Some(Waiting::Until(at)) = passed.waiting {
+        if let Some(RunWaits::Until(at)) = passed.waiting {
             passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
         }
         if let Some(at) = passed.people_until {
@@ -957,7 +932,7 @@ impl Loops {
                 ended += since(began);
                 judged = self.judge(&person.run)?;
             }
-            if let Judged::Open(Waiting::Until(at)) = &judged {
+            if let Judged::Open(RunWaits::Until(at)) = &judged {
                 passed.people_until = Some(passed.people_until.map_or(*at, |next| next.min(*at)));
             }
             if let Judged::Ended {
@@ -998,204 +973,159 @@ impl Loops {
         Ok(())
     }
 
-    /// What run `run` waits on while it's open, or `None` once it has ended,
-    /// so a listing says a wake waiting on the person waits on them.
-    pub fn waiting(&self, run: &str) -> Result<Option<Waiting>, LoopError> {
+    /// What run `run` waits on while it's open, or that it ended, so a
+    /// listing says a wake waiting on the person waits on them.
+    pub fn waiting(&self, run: &str) -> Result<RunWaits, LoopError> {
         Ok(match self.judge(run)? {
-            Judged::Open(waiting) => Some(waiting),
-            Judged::Ended { .. } => None,
+            Judged::Open(waiting) => waiting,
+            Judged::Ended { .. } => RunWaits::Ended,
         })
     }
 
     /// How run `run` stands: open and on what it waits, or how it ended, by
     /// its state, what it changed and who ended it (§7).
     pub(crate) fn judge(&self, run: &str) -> Result<Judged, LoopError> {
-        let (summary, requests) =
-            runx_runtime::run_record::read_run_standing(&self.env, &self.cwd, run)
-                .map_err(|error| LoopError::Runtime(error.to_string()))?;
-        let stranded = || -> Result<bool, LoopError> {
-            Ok(
-                runx_runtime::run_record::stranded(&self.env, &self.cwd, run)
-                    .map_err(|error| LoopError::Runtime(error.to_string()))?
-                    .is_some(),
-            )
+        let standing = runx_runtime::run_record::run_standing(&self.env, &self.cwd, run)
+            .map_err(|error| LoopError::Runtime(error.to_string()))?;
+        match self.waits(&standing)? {
+            (RunWaits::Ended, judged) => self.sealed(run, &standing, &judged),
+            (waits, _) => Ok(Judged::Open(waits)),
+        }
+    }
+
+    /// What `standing`'s run waits on, as this host drives it, with what it
+    /// was judged by: a model's turn is the loop's own on a model whose spend
+    /// runx can bound, and the person's on any other.
+    pub(crate) fn waits(&self, standing: &RunStanding) -> Result<(RunWaits, RunJudged), LoopError> {
+        let judged = runx_runtime::run_record::run_judged(&self.env, &self.cwd, standing)
+            .map_err(|error| LoopError::Runtime(error.to_string()))?;
+        let waits = match standing.waits(&judged) {
+            RunWaits::Turn if self.bounded_model().is_err() => RunWaits::Person,
+            waits => waits,
         };
-        match summary.state {
-            RunState::Running => Ok(Judged::Open(Waiting::Driving)),
-            RunState::Stopped => Ok(Judged::Open(if stranded()? {
-                Waiting::Stranded
-            } else {
-                Waiting::Orphaned
-            })),
-            // A driver holds it: whatever it waits on, it's being worked.
-            RunState::Paused if summary.driven => Ok(Judged::Open(Waiting::Driving)),
-            RunState::Paused if stranded()? => Ok(Judged::Open(Waiting::Stranded)),
-            // The person answered and nothing took it: a host that restarted
-            // or replaced itself before its driver did leaves it so.
-            RunState::Paused
-                if runx_runtime::run_record::answered(&self.env, &self.cwd, run)
-                    .map_err(|error| LoopError::Runtime(error.to_string()))? =>
-            {
-                Ok(Judged::Open(Waiting::Answered))
-            }
-            RunState::Paused => {
-                let mut waiting = None;
-                for waited in &requests {
-                    let this = match &waited.request {
-                        ResolutionRequest::Wait { until, .. } => {
-                            DateTime::from_timestamp_millis(*until)
-                                .map_or(Waiting::Person, Waiting::Until)
-                        }
-                        ResolutionRequest::Retry {
-                            retry_after_seconds: 0,
-                            ..
-                        } => Waiting::Reconciling,
-                        ResolutionRequest::Retry {
-                            retry_after_seconds,
-                            ..
-                        } => instant(summary.updated_at.as_str())
-                            .and_then(|at| {
-                                at.checked_add_signed(Duration::seconds(
-                                    i64::try_from(*retry_after_seconds).unwrap_or(i64::MAX),
-                                ))
-                            })
-                            .map_or(Waiting::Person, Waiting::Until),
-                        ResolutionRequest::Turn { .. } => Waiting::Turn,
-                        _ => Waiting::Person,
-                    };
-                    // A person's question outranks a reconciliation, which
-                    // outranks a model's turn, which outranks a time.
-                    waiting = Some(match (waiting, this) {
-                        (Some(Waiting::Person), _) | (_, Waiting::Person) => Waiting::Person,
-                        (Some(Waiting::Reconciling), _) | (_, Waiting::Reconciling) => {
-                            Waiting::Reconciling
-                        }
-                        (Some(Waiting::Turn), _) | (_, Waiting::Turn) => Waiting::Turn,
-                        (Some(Waiting::Until(left)), Waiting::Until(right)) => {
-                            Waiting::Until(left.min(right))
-                        }
-                        (_, this) => this,
-                    });
-                }
-                // A model's turn is the loop's only on a model whose spend
-                // runx can bound, as a wake's is; on any other it's the
-                // person's to drive.
-                Ok(Judged::Open(match waiting.unwrap_or(Waiting::Person) {
-                    Waiting::Turn if self.bounded_model().is_err() => Waiting::Person,
-                    waiting => waiting,
-                }))
-            }
-            RunState::Sealed => {
-                let changes = runx_runtime::run_record::changes(&self.env, &self.cwd, run)
-                    .map_err(|error| LoopError::Runtime(error.to_string()))?;
-                if changes.unknown > 0 {
-                    return Ok(Judged::Open(Waiting::Reconciling));
-                }
-                let outcome = summary.outcome.unwrap_or(RunOutcome::Failed);
-                // Read from the record and the receipt alone, so a run whose
-                // skill changed since still settles.
-                let reason = self.seal_reason(summary.receipt_id.as_ref().map(|id| id.as_str()))?;
-                // Why it stopped, from its failure's own parts: what decided
-                // it and where are its view's, never the person's line.
-                let why = runx_runtime::run_record::stopped(&self.env, &self.cwd, run)
-                    .map_err(|error| LoopError::Runtime(error.to_string()))?
-                    .map(|stop| stop.reason_and_next());
-                let label = outcome.label().to_owned();
-                let ending = match (outcome, reason.as_deref()) {
-                    (_, Some("host_closed" | "approval_declined")) => {
-                        Ending::Closed { outcome: label }
-                    }
-                    (
-                        _,
-                        Some(
-                            reason @ ("authority_denied"
-                            | "cost_limit_exceeded"
-                            | "preflight_refused"
-                            | "input_contract_invalid"),
-                        ),
-                    ) => Ending::Refused {
+        Ok((waits, judged))
+    }
+
+    /// Whether `request`, which a run waits on, is the person's to answer
+    /// here, `driven` saying whether a driver holds the run: the run's own
+    /// rule, and a model's turn on a model whose spend runx can't bound,
+    /// which only the person can drive.
+    pub(crate) fn persons(&self, request: &ResolutionRequest, driven: bool) -> bool {
+        runx_runtime::run_record::persons(request, driven)
+            || (matches!(request, ResolutionRequest::Turn { .. })
+                && !driven
+                && self.bounded_model().is_err())
+    }
+
+    /// How run `run`, whose `standing` says it's sealed with nothing it
+    /// changed unknown, ended for its loop.
+    fn sealed(
+        &self,
+        run: &str,
+        standing: &RunStanding,
+        judged: &RunJudged,
+    ) -> Result<Judged, LoopError> {
+        let summary = &standing.run;
+        let changes = judged.changes;
+        {
+            let outcome = summary.outcome.unwrap_or(RunOutcome::Failed);
+            // Read from the record and the receipt alone, so a run whose
+            // skill changed since still settles.
+            let reason = self.seal_reason(summary.receipt_id.as_ref().map(|id| id.as_str()))?;
+            // Why it stopped, from its failure's own parts: what decided
+            // it and where are its view's, never the person's line.
+            let why = standing.stopped.as_ref().map(|stop| stop.reason_and_next());
+            let label = outcome.label().to_owned();
+            let ending = match (outcome, reason.as_deref()) {
+                (_, Some("host_closed" | "approval_declined")) => Ending::Closed { outcome: label },
+                (
+                    _,
+                    Some(
+                        reason @ ("authority_denied"
+                        | "cost_limit_exceeded"
+                        | "preflight_refused"
+                        | "input_contract_invalid"),
+                    ),
+                ) => Ending::Refused {
+                    outcome: label,
+                    reason: why.clone().unwrap_or_else(|| reason.replace('_', " ")),
+                },
+                // Its model was unavailable and it changed nothing: the
+                // loop couldn't run, no failure of its skill's. A cut
+                // reply or a provider's refusal is the run's own failure.
+                (RunOutcome::Failed, Some("drive_provider_unavailable")) if changes.done == 0 => {
+                    Ending::Unavailable {
                         outcome: label,
-                        reason: why.clone().unwrap_or_else(|| reason.replace('_', " ")),
-                    },
-                    // Its model was unavailable and it changed nothing: the
-                    // loop couldn't run, no failure of its skill's. A cut
-                    // reply or a provider's refusal is the run's own failure.
-                    (RunOutcome::Failed, Some("drive_provider_unavailable"))
-                        if changes.done == 0 =>
-                    {
-                        Ending::Unavailable {
+                        why,
+                    }
+                }
+                (RunOutcome::Failed | RunOutcome::Killed | RunOutcome::TimedOut, _) => {
+                    if changes.done > 0 {
+                        Ending::FailedAfterChange {
+                            outcome: label,
+                            why,
+                            changed: changes.done,
+                        }
+                    } else {
+                        Ending::Failed {
                             outcome: label,
                             why,
                         }
                     }
-                    (RunOutcome::Failed | RunOutcome::Killed | RunOutcome::TimedOut, _) => {
-                        if changes.done > 0 {
-                            Ending::FailedAfterChange {
-                                outcome: label,
-                                why,
-                                changed: changes.done,
-                            }
-                        } else {
-                            Ending::Failed {
-                                outcome: label,
-                                why,
-                            }
+                }
+                _ => Ending::Answered { outcome: label },
+            };
+            // Only a run that completed proposes: what a step returned
+            // before its run was closed, refused, blocked or failed is no
+            // answer, and enacting it could end the loop or wake it on a
+            // part. Read from the seal, never from how the ending is
+            // classified.
+            let result = if outcome == RunOutcome::Completed {
+                self.loop_output(run)?
+            } else {
+                Value::Null
+            };
+            // A completed run whose loop output doesn't read failed as the
+            // loop's run: nothing it says is enacted, and it's a failure
+            // the person's day shows, after a change one they decide on.
+            let (ending, result) = match (&ending, crate::proposals::unreadable(&result)) {
+                (Ending::Answered { outcome }, Some(why)) => (
+                    if changes.done > 0 {
+                        Ending::FailedAfterChange {
+                            outcome: outcome.clone(),
+                            why: Some(why),
+                            changed: changes.done,
                         }
-                    }
-                    _ => Ending::Answered { outcome: label },
-                };
-                // Only a run that completed proposes: what a step returned
-                // before its run was closed, refused, blocked or failed is no
-                // answer, and enacting it could end the loop or wake it on a
-                // part. Read from the seal, never from how the ending is
-                // classified.
-                let result = if outcome == RunOutcome::Completed {
-                    self.loop_output(run)?
-                } else {
-                    Value::Null
-                };
-                // A completed run whose loop output doesn't read failed as the
-                // loop's run: nothing it says is enacted, and it's a failure
-                // the person's day shows, after a change one they decide on.
-                let (ending, result) = match (&ending, crate::proposals::unreadable(&result)) {
-                    (Ending::Answered { outcome }, Some(why)) => (
-                        if changes.done > 0 {
-                            Ending::FailedAfterChange {
-                                outcome: outcome.clone(),
-                                why: Some(why),
-                                changed: changes.done,
-                            }
-                        } else {
-                            Ending::Failed {
-                                outcome: outcome.clone(),
-                                why: Some(why),
-                            }
-                        },
-                        Value::Null,
-                    ),
-                    _ => (ending, result),
-                };
-                let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
-                    .map_err(LoopError::Runtime)?;
-                // A run the person said no in that then failed has had their
-                // answer: it moves past its batch, as one their no ended does.
-                let refused_by_person =
-                    matches!(ending, Ending::Failed { .. } | Ending::Unavailable { .. })
-                        && runx_runtime::run_record::glance(&self.env, &self.cwd, run)
-                            .map_err(|error| LoopError::Runtime(error.to_string()))?
-                            .answers
-                            .iter()
-                            .any(|answer| {
-                                answer.by.is_person()
-                                    && answer.said == runx_runtime::run_record::Said::Declined
-                            });
-                Ok(Judged::Ended {
-                    ending,
-                    result,
-                    spent,
-                    refused_by_person,
-                })
-            }
+                    } else {
+                        Ending::Failed {
+                            outcome: outcome.clone(),
+                            why: Some(why),
+                        }
+                    },
+                    Value::Null,
+                ),
+                _ => (ending, result),
+            };
+            let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
+                .map_err(LoopError::Runtime)?;
+            // A run the person said no in that then failed has had their
+            // answer: it moves past its batch, as one their no ended does.
+            let refused_by_person =
+                matches!(ending, Ending::Failed { .. } | Ending::Unavailable { .. })
+                    && runx_runtime::run_record::glance(&self.env, &self.cwd, run)
+                        .map_err(|error| LoopError::Runtime(error.to_string()))?
+                        .answers
+                        .iter()
+                        .any(|answer| {
+                            answer.by.is_person()
+                                && answer.said == runx_runtime::run_record::Said::Declined
+                        });
+            Ok(Judged::Ended {
+                ending,
+                result,
+                spent,
+                refused_by_person,
+            })
         }
     }
 
@@ -1207,11 +1137,11 @@ impl Loops {
     /// Whether an open run is driven on now: when the time it waits for
     /// came, a model's turn waits, an answer nothing took, or no process
     /// drives it, unless the host is giving way, whose next drives it on.
-    pub(crate) fn drives_on(&self, waiting: &Waiting, now: DateTime<Utc>) -> bool {
+    pub(crate) fn drives_on(&self, waiting: &RunWaits, now: DateTime<Utc>) -> bool {
         !self.giving_way()
             && match waiting {
-                Waiting::Until(at) => *at <= now,
-                Waiting::Turn | Waiting::Answered | Waiting::Orphaned => true,
+                RunWaits::Until(at) => *at <= now,
+                RunWaits::Turn | RunWaits::Answered | RunWaits::Orphaned => true,
                 _ => false,
             }
     }
@@ -1222,10 +1152,10 @@ impl Loops {
         &self,
         run: &str,
         bound: &Bound,
-        waiting: &Waiting,
+        waiting: &RunWaits,
     ) -> Result<(), LoopError> {
         let continuation = match waiting {
-            Waiting::Until(_) | Waiting::Turn | Waiting::Answered => None,
+            RunWaits::Until(_) | RunWaits::Turn | RunWaits::Answered => None,
             _ => Some(self.continuation(bound, run)?),
         };
         let result = self.driving(|| {

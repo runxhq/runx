@@ -18,7 +18,7 @@
 //! whoever shows a view knows what moves it. Liveness, the clock and files
 //! are never in a model: whoever shows them reads them as they show them.
 
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -159,7 +159,9 @@ fn observe_all(store: &Path, watches: &HashSet<Watch>) {
 }
 
 /// How one kind of model is worked out of a store's history.
-pub trait Reducer: Send + Sync + 'static {
+pub trait Reducer {
+    /// What names the kind of model, apart from every other reducer's.
+    const NAME: &'static str;
     /// What names one model: a run's tree, a loop.
     type Key: Clone + Eq + Hash + Send + Sync + 'static;
     /// What the model holds.
@@ -176,7 +178,7 @@ pub trait Reducer: Send + Sync + 'static {
     /// Returns why its history couldn't be read.
     fn advance(
         &self,
-        store: &KernelStore,
+        store: &Arc<KernelStore>,
         key: &Self::Key,
         model: &mut Self::Model,
         from: u64,
@@ -193,12 +195,12 @@ pub trait Reducer: Send + Sync + 'static {
 /// Returns why the store or the model's history couldn't be read.
 pub fn pull<R: Reducer>(
     reducer: &R,
-    store: &KernelStore,
+    store: &Arc<KernelStore>,
     key: &R::Key,
     held: usize,
 ) -> Result<Arc<R::Model>, R::Error> {
     store.snapshot(|at| {
-        let family = family::<R>(store.path(), held);
+        let family = family::<R::Key, R::Model>(R::NAME, store.path(), held);
         let slot = family.slot(store, key, at)?;
         let mut kept = slot.kept.lock().unwrap_or_else(PoisonError::into_inner);
         // Nothing it read moved since it stood, or it stands past this
@@ -231,13 +233,13 @@ pub fn pull<R: Reducer>(
     })
 }
 
-/// Let every model of `R` for the store at `store` go: each is worked out
-/// whole on its next pull.
-pub fn forget<R: Reducer>(store: &Path) {
+/// Let every model of the store at `store` go: each is worked out whole on
+/// its next pull.
+pub fn forget(store: &Path) {
     families()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(&(TypeId::of::<R>(), store.to_path_buf()));
+        .retain(|(_, path), _| path != store);
 }
 
 /// A model as it's kept: the position it stands at, and what working it out
@@ -258,32 +260,32 @@ struct Slot<M> {
 /// A slot, and the turn it was last pulled at.
 type Pulled<M> = (Arc<Slot<M>>, u64);
 
-/// Every model of one reducer kept for one store.
-struct Family<R: Reducer> {
+/// Every model of one reducer kept for one store, by key `K`.
+struct Family<K, M> {
     held: usize,
-    state: Mutex<FamilyState<R>>,
+    state: Mutex<FamilyState<K, M>>,
 }
 
-struct FamilyState<R: Reducer> {
+struct FamilyState<K, M> {
     /// Every commit up to here that moved what a slot read is marked on it.
     through: u64,
     /// Each key's slot, with the turn it was last pulled at.
-    slots: HashMap<R::Key, Pulled<R::Model>>,
+    slots: HashMap<K, Pulled<M>>,
     /// Which slots read each watch.
-    watching: HashMap<Watch, HashSet<R::Key>>,
+    watching: HashMap<Watch, HashSet<K>>,
     /// Each pull's turn, so the least recently pulled is let go first.
     turn: u64,
 }
 
-impl<R: Reducer> Family<R> {
+impl<K: Clone + Eq + Hash, M> Family<K, M> {
     /// Key `key`'s slot, made if there's none, once every commit up to `at`
     /// is marked on the slots whose reads it moved.
     fn slot(
         &self,
         store: &KernelStore,
-        key: &R::Key,
+        key: &K,
         at: u64,
-    ) -> Result<Arc<Slot<R::Model>>, KernelStoreError> {
+    ) -> Result<Arc<Slot<M>>, KernelStoreError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if at > state.through {
             if !state.slots.is_empty() {
@@ -343,13 +345,7 @@ impl<R: Reducer> Family<R> {
     /// Key `key`'s slot read `watches` working its model out at `at`. A
     /// commit the family looked at past `at` may have moved a watch it hadn't
     /// read before, so the slot is marked as moved there.
-    fn watching(
-        &self,
-        key: &R::Key,
-        slot: &Arc<Slot<R::Model>>,
-        watches: &HashSet<Watch>,
-        at: u64,
-    ) {
+    fn watching(&self, key: &K, slot: &Arc<Slot<M>>, watches: &HashSet<Watch>, at: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let held = state
             .slots
@@ -371,21 +367,25 @@ impl<R: Reducer> Family<R> {
     }
 }
 
-type Families = HashMap<(TypeId, PathBuf), Arc<dyn Any + Send + Sync>>;
+type Families = HashMap<(&'static str, PathBuf), Arc<dyn Any + Send + Sync>>;
 
 fn families() -> &'static Mutex<Families> {
     static FAMILIES: OnceLock<Mutex<Families>> = OnceLock::new();
     FAMILIES.get_or_init(Mutex::default)
 }
 
-/// The family of `R`'s models for the store at `store`, made holding up to
-/// `held` if there's none.
-fn family<R: Reducer>(store: &Path, held: usize) -> Arc<Family<R>> {
+/// The family of models named `name` for the store at `store`, made
+/// holding up to `held` if there's none.
+fn family<K, M>(name: &'static str, store: &Path, held: usize) -> Arc<Family<K, M>>
+where
+    K: Send + Sync + 'static,
+    M: Send + Sync + 'static,
+{
     let mut families = families().lock().unwrap_or_else(PoisonError::into_inner);
     let family = families
-        .entry((TypeId::of::<R>(), store.to_path_buf()))
+        .entry((name, store.to_path_buf()))
         .or_insert_with(|| {
-            Arc::new(Family::<R> {
+            Arc::new(Family::<K, M> {
                 held: held.max(1),
                 state: Mutex::new(FamilyState {
                     through: 0,
@@ -396,8 +396,8 @@ fn family<R: Reducer>(store: &Path, held: usize) -> Arc<Family<R>> {
             })
         });
     Arc::clone(family)
-        .downcast::<Family<R>>()
-        .unwrap_or_else(|_| unreachable!("a family is kept under its reducer's type"))
+        .downcast::<Family<K, M>>()
+        .unwrap_or_else(|_| unreachable!("each reducer names its family apart from every other"))
 }
 
 #[cfg(test)]
@@ -416,13 +416,14 @@ mod tests {
     struct Versions;
 
     impl Reducer for Versions {
+        const NAME: &'static str = "tests.versions";
         type Key = String;
         type Model = Vec<u64>;
         type Error = KernelStoreError;
 
         fn advance(
             &self,
-            store: &KernelStore,
+            store: &Arc<KernelStore>,
             key: &String,
             model: &mut Vec<u64>,
             _from: u64,

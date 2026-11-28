@@ -13,14 +13,15 @@ use runx_contracts::views::{
     Overdue, RunAfter, RunCall, RunRound, RunStep, ScheduleLane, StrandedRun, Through, TodayView,
     TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun, WaitsOn,
 };
-use runx_contracts::{ResolutionRequest, RunCallOutcome, RunOutcome, RunState, WaitedRequest};
-use runx_runtime::run_record::{RunFilter, glance, list_runs, read_run, run_view};
+use runx_contracts::{RunCallOutcome, RunOutcome, RunState, WaitedRequest};
+use runx_runtime::run_record::{RunFilter, glance, list_runs, run_standing, run_view};
 
 use crate::pass::stamp;
 use crate::records::Ending;
 use crate::schedule::{Range, schedule_lanes};
 use crate::view::position;
-use crate::{Host, LoopError, LoopName, Loops, Status, Waiting};
+use crate::{Host, LoopError, LoopName, Loops, Status};
+use runx_runtime::run_record::RunWaits;
 
 /// How long past its time a loop that hasn't woken is overdue.
 const OVERDUE_AFTER: i64 = 120;
@@ -153,8 +154,8 @@ pub fn today_part(
         // A reply is read in the conversation's thread: Today says in a line
         // what it answered, in the person's own words, never the reply again.
         if loops.conversation() == Some(&name) {
-            let thread = crate::conversation::thread(loops, &name)?;
-            let said = thread
+            let history = loops.history(&name)?;
+            let said = history
                 .messages
                 .iter()
                 .filter_map(|(version, _, event)| match event {
@@ -163,7 +164,7 @@ pub fn today_part(
                 })
                 .collect::<BTreeMap<_, _>>();
             let mut replied = BTreeSet::new();
-            for (version, answer) in crate::conversation::answers_in(&name, &thread) {
+            for (version, answer) in crate::conversation::answers_in(&name, &history) {
                 if let runx_contracts::views::MessageAnswer::Replied { run, at, .. } = answer
                     && unseen(at.as_str())
                     && let Some(text) = said.get(&version)
@@ -323,7 +324,7 @@ fn decided(
         if given.is_empty() && closed.is_none() {
             continue;
         }
-        let read = read_run(&loops.env, &loops.cwd, run_id, None).map_err(runtime)?;
+        let read = run_standing(&loops.env, &loops.cwd, run_id).map_err(runtime)?;
         let (loop_name, told) = of_loops.get(run_id).map_or((None, None), |(name, line)| {
             (Some((*name).clone()), line.cloned())
         });
@@ -351,7 +352,7 @@ fn decided(
             _ if read
                 .waiting
                 .iter()
-                .any(|waited| persons(&waited.request, read.run.driven)) =>
+                .any(|waited| loops.persons(&waited.request, read.run.driven)) =>
             {
                 RunAfter::Waiting {}
             }
@@ -383,27 +384,38 @@ fn decided(
         }
     }
     for name in loops.names()? {
-        for answer in loops.state(&name)?.answers {
-            if !in_day(&answer.at) {
+        let history = loops.history(&name)?;
+        for answer in history.answered.iter().filter(|answer| in_day(&answer.at)) {
+            // An answer answers a proposal its record holds.
+            let Some(proposed) = history
+                .proposed
+                .iter()
+                .rev()
+                .find(|proposed| proposed.id == answer.id)
+            else {
                 continue;
-            }
+            };
             decided.push(Decided {
                 workspace: workspace.into(),
                 loop_name: Some(name.to_string().into()),
-                at: answer.at.into(),
-                by: answer.by,
+                at: answer.at.clone().into(),
+                by: answer.by.clone(),
                 what: DecidedWhat::Proposal {
                     proposal: LoopProposal {
-                        id: answer.id.into(),
-                        run: answer.run.into(),
-                        at: answer.proposed_at,
-                        wakes_on: crate::view::proposed_wakes(&answer.proposal),
-                        acts_on: crate::view::acts_on(loops, &answer.proposal, &answer.revision)?,
-                        proposal: answer.proposal,
+                        id: answer.id.clone().into(),
+                        run: proposed.run.clone().into(),
+                        at: proposed.at.clone(),
+                        wakes_on: crate::view::proposed_wakes(&proposed.proposal),
+                        acts_on: crate::view::acts_on(
+                            loops,
+                            &proposed.proposal,
+                            &proposed.revision,
+                        )?,
+                        proposal: proposed.proposal.clone(),
                         outdated: false,
                     },
                     accepted: answer.accepted,
-                    words: answer.words,
+                    words: answer.words.clone(),
                 },
             });
         }
@@ -484,8 +496,8 @@ pub fn ready_standalone_runs(
             continue;
         }
         match loops.waiting(&run) {
-            Ok(Some(Waiting::Answered)) => ready.push(run),
-            Ok(Some(Waiting::Orphaned | Waiting::Turn)) if submission => ready.push(run),
+            Ok(RunWaits::Answered) => ready.push(run),
+            Ok(RunWaits::Orphaned | RunWaits::Turn) if submission => ready.push(run),
             Err(why) => unreadable(Some(&run), why),
             _ => {}
         }
@@ -518,27 +530,30 @@ fn waiting(
     let mut stranded = Vec::new();
     for entry in listing.runs {
         let run_id = entry.run_id.to_string();
-        let read = read_run(&loops.env, &loops.cwd, &run_id, None).map_err(runtime)?;
+        let standing = run_standing(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
         if let Some(older) =
-            runx_runtime::run_record::stranded(&loops.env, &loops.cwd, &run_id).map_err(runtime)?
+            &runx_runtime::run_record::run_judged(&loops.env, &loops.cwd, &standing)
+                .map_err(runtime)?
+                .stranded
         {
             stranded.push(StrandedRun {
                 workspace: workspace.into(),
                 loop_name: runs_of.get(&run_id).map(|name| name.clone().into()),
-                run: read.run.run_id,
-                skill: read.run.skill,
-                method: read.run.method,
-                started_by: older.started_by.into(),
-                why: older.why.into(),
-                since: read.run.updated_at,
+                run: standing.run.run_id.clone(),
+                skill: standing.run.skill.clone(),
+                method: standing.run.method.clone(),
+                started_by: older.started_by.clone().into(),
+                why: older.why.clone().into(),
+                since: standing.run.updated_at.clone(),
             });
             continue;
         }
-        let driven = read.run.driven;
-        let asked = read
+        let driven = standing.run.driven;
+        let asked = standing
             .waiting
-            .into_iter()
-            .filter(|waited| persons(&waited.request, driven))
+            .iter()
+            .filter(|waited| loops.persons(&waited.request, driven))
+            .cloned()
             .collect::<Vec<_>>();
         if asked.is_empty() {
             continue;
@@ -552,9 +567,9 @@ fn waiting(
                     workspace,
                     &run_id,
                     waited,
-                    &glance.waiting,
+                    &glance.asked,
                     &view.steps,
-                    &read.run.updated_at,
+                    &standing.run.updated_at,
                 )
             })
             .collect::<Vec<_>>();
@@ -562,9 +577,9 @@ fn waiting(
         waiting.push(WaitingRun {
             workspace: workspace.into(),
             loop_name: runs_of.get(&run_id).map(|name| name.clone().into()),
-            run: read.run.run_id,
-            skill: read.run.skill,
-            method: read.run.method,
+            run: standing.run.run_id.clone(),
+            skill: standing.run.skill.clone(),
+            method: standing.run.method.clone(),
             requests,
         });
     }
@@ -656,28 +671,6 @@ fn said(round: &RunRound) -> Option<String> {
         .iter()
         .rev()
         .find_map(|call| call.text.clone())
-}
-
-/// Whether a request is the person's to answer: an approval, a question, a
-/// purchase, or a claimed call's acknowledgement once nothing drives its
-/// run. While a driver holds the run, its claimed step is being worked (a
-/// purchase reading its seller, a call in flight), as a loop's own view says
-/// of a run a driver holds, and its retry stands only if the driver stops
-/// with it unsettled.
-const fn persons(request: &ResolutionRequest, driven: bool) -> bool {
-    match request {
-        ResolutionRequest::Input { .. }
-        | ResolutionRequest::Approval { .. }
-        | ResolutionRequest::Purchase { .. }
-        | ResolutionRequest::Setup { .. } => true,
-        ResolutionRequest::Retry {
-            retry_after_seconds: 0,
-            ..
-        } => !driven,
-        ResolutionRequest::Retry { .. }
-        | ResolutionRequest::Turn { .. }
-        | ResolutionRequest::Wait { .. } => false,
-    }
 }
 
 fn count(n: usize) -> u32 {

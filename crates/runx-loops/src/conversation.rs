@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::file::LoopName;
 use crate::pass::{fresh, instant, stamp};
-use crate::records::{Ending, InboxEvent, Proposal, RecordEvent};
+use crate::records::{Ending, InboxEvent, Proposal};
 use crate::{LoopError, Loops, context};
 
 /// The most exchanges a wake that answers the person is given.
@@ -313,70 +313,66 @@ impl Loops {
         const ANSWER: u8 = 0;
         const MESSAGE: u8 = 1;
         const RUN: u8 = 2;
+        let history = self.history(name)?;
         let mut all = Vec::new();
         let mut sent = Vec::new();
-        for (version, at, event) in thread(self, name)?.messages {
+        for (version, at, event) in &history.messages {
             if let InboxEvent::Message { text, about, .. } = event
-                && version < before
+                && *version < before
             {
-                sent.push((version, instant(&at)));
+                sent.push((*version, instant(at)));
                 all.push((
-                    (version, MESSAGE),
+                    (*version, MESSAGE),
                     json!({ "at": at, "from": "person", "text": text, "about": about }),
                 ));
             }
         }
-        let mut took = std::collections::BTreeMap::new();
+        // The last inbox event each wake took.
+        let took = history
+            .runs
+            .iter()
+            .filter_map(|woke| Some((woke.run.as_str(), woke.batch?.1)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for proposed in &history.proposed {
+            // A reply is given only by a wake that took a message.
+            let place = (
+                took.get(proposed.run.as_str()).copied().unwrap_or(u64::MAX),
+                RUN,
+            );
+            let (at, run, id, proposal) = (
+                &proposed.at,
+                &proposed.run,
+                &proposed.id,
+                &proposed.proposal,
+            );
+            let exchange = match proposal {
+                Proposal::Reply { text } => {
+                    json!({ "at": at, "from": name.as_str(), "run": run, "text": text })
+                }
+                Proposal::Change { .. }
+                | Proposal::Start { .. }
+                | Proposal::Remove { .. }
+                | Proposal::NewLoop { .. }
+                | Proposal::Done { .. } => {
+                    json!({ "at": at, "from": name.as_str(), "run": run, "proposed": id, "proposal": proposal })
+                }
+                Proposal::Wake { .. } | Proposal::Notice { .. } => continue,
+            };
+            all.push((place, exchange));
+        }
         let mut answered = std::collections::BTreeSet::new();
-        self.each_fact(name, |_, event| match event {
-            RecordEvent::Woke { run, through, .. } => {
-                took.insert(run, through);
-            }
-            RecordEvent::Proposed {
-                run,
-                id,
-                proposal,
-                refused: None,
-                at,
-                ..
-            } => {
-                // A reply is given only by a wake that took a message.
-                let place = (took.get(&run).copied().unwrap_or(u64::MAX), RUN);
-                let exchange = match proposal {
-                    Proposal::Reply { text } => {
-                        json!({ "at": at, "from": name.as_str(), "run": run, "text": text })
-                    }
-                    Proposal::Change { .. }
-                    | Proposal::Start { .. }
-                    | Proposal::Remove { .. }
-                    | Proposal::NewLoop { .. }
-                    | Proposal::Done { .. } => {
-                        json!({ "at": at, "from": name.as_str(), "run": run, "proposed": id, "proposal": proposal })
-                    }
-                    Proposal::Wake { .. } | Proposal::Notice { .. } => return,
-                };
-                all.push((place, exchange));
-            }
-            RecordEvent::Answered {
-                id,
-                accepted,
-                words,
-                at,
-                ..
-            } => {
-                let answered_at = instant(&at);
-                let place = sent
-                    .iter()
-                    .find(|(_, sent_at)| *sent_at > answered_at)
-                    .map_or(u64::MAX, |(version, _)| *version);
-                all.push((
-                    (place, ANSWER),
-                    json!({ "at": at, "from": "person", "answered": id, "accepted": accepted, "words": words }),
-                ));
-                answered.insert(id);
-            }
-            _ => {}
-        })?;
+        for answer in &history.answered {
+            let answered_at = instant(&answer.at);
+            let place = sent
+                .iter()
+                .find(|(_, sent_at)| *sent_at > answered_at)
+                .map_or(u64::MAX, |(version, _)| *version);
+            all.push((
+                (place, ANSWER),
+                json!({ "at": answer.at, "from": "person", "answered": answer.id, "accepted": answer.accepted, "words": answer.words }),
+            ));
+            answered.insert(answer.id.clone());
+        }
         for (_, exchange) in &mut all {
             if let Some(id) = exchange["proposed"].as_str()
                 && !answered.contains(id)
@@ -418,124 +414,35 @@ impl Loops {
     }
 }
 
-/// A loop's thread as this process folded it: the person's messages in its
-/// inbox, each with its version and when it was committed, and what its
-/// record says of the runs that took them, each folded to the version it was
-/// read to. Its inbox and record are only ever appended to, so each read
-/// folds on what was committed since; one behind where that stood is
-/// another, folded whole.
-#[derive(Clone, Default)]
-pub(crate) struct Thread {
-    inbox_at: u64,
-    pub(crate) messages: Vec<(u64, String, InboxEvent)>,
-    record_at: u64,
-    took: Vec<(u64, u64, String)>,
-    replies: std::collections::BTreeMap<String, (String, String)>,
-    ended: std::collections::BTreeMap<String, Ending>,
-}
-
-type Threads = std::collections::HashMap<(String, String, String), Thread>;
-
-fn threads() -> &'static std::sync::Mutex<Threads> {
-    static THREADS: std::sync::OnceLock<std::sync::Mutex<Threads>> = std::sync::OnceLock::new();
-    THREADS.get_or_init(std::sync::Mutex::default)
-}
-
-/// Loop `name`'s thread, folded on to what its inbox and record hold now.
-pub(crate) fn thread(loops: &Loops, name: &LoopName) -> Result<Thread, LoopError> {
-    let key = loops.streams_of(name);
-    let (inbox, record) = (loops.inbox_version(name)?, loops.record_version(name)?);
-    let mut thread = threads()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .filter(|thread| thread.inbox_at <= inbox && thread.record_at <= record)
-        .cloned()
-        .unwrap_or_default();
-    let was = (thread.inbox_at, thread.record_at);
-    if thread.inbox_at < inbox {
-        let Thread {
-            inbox_at, messages, ..
-        } = &mut thread;
-        loops.each_inbox_after(name, *inbox_at, |version, at, event| {
-            *inbox_at = (*inbox_at).max(version);
-            if matches!(event, InboxEvent::Message { .. }) {
-                messages.push((version, at.to_owned(), event));
-            }
-        })?;
-    }
-    if thread.record_at < record {
-        let Thread {
-            record_at,
-            took,
-            replies,
-            ended,
-            ..
-        } = &mut thread;
-        loops.each_fact_after(name, *record_at, |version, event| {
-            *record_at = (*record_at).max(version);
-            match event {
-                RecordEvent::Woke {
-                    run, from, through, ..
-                } => took.push((from, through, run)),
-                RecordEvent::Proposed {
-                    run,
-                    proposal: Proposal::Reply { text },
-                    refused: None,
-                    at,
-                    ..
-                } => {
-                    replies.insert(run, (at, text));
-                }
-                RecordEvent::Settled { run, ending, .. } => {
-                    ended.insert(run, ending);
-                }
-                _ => {}
-            }
-        })?;
-    }
-    if (thread.inbox_at, thread.record_at) != was {
-        threads()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, thread.clone());
-    }
-    Ok(thread)
-}
-
-/// How each message of `thread`, loop `name`'s, is answered, by its version:
-/// the run whose wake took it, and that run's reply once it settled.
+/// How each message of loop `name`'s `history` is answered, by its
+/// version: the run whose wake took it, and that run's reply once it
+/// settled.
 pub(crate) fn answers_in(
     name: &LoopName,
-    thread: &Thread,
+    history: &crate::history::History,
 ) -> std::collections::BTreeMap<u64, MessageAnswer> {
-    let Thread {
-        messages,
-        took,
-        replies,
-        ended,
-        ..
-    } = thread;
     let mut answers = std::collections::BTreeMap::new();
-    let versions = messages.iter().map(|(version, ..)| *version);
-    for version in versions {
+    for (version, ..) in &history.messages {
         // The latest wake that took it: a failed one's batch is taken again.
-        let Some((_, _, run)) = took
-            .iter()
-            .rev()
-            .find(|(from, through, _)| (*from..=*through).contains(&version))
-        else {
+        let Some(woke) = history.runs.iter().rev().find(|woke| {
+            woke.batch
+                .is_some_and(|(from, through)| (from..=through).contains(version))
+        }) else {
             continue;
         };
-        let (loop_name, run_text) = (name.as_str().into(), run.clone().into());
-        let answer = match (replies.get(run), ended.get(run)) {
+        let (loop_name, run_text) = (name.as_str().into(), woke.run.clone().into());
+        let reply = history
+            .told
+            .get(&woke.run)
+            .and_then(|told| told.reply.as_ref());
+        let answer = match (reply, &woke.ended) {
             (Some((at, text)), _) => MessageAnswer::Replied {
                 loop_name,
                 run: run_text,
                 at: at.clone().into(),
                 text: text.clone(),
             },
-            (None, Some(ending)) => MessageAnswer::Unanswered {
+            (None, Some((_, ending))) => MessageAnswer::Unanswered {
                 loop_name,
                 run: run_text,
                 why: unanswered(ending),
@@ -545,7 +452,7 @@ pub(crate) fn answers_in(
                 run: run_text,
             },
         };
-        answers.insert(version, answer);
+        answers.insert(*version, answer);
     }
     answers
 }
@@ -773,6 +680,7 @@ fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::records::RecordEvent;
 
     /// A loop is named by its whole name, whatever its case, and never by a
     /// longer word that holds it.

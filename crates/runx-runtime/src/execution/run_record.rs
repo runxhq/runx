@@ -56,6 +56,7 @@ mod driver;
 mod glance;
 pub(crate) mod inbox;
 mod read;
+mod standing;
 mod view;
 
 pub use crate::execution::skill_front::answered;
@@ -64,8 +65,9 @@ pub use driver::{DriverLock, driven};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
     RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_scope,
-    read_run_standing, read_run_summary, run_has_inputs, setup_choices, stopped,
+    read_run_summary, run_has_inputs, setup_choices, stopped,
 };
+pub use standing::{RunJudged, RunStanding, RunWaits, persons, run_judged, run_standing};
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
 /// record and drive ownership before resuming a candidate.
@@ -4284,16 +4286,29 @@ pub fn list_runs(
         .max();
     let scanned_back_to = moved_since.map(crate::time::iso8601_from_unix_millis);
     let limit = filter.limit.unwrap_or(DEFAULT_RUN_LIMIT);
+    // A run that's paused, running or stopped hasn't sealed: the store's
+    // index of open runs holds every one of them.
+    let open = state
+        .as_deref()
+        .is_some_and(|state| matches!(state, "paused" | "running" | "stopped"));
+    let bound = standing::bound(env);
     let mut runs = Vec::new();
     let mut unreadable = Vec::new();
     let mut cursor: Option<Head> = None;
     while runs.len() + unreadable.len() < limit {
-        let heads = store.recent_heads::<RunEvent>(
-            cursor.as_ref(),
-            RUN_PAGE,
-            scanned_back_to.as_deref(),
-        )?;
-        let exhausted = heads.len() < RUN_PAGE;
+        let (heads, exhausted) = if open {
+            let mut heads = store.open_run_heads()?;
+            heads.reverse();
+            (heads, true)
+        } else {
+            let heads = store.recent_heads::<RunEvent>(
+                cursor.as_ref(),
+                RUN_PAGE,
+                scanned_back_to.as_deref(),
+            )?;
+            let exhausted = heads.len() < RUN_PAGE;
+            (heads, exhausted)
+        };
         for head in heads {
             cursor = Some(head.clone());
             if moved_since.is_some_and(|since| {
@@ -4305,7 +4320,9 @@ pub fn list_runs(
             if head.key.contains('/') {
                 continue;
             }
-            let summary = match summarize(&store, &paths, &head) {
+            let summary = match standing::standing_in(&store, &paths, &head.key, bound)
+                .map(|standing| standing.map(list_entry))
+            {
                 Ok(Some(summary)) => summary,
                 Ok(None) => continue,
                 Err(error) if unreadable_record(&error) => {
@@ -4434,48 +4451,25 @@ pub fn paused_run(
     }))
 }
 
-// Function rationale: a listing row reads only the run's first and latest
-// events, so a page costs the same however long its runs are; a failed run
-// that sealed with no failure of its own also reads back to its last step,
-// as `run.read` does, so its row says why.
-fn summarize(
-    store: &KernelStore,
-    paths: &crate::paths::RunxPaths,
-    head: &Head,
-) -> Result<Option<RunListEntry>, RunRecordError> {
-    let Some(first) = store.first::<RunEvent>(&head.key)? else {
-        return Ok(None);
-    };
-    let RunEvent::Started(started) = first.event else {
-        return Ok(None);
-    };
-    let Some(latest) = standing_event(store, &head.key)? else {
-        return Ok(None);
-    };
-    let (state, outcome, receipt_id) = standing(&latest.event);
-    let state = truthful(state, driven(paths, &head.key)?);
-    let why = read::stop(store, &head.key, &latest.event)?.map(|stop| stop.to_string());
-    let why = why.or_else(|| (state == RunState::Stopped).then(|| stopped_why(&head.key)));
-    let pending_request_id = match latest.event {
-        RunEvent::Suspended(_) | RunEvent::SetupChanged(_) | RunEvent::Started(_)
-            if state == RunState::Paused =>
-        {
-            held(store, &head.key)?.map(|held| held.request.id)
-        }
-        _ => None,
-    };
-    Ok(Some(RunListEntry {
-        run_id: head.key.as_str().into(),
-        skill: started.skill.into(),
-        method: started.method.into(),
-        state,
-        outcome,
-        why: why.map(read::reason),
+/// A run's row in a listing, from how it stands.
+fn list_entry(standing: RunStanding) -> RunListEntry {
+    let RunStanding {
+        run,
+        pending_request_id,
+        ..
+    } = standing;
+    RunListEntry {
+        run_id: run.run_id,
+        skill: run.skill,
+        method: run.method,
+        state: run.state,
+        outcome: run.outcome,
+        why: run.why,
         pending_request_id: pending_request_id.map(Into::into),
-        receipt_id: receipt_id.map(Into::into),
-        created_at: started.created_at.into(),
-        updated_at: head.updated_at.as_str().into(),
-    }))
+        receipt_id: run.receipt_id,
+        created_at: run.created_at,
+        updated_at: run.updated_at,
+    }
 }
 
 /// A started evaluation run in a store of its own, for unit tests.

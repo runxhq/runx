@@ -549,7 +549,7 @@ fn open_runs_use_a_partial_index_on_existing_stores() {
     assert_eq!(store.open_run_keys().unwrap(), ["queued", "answered"]);
     let statement_work = || {
         let connection = store.lock();
-        let mut statement = connection.prepare(OPEN_RUN_KEYS).unwrap();
+        let mut statement = connection.prepare(OPEN_RUN_HEADS).unwrap();
         let keys = statement
             .query_map([], |row| row.get::<_, String>(0))
             .unwrap()

@@ -1,7 +1,10 @@
 //! Reading a loop's record into its state, and committing what an act
 //! decided at the versions it read: every append or none.
 
-use runx_runtime::{HostAppend, HostStreamError};
+use std::sync::Arc;
+
+use runx_runtime::kernel::read_model::{Reducer, pull};
+use runx_runtime::{HostAppend, HostStreamError, KernelStore};
 use serde_json::Value;
 
 use crate::file::LoopName;
@@ -11,15 +14,6 @@ use crate::{LoopError, Loops};
 
 /// How many events one read of a stream takes.
 const PAGE: usize = 500;
-
-/// Each loop record this process folded, by its store, its host and its
-/// key, with the version it was folded to.
-type Folded = std::collections::HashMap<(String, String, String), (LoopState, u64)>;
-
-fn folded() -> &'static std::sync::Mutex<Folded> {
-    static FOLDED: std::sync::OnceLock<std::sync::Mutex<Folded>> = std::sync::OnceLock::new();
-    FOLDED.get_or_init(std::sync::Mutex::default)
-}
 
 /// What a commit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,43 +33,36 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 }
 
 impl Loops {
-    /// Loop `name`'s state, folded from its whole record.
+    /// Loop `name`'s state, folded from its whole record, held as a model
+    /// of it and folded on as it moves.
     pub(crate) fn read(&self, name: &LoopName) -> Result<LoopState, LoopError> {
-        // A record is only ever appended to, and its state a fold of it in
-        // order: what this process folded of it before is folded on from
-        // where it stood, by the facts committed since. A record behind
-        // where that stood is another, folded whole.
-        let (store, host) = self.streams.identity();
-        let key = (store, host, Keys::of(name).record);
-        let head = self.streams.version(&key.2)?;
-        let (mut state, mut at) = folded()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
-            .filter(|(_, at)| *at <= head)
-            .cloned()
-            .unwrap_or_default();
-        if at < head {
-            self.each_fact_after(name, at, |version, event| {
-                state.apply(version, &event);
-                at = at.max(version);
-            })?;
-            folded()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(key, (state.clone(), at));
-        }
-        Ok(state)
+        let (_, host) = self.streams.identity();
+        Ok((*pull(
+            &States { loops: self },
+            self.streams.store(),
+            &(host, name.as_str().to_owned()),
+            self.held_models(),
+        )?)
+        .clone())
     }
 
-    /// Each fact of loop `name`'s record, in order, with the version of the
-    /// entry that holds it.
-    pub(crate) fn each_fact(
-        &self,
-        name: &LoopName,
-        each: impl FnMut(u64, RecordEvent),
-    ) -> Result<(), LoopError> {
-        self.each_fact_after(name, 0, each)
+    /// How many models of each kind of a loop's history this process keeps
+    /// for the workspace's store.
+    pub(crate) fn held_models(&self) -> usize {
+        let held = runx_runtime::settings::Count::HeldModels
+            .read(&self.env)
+            .unwrap_or_else(|_| runx_runtime::settings::Count::HeldModels.default_count());
+        usize::try_from(held.get()).unwrap_or(usize::MAX)
+    }
+
+    /// Run `read` with every read it makes of the workspace's store at one
+    /// moment.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the store couldn't be read, or what `read` returned.
+    pub fn at_once<T>(&self, read: impl FnOnce() -> Result<T, LoopError>) -> Result<T, LoopError> {
+        self.streams.store().snapshot(|_| read())
     }
 
     /// Each fact of loop `name`'s record committed after version `after`, in
@@ -173,17 +160,6 @@ impl Loops {
         Ok(self.streams.version(&Keys::of(name).inbox)?)
     }
 
-    /// The record's version: how many entries it holds.
-    pub(crate) fn record_version(&self, name: &LoopName) -> Result<u64, LoopError> {
-        Ok(self.streams.version(&Keys::of(name).record)?)
-    }
-
-    /// What names loop `name`'s streams across every store and host.
-    pub(crate) fn streams_of(&self, name: &LoopName) -> (String, String, String) {
-        let (store, host) = self.streams.identity();
-        (store, host, name.as_str().to_owned())
-    }
-
     /// The append that puts `facts` on loop `name`'s record after the
     /// version `state` read: one entry, the commit's, typed by its first
     /// fact. None for no facts.
@@ -262,5 +238,33 @@ impl Loops {
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+}
+
+/// The reducer of a loop's state, by its host's kind and its name: its
+/// record, folded on from the version it stood at, since a record is only
+/// ever appended to.
+struct States<'a> {
+    loops: &'a Loops,
+}
+
+impl Reducer for States<'_> {
+    const NAME: &'static str = "loops.state";
+    type Key = (String, String);
+    type Model = LoopState;
+    type Error = LoopError;
+
+    fn advance(
+        &self,
+        _store: &Arc<KernelStore>,
+        (_, name): &(String, String),
+        state: &mut LoopState,
+        _from: u64,
+        _to: u64,
+    ) -> Result<(), LoopError> {
+        let name = LoopName::new(name)?;
+        let from = state.version;
+        self.loops
+            .each_fact_after(&name, from, |version, event| state.apply(version, &event))
     }
 }

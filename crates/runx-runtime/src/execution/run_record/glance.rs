@@ -4,9 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use std::sync::Arc;
+
 use runx_contracts::{Actor, JsonValue, ModelCallUsage, ResolutionRequest};
 
 use super::{HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id};
+use crate::kernel::read_model::{Reducer, pull};
 use crate::kernel::store::KernelStore;
 use crate::paths::RunxPaths;
 
@@ -20,10 +23,11 @@ pub struct RunGlance {
     pub model_calls: u32,
     /// What they used, summed.
     pub usage: ModelCallUsage,
-    /// Each request it waits on the person at now, by address, with when it
-    /// began waiting on it.
-    pub waiting: BTreeMap<String, String>,
-    /// Each span it waited on the person and was answered, oldest first.
+    /// Each request it asks now, whoever's it is to answer, by address, with
+    /// when it began asking it.
+    pub asked: BTreeMap<String, String>,
+    /// Each span it waited on a request a person answered, from when it
+    /// asked to the answer, oldest first.
     pub waited: Vec<(String, String)>,
     /// The person's answers, oldest first.
     pub answers: Vec<GivenAnswer>,
@@ -85,10 +89,14 @@ impl RunGlance {
             .or_else(|| self.returned.clone())
     }
 
-    /// When it began waiting on the person, while it does.
+    /// When it began asking the first of `waiting`, the requests a reader
+    /// shows it waits on.
     #[must_use]
-    pub fn waiting_since(&self) -> Option<&String> {
-        self.waiting.values().min()
+    pub fn waiting_since<'a>(&self, waiting: impl IntoIterator<Item = &'a str>) -> Option<&String> {
+        waiting
+            .into_iter()
+            .filter_map(|address| self.asked.get(address))
+            .min()
     }
 }
 
@@ -132,61 +140,62 @@ pub fn glance(
 ) -> Result<RunGlance, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
-    fold(&store, validate_run_id(run_id)?)
+    fold(
+        &store,
+        validate_run_id(run_id)?,
+        super::standing::bound(env),
+    )
 }
 
-/// The glance of the run at `run_id` in `store`: its tree folded in commit
-/// order. What it waits on the person at is kept as the record keeps it: a
-/// step's hold names all the step waits on, a call that asks waits until
-/// its next event, and a step that ended, or a run that sealed, waits on
-/// nothing.
-pub(super) fn fold(store: &KernelStore, run_id: &str) -> Result<RunGlance, RunRecordError> {
-    // A tree is only ever appended to, in commit order, and its glance a fold
-    // of it in that order: what this process folded of it before is folded on
-    // from the commit it stood at. A store behind that commit is another, and
-    // its tree is folded whole.
-    let key = (store.key(), run_id.to_owned());
-    let position = store.position()?;
-    let mut folding = folds()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .filter(|folding| folding.after <= position)
-        .cloned()
-        .unwrap_or_default();
-    let from = folding.after;
-    folding.advance(store, run_id)?;
-    if folding.after != from {
-        folds()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, folding.clone());
-    }
-    let Folding {
-        mut glance, open, ..
-    } = folding;
-    glance.waiting = open
-        .into_iter()
-        .map(|(address, (since, _))| (address, since))
+/// The glance of the run at `run_id` in `store`, held as a model of its
+/// tree and folded on in commit order as the tree moves. What it asks is kept
+/// as the record keeps it: a step's hold names all the step asks, a call that
+/// asks asks until its next event, and a step that ended, or a run that
+/// sealed, asks nothing.
+pub(super) fn fold(
+    store: &Arc<KernelStore>,
+    run_id: &str,
+    bound: usize,
+) -> Result<RunGlance, RunRecordError> {
+    let folding = pull(&Glances, store, &run_id.to_owned(), bound)?;
+    let mut glance = folding.glance.clone();
+    glance.asked = folding
+        .open
+        .iter()
+        .map(|(address, (since, _))| (address.clone(), since.clone()))
         .collect();
     Ok(glance)
 }
 
-/// Each run tree this process glanced, by its store and its run.
-type Folds = std::collections::HashMap<(String, String), Folding>;
+/// The reducer of a run tree's glance: folded on from the commit it stood
+/// at, since a tree is only ever appended to.
+struct Glances;
 
-fn folds() -> &'static std::sync::Mutex<Folds> {
-    static FOLDS: std::sync::OnceLock<std::sync::Mutex<Folds>> = std::sync::OnceLock::new();
-    FOLDS.get_or_init(std::sync::Mutex::default)
+impl Reducer for Glances {
+    const NAME: &'static str = "run.glance";
+    type Key = String;
+    type Model = Folding;
+    type Error = RunRecordError;
+
+    fn advance(
+        &self,
+        store: &Arc<KernelStore>,
+        run_id: &String,
+        folding: &mut Folding,
+        _from: u64,
+        _to: u64,
+    ) -> Result<(), RunRecordError> {
+        folding.advance(store, run_id)
+    }
 }
 
 /// A run tree's glance as far as it's folded: the glance, what the fold
 /// keeps of the tree to go on, and the commit it's folded to.
 #[derive(Clone, Default)]
-struct Folding {
+pub(super) struct Folding {
     glance: RunGlance,
-    /// The person's requests the tree waits on now, by address: when it
-    /// began waiting on each, and the step that asked.
+    /// The requests the tree asks now, by address: when it began asking
+    /// each, and the step that asked.
     open: BTreeMap<String, (String, StepAt)>,
     /// Each call that waits on a request, with the address it waits at.
     calls: BTreeMap<(StepAt, u32), String>,
@@ -256,12 +265,10 @@ fn advance(
                     let mut held = BTreeMap::new();
                     calls.retain(|(of, _), _| *of != step);
                     for ask in asks(suspended.hold) {
-                        if ask.persons && persons(store, &ask.request)? {
-                            let since = open
-                                .get(&ask.address)
-                                .map_or_else(|| at.clone(), |(since, _)| since.clone());
-                            held.insert(ask.address.clone(), (since, step.clone()));
-                        }
+                        let since = open
+                            .get(&ask.address)
+                            .map_or_else(|| at.clone(), |(since, _)| since.clone());
+                        held.insert(ask.address.clone(), (since, step.clone()));
                         if let Some(index) = ask.call {
                             calls.insert((step.clone(), index), ask.address);
                         }
@@ -296,9 +303,7 @@ fn advance(
                         open.remove(&was);
                     }
                     if let Some((address, request, digest)) = waits {
-                        if persons(store, &request)? {
-                            open.entry(address).or_insert((at, step));
-                        }
+                        open.entry(address).or_insert((at, step));
                         asked.insert(digest, request);
                     }
                 }
@@ -309,7 +314,9 @@ fn advance(
                 }
                 RunEvent::Answered(answered) => {
                     let value: JsonValue = store.blob_json(&answered.value)?;
-                    if let Some((since, _)) = open.remove(&answered.request_id) {
+                    if let Some((since, _)) = open.remove(&answered.request_id)
+                        && answered.by.is_person()
+                    {
                         glance.waited.push((since, at.clone()));
                     }
                     let request = asked
@@ -352,25 +359,22 @@ fn advance(
     Ok(())
 }
 
-/// A request a hold asks: where, its digest, the blob that holds it,
-/// whether it may be the person's to answer, and the call that asked it,
-/// when a call did.
+/// A request a hold asks: where, its digest, the blob that holds it, and
+/// the call that asked it, when a call did.
 struct Ask {
     address: String,
     digest: String,
     request: String,
-    persons: bool,
     call: Option<u32>,
 }
 
-/// Each request a hold asks, its own and its calls'. A bounded retry is the
-/// driver's to run when it's due, never the person's.
+/// Each request a hold asks, its own and its calls', whoever's each is to
+/// answer: that's read as it's shown.
 fn asks(hold: HoldEvent) -> Vec<Ask> {
-    let own = |address, digest, request, persons| Ask {
+    let own = |address, digest, request| Ask {
         address,
         digest,
         request,
-        persons,
         call: None,
     };
     match hold {
@@ -379,7 +383,7 @@ fn asks(hold: HoldEvent) -> Vec<Ask> {
             request,
             digest,
             waiting,
-        } => std::iter::once(own(request_id, digest, request, true))
+        } => std::iter::once(own(request_id, digest, request))
             .chain(waiting.into_iter().filter_map(|call| match call {
                 WaitingCallEvent::Request {
                     index,
@@ -390,7 +394,6 @@ fn asks(hold: HoldEvent) -> Vec<Ask> {
                     address: request_id,
                     digest,
                     request,
-                    persons: true,
                     call: Some(index),
                 }),
                 WaitingCallEvent::Child { .. } => None,
@@ -401,33 +404,15 @@ fn asks(hold: HoldEvent) -> Vec<Ask> {
             request,
             digest,
             ..
-        } => vec![own(request_id, digest, request, true)],
-        HoldEvent::Retry {
+        }
+        | HoldEvent::Retry {
             request_id,
             request,
             digest,
             ..
-        } => vec![own(request_id, digest, request, false)],
+        } => vec![own(request_id, digest, request)],
         HoldEvent::Child { .. } => Vec::new(),
     }
-}
-
-/// Whether the request in blob `request` is the person's to answer: an
-/// approval, a question, a purchase, or a claimed act's acknowledgement.
-fn persons(store: &KernelStore, request: &str) -> Result<bool, RunRecordError> {
-    Ok(match store.blob_json::<ResolutionRequest>(request)? {
-        ResolutionRequest::Input { .. }
-        | ResolutionRequest::Approval { .. }
-        | ResolutionRequest::Purchase { .. }
-        | ResolutionRequest::Retry {
-            retry_after_seconds: 0,
-            ..
-        } => true,
-        ResolutionRequest::Turn { .. }
-        | ResolutionRequest::Retry { .. }
-        | ResolutionRequest::Setup { .. }
-        | ResolutionRequest::Wait { .. } => false,
-    })
 }
 
 pub(super) fn said(value: &JsonValue) -> Said {

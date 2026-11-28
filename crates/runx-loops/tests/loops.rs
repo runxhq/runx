@@ -11,9 +11,10 @@ use runx_contracts::views::{
 };
 use runx_loops::{
     Edit, Ending, Host, LastCheck, LoopError, LoopName, Loops, PersonRunStart, Range, Status,
-    Trouble, Waiting, loop_view, schedule_lanes, today_part,
+    Trouble, loop_view, schedule_lanes, today_part,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
+use runx_runtime::run_record::RunWaits;
 
 /// The person these tests act as, at this machine's terminal.
 fn kam() -> runx_contracts::Actor {
@@ -995,12 +996,12 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         .clone()
         .ok_or_else(|| format!("no wake: {passed:?}"))?;
     assert!(passed.settled.is_empty(), "{passed:?}");
-    assert_eq!(passed.waiting, Some(Waiting::Person));
+    assert_eq!(passed.waiting, Some(RunWaits::Person));
     assert_eq!(
         loops.state(&asking)?.live.map(|live| live.run),
         Some(run.clone())
     );
-    assert_eq!(loops.waiting(&run)?, Some(Waiting::Person));
+    assert_eq!(loops.waiting(&run)?, RunWaits::Person);
     assert!(!root.join("told.txt").exists());
     let state = loops.state(&asking)?;
     assert_eq!(
@@ -1016,7 +1017,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     )?;
     let state = loops.state(&asking)?;
     let person_run = &state.people["write"].run;
-    assert_eq!(loops.waiting(person_run)?, Some(Waiting::Person));
+    assert_eq!(loops.waiting(person_run)?, RunWaits::Person);
     let reopened = open(root)?;
     let while_waiting = start + Duration::seconds(11);
     assert_eq!(
@@ -3871,5 +3872,132 @@ fn a_goal_missed_two_windows_in_a_row_pauses_its_loop_and_asks() -> TestResult {
     let state = loops.state(&acme)?;
     assert_eq!(state.status, Status::Running);
     assert_eq!(state.goal.missed_in_a_row, 0);
+    Ok(())
+}
+
+/// Every view of a loop, read from the models of its history folded on as
+/// it moves, is the view worked out whole from its record at every point:
+/// its lanes, its own view and its part of the day.
+#[test]
+fn a_loops_views_from_its_models_are_its_views_worked_out_whole() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non: [{every: 1h}]\n",
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    let store = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &env(root),
+        root,
+    ))?;
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let views = |now: DateTime<Utc>| -> TestResult<String> {
+        let (_, lanes) = schedule_lanes(&loops, "work", day)?;
+        let view = loop_view(&loops, "work", &acme, &off(), now)?;
+        let today = today_part(&loops, "work", &off(), day, None, now)?;
+        Ok(serde_json::to_string(&(lanes, view, today))?)
+    };
+    let same = |now: DateTime<Utc>, when: &str| -> TestResult {
+        let held = views(now)?;
+        runx_runtime::kernel::read_model::forget(store.path());
+        assert_eq!(held, views(now)?, "{when}");
+        Ok(())
+    };
+    loops.start(&acme, &kam(), start)?;
+    same(start, "started")?;
+    loops.run_now(&acme, &kam())?;
+    same(start, "a wake is put")?;
+    let ran = start + Duration::seconds(5);
+    loops.pass(&acme, ran)?;
+    same(ran, "the person's wake ran")?;
+    let proposed = start + Duration::minutes(11);
+    loops.pass(&acme, proposed)?;
+    same(proposed, "its own proposed wake ran")?;
+    let clock = start + Duration::minutes(61);
+    loops.pass(&acme, clock)?;
+    same(clock, "its clock ran")?;
+    Ok(())
+}
+
+/// What a second read of a day with `wakes` wakes in it reads of the store,
+/// once its first read worked out the models it reads, with nothing moved
+/// between.
+fn second_day_read(wakes: usize) -> TestResult<u64> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non: [{every: 1h}]\n",
+    )?;
+    let loops = open(root)?;
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    for wake in 0..wakes {
+        loops.run_now(&acme, &kam())?;
+        let minutes = i64::try_from(wake)?;
+        loops.pass(
+            &acme,
+            start + Duration::minutes(minutes) + Duration::seconds(5),
+        )?;
+    }
+    let day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let now = start + Duration::hours(2);
+    let read = || loops.at_once(|| today_part(&loops, "work", &off(), day, None, now));
+    read()?;
+    let before = runx_runtime::work_counts::snapshot().store_reads;
+    read()?;
+    Ok(runx_runtime::work_counts::snapshot().store_reads - before)
+}
+
+/// A second read of the day with nothing moved reads only the store's
+/// listings, however many wakes the day holds: what the day shows of each
+/// is kept, and nothing moved it. Measured in a process of its own, since
+/// the counts are the process's.
+#[test]
+fn a_day_read_again_with_nothing_moved_reads_the_same_however_long_its_history() -> TestResult {
+    const MEASURING: &str = "RUNX_LOOPS_DAY_WAKES";
+    const OUT: &str = "RUNX_LOOPS_DAY_OUT";
+    if let Ok(wakes) = std::env::var(MEASURING) {
+        let reads = second_day_read(wakes.parse()?)?;
+        std::fs::write(std::env::var(OUT)?, reads.to_string())?;
+        return Ok(());
+    }
+    let measure = |wakes: usize| -> TestResult<u64> {
+        let out = tempfile::NamedTempFile::new()?;
+        let ran = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "a_day_read_again_with_nothing_moved_reads_the_same_however_long_its_history",
+                "--test-threads=1",
+            ])
+            .env(MEASURING, wakes.to_string())
+            .env(OUT, out.path())
+            .output()?;
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        Ok(std::fs::read_to_string(out.path())?.parse()?)
+    };
+    let (one, six) = (measure(1)?, measure(6)?);
+    assert_eq!(
+        one, six,
+        "a day read again reads its listings, not its wakes: {one} reads, then {six}"
+    );
     Ok(())
 }

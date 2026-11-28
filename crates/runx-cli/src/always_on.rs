@@ -432,7 +432,9 @@ impl Told {
             || served
                 .values()
                 .any(|entry| entry.next > self.at && entry.next <= at)
-            || (at - self.at).to_std().is_ok_and(|since| since >= MOST_WAIT)
+            || (at - self.at)
+                .to_std()
+                .is_ok_and(|since| since >= MOST_WAIT)
     }
 }
 
@@ -2041,9 +2043,9 @@ fn dispatch_run(bell: &Ringer) -> bool {
 
 /// Open the record only after dispatch. A sealed run needs no further drive.
 fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
-    let (started, _) =
-        runx_runtime::run_record::read_run_standing(workspace.env(), workspace.cwd(), run)
-            .map_err(|error| error.to_string())?;
+    let started = runx_runtime::run_record::run_standing(workspace.env(), workspace.cwd(), run)
+        .map_err(|error| error.to_string())?
+        .run;
     if started.state == RunState::Sealed {
         return Ok(false);
     }

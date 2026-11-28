@@ -3867,9 +3867,9 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
         assert_eq!(questions[0].id.as_str(), question);
         let waiting = glance()?;
         assert_eq!(
-            waiting.waiting.keys().collect::<Vec<_>>(),
+            waiting.asked.keys().collect::<Vec<_>>(),
             [asked.address.as_str()],
-            "the run waits on the person at the call that asked"
+            "the run asks at the call that asked"
         );
         let approval = runx_contracts::BoundApproval {
             request_digest: asked.request_digest.clone(),
@@ -3935,7 +3935,7 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
     assert_eq!(step["usage"]["output_tokens"], 12);
 
     let ended = glance()?;
-    assert!(ended.waiting.is_empty(), "{ended:?}");
+    assert!(ended.asked.is_empty(), "{ended:?}");
     assert_eq!(
         ended.waited.len(),
         2,

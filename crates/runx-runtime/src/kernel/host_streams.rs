@@ -130,6 +130,13 @@ impl HostStreams {
         })
     }
 
+    /// The store these streams are kept in, for the models of their history
+    /// a host keeps ([`crate::kernel::read_model`]).
+    #[must_use]
+    pub fn store(&self) -> &Arc<KernelStore> {
+        &self.store
+    }
+
     /// The store these streams are kept in, by its key, and the sequence
     /// of its latest commit: where a read that follows stands.
     pub fn position(&self) -> Result<(String, u64), HostStreamError> {

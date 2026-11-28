@@ -1497,18 +1497,18 @@ fn persons_answer(request: &ResolutionRequest, id: &str) -> Answer {
 /// November asked three questions that way and its glance said it had
 /// waited on nobody, with two of its answers naming no request.
 #[test]
-fn a_glance_counts_what_a_call_asks_as_waiting_on_the_person() {
+fn a_glance_counts_what_a_call_asks_as_asked() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_glance_1").unwrap();
     start(&log, &JsonObject::new());
-    let glance = || glance::fold(&store, "run_glance_1").unwrap();
+    let glance = || glance::fold(&store, "run_glance_1", 64).unwrap();
 
     let first = approval("ask/1");
     record_call(&log, "ask", 1, &pending(&first));
     assert_eq!(
-        glance().waiting.keys().collect::<Vec<_>>(),
+        glance().asked.keys().collect::<Vec<_>>(),
         ["ask/1"],
-        "it waits on the person from when its call asked"
+        "it asks from when its call asked"
     );
     log.record_answer(&persons_answer(&first, "ask/1")).unwrap();
     // The turn goes on and its next call asks again, with no new hold.
@@ -1516,12 +1516,12 @@ fn a_glance_counts_what_a_call_asks_as_waiting_on_the_person() {
     record_call(&log, "ask", 2, &pending(&second));
     let asked_twice = glance();
     assert_eq!(asked_twice.waited.len(), 1, "{asked_twice:?}");
-    assert_eq!(asked_twice.waiting.keys().collect::<Vec<_>>(), ["ask/2"]);
+    assert_eq!(asked_twice.asked.keys().collect::<Vec<_>>(), ["ask/2"]);
     log.record_answer(&persons_answer(&second, "ask/2"))
         .unwrap();
 
     let answered = glance();
-    assert!(answered.waiting.is_empty(), "{answered:?}");
+    assert!(answered.asked.is_empty(), "{answered:?}");
     assert_eq!(answered.waited.len(), 2, "{answered:?}");
     assert_eq!(
         answered
@@ -1534,14 +1534,14 @@ fn a_glance_counts_what_a_call_asks_as_waiting_on_the_person() {
     );
 }
 
-/// What a step waited on is over once the step's own event follows, and a
-/// call's once the call ends: neither is still the person's to answer.
+/// What a step asked is over once the step's own event follows, and a
+/// call's once the call ends: neither still asks anything.
 #[test]
-fn a_glance_waits_on_nothing_a_step_or_a_call_has_put_behind_it() {
+fn a_glance_asks_nothing_a_step_or_a_call_has_put_behind_it() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_glance_2").unwrap();
     start(&log, &JsonObject::new());
-    let glance = || glance::fold(&store, "run_glance_2").unwrap();
+    let glance = || glance::fold(&store, "run_glance_2", 64).unwrap();
     let retry_of = |at: &str| {
         crate::execution::engine::unsettled_retry(
             log.address(&format!("{at}/retry")),
@@ -1561,13 +1561,13 @@ fn a_glance_waits_on_nothing_a_step_or_a_call_has_put_behind_it() {
         (Leaves::World, false),
     )
     .unwrap();
-    assert_eq!(glance().waiting.len(), 1);
+    assert_eq!(glance().asked.len(), 1);
     log.record_step(&step("run_glance_2", "send"), &[]).unwrap();
-    assert!(glance().waiting.is_empty(), "{:?}", glance());
+    assert!(glance().asked.is_empty(), "{:?}", glance());
 
     // A call that asked its approval and was then refused asks no one.
     record_call(&log, "script", 0, &pending(&approval("script/0")));
-    assert_eq!(glance().waiting.keys().collect::<Vec<_>>(), ["script/0"]);
+    assert_eq!(glance().asked.keys().collect::<Vec<_>>(), ["script/0"]);
     record_call(
         &log,
         "script",
@@ -1575,7 +1575,7 @@ fn a_glance_waits_on_nothing_a_step_or_a_call_has_put_behind_it() {
         &CallOutcome::Refused("its host took the write back".to_owned()),
     );
     let ended = glance();
-    assert!(ended.waiting.is_empty(), "{ended:?}");
+    assert!(ended.asked.is_empty(), "{ended:?}");
     assert!(ended.waited.is_empty(), "nobody answered it: {ended:?}");
 }
 
@@ -2915,4 +2915,106 @@ fn what_the_person_did_is_read_from_a_run_at_any_depth_below() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A run's glance, standing and trace, the models its views read, at
+/// `workspace`.
+fn models(
+    env: &BTreeMap<String, String>,
+    workspace: &std::path::Path,
+    run_id: &str,
+) -> (RunGlance, RunStanding, runx_contracts::views::RunView) {
+    (
+        glance(env, workspace, run_id).unwrap(),
+        run_standing(env, workspace, run_id).unwrap(),
+        run_view(env, workspace, run_id).unwrap(),
+    )
+}
+
+/// Each model of a run, folded on as its record moves, is the model worked
+/// out whole from the record at every point: as it starts, asks, is
+/// answered, ends a step and seals.
+#[test]
+fn a_runs_models_folded_on_are_its_models_worked_out_whole() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (env, store) = project_env(&workspace);
+    let at = workspace.path();
+    let log = RunLog::open(Arc::clone(&store), "run_models").unwrap();
+    let same = |when: &str| {
+        let held = models(&env, at, "run_models");
+        crate::kernel::read_model::forget(store.path());
+        assert_eq!(held, models(&env, at, "run_models"), "{when}");
+    };
+    start(&log, &JsonObject::new());
+    same("started");
+    let asked = approval("ask/1");
+    record_call(&log, "ask", 1, &pending(&asked));
+    same("its call asks");
+    log.record_answer(&persons_answer(&asked, "ask/1")).unwrap();
+    same("the person answers");
+    let read = step("run_models", "ask");
+    log.record_step(&read, &[]).unwrap();
+    same("its step ends");
+    let receipt = workflow_receipt(
+        RunScope {
+            run_id: "run_models",
+            workflow_name: "models",
+        },
+        &[read],
+        "2026-10-09T00:00:00.000Z",
+        signature().signature_policy(),
+    )
+    .unwrap();
+    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    same("it seals");
+}
+
+/// Whether a driver holds a run is read as the run is shown, never kept
+/// with its models: a run its driver held, read again once the driver lets
+/// it go, with nothing committed between, is driven by nobody and waits on
+/// the person.
+#[test]
+fn a_run_its_driver_let_go_is_shown_driven_by_nobody() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (env, store) = project_env(&workspace);
+    let at = workspace.path();
+    let log = RunLog::open(Arc::clone(&store), "run_driven").unwrap();
+    start(&log, &JsonObject::new());
+    log.record_request("send", 1, &approval("send.approval"))
+        .unwrap();
+    let paths = crate::paths::RunxPaths::resolve(&env, at);
+    let waits = || {
+        let standing = run_standing(&env, at, "run_driven").unwrap();
+        let judged = run_judged(&env, at, &standing).unwrap();
+        (standing.run.driven, standing.waits(&judged))
+    };
+    let lock = DriverLock::acquire(&paths, "run_driven").unwrap();
+    assert_eq!(waits(), (true, RunWaits::Driving));
+    let position = store.position().unwrap();
+    drop(lock);
+    assert_eq!(store.position().unwrap(), position, "nothing was committed");
+    assert_eq!(waits(), (false, RunWaits::Person));
+}
+
+/// Models held past their bound are let go, the least recently read first,
+/// and worked out whole again: each read of runs taking turns is what a cold
+/// read of it gives.
+#[test]
+fn models_past_their_bound_are_worked_out_whole_again() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (mut env, store) = project_env(&workspace);
+    env.insert("RUNX_MAX_HELD_MODELS".to_owned(), "1".to_owned());
+    let at = workspace.path();
+    for run in ["run_bound_a", "run_bound_b"] {
+        let log = RunLog::open(Arc::clone(&store), run).unwrap();
+        start(&log, &JsonObject::new());
+        record_call(&log, "ask", 1, &pending(&approval("ask/1")));
+    }
+    for _ in 0..3 {
+        for run in ["run_bound_a", "run_bound_b"] {
+            let held = models(&env, at, run);
+            crate::kernel::read_model::forget(store.path());
+            assert_eq!(held, models(&env, at, run), "{run}");
+        }
+    }
 }

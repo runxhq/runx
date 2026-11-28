@@ -265,7 +265,18 @@ pub fn answered(
         WorkspaceEnv::new(env.clone(), cwd.to_path_buf()).map_err(RuntimeError::from)?;
     let store = crate::kernel::store::KernelStore::for_project(workspace.paths())
         .map_err(crate::execution::run_record::RunRecordError::from)?;
-    let run_id = crate::execution::run_record::validate_run_id(run_id)?;
+    answer_waits(
+        store,
+        crate::execution::run_record::validate_run_id(run_id)?,
+    )
+}
+
+/// Whether a person's answer waits in run `run_id`'s inbox in `store` for a
+/// driver, as [`answered`] says.
+pub(crate) fn answer_waits(
+    store: std::sync::Arc<crate::kernel::store::KernelStore>,
+    run_id: &str,
+) -> Result<bool, SkillRunError> {
     let log = crate::execution::run_record::RunLog::open(store, run_id)?;
     let waiting = log.waiting()?;
     if waiting.is_empty() {
