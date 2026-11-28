@@ -257,7 +257,11 @@ export function options(r: Request): Option[] {
   }
   // One question that takes only a choice is answered by its choices, as round 9 draws it; any other is a form (questionsOf).
   if (r.kind === "input") { const q = r.questions[0]; return byChoice(r) ? q.options!.map((option, i) => ({ label: option.label, primary: i === 0, approval: (reason) => ({ value: { [q.id]: { option: option.label } }, ...why(reason) }) })) : []; }
-  if (r.kind === "retry") return [{ label: "Retry now", primary: true, approval: (reason) => ({ value: { retry: true }, ...why(reason) }) }, { label: "Stop this run", close: true }];
+  // A call that can't be sent again without repeating what it did is never resent: its run can only be closed.
+  if (r.kind === "retry") return r.resend === "unsafe" ? [{ label: "Stop this run", primary: true, close: true }]
+    : [{ label: "Retry now", primary: true, approval: (reason) => ({ value: { retry: true }, ...why(reason) }) }, { label: "Stop this run", close: true }];
+  // A model's turn is the person's on a model whose spend runx can't bound: what they can do here is stop its run.
+  if (r.kind === "turn") return [{ label: "Stop this run", primary: true, close: true }];
   if (r.kind === "purchase") {
     // Each way to pay the person was shown is its own answer, naming its choice: the app never picks one for them.
     const total = money(r.purchase.amount_minor, r.purchase.currency), methods = r.purchase.methods;
