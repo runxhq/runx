@@ -196,7 +196,7 @@ fn input(value: serde_json::Value) -> TestResult<JsonObject> {
 /// Each call event of run `stream`'s steps, in run `run_id`'s tree, as
 /// `(index, outcome, cancelled)`.
 fn calls(root: &Path, run_id: &str, stream: &str) -> TestResult<Vec<(u32, &'static str, bool)>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -932,7 +932,7 @@ fn stopping_a_run_stops_its_scripts_calls_in_flight_and_never_reaches_its_catch(
         .open(&off);
     assert!(released.is_err(), "the read is still in flight");
     // The call stands as it was claimed, and the run stays open.
-    let read = runx_runtime::run_record::read_run(&env(root), root, "stopped_run", None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, "stopped_run", None)?;
     assert!(
         !read
             .events

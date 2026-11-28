@@ -247,6 +247,24 @@ fn render_json(output: &Output<'_>) -> Result<String, String> {
 ///
 /// Returns why the home's ids can't be read or written, or that there's no
 /// workspace to name.
+/// Run `read` at one moment of `workspace`'s store, as a command reads it:
+/// no one asks what it depended on.
+///
+/// # Errors
+///
+/// Returns why the store couldn't be opened or read, or what `read` returned.
+pub(crate) fn read_now<T, E>(
+    workspace: &WorkspaceEnv,
+    read: impl FnOnce(&runx_runtime::Read<'_>) -> Result<T, E>,
+) -> Result<T, String>
+where
+    E: From<runx_runtime::KernelStoreError> + std::fmt::Display,
+{
+    let store = runx_runtime::KernelStore::for_project(workspace.paths())
+        .map_err(|error| error.to_string())?;
+    store.read(read).map_err(|error| error.to_string())
+}
+
 pub(crate) fn id(workspace: &WorkspaceEnv) -> Result<String, String> {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     workspace_ids::workspace_id(workspace.paths(), &now)

@@ -135,7 +135,10 @@ fn stopped_for(
     once: &str,
 ) -> Result<bool, ControlRefusal> {
     let stopped = matches!(
-        loops.state(name).map_err(|error| error.to_string())?.status,
+        loops
+            .state_now(name)
+            .map_err(|error| error.to_string())?
+            .status,
         runx_loops::Status::Stopped { .. }
     );
     if stopped && matches!(giver, Giver::Run(_)) {
@@ -1050,8 +1053,18 @@ pub(crate) fn woken(
     };
     loop {
         // A wake's commit starts its run, whose record may not be there yet.
-        let standing =
-            runx_runtime::run_record::run_standing(workspace.env(), workspace.cwd(), &run);
+        let standing = runx_runtime::KernelStore::for_project(workspace.paths())
+            .map_err(runx_runtime::RunRecordError::from)
+            .and_then(|store| {
+                store.read(|read| {
+                    runx_runtime::run_record::run_standing(
+                        read,
+                        workspace.env(),
+                        workspace.cwd(),
+                        &run,
+                    )
+                })
+            });
         match standing
             .as_ref()
             .map(|standing| (standing.run.state, standing.run.driven))
@@ -1151,25 +1164,27 @@ fn setup_requirements(
     run: &NonEmptyString,
     request_digest: &runx_contracts::Digest,
 ) -> Result<Vec<runx_contracts::SetupRequirement>, String> {
-    runx_runtime::run_record::run_standing(workspace.env(), workspace.cwd(), run.as_str())
-        .map_err(|error| error.to_string())?
-        .waiting
-        .into_iter()
-        .find_map(|waited| match waited.request {
-            runx_contracts::ResolutionRequest::Setup { requirements, .. }
-                if waited.request_digest.as_str() == request_digest.as_str() =>
-            {
-                Some(requirements)
-            }
-            _ => None,
-        })
-        .ok_or_else(|| "the run's setup request changed, or it no longer needs setup".to_owned())
+    crate::workspace::read_now(workspace, |read| {
+        runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), run.as_str())
+    })?
+    .waiting
+    .into_iter()
+    .find_map(|waited| match waited.request {
+        runx_contracts::ResolutionRequest::Setup { requirements, .. }
+            if waited.request_digest.as_str() == request_digest.as_str() =>
+        {
+            Some(requirements)
+        }
+        _ => None,
+    })
+    .ok_or_else(|| "the run's setup request changed, or it no longer needs setup".to_owned())
 }
 
 /// Say which method a command acted on as `skill#method`.
 fn method_of(workspace: &WorkspaceEnv, run: &str) -> Result<String, String> {
-    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run, None)
-        .map_err(|error| error.to_string())?;
+    let read = crate::workspace::read_now(workspace, |read| {
+        runx_runtime::run_record::read_run(read, workspace.env(), workspace.cwd(), run, None)
+    })?;
     Ok(format!("{}#{}", read.run.skill, read.run.method))
 }
 
@@ -1234,7 +1249,7 @@ fn checked(name: &LoopName, last: &runx_loops::LastCheck) -> String {
 }
 
 fn proposed(loops: &Loops, name: &LoopName, id: &str) -> Option<runx_loops::Proposal> {
-    let state = loops.state(name).ok()?;
+    let state = loops.state_now(name).ok()?;
     state
         .proposals
         .get(id)
@@ -1461,8 +1476,8 @@ fn install(workspace: &WorkspaceEnv, skill: &str, version: Option<&str>) -> Resu
 /// Remove registry skill `skill` from `workspace`, unless a loop calls it.
 fn remove(workspace: &WorkspaceEnv, loops: &Loops, skill: &str) -> Result<String, String> {
     let mut calling = Vec::new();
-    for name in loops.names().map_err(|error| error.to_string())? {
-        let state = loops.state(&name).map_err(|error| error.to_string())?;
+    for name in loops.names_now().map_err(|error| error.to_string())? {
+        let state = loops.state_now(&name).map_err(|error| error.to_string())?;
         if let Ok(Some(file)) = loops.file(&name, &state)
             && runx_runtime::package_named(workspace.env(), workspace.cwd(), &file.calls.skill)
                 .is_some_and(|package| package == skill)
@@ -1485,7 +1500,10 @@ fn remove(workspace: &WorkspaceEnv, loops: &Loops, skill: &str) -> Result<String
 }
 
 fn position(loops: &Loops) -> Result<Position, String> {
-    let (store, sequence) = loops.position().map_err(|error| error.to_string())?;
+    // Where the store is now that the command has committed.
+    let (store, sequence) = loops
+        .position(loops.store())
+        .map_err(|error| error.to_string())?;
     Ok(Position::from([(store, sequence)]))
 }
 

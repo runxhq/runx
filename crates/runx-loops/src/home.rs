@@ -14,7 +14,7 @@ use runx_contracts::views::{
     Position, RegistryView, RegistryViewSchema, ScheduleView, ScheduleViewSchema, SkillLoop,
     SkillsView, SkillsViewSchema, TodayView, TodayViewSchema, UnreadMemory, Unready, UnreadyWhat,
 };
-use runx_runtime::WorkspaceEnv;
+use runx_runtime::{Read, Reading, WorkspaceEnv};
 use serde_json::Value;
 
 use crate::schedule::{Range, schedule_lanes};
@@ -62,6 +62,7 @@ pub trait Home {
     /// Returns why their mark couldn't be read.
     fn seen(
         &self,
+        read: &Read<'_>,
         workspace: &WorkspaceEnv,
         person: &Actor,
     ) -> Result<Option<DateTime<Utc>>, String>;
@@ -133,8 +134,8 @@ const REGISTRY_PAGE: usize = 20;
 const REGISTRY_PAGE_MOST: usize = 50;
 
 /// The view at `uri`, one JSON document for each workspace it spans, read
-/// for `person` when a person reads it; none for an address these views
-/// don't hold.
+/// for `person` when a person reads it and for `reading`, which keeps what
+/// it read; none for an address these views don't hold.
 ///
 /// # Errors
 ///
@@ -144,6 +145,7 @@ pub fn read(
     person: Option<&Actor>,
     uri: &str,
     now: DateTime<Utc>,
+    reading: &Reading,
 ) -> Result<Option<Vec<Value>>, String> {
     let rest = uri
         .strip_prefix("runx://")
@@ -162,11 +164,13 @@ pub fn read(
             person,
             range(&query, now)?,
             now,
+            reading,
         )?)),
         ["schedule"] => one(serde_json::to_value(schedule(
             home,
             range(&query, now)?,
             now,
+            reading,
         )?)),
         ["loops"] => home
             .served()?
@@ -174,7 +178,9 @@ pub fn read(
             .map(|(id, workspace)| {
                 let loops = home.loops(&workspace)?;
                 let view = loops
-                    .at_once(|| loops_view(&loops, &id, &home.host(&workspace), now))
+                    .read(reading, |read| {
+                        loops_view(&loops, read, &id, &home.host(&workspace), now)
+                    })
                     .map_err(|error| error.to_string())?;
                 serde_json::to_value(view).map_err(|error| error.to_string())
             })
@@ -186,40 +192,38 @@ pub fn read(
             let name = LoopName::new(name).map_err(|error| error.to_string())?;
             one(serde_json::to_value(
                 loops
-                    .at_once(|| loop_view(&loops, workspace, &name, &home.host(&at), now))
+                    .read(reading, |read| {
+                        loop_view(&loops, read, workspace, &name, &home.host(&at), now)
+                    })
                     .map_err(|error| error.to_string())?,
             ))
         }
         // Skills and connectors read packages on disk, memory reads the
         // private store and the registry the network: nothing records them.
         ["skills"] => {
-            runx_runtime::kernel::read_model::polled();
-            one(serde_json::to_value(skills(home)?))
+            reading.polled();
+            one(serde_json::to_value(skills(home, reading)?))
         }
         ["connectors"] => {
-            runx_runtime::kernel::read_model::polled();
+            reading.polled();
             one(serde_json::to_value(connectors(home)?))
         }
-        ["memory"] => {
-            runx_runtime::kernel::read_model::polled();
-            one(serde_json::to_value(memory(home)?))
-        }
+        ["memory"] => one(serde_json::to_value(memory(home, reading)?)),
         ["registry"] => {
-            runx_runtime::kernel::read_model::polled();
+            reading.polled();
             one(serde_json::to_value(registry(home, &query)?))
         }
         ["runs", workspace, run] => {
             let at = workspace_of(home, workspace)?;
             let loops = home.loops(&at)?;
             let view = loops
-                .at_once(|| {
-                    let mut view = runx_runtime::run_record::run_view(at.env(), at.cwd(), run)
-                        .map_err(|error| crate::LoopError::Runtime(error.to_string()))?;
-                    view.wake = crate::wake_of(&loops, workspace, run)?;
-                    // What a loop's run told the person is its line.
-                    if let Some(told) = crate::told(&loops, run)? {
-                        view.line = Some(told);
-                    }
+                .read(reading, |read| {
+                    let mut view =
+                        runx_runtime::run_record::run_view(read, at.env(), at.cwd(), run)
+                            .map_err(|error| crate::LoopError::Runtime(error.to_string()))?;
+                    let started = view.run.created_at.to_string();
+                    view.wake = crate::wake_of(&loops, read, workspace, run, &started)?;
+                    view.line = crate::line_of(&loops, read, run, &started, view.line.take())?;
                     Ok(view)
                 })
                 .map_err(|error| error.to_string())?;
@@ -253,6 +257,7 @@ pub fn today(
     person: Option<&Actor>,
     day: Range,
     now: DateTime<Utc>,
+    reading: &Reading,
 ) -> Result<TodayView, String> {
     let mut today = TodayView {
         schema: TodayViewSchema::V1,
@@ -271,7 +276,7 @@ pub fn today(
         tally: DayTally::default(),
     };
     for (id, workspace) in home.served()? {
-        let part = match workspace_today(home, &id, &workspace, person, day, now) {
+        let part = match workspace_today(home, &id, &workspace, person, day, now, reading) {
             Ok(part) => part,
             Err(why) => {
                 today
@@ -329,14 +334,20 @@ fn workspace_today(
     person: Option<&Actor>,
     day: Range,
     now: DateTime<Utc>,
+    reading: &Reading,
 ) -> Result<TodayView, String> {
-    let seen = match person {
-        Some(person) => home.seen(workspace, person)?,
-        None => None,
-    };
     let loops = home.loops(workspace)?;
     loops
-        .at_once(|| today_part(&loops, id, &home.host(workspace), day, seen, now))
+        .read(reading, |read| {
+            // What the person last saw is read at the day's one moment.
+            let seen = match person {
+                Some(person) => home
+                    .seen(read, workspace, person)
+                    .map_err(crate::LoopError::Runtime)?,
+                None => None,
+            };
+            today_part(&loops, read, id, &home.host(workspace), day, seen, now)
+        })
         .map_err(|error| error.to_string())
 }
 
@@ -383,7 +394,12 @@ pub fn day_of(now: DateTime<Utc>) -> Range {
 }
 
 /// Each loop's wakes across every served workspace over `range`.
-fn schedule(home: &dyn Home, range: Range, now: DateTime<Utc>) -> Result<ScheduleView, String> {
+fn schedule(
+    home: &dyn Home,
+    range: Range,
+    now: DateTime<Utc>,
+    reading: &Reading,
+) -> Result<ScheduleView, String> {
     let mut view = ScheduleView {
         schema: ScheduleViewSchema::V1,
         at: Position::new(),
@@ -395,7 +411,7 @@ fn schedule(home: &dyn Home, range: Range, now: DateTime<Utc>) -> Result<Schedul
     for (id, workspace) in home.served()? {
         let loops = home.loops(&workspace)?;
         let (at, lanes) = loops
-            .at_once(|| schedule_lanes(&loops, &id, range))
+            .read(reading, |read| schedule_lanes(&loops, read, &id, range))
             .map_err(|error| error.to_string())?;
         view.at.extend(at);
         view.lanes.extend(lanes);
@@ -406,50 +422,63 @@ fn schedule(home: &dyn Home, range: Range, now: DateTime<Utc>) -> Result<Schedul
 /// Every skill a served workspace can call that a person is offered or a
 /// loop calls, with the loops that call it: those runx bundles once, then
 /// each workspace's own.
-fn skills(home: &dyn Home) -> Result<SkillsView, String> {
+fn skills(home: &dyn Home, reading: &Reading) -> Result<SkillsView, String> {
     let mut at = Position::new();
     let mut held = runx_runtime::bundled_skills()?;
     let mut broken = Vec::new();
     for (id, workspace) in home.served()? {
-        let (mut own, unread) =
-            runx_runtime::workspace_skills(workspace.env(), workspace.cwd(), &id.as_str().into())?;
-        own.sort_by(|left, right| left.skill.name.cmp(&right.skill.name));
-        held.extend(own);
-        broken.extend(unread);
         let loops = home.loops(&workspace)?;
-        let (store, sequence) = loops.position().map_err(|error| error.to_string())?;
-        at.insert(store, sequence);
-        for name in loops.names().map_err(|error| error.to_string())? {
-            // The conversation isn't one of the person's loops, so no skill
-            // is called by it here.
-            if loops.conversation() == Some(&name) {
-                continue;
-            }
-            let state = loops.state(&name).map_err(|error| error.to_string())?;
-            // A loop whose file doesn't read calls nothing yet; its own view
-            // says why.
-            let Ok(Some(file)) = loops.file(&name, &state) else {
-                continue;
-            };
-            let Some(package) =
-                runx_runtime::package_named(workspace.env(), workspace.cwd(), &file.calls.skill)
-            else {
-                continue;
-            };
-            if let Some(called) = held.iter_mut().find(|held| {
-                held.skill.package.as_str() == package
-                    && held
-                        .skill
-                        .workspace
-                        .as_ref()
-                        .is_none_or(|holder| holder.as_str() == id)
-            }) {
-                called.skill.loops.push(SkillLoop {
-                    workspace: id.as_str().into(),
-                    loop_name: name.as_str().into(),
-                });
-            }
-        }
+        // Each workspace's skills and the loops calling them are read at one
+        // moment of its store.
+        loops
+            .read(reading, |read| {
+                let (mut own, unread) = runx_runtime::workspace_skills(
+                    workspace.env(),
+                    workspace.cwd(),
+                    &id.as_str().into(),
+                )
+                .map_err(crate::LoopError::Runtime)?;
+                own.sort_by(|left, right| left.skill.name.cmp(&right.skill.name));
+                held.extend(own);
+                broken.extend(unread);
+                let (store, sequence) = loops.position(read)?;
+                at.insert(store, sequence);
+                for name in loops.names(read)? {
+                    // The conversation isn't one of the person's loops, so no
+                    // skill is called by it here.
+                    if loops.conversation() == Some(&name) {
+                        continue;
+                    }
+                    let state = loops.state(read, &name)?;
+                    // A loop whose file doesn't read calls nothing yet; its
+                    // own view says why.
+                    let Ok(Some(file)) = loops.file(&name, &state) else {
+                        continue;
+                    };
+                    let Some(package) = runx_runtime::package_named(
+                        workspace.env(),
+                        workspace.cwd(),
+                        &file.calls.skill,
+                    ) else {
+                        continue;
+                    };
+                    if let Some(called) = held.iter_mut().find(|held| {
+                        held.skill.package.as_str() == package
+                            && held
+                                .skill
+                                .workspace
+                                .as_ref()
+                                .is_none_or(|holder| holder.as_str() == id)
+                    }) {
+                        called.skill.loops.push(SkillLoop {
+                            workspace: id.as_str().into(),
+                            loop_name: name.as_str().into(),
+                        });
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
     }
     Ok(SkillsView {
         schema: SkillsViewSchema::V1,
@@ -483,7 +512,7 @@ fn connectors(home: &dyn Home) -> Result<ConnectorsView, String> {
 /// What runx keeps for the person, from each store a served workspace's runs
 /// keep memory in, each store read once; one that can't be read is named
 /// with why.
-fn memory(home: &dyn Home) -> Result<MemoryView, String> {
+fn memory(home: &dyn Home, reading: &Reading) -> Result<MemoryView, String> {
     let mut view = MemoryView {
         schema: MemoryViewSchema::V1,
         at: Position::new(),
@@ -491,7 +520,17 @@ fn memory(home: &dyn Home) -> Result<MemoryView, String> {
         unread: Vec::new(),
     };
     for (id, workspace) in home.served()? {
-        match runx_runtime::workspace_memory(workspace.env(), workspace.cwd()) {
+        let store = runx_runtime::KernelStore::for_project(workspace.paths())
+            .map_err(|error| error.to_string())?;
+        match reading
+            .read(&store, |read| {
+                Ok::<_, runx_runtime::KernelStoreError>(runx_runtime::workspace_memory(
+                    read,
+                    workspace.env(),
+                ))
+            })
+            .map_err(|error| error.to_string())?
+        {
             Ok((store, position, entries)) => {
                 if view.at.insert(store, position).is_none() {
                     view.entries.extend(entries);

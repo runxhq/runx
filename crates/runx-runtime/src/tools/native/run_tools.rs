@@ -310,22 +310,30 @@ fn read(invocation: &NativeInvocation<'_, RunReadInput>) -> Result<RunReadOutput
             ));
         }
     };
-    let read = if invocation.inputs.events == Some(false) {
-        if invocation.inputs.after.is_some() {
-            return Err(failed(
-                "events: false reads a run's summary, which has no cursor to start after"
-                    .to_owned(),
-            ));
+    let summary = invocation.inputs.events == Some(false);
+    if summary && invocation.inputs.after.is_some() {
+        return Err(failed(
+            "events: false reads a run's summary, which has no cursor to start after".to_owned(),
+        ));
+    }
+    let store = crate::kernel::store::KernelStore::for_project(&crate::RunxPaths::resolve(
+        invocation.env,
+        invocation.skill_directory,
+    ))
+    .map_err(|error| failed(error.to_string()))?;
+    let read = store.read(|moment| {
+        if summary {
+            read_run_summary(moment, invocation.env, invocation.skill_directory, run_id)
+        } else {
+            read_run(
+                moment,
+                invocation.env,
+                invocation.skill_directory,
+                run_id,
+                invocation.inputs.after.as_deref(),
+            )
         }
-        read_run_summary(invocation.env, invocation.skill_directory, run_id)
-    } else {
-        read_run(
-            invocation.env,
-            invocation.skill_directory,
-            run_id,
-            invocation.inputs.after.as_deref(),
-        )
-    };
+    });
     let mut run_read = read.map_err(|error| failed(error.to_string()))?;
     // A skill reads what each model call cost and how it ended. Its exact
     // request and reply are local_only, so they belong to the operator's
@@ -355,19 +363,22 @@ fn list(invocation: &NativeInvocation<'_, RunListInput>) -> Result<RunListOutput
         }
         (None, None) => None,
     };
-    let listing = list_runs(
+    let store = crate::kernel::store::KernelStore::for_project(&crate::RunxPaths::resolve(
         invocation.env,
         invocation.skill_directory,
-        &RunFilter {
-            query: inputs.query.clone(),
-            skill: inputs.skill.clone(),
-            state: inputs.state.clone(),
-            since,
-            until: inputs.until.clone(),
-            moved_since: None,
-            limit: usize::try_from(inputs.limit).ok(),
-        },
-    )?;
+    ))
+    .map_err(|error| failed(error.to_string()))?;
+    let filter = RunFilter {
+        query: inputs.query.clone(),
+        skill: inputs.skill.clone(),
+        state: inputs.state.clone(),
+        since,
+        until: inputs.until.clone(),
+        moved_since: None,
+        limit: usize::try_from(inputs.limit).ok(),
+    };
+    let listing = store
+        .read(|moment| list_runs(moment, invocation.env, invocation.skill_directory, &filter))?;
     let runs = BoundedVec::new(listing.runs)
         .ok_or_else(|| failed(format!("listed more than {MAX_LIMIT} runs")))?;
     let unreadable = BoundedVec::new(listing.unreadable)

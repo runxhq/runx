@@ -10,13 +10,12 @@ use runx_contracts::views::{
     Finding, Position, RunAnswer, RunCall, RunRound, RunStep, RunView, RunViewSchema, Span,
     StepEnd, WakeUsage,
 };
-use std::sync::Arc;
 
 use runx_contracts::{ModelCallSent, RunCallOutcome, RunEventFact};
 
 use super::{RunEvent, RunRecordError};
-use crate::kernel::read_model::{Reducer, pull};
-use crate::kernel::store::KernelStore;
+use crate::kernel::read_model::{self, Reducer, pull};
+use crate::kernel::store::{Read, Source};
 use crate::paths::RunxPaths;
 
 /// A part of what the model read is worth a look when it went again in at
@@ -34,27 +33,24 @@ pub enum Returned {
     TooLarge,
 }
 
-/// What run `run_id` of the workspace at `cwd` returned, once it sealed a
-/// result: whole when it's at most `most` bytes. None while it runs, or
+/// What run `run_id` returned, at the moment `read` reads, once it sealed
+/// a result: whole when it's at most `most` bytes. None while it runs, or
 /// when it sealed none.
 ///
 /// # Errors
 ///
 /// Returns why its record couldn't be read.
 pub fn returned(
-    env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
+    read: &Read<'_>,
     run_id: &str,
     most: usize,
 ) -> Result<Option<Returned>, RunRecordError> {
-    let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
-    sealed_result(&store, super::validate_run_id(run_id)?, most)
+    sealed_result(read, super::validate_run_id(run_id)?, most)
 }
 
 /// The result run `run_id` sealed in `store`, read up to `most` bytes.
 pub(super) fn sealed_result(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     most: usize,
 ) -> Result<Option<Returned>, RunRecordError> {
@@ -72,7 +68,7 @@ pub(super) fn sealed_result(
 
 /// The result run `run_id` sealed as blob `digest`, read up to `most` bytes.
 pub(super) fn result_at(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     digest: &str,
     most: usize,
@@ -86,52 +82,39 @@ pub(super) fn result_at(
     })
 }
 
-/// Run `run_id` of the workspace at `cwd`, in full, at one moment: how it
-/// stands, its glance and its trace, each a model of its history, with
-/// whether a driver holds it read now.
+/// Run `run_id` of the workspace at `cwd`, in full, at the moment `read`
+/// reads: how it stands, its glance and its trace, each a model of its
+/// history, with whether a driver holds it read now.
 ///
 /// # Errors
 ///
 /// Returns that there's no such run, or why its record couldn't be read.
 pub fn run_view(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     run_id: &str,
 ) -> Result<RunView, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
     let run_id = super::validate_run_id(run_id)?;
     let bound = super::standing::bound(env);
-    store.snapshot(|position| {
+    {
         let standing =
-            super::standing::standing_in(&store, &paths, run_id, bound)?.ok_or_else(|| {
+            super::standing::standing_in(read, &paths, run_id, bound)?.ok_or_else(|| {
                 RunRecordError::UnknownRun {
                     run_id: run_id.to_owned(),
                 }
             })?;
-        let glance = super::glance::fold(&store, run_id, bound)?;
+        let glance = super::glance::fold(read, run_id, bound)?;
         let traced = pull(
             &Traces {
                 paths: paths.clone(),
             },
-            &store,
+            read,
             &run_id.to_owned(),
             bound,
         )?;
-        let mut steps = traced.fold.steps.values().cloned().collect::<Vec<_>>();
-        for call in steps.iter_mut().flat_map(|step| {
-            step.calls.iter_mut().chain(
-                step.rounds
-                    .iter_mut()
-                    .flat_map(|round| round.calls.iter_mut()),
-            )
-        }) {
-            call.subject = traced
-                .subjects
-                .get(call.address.as_str())
-                .cloned()
-                .flatten();
-        }
+        let steps = traced.fold.steps.values().cloned().collect::<Vec<_>>();
         let findings = findings(&steps);
         // Inline the result independently of the trace. Keep a large result
         // in its sealed record instead of exceeding the control transport
@@ -153,7 +136,7 @@ pub fn run_view(
             .cloned();
         Ok(RunView {
             schema: RunViewSchema::V1,
-            at: Position::from([(store.key(), position)]),
+            at: Position::from([(read.store().key(), read.at())]),
             run: standing.run,
             line: glance.line(),
             result,
@@ -189,12 +172,12 @@ pub fn run_view(
             steps,
             findings,
         })
-    })
+    }
 }
 
 /// The reducer of a run's trace: its tree's events, as a run read projects
 /// them, folded on in commit order into its steps, with what each call acted
-/// on, read once as it first appears, and the result it sealed.
+/// on, from the input its own event names, and the result it sealed.
 struct Traces {
     paths: RunxPaths,
 }
@@ -203,7 +186,7 @@ struct Traces {
 #[derive(Clone, Default)]
 struct Traced {
     fold: Fold,
-    /// What each call acted on, by its address, from its input.
+    /// What a call acted on, by the digest of the input it was made with.
     subjects: BTreeMap<String, Option<String>>,
     /// What it returned, once its own seal is folded.
     result: Option<Returned>,
@@ -219,7 +202,7 @@ impl Reducer for Traces {
 
     fn advance(
         &self,
-        store: &Arc<KernelStore>,
+        fold: &read_model::Fold<'_>,
         run_id: &String,
         traced: &mut Traced,
         _from: u64,
@@ -227,46 +210,42 @@ impl Reducer for Traces {
     ) -> Result<(), RunRecordError> {
         let mut sealed = false;
         loop {
-            let page = store.tree_after::<RunEvent>(run_id, traced.after, TRACE_PAGE)?;
+            let page = fold.tree_after::<RunEvent>(run_id, traced.after, TRACE_PAGE)?;
             let Some(last) = page.last() else {
                 break;
             };
-            traced.after = last.sequence;
+            traced.after = last.recorded.sequence;
             for event in page {
                 sealed |=
                     event.key == *run_id && matches!(event.recorded.event, RunEvent::Sealed(_));
                 if let Some(record) =
-                    super::read::project(store, &self.paths, &event.key, event.recorded)?
+                    super::read::project(fold, &self.paths, &event.key, event.recorded)?
                 {
+                    // What a call acted on is read from the input it was
+                    // made with, once for each input.
+                    let subject = match &record.event {
+                        RunEventFact::Call {
+                            target,
+                            input_digest,
+                            ..
+                        } => traced
+                            .subjects
+                            .entry(input_digest.to_string())
+                            .or_insert_with(|| subject(fold, target, input_digest.as_str()))
+                            .clone(),
+                        _ => None,
+                    };
                     traced.fold.event(
                         record.stream.as_str(),
                         record.committed_at.as_str(),
                         record.event,
+                        subject,
                     );
                 }
             }
         }
-        for address in traced
-            .fold
-            .steps
-            .values()
-            .flat_map(|step| {
-                step.calls
-                    .iter()
-                    .chain(step.rounds.iter().flat_map(|round| round.calls.iter()))
-            })
-            .map(|call| call.address.to_string())
-            .collect::<Vec<_>>()
-        {
-            if let std::collections::btree_map::Entry::Vacant(vacant) =
-                traced.subjects.entry(address)
-            {
-                let subject = subject(store, run_id, vacant.key());
-                vacant.insert(subject);
-            }
-        }
         if sealed {
-            traced.result = sealed_result(store, run_id, RESULT_MOST)?;
+            traced.result = sealed_result(fold, run_id, RESULT_MOST)?;
         }
         Ok(())
     }
@@ -289,7 +268,8 @@ struct Fold {
     /// The latest event's time in each step attempt: the start of a call
     /// that records none of its own.
     latest: BTreeMap<String, String>,
-    /// Each call's start, by address, from its claim or a read's start.
+    /// Each call's start, by its step attempt and index, from its claim or
+    /// a read's start: a call made again in a later attempt starts again.
     begun: BTreeMap<String, (String, bool)>,
     /// Each run under the root, by its id, with the address of what started
     /// it, as its first event records: a call, or a step that calls a skill.
@@ -352,7 +332,7 @@ impl Fold {
         })
     }
 
-    fn event(&mut self, stream: &str, at: &str, event: RunEventFact) {
+    fn event(&mut self, stream: &str, at: &str, event: RunEventFact, subject: Option<String>) {
         match event {
             // A run under the root says what started it before anything
             // else of it is recorded.
@@ -394,20 +374,21 @@ impl Fold {
             } => {
                 let of = At::of(stream, &step_id, attempt);
                 let address = of.call(index);
+                let begun = format!("{}#{index}", of.key());
                 let before = self.latest.insert(of.key(), at.to_owned());
                 let starting = matches!(
                     *outcome,
                     RunCallOutcome::Claimed { .. } | RunCallOutcome::Executing
                 );
                 if starting {
-                    self.begun.entry(address.clone()).or_insert((
+                    self.begun.entry(begun.clone()).or_insert((
                         at.to_owned(),
                         matches!(*outcome, RunCallOutcome::Claimed { .. }),
                     ));
                 }
                 let (started, claimed) = self
                     .begun
-                    .get(&address)
+                    .get(&begun)
                     .cloned()
                     .unwrap_or_else(|| (before.unwrap_or_else(|| at.to_owned()), false));
                 let settled = !matches!(
@@ -425,7 +406,7 @@ impl Fold {
                     result: result(&outcome),
                     outcome: *outcome,
                     claimed,
-                    subject: None,
+                    subject,
                 };
                 let step = self.step(&of, at);
                 let calls = match step.rounds.last_mut() {
@@ -578,21 +559,20 @@ const SUBJECTS: &[&str] = &[
 /// The longest a subject or a result line is shown.
 const LINE: usize = 120;
 
-/// What the call at `address` acted on, from its input.
-fn subject(store: &KernelStore, run_id: &str, address: &str) -> Option<String> {
-    // A call of a run under this one is `<path>#<step>/<index>`: its step's
-    // calls are on `<run>/<path>/<step>@<attempt>`.
-    let (step, index) = address.rsplit_once('/')?;
-    let step = step.replace('#', "/");
-    let (read, _) =
-        super::read::call_in(store, run_id, &step, index.parse().ok()?, 0, None).ok()?;
+/// What a call to `target` made with the input blob `input` acted on.
+fn subject(
+    store: &impl Source,
+    target: &runx_contracts::CallTarget,
+    input: &str,
+) -> Option<String> {
+    let input = store.blob_json::<runx_contracts::JsonValue>(input).ok()?;
     // An operation call's arguments are its `input`; any other call's are
     // its input itself.
-    let input = match &read.call.target {
+    let input = match target {
         runx_contracts::CallTarget::Operation { .. } => {
-            read.call.input.get("input")?.as_object()?
+            input.as_object()?.get("input")?.as_object()?.clone()
         }
-        _ => &read.call.input,
+        _ => input.as_object()?.clone(),
     };
     SUBJECTS.iter().find_map(|key| {
         let text = match input.get(*key)? {

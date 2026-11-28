@@ -1209,7 +1209,7 @@ fn always_on_recovers_a_saturated_run_backlog() -> TestResult {
     use std::time::{Duration, Instant};
 
     use runx_contracts::{RunEventFact, RunOutcome, RunState};
-    use runx_runtime::run_record::{RunFilter, list_runs, read_run};
+    use runx_runtime::run_record::RunFilter;
     use runx_runtime::scripted_model::{complete, drive_env, write_chat_response};
 
     const BACKLOG: usize = 56;
@@ -1338,18 +1338,30 @@ methods:
     let neighbor = submit(&mut session, loop_workspace, BACKLOG + 2, "neighbor")?;
     // Accepted while every slot is taken: nothing drives it yet.
     assert_eq!(
-        read_run(&loop_env, loop_root, &neighbor, None)?.run.state,
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+            &loop_env, loop_root
+        ))?
+        .read(|read| runx_runtime::run_record::read_run(
+            read, &loop_env, loop_root, &neighbor, None
+        ))?
+        .run
+        .state,
         RunState::Stopped
     );
 
-    let queued = list_runs(&env, root, &filter)?;
-    let interrupted_loop = list_runs(&loop_env, loop_root, &filter)?
-        .runs
-        .into_iter()
-        .find(|run| run.run_id.as_str() != neighbor)
-        .ok_or("no live loop run")?
-        .run_id
-        .to_string();
+    let queued =
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(&env, root))?
+            .read(|read| runx_runtime::run_record::list_runs(read, &env, root, &filter))?;
+    let interrupted_loop = runx_runtime::KernelStore::for_project(
+        &runx_runtime::RunxPaths::resolve(&loop_env, loop_root),
+    )?
+    .read(|read| runx_runtime::run_record::list_runs(read, &loop_env, loop_root, &filter))?
+    .runs
+    .into_iter()
+    .find(|run| run.run_id.as_str() != neighbor)
+    .ok_or("no live loop run")?
+    .run_id
+    .to_string();
     for run in queued
         .runs
         .iter()
@@ -1386,8 +1398,10 @@ methods:
             "--json",
         ])
         .output()?;
-    let paused = read_run(&env, root, parked, None)
-        .map_err(|why| format!("{why}: {}", String::from_utf8_lossy(&parked_run.stderr)))?;
+    let paused =
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(&env, root))?
+            .read(|read| runx_runtime::run_record::read_run(read, &env, root, parked, None))
+            .map_err(|why| format!("{why}: {}", String::from_utf8_lossy(&parked_run.stderr)))?;
     assert_eq!(paused.run.state, RunState::Paused);
     assert_eq!(paused.run.driver, runx_contracts::RunDriver::Managed);
     assert!(
@@ -1425,15 +1439,25 @@ methods:
         "the other workspace's queued run started in position {neighbor_position}"
     );
     loop {
-        let finished = list_runs(&env, root, &filter)?
-            .runs
-            .into_iter()
-            .chain(list_runs(&loop_env, loop_root, &filter)?.runs)
-            .filter(|run| {
-                accepted.contains_key(run.run_id.as_str())
-                    && run.outcome == Some(RunOutcome::Completed)
-            })
-            .count();
+        let finished =
+            runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(&env, root))?
+                .read(|read| runx_runtime::run_record::list_runs(read, &env, root, &filter))?
+                .runs
+                .into_iter()
+                .chain(
+                    runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+                        &loop_env, loop_root,
+                    ))?
+                    .read(|read| {
+                        runx_runtime::run_record::list_runs(read, &loop_env, loop_root, &filter)
+                    })?
+                    .runs,
+                )
+                .filter(|run| {
+                    accepted.contains_key(run.run_id.as_str())
+                        && run.outcome == Some(RunOutcome::Completed)
+                })
+                .count();
         // Each run seals after its model's answer: read again until all
         // have, however long a loaded machine takes.
         if finished == accepted.len() {
@@ -1448,7 +1472,9 @@ methods:
         } else {
             (&env, root)
         };
-        let read = read_run(env, root, &id, None)?;
+        let read =
+            runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(env, root))?
+                .read(|read| runx_runtime::run_record::read_run(read, env, root, &id, None))?;
         assert!(!read.more);
         let steps: Vec<_> = read
             .events

@@ -224,7 +224,9 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
             crate::support::project_dir().display().to_string(),
         ),
     ]);
-    let read = runx_runtime::run_record::read_run(&env, &root, &run, None)?;
+    let read =
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(&env, &root))?
+            .read(|read| runx_runtime::run_record::read_run(read, &env, &root, &run, None))?;
     let asked = &read.waiting[0];
     runx_runtime::orchestrator::LocalOrchestrator::with_effects(
         runx_runtime::RuntimeEffectRegistry::local()?,
@@ -273,9 +275,12 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
         let mut client = PortClient::connect(port.parse()?, &token)?;
         let changed = client.watch()?;
         client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
-        while runx_runtime::run_record::read_run(&env, &root, &run, None)?
-            .run
-            .state
+        while runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+            &env, &root,
+        ))?
+        .read(|read| runx_runtime::run_record::read_run(read, &env, &root, &run, None))?
+        .run
+        .state
             != runx_runtime::RunState::Sealed
         {
             changed

@@ -9,6 +9,7 @@
 //! keyed by the act's attempt sequence, so recovering an attempt never
 //! reserves twice.
 
+use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 
 use crate::execution::run_record::root_run_id;
@@ -156,7 +157,7 @@ pub fn committed_spend(
 /// What the run whose root is `root` has committed against its limit.
 pub(crate) fn status(store: &KernelStore, root: &str) -> Result<SpendStatus, SpendError> {
     let mut status = SpendStatus::default();
-    for recorded in store.read::<SpendEvent>(root)? {
+    for recorded in store.read_stream::<SpendEvent>(root)? {
         match recorded.event {
             SpendEvent::Reserved {
                 spend_key,

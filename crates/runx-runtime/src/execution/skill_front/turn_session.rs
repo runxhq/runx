@@ -916,7 +916,8 @@ mod tests {
             input_digest: None,
             gate: None,
         })?;
-        let read = crate::execution::run_record::read_run(&env(root), root, &run_id, None)?;
+        let read =
+            crate::execution::run_record::test_reads::read_run(&env(root), root, &run_id, None)?;
         assert!(read.events.iter().any(|record| matches!(
             &record.event,
             runx_contracts::RunEventFact::Answered { address, by, .. }

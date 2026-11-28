@@ -20,6 +20,7 @@
 //! revoked refuses, naming itself; work never moves to a sibling instance or
 //! another account.
 
+use crate::kernel::store::Source as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -196,7 +197,7 @@ impl Instances {
     /// replaces its pins; the id cannot move to another connector.
     pub fn confirm(&self, instance: ConnectorInstance, select: bool) -> Result<(), InstanceError> {
         let key = instance.instance_id.as_str().to_owned();
-        let current = self.store.read::<InstanceEvent>(&key)?;
+        let current = self.store.read_stream::<InstanceEvent>(&key)?;
         if let Some(existing) = latest_instance(&current)
             && existing.connector != instance.connector
         {
@@ -223,7 +224,7 @@ impl Instances {
 
     /// Revoke an instance. Work admitted against it is held, never moved.
     pub fn revoke(&self, instance_id: &str) -> Result<(), InstanceError> {
-        let current = self.store.read::<InstanceEvent>(instance_id)?;
+        let current = self.store.read_stream::<InstanceEvent>(instance_id)?;
         if latest_instance(&current).is_none() {
             return Err(InstanceError::Missing {
                 instance_id: instance_id.to_owned(),
@@ -257,51 +258,26 @@ impl Instances {
     }
 
     pub fn get(&self, instance_id: &str) -> Result<Option<InstanceRecord>, InstanceError> {
-        let events = self.store.read::<InstanceEvent>(instance_id)?;
-        let Some(instance) = latest_instance(&events).cloned() else {
-            return Ok(None);
-        };
-        let revoked = matches!(
-            events.last().map(|recorded| &recorded.event),
-            Some(InstanceEvent::Revoked)
-        );
-        let selected =
-            self.selected(instance.connector.as_str())?.as_ref() == Some(&instance.instance_id);
-        Ok(Some(InstanceRecord {
-            instance,
-            revoked,
-            selected,
-        }))
+        InstanceReads(&self.store).get(instance_id)
     }
 
     /// The selected instance id for a connector.
     pub fn selected(&self, connector: &str) -> Result<Option<InstanceId>, InstanceError> {
-        Ok(self
-            .store
-            .read::<SelectionEvent>(connector)?
-            .pop()
-            .map(|recorded| match recorded.event {
-                SelectionEvent::Selected { instance_id } => instance_id,
-            }))
+        InstanceReads(&self.store).selected(connector)
     }
 
     /// Every instance, in id order.
     pub fn list(&self) -> Result<Vec<InstanceRecord>, InstanceError> {
-        let mut records = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let heads = self.store.heads::<InstanceEvent>(after.as_deref(), PAGE)?;
-            let full = heads.len() == PAGE;
-            for head in &heads {
-                if let Some(record) = self.get(&head.key)? {
-                    records.push(record);
-                }
-            }
-            match heads.into_iter().last() {
-                Some(last) if full => after = Some(last.key),
-                _ => return Ok(records),
-            }
-        }
+        InstanceReads(&self.store).list()
+    }
+
+    /// Every instance at the moment `read` reads, in id order.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the instances couldn't be read.
+    pub fn list_at(read: &super::store::Read<'_>) -> Result<Vec<InstanceRecord>, InstanceError> {
+        InstanceReads(read).list()
     }
 
     /// Resolve the instance a call on `connector` runs under: the one the
@@ -312,15 +288,17 @@ impl Instances {
         connector: &LoadedConnector,
         env: &BTreeMap<String, String>,
     ) -> Result<ConnectorInstance, InstanceError> {
-        let Some(instance_id) = self.selected(connector.name.as_str())? else {
-            if let Some(instance) = from_environment(connector, env)? {
-                return Ok(instance);
-            }
-            return public(connector).ok_or_else(|| InstanceError::NotSelected {
-                connector: connector.name.clone(),
-            });
-        };
-        self.resolve_confirmed(connector, &instance_id)
+        InstanceReads(&self.store).resolve(connector, env)
+    }
+
+    /// The instance a call on `connector` runs under, as [`Self::resolve`]
+    /// says, at the moment `read` reads.
+    pub(crate) fn resolve_at(
+        read: &super::store::Read<'_>,
+        connector: &LoadedConnector,
+        env: &BTreeMap<String, String>,
+    ) -> Result<ConnectorInstance, InstanceError> {
+        InstanceReads(read).resolve(connector, env)
     }
 
     pub(crate) fn resolve_confirmed(
@@ -328,18 +306,7 @@ impl Instances {
         connector: &LoadedConnector,
         instance_id: &InstanceId,
     ) -> Result<ConnectorInstance, InstanceError> {
-        let record = self
-            .get(instance_id.as_str())?
-            .ok_or_else(|| InstanceError::Missing {
-                instance_id: instance_id.as_str().to_owned(),
-            })?;
-        if record.revoked {
-            return Err(InstanceError::Revoked {
-                instance_id: instance_id.as_str().to_owned(),
-            });
-        }
-        check_supported(connector, &record.instance)?;
-        Ok(record.instance)
+        InstanceReads(&self.store).resolve_confirmed(connector, instance_id)
     }
 
     fn selection_append(
@@ -359,6 +326,98 @@ impl Instances {
                 instance_id: instance_id.clone(),
             },
         )?)
+    }
+}
+
+/// Each read of the instances, written once, at whatever `S` reads: the
+/// store's latest, or one moment of it.
+struct InstanceReads<'a, S>(&'a S);
+
+impl<S: super::store::Source> InstanceReads<'_, S> {
+    fn get(&self, instance_id: &str) -> Result<Option<InstanceRecord>, InstanceError> {
+        let events = self.0.read_stream::<InstanceEvent>(instance_id)?;
+        let Some(instance) = latest_instance(&events).cloned() else {
+            return Ok(None);
+        };
+        let revoked = matches!(
+            events.last().map(|recorded| &recorded.event),
+            Some(InstanceEvent::Revoked)
+        );
+        let selected =
+            self.selected(instance.connector.as_str())?.as_ref() == Some(&instance.instance_id);
+        Ok(Some(InstanceRecord {
+            instance,
+            revoked,
+            selected,
+        }))
+    }
+
+    /// The selected instance id for a connector.
+    fn selected(&self, connector: &str) -> Result<Option<InstanceId>, InstanceError> {
+        Ok(self
+            .0
+            .read_stream::<SelectionEvent>(connector)?
+            .pop()
+            .map(|recorded| match recorded.event {
+                SelectionEvent::Selected { instance_id } => instance_id,
+            }))
+    }
+
+    /// Every instance, in id order.
+    fn list(&self) -> Result<Vec<InstanceRecord>, InstanceError> {
+        let mut records = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let heads = self.0.heads::<InstanceEvent>(after.as_deref(), PAGE)?;
+            let full = heads.len() == PAGE;
+            for head in &heads {
+                if let Some(record) = self.get(&head.key)? {
+                    records.push(record);
+                }
+            }
+            match heads.into_iter().last() {
+                Some(last) if full => after = Some(last.key),
+                _ => return Ok(records),
+            }
+        }
+    }
+
+    /// Resolve the instance a call on `connector` runs under: the one the
+    /// operator selected; with none selected, the credential whose variable
+    /// `env` sets; else its public instance.
+    fn resolve(
+        &self,
+        connector: &LoadedConnector,
+        env: &BTreeMap<String, String>,
+    ) -> Result<ConnectorInstance, InstanceError> {
+        let Some(instance_id) = self.selected(connector.name.as_str())? else {
+            if let Some(instance) = from_environment(connector, env)? {
+                return Ok(instance);
+            }
+            return public(connector).ok_or_else(|| InstanceError::NotSelected {
+                connector: connector.name.clone(),
+            });
+        };
+        self.resolve_confirmed(connector, &instance_id)
+    }
+
+    fn resolve_confirmed(
+        &self,
+        connector: &LoadedConnector,
+        instance_id: &InstanceId,
+    ) -> Result<ConnectorInstance, InstanceError> {
+        let record = self
+            .get(instance_id.as_str())?
+            .ok_or_else(|| InstanceError::Missing {
+                instance_id: instance_id.as_str().to_owned(),
+            })?;
+        if record.revoked {
+            return Err(InstanceError::Revoked {
+                instance_id: instance_id.as_str().to_owned(),
+            });
+        }
+        check_supported(connector, &record.instance)?;
+        Ok(record.instance)
     }
 }
 

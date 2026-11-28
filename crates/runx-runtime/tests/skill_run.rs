@@ -1341,7 +1341,7 @@ fn native_workflow_skill_run_pauses_and_resumes_agent_task()
         string_field(declared_result, "summary"),
         Some("Workflow fix authored.")
     );
-    let record = runx_runtime::run_record::read_run(&BTreeMap::new(), temp.path(), run_id, None)?;
+    let record = crate::support::at_once::read_run(&BTreeMap::new(), temp.path(), run_id, None)?;
     assert_eq!(record.run.state, runx_contracts::RunState::Sealed);
     assert_eq!(
         record.run.outcome,
@@ -3370,7 +3370,7 @@ fn native_workflow_skill_resume_approves_only_what_the_run_waits_on()
     };
     let pending = run_skill(start.clone())?;
     assert_eq!(pending.status, runx_runtime::RunStatus::NeedsAgent);
-    let request = runx_runtime::run_record::read_run(&BTreeMap::new(), temp.path(), &run_id, None)?
+    let request = crate::support::at_once::read_run(&BTreeMap::new(), temp.path(), &run_id, None)?
         .waiting
         .pop()
         .ok_or("the paused run's approval request is missing")?;
@@ -5705,7 +5705,7 @@ fn two_asks(root: &Path, run_id: &str) -> Result<PathBuf, Box<dyn std::error::Er
 
 /// The one request run `run_id` waits on, as `(address, digest)`.
 fn waits_on(root: &Path, run_id: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
-    let read = runx_runtime::run_record::read_run(&BTreeMap::new(), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&BTreeMap::new(), root, run_id, None)?;
     let [request] = read.waiting.as_slice() else {
         return Err(format!("the run waits on one request: {:?}", read.waiting).into());
     };
@@ -5749,7 +5749,7 @@ fn resume_approving(
 
 /// How many answers the run's record admitted to the request at `address`.
 fn answered(root: &Path, run_id: &str, address: &str) -> Result<usize, Box<dyn std::error::Error>> {
-    let read = runx_runtime::run_record::read_run(&BTreeMap::new(), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&BTreeMap::new(), root, run_id, None)?;
     Ok(read
         .events
         .iter()

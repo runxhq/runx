@@ -968,7 +968,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     let output = serde_json::to_value(&result.output)?;
     assert_eq!(output["status"], "sealed", "{output}");
     let run_id = output["run_id"].as_str().ok_or("the run has an id")?;
-    let read = serde_json::to_value(runx_runtime::run_record::read_run(
+    let read = serde_json::to_value(crate::support::at_once::read_run(
         &env,
         temp.path(),
         run_id,
@@ -1126,7 +1126,7 @@ fn a_run_reads_back_the_package_a_load_bound_and_the_model_its_turn_stated()
     // load and the call its first reply's skill_call made in the first, the
     // load timed from the reply that asked for it, the called method's own
     // step, and the tool step after.
-    let view = runx_runtime::run_record::run_view(&env, temp.path(), run_id)?;
+    let view = crate::support::at_once::run_view(&env, temp.path(), run_id)?;
     let steps: Vec<_> = view
         .steps
         .iter()
@@ -2644,7 +2644,7 @@ fn a_stop_during_a_driven_turns_call_leaves_the_run_where_it_stood()
         }
     };
     assert!(error.to_string().contains("stopped"), "{error}");
-    let read = runx_runtime::run_record::read_run(&env, temp.path(), "stopped_turn", None)?;
+    let read = crate::support::at_once::read_run(&env, temp.path(), "stopped_turn", None)?;
     assert!(
         !read
             .events
@@ -2741,7 +2741,7 @@ fn a_child_whose_driven_turn_fails_stops_its_parent_for_the_same_reason()
     assert_eq!(output["seal_reason"], reason.label(), "{output}");
     // A turn that failed records what it used, as one that answers does.
     let run_id = output["run_id"].as_str().ok_or("missing run_id")?;
-    let read = runx_runtime::run_record::read_run(&env, temp.path(), run_id, None)?;
+    let read = crate::support::at_once::read_run(&env, temp.path(), run_id, None)?;
     let usage = read
         .events
         .iter()
@@ -3026,7 +3026,7 @@ fn a_script_calls_read_keeps_the_labels_of_what_its_turn_saw_before_it()
     let output = serde_json::to_value(&result.output)?;
     assert_eq!(output["outcome"], "completed", "{output}");
     let run_id = output["run_id"].as_str().ok_or("missing run_id")?;
-    let read = runx_runtime::run_record::read_run(&env, temp.path(), run_id, None)?;
+    let read = crate::support::at_once::read_run(&env, temp.path(), run_id, None)?;
     // The script call's read, and its refused inner call's, whose input the
     // script wrote from what it was given.
     let sharing = read
@@ -3375,7 +3375,7 @@ fn a_turn_runx_drove_leaves_an_eligible_source() -> Result<(), Box<dyn std::erro
         let output = serde_json::to_value(&result.output)?;
         assert_eq!(output["status"], "sealed", "{output}");
         let run_id = output["run_id"].as_str().ok_or("missing run_id")?;
-        let read = runx_runtime::run_record::read_run(&env, temp.path(), run_id, None)?;
+        let read = crate::support::at_once::read_run(&env, temp.path(), run_id, None)?;
         let child = format!("{run_id}/ask/0");
         for record in read.events {
             match record.event {
@@ -3734,7 +3734,7 @@ fn a_priced_models_calls_reserve_and_settle_against_the_runs_limit()
         runx_runtime::committed_spend(&env, temp.path(), run_id)?,
         1_440
     );
-    let read = serde_json::to_value(runx_runtime::run_record::read_run(
+    let read = serde_json::to_value(crate::support::at_once::read_run(
         &env,
         temp.path(),
         run_id,
@@ -3844,12 +3844,12 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
     let started = serde_json::to_value(&started.output)?;
     let run = started["run_id"].as_str().ok_or("no run id")?.to_owned();
     let cwd = temp.path();
-    let glance = || runx_runtime::run_record::glance(&env, cwd, &run);
+    let glance = || crate::support::at_once::glance(&env, cwd, &run);
 
     // Answer what the run waits on with `option`, after checking it's the
     // person's question named `question`.
     let answer = |question: &str, option: &str| -> Result<(), Box<dyn std::error::Error>> {
-        let read = runx_runtime::run_record::read_run(&env, cwd, &run, None)?;
+        let read = crate::support::at_once::read_run(&env, cwd, &run, None)?;
         // The turn waits, and its call waits on the person: the question is the person's.
         let asked = read
             .waiting
@@ -3865,11 +3865,22 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
             return Err(format!("{:?}", asked.request).into());
         };
         assert_eq!(questions[0].id.as_str(), question);
-        let waiting = glance()?;
+        // It waits on the person at the call that asked alone, since that
+        // call asked.
+        let persons = read
+            .waiting
+            .iter()
+            .filter(|waited| runx_runtime::run_record::persons(&waited.request, read.run.driven))
+            .map(|waited| waited.address.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(
-            waiting.asked.keys().collect::<Vec<_>>(),
+            persons,
             [asked.address.as_str()],
-            "the run asks at the call that asked"
+            "the run waits on the person at the call that asked"
+        );
+        assert!(
+            glance()?.waiting_since(persons.iter().copied()).is_some(),
+            "its glance holds when that call asked"
         );
         let approval = runx_contracts::BoundApproval {
             request_digest: asked.request_digest.clone(),
@@ -3921,7 +3932,7 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
         Some(before_hour),
         "replay must not give an earlier read the result of a later call"
     );
-    let history = serde_json::to_value(runx_runtime::run_record::read_run(&env, cwd, &run, None)?)?;
+    let history = serde_json::to_value(crate::support::at_once::read_run(&env, cwd, &run, None)?)?;
     let events = history["events"]
         .as_array()
         .ok_or("the run has a history")?;
@@ -3952,7 +3963,7 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
         [Some("day".to_owned()), Some("hour".to_owned())],
         "each answer names the question it answered"
     );
-    let view = runx_runtime::run_record::run_view(&env, cwd, &run)?;
+    let view = crate::support::at_once::run_view(&env, cwd, &run)?;
     assert_eq!(view.waited.len(), 2);
     let calls = view
         .steps

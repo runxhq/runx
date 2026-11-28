@@ -3,6 +3,7 @@
 //! its head. Only a call that asked indexes what it runs, so a plain call
 //! pays nothing. A source stays findable for as long as its record exists.
 
+use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 
 use runx_contracts::input_digest::{StepGiven, step_input_digest};
@@ -1095,6 +1096,8 @@ fn answered_by_runx(answer: &super::run_record::Answer) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use crate::kernel::store::Source as _;
 
     use super::{
         FileRead, Source, answer_allowed, call_is_seen, decide, file_read_allowed, head, index_at,

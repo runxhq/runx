@@ -203,7 +203,8 @@ pub use kernel::operation::feed::{
     FeedEvent, FeedPage, FeedRead, feed_connector_setup, feed_offered,
 };
 pub use kernel::operation::{OPERATION_EFFECT_FAMILY, OperationEffect};
-pub use kernel::store::{KernelStore, KernelStoreError};
+pub use kernel::read_model::{At, Reading};
+pub use kernel::store::{KernelStore, KernelStoreError, Read};
 pub use list::{
     RunxListItem, RunxListItemKind, RunxListOptions, RunxListRequestedKind, RunxListStatus,
     list_authoring_primitives, list_authoring_primitives_with_effects,

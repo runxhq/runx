@@ -1,10 +1,8 @@
 //! Reading a loop's record into its state, and committing what an act
 //! decided at the versions it read: every append or none.
 
-use std::sync::Arc;
-
-use runx_runtime::kernel::read_model::{Reducer, pull};
-use runx_runtime::{HostAppend, HostStreamError, KernelStore};
+use runx_runtime::kernel::read_model::{Fold, Reducer, pull};
+use runx_runtime::{At, HostAppend, HostStreamError, Read, Reading};
 use serde_json::Value;
 
 use crate::file::LoopName;
@@ -14,6 +12,15 @@ use crate::{LoopError, Loops};
 
 /// How many events one read of a stream takes.
 const PAGE: usize = 500;
+
+/// Where an inbox event sits: its version in the inbox, its place in the
+/// store's commit order, and when it was committed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Placed<'a> {
+    pub(crate) version: u64,
+    pub(crate) sequence: u64,
+    pub(crate) at: &'a str,
+}
 
 /// What a commit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,17 +40,47 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 }
 
 impl Loops {
-    /// Loop `name`'s state, folded from its whole record, held as a model
-    /// of it and folded on as it moves.
-    pub(crate) fn read(&self, name: &LoopName) -> Result<LoopState, LoopError> {
+    /// Loop `name`'s state at the moment `read` reads, folded from its whole
+    /// record, held as a model of it and folded on as it moves.
+    ///
+    /// # Errors
+    ///
+    /// Returns why its record couldn't be read.
+    pub fn state(&self, read: &Read<'_>, name: &LoopName) -> Result<LoopState, LoopError> {
         let (_, host) = self.streams.identity();
         Ok((*pull(
             &States { loops: self },
-            self.streams.store(),
+            read,
             &(host, name.as_str().to_owned()),
             self.held_models(),
         )?)
         .clone())
+    }
+
+    /// Loop `name`'s state as the store holds it now: what a writer acts on,
+    /// and commits after at the version it read.
+    ///
+    /// # Errors
+    ///
+    /// Returns why its record couldn't be read.
+    pub fn state_now(&self, name: &LoopName) -> Result<LoopState, LoopError> {
+        self.moment(|read| self.state(read, name))
+    }
+
+    /// Every loop here as the store holds it now, as a writer reads them.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `loops/` or a record couldn't be read.
+    pub fn names_now(&self) -> Result<Vec<crate::file::LoopName>, LoopError> {
+        self.moment(|read| self.names(read))
+    }
+
+    /// The store the loops are kept in: its latest, as a writer reads what
+    /// it appends after.
+    #[must_use]
+    pub fn store(&self) -> &std::sync::Arc<runx_runtime::KernelStore> {
+        self.streams.store()
     }
 
     /// How many models of each kind of a loop's history this process keeps
@@ -55,34 +92,53 @@ impl Loops {
         usize::try_from(held.get()).unwrap_or(usize::MAX)
     }
 
-    /// Run `read` with every read it makes of the workspace's store at one
-    /// moment, as a view of the loops reads it. The loops' files are read as
-    /// they stand: `loops/`, and each file in it, are recorded for whoever
-    /// shows the view ([`runx_runtime::kernel::read_model`]).
+    /// Run `read` at one moment of the workspace's store, for `reading`, as
+    /// a view of the loops reads it. The loops' files are read as they
+    /// stand: `loops/`, and each file in it, are observed for whoever shows
+    /// the view.
     ///
     /// # Errors
     ///
     /// Returns why the store couldn't be read, or what `read` returned.
-    pub fn at_once<T>(&self, read: impl FnOnce() -> Result<T, LoopError>) -> Result<T, LoopError> {
+    pub fn read<T>(
+        &self,
+        reading: &Reading,
+        read: impl FnOnce(&Read<'_>) -> Result<T, LoopError>,
+    ) -> Result<T, LoopError> {
         let dir = self.cwd.join(crate::LOOPS_DIR);
-        runx_runtime::kernel::read_model::observe_file(&dir);
+        reading.observe_file(&dir);
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            runx_runtime::kernel::read_model::observe_file(&entry.path());
+            reading.observe_file(&entry.path());
         }
-        self.streams.store().snapshot(|_| read())
+        reading.read(self.streams.store(), read)
     }
 
-    /// Each fact of loop `name`'s record committed after version `after`, in
-    /// order, with the version of the entry that holds it.
+    /// Run `read` at one moment of the workspace's store whose dependencies
+    /// no one asks for: a pass's decision, or a command's.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the store couldn't be read, or what `read` returned.
+    pub fn moment<T>(
+        &self,
+        read: impl FnOnce(&Read<'_>) -> Result<T, LoopError>,
+    ) -> Result<T, LoopError> {
+        self.streams.store().read(read)
+    }
+
+    /// Each fact of loop `name`'s record committed after version `after`
+    /// where `at` reads, in order, a page at a time, with where the entry
+    /// that holds it sits.
     pub(crate) fn each_fact_after(
         &self,
+        at: &impl At,
         name: &LoopName,
         mut after: u64,
-        mut each: impl FnMut(u64, RecordEvent),
+        mut each: impl FnMut(Placed<'_>, RecordEvent) -> Result<(), LoopError>,
     ) -> Result<(), LoopError> {
         let keys = Keys::of(name);
         loop {
-            let page = self.streams.read_after(&keys.record, after, PAGE)?;
+            let page = self.streams.read_after(at, &keys.record, after, PAGE)?;
             let Some(last) = page.last() else {
                 return Ok(());
             };
@@ -105,7 +161,14 @@ impl Loops {
                 for fact in facts {
                     let event: RecordEvent = serde_json::from_value(fact)
                         .map_err(|error| LoopError::json("reading a loop's record", &error))?;
-                    each(record.version, event);
+                    each(
+                        Placed {
+                            version: record.version,
+                            sequence: record.sequence,
+                            at: &record.committed_at,
+                        },
+                        event,
+                    )?;
                 }
             }
         }
@@ -115,6 +178,7 @@ impl Loops {
     /// `bytes` bytes, though always the first.
     pub(crate) fn inbox_after(
         &self,
+        at: &impl At,
         name: &LoopName,
         after: u64,
         limit: u32,
@@ -122,7 +186,7 @@ impl Loops {
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
         let keys = Keys::of(name);
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let page = self.streams.read_after(&keys.inbox, after, limit)?;
+        let page = self.streams.read_after(at, &keys.inbox, after, limit)?;
         let mut events = Vec::with_capacity(page.len());
         let mut taken = 0_u64;
         for record in page {
@@ -140,16 +204,18 @@ impl Loops {
     }
 
     /// Each event of loop `name`'s inbox after version `after`, in order,
-    /// with its version and when it was committed.
+    /// with its version, its place in the store's commit order and when it
+    /// was committed.
     pub(crate) fn each_inbox_after(
         &self,
+        at: &impl At,
         name: &LoopName,
         mut after: u64,
-        mut each: impl FnMut(u64, &str, InboxEvent),
+        mut each: impl FnMut(Placed<'_>, InboxEvent),
     ) -> Result<(), LoopError> {
         let keys = Keys::of(name);
         loop {
-            let page = self.streams.read_after(&keys.inbox, after, PAGE)?;
+            let page = self.streams.read_after(at, &keys.inbox, after, PAGE)?;
             let Some(last) = page.last() else {
                 return Ok(());
             };
@@ -157,14 +223,21 @@ impl Loops {
             for record in page {
                 let event: InboxEvent = join(&record.event_type, from_store(&record.data)?)
                     .map_err(|error| LoopError::json("reading a loop's inbox", &error))?;
-                each(record.version, &record.committed_at, event);
+                each(
+                    Placed {
+                        version: record.version,
+                        sequence: record.sequence,
+                        at: &record.committed_at,
+                    },
+                    event,
+                );
             }
         }
     }
 
-    /// The inbox's version: how many events it holds.
-    pub(crate) fn inbox_version(&self, name: &LoopName) -> Result<u64, LoopError> {
-        Ok(self.streams.version(&Keys::of(name).inbox)?)
+    /// The inbox's version where `at` reads: how many events it holds.
+    pub(crate) fn inbox_version(&self, at: &impl At, name: &LoopName) -> Result<u64, LoopError> {
+        Ok(self.streams.version(at, &Keys::of(name).inbox)?)
     }
 
     /// The append that puts `facts` on loop `name`'s record after the
@@ -212,7 +285,7 @@ impl Loops {
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;
                 appends.push(HostAppend {
                     key: keys.inbox.clone(),
-                    expected: Some(self.streams.version(&keys.inbox)?),
+                    expected: Some(self.streams.version(self.streams.store(), &keys.inbox)?),
                     event_type,
                     data: to_store(data)?,
                 });
@@ -263,7 +336,7 @@ impl Reducer for States<'_> {
 
     fn advance(
         &self,
-        _store: &Arc<KernelStore>,
+        fold: &Fold<'_>,
         (_, name): &(String, String),
         state: &mut LoopState,
         _from: u64,
@@ -272,6 +345,9 @@ impl Reducer for States<'_> {
         let name = LoopName::new(name)?;
         let from = state.version;
         self.loops
-            .each_fact_after(&name, from, |version, event| state.apply(version, &event))
+            .each_fact_after(fold, &name, from, |placed, event| {
+                state.apply(placed.version, &event);
+                Ok(())
+            })
     }
 }

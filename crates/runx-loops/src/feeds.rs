@@ -51,7 +51,7 @@ impl Loops {
     /// while it runs or waits paused, since what arrives meanwhile is still
     /// what wakes it. A stopped loop takes none.
     pub fn feeds(&self, name: &LoopName) -> Result<Vec<Feed>, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         if !matches!(state.status, Status::Running | Status::Paused { .. }) {
             return Ok(Vec::new());
         }
@@ -140,7 +140,7 @@ impl Loops {
         let polled = self.read_page(name, feed, wait);
         let key = feed.key();
         let at = stamp(crate::now());
-        let said = self.read(name).ok().and_then(|state| {
+        let said = self.state_now(name).ok().and_then(|state| {
             state
                 .feeds_failing
                 .get(&key)
@@ -165,7 +165,7 @@ impl Loops {
     }
 
     fn read_page(&self, name: &LoopName, feed: &Feed, wait: Duration) -> Result<Polled, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let file = state
             .active_file()
             .transpose()?
@@ -261,7 +261,7 @@ impl Loops {
         // A try that loses saw the record move: read it again and try until
         // this lands.
         loop {
-            let state = self.read(name)?;
+            let state = self.state_now(name)?;
             match self.commit(name, &state, std::slice::from_ref(&event), None) {
                 Err(LoopError::Moved(_)) => {}
                 committed => return committed.map(|_| ()),

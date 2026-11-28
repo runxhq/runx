@@ -7,6 +7,8 @@
 //! run's start carries a host's appends in its own commit
 //! ([`HostEvents`] on the run's request).
 
+use crate::kernel::read_model::At;
+use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -87,6 +89,9 @@ impl HostAppend {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostRecord {
     pub version: u64,
+    /// Its place in the store's commit order, which orders two streams'
+    /// records whatever their times say.
+    pub sequence: u64,
     pub committed_at: String,
     pub event_type: String,
     pub data: JsonValue,
@@ -137,10 +142,10 @@ impl HostStreams {
         &self.store
     }
 
-    /// The store these streams are kept in, by its key, and the sequence
-    /// of its latest commit: where a read that follows stands.
-    pub fn position(&self) -> Result<(String, u64), HostStreamError> {
-        Ok((self.store.key(), self.store.position()?))
+    /// The store these streams are kept in, by its key, and its position
+    /// where `at` reads: the latest commit's, or its moment's.
+    pub fn position(&self, at: &impl At) -> Result<(String, u64), HostStreamError> {
+        Ok((self.store.key(), at.moment().position()?))
     }
 
     /// What names these streams across every store and host: their store's
@@ -150,24 +155,27 @@ impl HostStreams {
         (self.store.key(), self.host.kind())
     }
 
-    /// The version `key` is at: 0 when it holds nothing.
-    pub fn version(&self, key: &str) -> Result<u64, HostStreamError> {
-        Ok(self.store.version_of(&self.host.kind(), key)?)
+    /// The version `key` is at where `at` reads: 0 when it holds nothing.
+    pub fn version(&self, at: &impl At, key: &str) -> Result<u64, HostStreamError> {
+        Ok(at.moment().version_of(&self.host.kind(), key)?)
     }
 
-    /// At most `limit` events of `key` after version `after`, in order.
+    /// At most `limit` events of `key` after version `after`, in order,
+    /// where `at` reads.
     pub fn read_after(
         &self,
+        at: &impl At,
         key: &str,
         after: u64,
         limit: usize,
     ) -> Result<Vec<HostRecord>, HostStreamError> {
-        self.store
+        at.moment()
             .read_rows(&self.host.kind(), key, after, Some(limit))?
             .into_iter()
             .map(|row| {
                 Ok(HostRecord {
                     version: row.version,
+                    sequence: row.sequence,
                     committed_at: row.committed_at,
                     event_type: row.event_type,
                     data: serde_json::from_slice(&row.data).map_err(KernelStoreError::encode)?,
@@ -176,10 +184,17 @@ impl HostStreams {
             .collect()
     }
 
-    /// The keys of the host's streams, in key order after `after`, at most
-    /// `limit`: which streams it keeps.
-    pub fn keys(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>, HostStreamError> {
-        Ok(self.store.keys_of(&self.host.kind(), after, limit)?)
+    /// The keys of the host's streams where `at` reads, those whose last
+    /// segment is `last` alone when it's given, in key order after `after`,
+    /// at most `limit`: which streams it keeps.
+    pub fn keys(
+        &self,
+        at: &impl At,
+        last: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, HostStreamError> {
+        Ok(at.moment().keys_of(&self.host.kind(), last, after, limit)?)
     }
 
     /// Append every event or none, durably, each at the version its writer
@@ -228,18 +243,23 @@ mod tests {
             temp.path().join("home").to_string_lossy().into_owned(),
         )]);
         let streams = HostStreams::open(&env, temp.path(), HostName::new("loops")?)?;
-        assert_eq!(streams.version("acme/record")?, 0);
+        assert_eq!(streams.version(streams.store(), "acme/record")?, 0);
         streams.append(vec![
             append("acme/record", None, 1)?,
             append("acme/inbox", None, 1)?,
         ])?;
         streams.append(vec![append("acme/record", Some(1), 2)?])?;
-        let read = streams.read_after("acme/record", 0, 10)?;
+        let read = streams.read_after(streams.store(), "acme/record", 0, 10)?;
         assert_eq!(
             read.iter().map(|record| record.version).collect::<Vec<_>>(),
             vec![1, 2]
         );
-        assert_eq!(streams.read_after("acme/record", 1, 10)?.len(), 1);
+        assert_eq!(
+            streams
+                .read_after(streams.store(), "acme/record", 1, 10)?
+                .len(),
+            1
+        );
         // A writer that read an old version is refused, the whole batch with it.
         let stale = streams.append(vec![
             append("acme/inbox", Some(1), 2)?,
@@ -249,7 +269,7 @@ mod tests {
             stale,
             Err(HostStreamError::Conflict { ref key, expected: 1, actual: 2 }) if key == "acme/record"
         ));
-        assert_eq!(streams.version("acme/inbox")?, 1);
+        assert_eq!(streams.version(streams.store(), "acme/inbox")?, 1);
         assert!(HostName::new("Loops").is_err());
         Ok(())
     }

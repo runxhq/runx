@@ -28,6 +28,7 @@
 //! `<path>#<id>` below it, the path being the child run's place under the
 //! root. A paused run waits on every open request in its tree.
 
+use crate::kernel::store::Source;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -57,11 +58,14 @@ mod glance;
 pub(crate) mod inbox;
 mod read;
 mod standing;
+#[cfg(test)]
+pub(crate) mod test_reads;
 mod view;
 
 pub use crate::execution::skill_front::answered;
 pub(crate) use claim::retained_claim;
-pub use driver::{DriverLock, driven};
+pub use driver::DriverLock;
+pub(crate) use driver::driven;
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
     RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_scope,
@@ -151,15 +155,7 @@ impl RunLog {
         if record.sealed.is_some() {
             return Ok(None);
         }
-        if crate::implementation::continuing(&started.implementation).is_none()
-            || !self.in_flight()?
-        {
-            return Ok(None);
-        }
-        Ok(Some(Stranded {
-            started_by: started.implementation.runtime.to_string(),
-            why: IN_FLIGHT.to_owned(),
-        }))
+        stranded_by(started, || self.in_flight())
     }
 
     /// Whether the run's tree holds an act in flight: one it claimed that
@@ -172,6 +168,33 @@ impl RunLog {
         let root = crate::kernel::store::tree_of(&self.0.run_id);
         self.kept().claims.in_flight(store, root)
     }
+}
+
+/// Whether this runx can go on with an unsealed run started as `started`:
+/// one an earlier runx started, with an act in flight (`in_flight`, read
+/// only when it matters), goes on only under that runx.
+pub(crate) fn stranded_by(
+    started: &Started,
+    in_flight: impl FnOnce() -> Result<bool, RunRecordError>,
+) -> Result<Option<Stranded>, RunRecordError> {
+    if crate::implementation::continuing(&started.implementation).is_none() || !in_flight()? {
+        return Ok(None);
+    }
+    Ok(Some(Stranded {
+        started_by: started.implementation.runtime.to_string(),
+        why: IN_FLIGHT.to_owned(),
+    }))
+}
+
+/// When a bounded retry its hold records due at `due_at` is due: one recorded
+/// before retries carried their time is due already.
+#[must_use]
+pub(crate) fn retry_due(due_at: Option<&str>) -> chrono::DateTime<chrono::Utc> {
+    due_at
+        .and_then(|due| chrono::DateTime::parse_from_rfc3339(due).ok())
+        .map_or(chrono::DateTime::UNIX_EPOCH, |due| {
+            due.with_timezone(&chrono::Utc)
+        })
 }
 
 /// Why a run an earlier runx started, with an act in flight, goes on only
@@ -265,7 +288,7 @@ struct SetupCompleted {
 const SETUP_REQUEST_ID: &str = "setup/launch";
 
 impl SetupRequest {
-    fn read(&self, store: &KernelStore) -> Result<PendingRequest, RunRecordError> {
+    fn read(&self, store: &impl Source) -> Result<PendingRequest, RunRecordError> {
         Ok(PendingRequest {
             id: SETUP_REQUEST_ID.to_owned(),
             value: store.blob_json(&self.request)?,
@@ -440,7 +463,7 @@ struct SuspendedEvent {
     answers: Vec<AnswerEvent>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum HoldEvent {
     /// The step asked its host and is waiting for the answer.
@@ -1051,7 +1074,7 @@ impl RunRecord {
     /// earliest admitted answer to its request, if a resume admitted one.
     fn consume(
         &mut self,
-        store: &KernelStore,
+        store: &impl Source,
         answers: &[AnswerEvent],
     ) -> Result<(), RunRecordError> {
         for answer in answers {
@@ -1096,7 +1119,7 @@ fn answer_events(answers: &[Answer]) -> Result<(Vec<AnswerEvent>, Vec<Blob>), Ru
 /// # Errors
 ///
 /// Returns why a run's record couldn't be read.
-pub(crate) fn person_did(store: &KernelStore, run_id: &str) -> Result<Vec<String>, RunRecordError> {
+pub(crate) fn person_did(store: &impl Source, run_id: &str) -> Result<Vec<String>, RunRecordError> {
     let mut said = Vec::new();
     answered_within(store, run_id, &mut BTreeSet::new(), &mut said)?;
     Ok(said)
@@ -1107,7 +1130,7 @@ pub(crate) fn person_did(store: &KernelStore, run_id: &str) -> Result<Vec<String
 /// call of one, each ran a child run named after it, whose own waits come
 /// before the step or call that waited on it settled.
 fn answered_within(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     seen: &mut BTreeSet<(String, String)>,
     said: &mut Vec<String>,
@@ -1225,6 +1248,8 @@ struct RunLogInner {
 #[derive(Clone, Default)]
 struct Kept {
     record: Option<(u64, RunRecord)>,
+    /// Where the run stands as the record was folded through.
+    stands: Stands,
     steps: BTreeMap<(String, u32), KeptCalls>,
     /// The logs of the child runs this log opened, so each is read once.
     children: BTreeMap<String, RunLog>,
@@ -1299,17 +1324,14 @@ impl KeptCalls {
     /// nothing but its calls and its script's clock reads.
     fn apply(
         &mut self,
-        store: &KernelStore,
+        store: &impl Source,
         stream: &str,
         events: Vec<Recorded<RunEvent>>,
     ) -> Result<(), RunRecordError> {
         for recorded in events {
             match recorded.event {
                 RunEvent::Call(call) => {
-                    match WaitingCallEvent::of(call.index, &call.outcome) {
-                        Some(waits) => self.waiting.insert(call.index, waits),
-                        None => self.waiting.remove(&call.index),
-                    };
+                    still_waits(&mut self.waiting, &call);
                     drop(settle_call(
                         &mut self.calls,
                         recorded_call(store, *call, self.order, recorded.version)?,
@@ -1489,7 +1511,7 @@ impl RunLog {
             if !under(&head.key) {
                 continue;
             }
-            for recorded in self.0.store.read::<RunEvent>(&head.key)? {
+            for recorded in self.0.store.read_stream::<RunEvent>(&head.key)? {
                 match &recorded.event {
                     RunEvent::Suspended(suspended)
                         if matches!(suspended.hold, HoldEvent::Claimed { effect: true, .. }) =>
@@ -1639,56 +1661,7 @@ impl RunLog {
     /// run they wait on waits on, from what this log and its child logs read,
     /// so a driver reads each stream of its run once.
     pub(crate) fn waiting(&self) -> Result<Vec<PendingRequest>, RunRecordError> {
-        let mut waiting = Vec::new();
-        self.collect_waiting(&mut waiting)?;
-        Ok(waiting)
-    }
-
-    fn collect_waiting(&self, waiting: &mut Vec<PendingRequest>) -> Result<(), RunRecordError> {
-        let Some(record) = self.load()? else {
-            return Ok(());
-        };
-        if let Some(setup) = record.setup.filter(|_| record.sealed.is_none()) {
-            push_waiting(waiting, setup);
-            return Ok(());
-        }
-        let Some(suspension) = record.suspension.filter(|_| record.sealed.is_none()) else {
-            return Ok(());
-        };
-        let request = match suspension.hold {
-            Hold::Child(run_id) => return self.log_of(&run_id)?.collect_waiting(waiting),
-            // A step waiting on a retry or a claim has made no call that waits.
-            Hold::Retry { request, .. } | Hold::Claimed(request) => {
-                push_waiting(waiting, request);
-                return Ok(());
-            }
-            Hold::Request(request) => request,
-        };
-        push_waiting(waiting, request);
-        for call in self
-            .waiting_calls(&suspension.step_id, suspension.attempt)?
-            .into_values()
-        {
-            match call {
-                WaitingCallEvent::Request {
-                    request_id,
-                    request,
-                    digest,
-                    ..
-                } => push_waiting(
-                    waiting,
-                    PendingRequest {
-                        id: request_id,
-                        value: self.0.store.blob_json(&request)?,
-                        digest,
-                    },
-                ),
-                WaitingCallEvent::Child { run_id, .. } => {
-                    self.log_of(&run_id)?.collect_waiting(waiting)?;
-                }
-            }
-        }
-        Ok(())
+        waiting_in(self, &self.0.run_id)
     }
 
     /// When the run was admitted, as the event that opened its stream records
@@ -1724,13 +1697,17 @@ impl RunLog {
         read: impl FnOnce(&RunRecord) -> T,
     ) -> Result<Option<T>, RunRecordError> {
         let mut kept = self.kept();
-        if let Some((through, record)) = kept.record.as_mut() {
+        let Kept { record, stands, .. } = &mut *kept;
+        if let Some((through, record)) = record.as_mut() {
             let newer = self
                 .0
                 .store
                 .read_all_after::<RunEvent>(&self.0.run_id, *through)?;
             let mut held = self.version();
             for recorded in newer {
+                if let Some(now) = Stands::of(&recorded) {
+                    *stands = now;
+                }
                 record.apply(
                     &self.0.store,
                     &self.0.run_id,
@@ -1743,15 +1720,17 @@ impl RunLog {
             return Ok(Some(read(record)));
         }
         crate::work_counts::count(crate::work_counts::Work::RunMaterialization);
-        let events = self.0.store.read::<RunEvent>(&self.0.run_id)?;
+        let events = self.0.store.read_stream::<RunEvent>(&self.0.run_id)?;
         let version = events.last().map_or(0, |event| event.version);
         *self.version() = version;
+        let now = events.iter().rev().find_map(Stands::of).unwrap_or_default();
         let Some(record) = replay(&self.0.store, &self.0.run_id, events)? else {
             return Ok(None);
         };
         self.keep_act(record.act.as_ref());
         let result = read(&record);
         kept.record = Some((version, record));
+        kept.stands = now;
         Ok(Some(result))
     }
 
@@ -3349,23 +3328,29 @@ pub(crate) fn stopped_why(run_id: &str) -> String {
     )
 }
 
+/// Whether `event` is an answer or standing approval a person gave while
+/// its run waited, which never moves the run: where it stands is told by
+/// the event before.
+fn stands_still(event: &RunEvent) -> bool {
+    matches!(
+        event,
+        RunEvent::Answered(_)
+            | RunEvent::Standing(_)
+            | RunEvent::Consumed(_)
+            | RunEvent::SetupBound(_)
+    )
+}
+
 /// The latest event that says where a stream stands: its last, stepping
-/// back past the answers and standing approvals a person gave while it
-/// waited, which never move it.
+/// back past the events that leave it standing still.
 fn standing_event(
-    store: &KernelStore,
+    store: &impl Source,
     key: &str,
 ) -> Result<Option<Recorded<RunEvent>>, RunRecordError> {
     let Some(mut latest) = store.latest::<RunEvent>(key)? else {
         return Ok(None);
     };
-    while matches!(
-        latest.event,
-        RunEvent::Answered(_)
-            | RunEvent::Standing(_)
-            | RunEvent::Consumed(_)
-            | RunEvent::SetupBound(_)
-    ) {
+    while stands_still(&latest.event) {
         let earlier = match latest.version.checked_sub(2) {
             Some(after) => store
                 .read_after::<RunEvent>(key, after, 1)?
@@ -3406,7 +3391,7 @@ fn request_blob(request: &ResolutionRequest) -> Result<(String, Blob, String), R
 // Function rationale: replay folds one stream in order; its invariants (one
 // origin, steps after the origin, nothing after the seal) stay together.
 fn replay(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     events: impl IntoIterator<Item = Recorded<RunEvent>>,
 ) -> Result<Option<RunRecord>, RunRecordError> {
@@ -3423,7 +3408,7 @@ fn replay(
 
 impl RunRecord {
     /// The run as the event that opened its stream starts it.
-    fn begin(store: &KernelStore, run_id: &str, first: RunEvent) -> Result<Self, RunRecordError> {
+    fn begin(store: &impl Source, run_id: &str, first: RunEvent) -> Result<Self, RunRecordError> {
         let invalid = |reason: &str| RunRecordError::Invalid {
             run_id: run_id.to_owned(),
             reason: reason.to_owned(),
@@ -3505,7 +3490,7 @@ impl RunRecord {
     /// consumed.
     fn apply(
         &mut self,
-        store: &KernelStore,
+        store: &impl Source,
         run_id: &str,
         event: RunEvent,
         version: u64,
@@ -3684,7 +3669,7 @@ pub(crate) fn settle_call(
 }
 
 fn recorded_call(
-    store: &KernelStore,
+    store: &impl Source,
     call: CallEvent,
     order: u64,
     version: u64,
@@ -3729,7 +3714,7 @@ fn recorded_call(
     })
 }
 
-fn call_outcome(store: &KernelStore, call: &CallEvent) -> Result<CallOutcome, RunRecordError> {
+fn call_outcome(store: &impl Source, call: &CallEvent) -> Result<CallOutcome, RunRecordError> {
     Ok(match &call.outcome {
         CallOutcomeEvent::Completed {
             record,
@@ -3821,7 +3806,7 @@ pub(crate) fn run_of_address(root: &str, address: &str) -> String {
 /// recorded before children kept a driver, as its root does (surface.md
 /// section 4). None for a run with no record.
 pub(crate) fn worked_by(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
 ) -> Result<Option<(RunDriver, String, String)>, RunRecordError> {
     let first = |stream: &str| -> Result<Option<RunEvent>, RunRecordError> {
@@ -3955,7 +3940,7 @@ fn call_line(target: &CallTarget, contract: &JsonObject) -> Option<String> {
 /// Put back into a replayed call's output each field its artifact holds, read
 /// from the artifact: it was durable before the record named it.
 fn read_held(
-    store: &KernelStore,
+    store: &impl Source,
     run: &mut StepRun,
     outputs: &[RunCallOutput],
 ) -> Result<(), RunRecordError> {
@@ -3970,7 +3955,7 @@ fn read_held(
 /// Put back into `contract`, a call's output as its record holds it, each
 /// field its artifact holds, read from the artifact.
 fn read_held_into(
-    store: &KernelStore,
+    store: &impl Source,
     contract: &mut JsonObject,
     artifact_outputs: &BTreeSet<String>,
     outputs: &[RunCallOutput],
@@ -3978,7 +3963,10 @@ fn read_held_into(
     if outputs.is_empty() {
         return Ok(());
     }
-    let artifacts = store.project_dir().join(crate::paths::ARTIFACTS_DIR);
+    let artifacts = store
+        .store()
+        .project_dir()
+        .join(crate::paths::ARTIFACTS_DIR);
     for part in outputs {
         let name = part.output.as_str();
         let value = crate::services::read_json_artifact(&artifacts, &part.artifact)
@@ -4005,7 +3993,7 @@ enum Nested {
 }
 
 fn step_run(
-    store: &KernelStore,
+    store: &impl Source,
     event: StepEvent,
     nested: Nested,
 ) -> Result<StepRun, RunRecordError> {
@@ -4051,20 +4039,26 @@ fn step_run(
 /// started. Empty unless the run is paused: once a host has answered, the
 /// run waits on its own continuation, not on the host.
 pub(crate) fn waiting_requests(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
 ) -> Result<Vec<PendingRequest>, RunRecordError> {
+    waiting_in(&Tails(store), run_id)
+}
+
+/// What run `run_id` waits on, where `holds` says each run of its tree
+/// stands.
+fn waiting_in(holds: &impl Holds, run_id: &str) -> Result<Vec<PendingRequest>, RunRecordError> {
     let mut waiting = Vec::new();
-    collect_waiting(store, run_id, &mut waiting)?;
+    collect_waiting(holds, run_id, &mut waiting)?;
     Ok(waiting)
 }
 
 fn collect_waiting(
-    store: &KernelStore,
+    holds: &impl Holds,
     run_id: &str,
     waiting: &mut Vec<PendingRequest>,
 ) -> Result<(), RunRecordError> {
-    let Some(held) = held(store, run_id)? else {
+    let Some(held) = held_in(holds, run_id)? else {
         return Ok(());
     };
     push_waiting(waiting, held.request);
@@ -4082,11 +4076,11 @@ fn collect_waiting(
                 waiting,
                 PendingRequest {
                     id: request_id,
-                    value: store.blob_json(&request)?,
+                    value: holds.store().blob_json(&request)?,
                     digest,
                 },
             ),
-            WaitingCallEvent::Child { run_id, .. } => collect_waiting(store, &run_id, waiting)?,
+            WaitingCallEvent::Child { run_id, .. } => collect_waiting(holds, &run_id, waiting)?,
         }
     }
     Ok(())
@@ -4106,80 +4100,241 @@ struct SetupBinding {
     event: RunEvent,
 }
 
-/// Where a run's step is held: the request it waits on, and at a step that
-/// makes calls, those that still wait.
-struct Held {
-    request: PendingRequest,
+/// Where a run's step is held: the request it waits on, at a step that makes
+/// calls those that still wait, and at a bounded retry when it's due.
+pub(super) struct Held {
+    pub(super) request: PendingRequest,
     waiting: Vec<WaitingCallEvent>,
+    pub(super) retry_due: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Where a run's latest standing event leaves it, as finding what it's held
+/// on reads it.
+#[derive(Clone, Default)]
+enum Stands {
+    /// Binding its setup.
+    Setup(SetupRequest),
+    /// Held at a step's attempt, by the hold committed at `at`.
+    Held {
+        step_id: String,
+        attempt: u32,
+        hold: HoldEvent,
+        at: u64,
+    },
+    /// Neither: running, ended, or not recorded.
+    #[default]
+    Unheld,
+}
+
+impl Stands {
+    /// Where `recorded` leaves its run; none for an event that leaves it
+    /// standing still.
+    fn of(recorded: &Recorded<RunEvent>) -> Option<Self> {
+        if stands_still(&recorded.event) {
+            return None;
+        }
+        Some(match &recorded.event {
+            RunEvent::Started(started) => started.setup.clone().map_or(Self::Unheld, Self::Setup),
+            RunEvent::SetupChanged(setup) => Self::Setup(setup.clone()),
+            RunEvent::Suspended(suspended) => Self::Held {
+                step_id: suspended.step_id.clone(),
+                attempt: suspended.attempt,
+                hold: suspended.hold.clone(),
+                at: recorded.sequence,
+            },
+            _ => Self::Unheld,
+        })
+    }
+}
+
+/// A step held on a request, as its hold recorded it at `at`.
+struct HeldStep<'a> {
+    run_id: &'a str,
+    step_id: &'a str,
+    attempt: u32,
+    request_id: &'a str,
+    at: u64,
+}
+
+/// Fold `call` into the calls of its step that still wait, by index: a
+/// call waits as its latest event leaves it.
+fn still_waits(waiting: &mut BTreeMap<u32, WaitingCallEvent>, call: &CallEvent) {
+    match WaitingCallEvent::of(call.index, &call.outcome) {
+        Some(waits) => {
+            waiting.insert(call.index, waits);
+        }
+        None => {
+            waiting.remove(&call.index);
+        }
+    }
+}
+
+/// What finding where a run is held reads: where each run of its tree
+/// stands, and which calls of a held step still wait, each as its latest
+/// event leaves it. A reader reads both from each stream's tail; a driver's
+/// log answers from what it folded, so a driver reads each stream of its
+/// run once.
+trait Holds {
+    type Store: Source;
+    fn store(&self) -> &Self::Store;
+    fn stands(&self, run_id: &str) -> Result<Stands, RunRecordError>;
+    /// The calls of `step` that still wait, given those its hold `listed`.
+    fn calls_waiting(
+        &self,
+        step: &HeldStep<'_>,
+        listed: Vec<WaitingCallEvent>,
+    ) -> Result<Vec<WaitingCallEvent>, RunRecordError>;
+}
+
+/// A store's streams, each read from its tail where the store reads.
+struct Tails<'a, S>(&'a S);
+
+impl<S: Source> Holds for Tails<'_, S> {
+    type Store = S;
+
+    fn store(&self) -> &S {
+        self.0
+    }
+
+    fn stands(&self, run_id: &str) -> Result<Stands, RunRecordError> {
+        Ok(standing_event(self.0, run_id)?
+            .and_then(|latest| Stands::of(&latest))
+            .unwrap_or_default())
+    }
+
+    /// The hold's list, while nothing of the step's came after it; a turn's
+    /// latest call, which names what the turn waits on now; and otherwise
+    /// the step's calls, read whole, as when an answer reached a script
+    /// between its calls and its hold wasn't recorded again.
+    fn calls_waiting(
+        &self,
+        step: &HeldStep<'_>,
+        listed: Vec<WaitingCallEvent>,
+    ) -> Result<Vec<WaitingCallEvent>, RunRecordError> {
+        let key = calls_key(step.run_id, step.step_id, step.attempt);
+        let Some(latest) = self.0.latest::<RunEvent>(&key)? else {
+            return Ok(listed);
+        };
+        if latest.sequence < step.at {
+            return Ok(listed);
+        }
+        match latest.event {
+            RunEvent::Call(call)
+                if call
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.request_id == step.request_id) =>
+            {
+                Ok(call.waiting)
+            }
+            _ => {
+                let mut waiting = BTreeMap::new();
+                for recorded in self.0.read_stream::<RunEvent>(&key)? {
+                    if let RunEvent::Call(call) = &recorded.event {
+                        still_waits(&mut waiting, call);
+                    }
+                }
+                Ok(waiting.into_values().collect())
+            }
+        }
+    }
+}
+
+/// A driver's log says where each run of its tree stands from what it and
+/// its child logs folded.
+impl Holds for RunLog {
+    type Store = Arc<KernelStore>;
+
+    fn store(&self) -> &Arc<KernelStore> {
+        &self.0.store
+    }
+
+    fn stands(&self, run_id: &str) -> Result<Stands, RunRecordError> {
+        let log = self.log_of(run_id)?;
+        log.with_record(|_| ())?;
+        Ok(log.kept().stands.clone())
+    }
+
+    /// What the step's calls the log folded leave waiting.
+    fn calls_waiting(
+        &self,
+        step: &HeldStep<'_>,
+        _listed: Vec<WaitingCallEvent>,
+    ) -> Result<Vec<WaitingCallEvent>, RunRecordError> {
+        self.log_of(step.run_id)?
+            .kept_calls(step.step_id, step.attempt, |calls| {
+                calls.waiting.values().cloned().collect()
+            })
+    }
+}
+
+/// Where `run_id` is held, as a reader of `store` finds it.
+fn held(store: &impl Source, run_id: &str) -> Result<Option<Held>, RunRecordError> {
+    held_in(&Tails(store), run_id)
 }
 
 /// Where `run_id` is held, following the child runs workflow steps hold down to
-/// the step that asked.
-fn held(store: &KernelStore, run_id: &str) -> Result<Option<Held>, RunRecordError> {
+/// the step that asked, where `holds` says each run stands.
+fn held_in(holds: &impl Holds, run_id: &str) -> Result<Option<Held>, RunRecordError> {
+    let store = holds.store();
     let mut current = run_id.to_owned();
     loop {
-        let Some(latest) = standing_event(store, &current)? else {
-            return Ok(None);
-        };
-        let suspended = match latest.event {
-            RunEvent::Suspended(suspended) => suspended,
-            RunEvent::Started(started) if started.setup.is_some() => {
-                return started
-                    .setup
-                    .map(|setup| {
-                        setup.read(store).map(|request| Held {
-                            request,
-                            waiting: Vec::new(),
-                        })
-                    })
-                    .transpose();
-            }
-            RunEvent::SetupChanged(setup) => {
+        let (step_id, attempt, hold, at) = match holds.stands(&current)? {
+            Stands::Setup(setup) => {
                 return Ok(Some(Held {
                     request: setup.read(store)?,
                     waiting: Vec::new(),
+                    retry_due: None,
                 }));
             }
-            _ => return Ok(None),
+            Stands::Held {
+                step_id,
+                attempt,
+                hold,
+                at,
+            } => (step_id, attempt, hold, at),
+            Stands::Unheld => return Ok(None),
         };
-        let suspended = *suspended;
         // A step waiting on a retry or a claim has made no call that waits.
-        let (request_id, request, digest, waiting) = match suspended.hold {
+        let (request_id, request, digest, waiting, retry_due) = match hold {
             HoldEvent::Request {
                 request_id,
                 request,
                 digest,
                 waiting,
             } => {
-                // A turn's calls come after its hold, and its latest names
-                // what the turn waits on now; a script's name nothing, since
-                // its hold is recorded again after them.
-                let calls = calls_key(&current, &suspended.step_id, suspended.attempt);
-                let waiting = match store.latest::<RunEvent>(&calls)?.map(|latest| latest.event) {
-                    Some(RunEvent::Call(call))
-                        if call
-                            .turn
-                            .as_ref()
-                            .is_some_and(|turn| turn.request_id == request_id) =>
-                    {
-                        call.waiting
-                    }
-                    _ => waiting,
-                };
-                (request_id, request, digest, waiting)
+                // A step's calls can move after its hold: a turn's come
+                // after it, and an answer reaches a script between its calls.
+                let waiting = holds.calls_waiting(
+                    &HeldStep {
+                        run_id: &current,
+                        step_id: &step_id,
+                        attempt,
+                        request_id: &request_id,
+                        at,
+                    },
+                    waiting,
+                )?;
+                (request_id, request, digest, waiting, None)
             }
             HoldEvent::Retry {
                 request_id,
                 request,
                 digest,
-                ..
-            }
-            | HoldEvent::Claimed {
+                due_at,
+            } => (
+                request_id,
+                request,
+                digest,
+                Vec::new(),
+                Some(retry_due(due_at.as_deref())),
+            ),
+            HoldEvent::Claimed {
                 request_id,
                 request,
                 digest,
                 ..
-            } => (request_id, request, digest, Vec::new()),
+            } => (request_id, request, digest, Vec::new(), None),
             HoldEvent::Child { run_id } => {
                 current = run_id;
                 continue;
@@ -4192,6 +4347,7 @@ fn held(store: &KernelStore, run_id: &str) -> Result<Option<Held>, RunRecordErro
                 digest,
             },
             waiting,
+            retry_due,
         }));
     }
 }
@@ -4239,19 +4395,19 @@ pub struct RunListing {
     pub unreadable: Vec<UnreadableRun>,
 }
 
-/// The workspace's top-level runs, most recently advanced first. A page reads
-/// only each run's first and latest events, and stops at the first run that
-/// last moved before `since`. A run whose record can't be read, such as one
+/// The workspace's top-level runs, most recently advanced first, at the
+/// moment `read` reads. A page reads only each run's first and latest
+/// events, and only the runs that last moved at or after `since`. A run whose record can't be read, such as one
 /// another runx version recorded, is listed as unreadable, and the listing
 /// carries on: the skill, state and time filters can't judge it, so only a
 /// query on its id selects it, and it counts toward the limit.
 pub fn list_runs(
+    read: &crate::kernel::store::Read<'_>,
     env: &std::collections::BTreeMap<String, String>,
     cwd: &std::path::Path,
     filter: &RunFilter,
 ) -> Result<RunListing, RunRecordError> {
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
     let lower = |value: &Option<String>| {
         value
             .as_ref()
@@ -4297,12 +4453,12 @@ pub fn list_runs(
     let mut cursor: Option<Head> = None;
     while runs.len() + unreadable.len() < limit {
         let (heads, exhausted) = if open {
-            let mut heads = store.open_run_heads()?;
+            let mut heads = read.open_run_heads()?;
             heads.reverse();
             (heads, true)
         } else {
             // Child runs share the kind; they are listed through their parent.
-            let heads = store.recent_heads::<RunEvent>(
+            let heads = read.recent_heads::<RunEvent>(
                 cursor.as_ref(),
                 RUN_PAGE,
                 scanned_back_to.as_deref(),
@@ -4313,14 +4469,15 @@ pub fn list_runs(
         };
         for head in heads {
             cursor = Some(head.clone());
+            // A writer stamps its time before it takes the write lock, so a
+            // head committed later can say an earlier time: one that last
+            // moved before the bound is passed over, not taken as the end.
             if moved_since.is_some_and(|since| {
                 crate::time::millis_of(&head.updated_at).is_some_and(|updated| updated < since)
             }) {
-                return Ok(listing(runs, unreadable));
+                continue;
             }
-            let summary = match standing::standing_in(&store, &paths, &head.key, bound)
-                .map(|standing| standing.map(list_entry))
-            {
+            let summary = match standing::listed_in(read, &paths, &head.key, bound) {
                 Ok(Some(summary)) => summary,
                 Ok(None) => continue,
                 Err(error) if unreadable_record(&error) => {

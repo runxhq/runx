@@ -548,8 +548,8 @@ fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
     if workspace.paths().project().is_dir() {
         let loops = crate::loops::open(workspace)?;
         let root = workspace.paths().workspace();
-        for name in loops.names().map_err(|error| error.to_string())? {
-            let state = loops.state(&name).map_err(|error| error.to_string())?;
+        for name in loops.names_now().map_err(|error| error.to_string())? {
+            let state = loops.state_now(&name).map_err(|error| error.to_string())?;
             for (feed, failure) in state.feeds_failing {
                 let recorded = Trouble {
                     workspace: root.to_path_buf(),
@@ -915,24 +915,50 @@ fn hold_stores(
 }
 
 /// What waits on the person, worked out on a thread of its own so no pass
-/// waits on it: each ring, however many came while it read, has it read the
-/// day across what runx serves and give the link what it finds, while the
-/// link has a relay to tell. Why it couldn't is said once for each reason.
-fn attender(
-    home: WorkspaceEnv,
-    link: runx_runtime::link::LinkHolder,
-) -> std::sync::mpsc::Sender<()> {
-    let (ring, rung) = std::sync::mpsc::channel::<()>();
+/// waits on it: told each turn whether a store moved, and the first instant
+/// to come at which what it read shows something else with nothing moving.
+struct Attention {
+    ring: std::sync::mpsc::Sender<bool>,
+    deadline: Arc<Mutex<Option<std::time::SystemTime>>>,
+}
+
+/// Each ring, however many came while it read, has it read the day across
+/// what runx serves again, and give the link what it finds, while the link
+/// has a relay to tell: when a store moved, the day turned, or what it read
+/// that no commit moves (a driver's lock, the clock) no longer reads as it
+/// read. Why it couldn't is said once for each reason.
+fn attender(home: WorkspaceEnv, link: runx_runtime::link::LinkHolder) -> Attention {
+    let (ring, rung) = std::sync::mpsc::channel::<bool>();
+    let deadline = Arc::new(Mutex::new(None));
+    let next = Arc::clone(&deadline);
     let attending = move || {
         let mut unattended: Option<String> = None;
-        while rung.recv().is_ok() {
-            while rung.try_recv().is_ok() {}
-            if runx_runtime::link::relay(&home).ok().flatten().is_none() {
+        let mut last: Option<(runx_loops::Range, runx_runtime::kernel::read_model::ReadSet)> = None;
+        while let Ok(mut moved) = rung.recv() {
+            while let Ok(more) = rung.try_recv() {
+                moved |= more;
+            }
+            let now = runx_loops::now();
+            let day = runx_loops::home::day_of(now);
+            if !moved
+                && last
+                    .as_ref()
+                    .is_some_and(|(read_on, read)| *read_on == day && read.observations_stand())
+            {
                 continue;
             }
-            let why = crate::control::attention(&home, runx_loops::now())
-                .map(|waiting| link.attend(waiting))
-                .err();
+            if runx_runtime::link::relay(&home).ok().flatten().is_none() {
+                last = None;
+                continue;
+            }
+            let reading = runx_runtime::Reading::new();
+            let attended = crate::control::attention(&home, now, &reading);
+            let read = reading.finish();
+            if let Ok(mut deadline) = next.lock() {
+                *deadline = read.deadline();
+            }
+            last = Some((day, read));
+            let why = attended.map(|waiting| link.attend(waiting)).err();
             if why != unattended {
                 if let Some(why) = &why {
                     log(&format!("reading what waits on the person: {why}"));
@@ -947,7 +973,7 @@ fn attender(
     {
         log(&format!("reading what waits on the person: {error}"));
     }
-    ring
+    Attention { ring, deadline }
 }
 
 fn log(line: &str) {
@@ -1055,7 +1081,6 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let mut positions: BTreeMap<WorkspaceLocation, u64> = BTreeMap::new();
     runx_runtime::adapters::javascript::keep_a_spare_worker();
     let attention = attender(workspace.clone(), link.clone());
-    let mut attended_day = None;
     // What every view was last told it all moved for, and what tells a store's
     // views it moved.
     let mut told: Option<Told> = None;
@@ -1159,13 +1184,9 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             }
         }
         link.kick();
-        // What waits on the person is worked out again, apart, when a store
-        // moved or the day turned: nothing else changes it.
-        let today = runx_loops::home::day_of(now);
-        if moved || attended_day.as_ref() != Some(&today) {
-            attended_day = Some(today);
-            let _ = attention.send(());
-        }
+        // What waits on the person is worked out again, apart, when what it
+        // read moved.
+        let _ = attention.ring.send(moved);
         if !holds_home(&dir, &lock)
             && let Ok(mut state) = bell.0.lock()
         {
@@ -1339,10 +1360,25 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         while dispatch_run(&bell) {
             prefer_run = false;
         }
+        // The next loop due, and the first instant a view held, or what
+        // waits on the person, shows something else with nothing moving.
+        let shown_until = port
+            .deadline()
+            .into_iter()
+            .chain(
+                attention
+                    .deadline
+                    .lock()
+                    .ok()
+                    .and_then(|deadline| *deadline),
+            )
+            .min()
+            .map(DateTime::<Utc>::from);
         let earliest = served
             .values()
             .filter(|entry| !entry.in_pass)
             .map(|entry| entry.next)
+            .chain(shown_until)
             .min();
         // In sim mode nothing waits on the wall clock: the next due time is
         // taken at once, unless a pass is in hand, the person has something
@@ -1664,11 +1700,14 @@ impl Sim {
     /// can't be known.
     fn holds(&mut self, home: &WorkspaceEnv, now: DateTime<Utc>) -> Result<bool, String> {
         use runx_runtime::link::NoticeKind;
-        let answering = crate::control::attention(home, now).map_or(true, |waiting| {
-            waiting
-                .iter()
-                .any(|item| matches!(item.kind, NoticeKind::Waits | NoticeKind::Proposal))
-        });
+        let answering = crate::control::attention(home, now, &runx_runtime::Reading::new()).map_or(
+            true,
+            |waiting| {
+                waiting
+                    .iter()
+                    .any(|item| matches!(item.kind, NoticeKind::Waits | NoticeKind::Proposal))
+            },
+        );
         let holding = answering || acting(home).unwrap_or(true);
         if holding != self.holding {
             self.holding = holding;
@@ -1711,8 +1750,8 @@ impl Sim {
 fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
     for workspace in served(home)? {
         let loops = crate::loops::open(&workspace)?;
-        for name in loops.names().map_err(|error| error.to_string())? {
-            let state = loops.state(&name).map_err(|error| error.to_string())?;
+        for name in loops.names_now().map_err(|error| error.to_string())? {
+            let state = loops.state_now(&name).map_err(|error| error.to_string())?;
             let Some(last) = state.last() else { continue };
             if state.live.is_none()
                 && state.people.is_empty()
@@ -1771,7 +1810,7 @@ fn loops_listed(dir: &Path, bell: &Ringer) -> Option<BTreeMap<Key, Vec<Feed>>> {
             .and_then(|workspace| crate::loops::open(&workspace));
         let found = loops.and_then(|loops| {
             loops
-                .names()
+                .names_now()
                 .map_err(|error| error.to_string())?
                 .into_iter()
                 .map(|name| {
@@ -2054,9 +2093,10 @@ fn dispatch_run(bell: &Ringer) -> bool {
 
 /// Open the record only after dispatch. A sealed run needs no further drive.
 fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
-    let started = runx_runtime::run_record::run_standing(workspace.env(), workspace.cwd(), run)
-        .map_err(|error| error.to_string())?
-        .run;
+    let started = crate::workspace::read_now(workspace, |read| {
+        runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), run)
+    })?
+    .run;
     if started.state == RunState::Sealed {
         return Ok(false);
     }

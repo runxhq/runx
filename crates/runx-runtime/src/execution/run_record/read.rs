@@ -10,6 +10,7 @@
 //! waits on are read after the events, so they are never older than the last
 //! event returned.
 
+use crate::kernel::store::{Read, Source};
 use std::collections::BTreeMap;
 use std::io;
 
@@ -90,7 +91,7 @@ pub(crate) fn reproduction(
 
 fn reproduction_inputs(
     paths: &RunxPaths,
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     digest: &str,
 ) -> Result<JsonObject, RunRecordError> {
@@ -116,7 +117,7 @@ fn reproduction_inputs(
 /// come from the recorded child; authority, effects and human decisions do not.
 fn call_reproduction(
     paths: &RunxPaths,
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     address: &str,
     receipt_id: &str,
@@ -201,7 +202,7 @@ fn call_reproduction(
     // carries up from the skill it ran is judged where it was asked.
     let mut driven = std::collections::BTreeSet::new();
     for key in &keys {
-        for recorded in store.read::<RunEvent>(key)? {
+        for recorded in store.read_stream::<RunEvent>(key)? {
             if let RunEvent::ModelCall(called) = recorded.event
                 && let Some((run, _)) = key.rsplit_once('/')
             {
@@ -215,7 +216,7 @@ fn call_reproduction(
         })
     };
     for key in keys {
-        for recorded in store.read::<RunEvent>(key)? {
+        for recorded in store.read_stream::<RunEvent>(key)? {
             let step = match recorded.event {
                 RunEvent::Step(step) => step,
                 RunEvent::Call(_) | RunEvent::Clock(_) | RunEvent::Answered(_) => {
@@ -266,28 +267,34 @@ fn call_reproduction(
     ))
 }
 
-/// Read run `run_id` of the workspace at `cwd`, from the events after
-/// `after`, a cursor an earlier read returned.
+/// Read run `run_id` of the workspace at `cwd` at the moment `read` reads,
+/// from the events after `after`, a cursor an earlier read returned.
 pub fn read_run(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     run_id: &str,
     after: Option<&str>,
 ) -> Result<RunRead, RunRecordError> {
-    read_run_page(env, cwd, run_id, after, PAGE)
+    read_run_page(read, env, cwd, run_id, after, PAGE)
 }
 
-/// How run `run_id` stands or ended, why, and what it waits on, with none of
-/// its events: its cursor reads them from its start.
+/// How run `run_id` stands or ended at the moment `read` reads, why, and
+/// what it waits on, with none of its events: its cursor reads them from its
+/// start.
 pub fn read_run_summary(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     run_id: &str,
 ) -> Result<RunRead, RunRecordError> {
-    read_run_page(env, cwd, run_id, None, 0)
+    read_run_page(read, env, cwd, run_id, None, 0)
 }
 
+/// How run `run_id` stands and its page of events after `after`, both at
+/// the moment `read` reads.
 fn read_run_page(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     run_id: &str,
@@ -295,28 +302,27 @@ fn read_run_page(
     page_size: usize,
 ) -> Result<RunRead, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
-    let standing =
-        super::standing::standing_in(&store, &paths, run_id, super::standing::bound(env))?
-            .ok_or_else(|| RunRecordError::UnknownRun {
-                run_id: run_id.to_owned(),
-            })?;
+    // A run that isn't recorded is unknown, whatever cursor it's given.
+    let standing = super::standing::standing_in(read, &paths, run_id, super::standing::bound(env))?
+        .ok_or_else(|| RunRecordError::UnknownRun {
+            run_id: run_id.to_owned(),
+        })?;
     let after = match after {
         Some(cursor) => Cursor::decode(cursor, run_id)?.after,
         None => 0,
     };
     // A cursor names a commit this tree has reached.
-    if after > store.tree_sequence::<RunEvent>(run_id)? {
+    if after > read.tree_sequence::<RunEvent>(run_id)? {
         return Err(RunRecordError::InvalidCursor);
     }
-    let mut page = store.tree_after::<RunEvent>(run_id, after, page_size + 1)?;
+    let mut page = read.tree_after::<RunEvent>(run_id, after, page_size + 1)?;
     let more = page.len() > page_size;
     page.truncate(page_size);
-    let reached = page.last().map_or(after, |event| event.sequence);
+    let reached = page.last().map_or(after, |event| event.recorded.sequence);
     let events = page
         .into_iter()
-        .filter_map(|event| project(&store, &paths, &event.key, event.recorded).transpose())
+        .filter_map(|event| project(read, &paths, &event.key, event.recorded).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RunRead {
         schema: RunReadSchema::V1,
@@ -349,7 +355,7 @@ pub fn setup_choices(
         .iter()
         .any(|key| key == run_id)
     {
-        for event in store.read::<RunEvent>(run_id)? {
+        for event in store.read_stream::<RunEvent>(run_id)? {
             if let RunEvent::SetupBound(bound) = event.event {
                 choices.extend(bound);
             }
@@ -375,19 +381,21 @@ pub fn departed_session(
     let paths = RunxPaths::resolve(env, cwd);
     let store = KernelStore::for_project(&paths)?;
     let run_id = validate_run_id(run_id)?;
-    if !readable_start(&store, run_id)?.is_session() || driven(&paths, run_id)? {
-        return Ok(false);
-    }
-    let waiting = waiting_requests(&store, run_id)?;
-    Ok(!waiting.is_empty()
-        && waiting.iter().all(|pending| {
-            pending
-                .value
-                .as_object()
-                .and_then(|value| value.get("kind"))
-                .and_then(JsonValue::as_str)
-                == Some("turn")
-        }))
+    store.read(|read| {
+        if !readable_start(read, run_id)?.is_session() || driven(read, &paths, run_id)? {
+            return Ok(false);
+        }
+        let waiting = waiting_requests(read, run_id)?;
+        Ok(!waiting.is_empty()
+            && waiting.iter().all(|pending| {
+                pending
+                    .value
+                    .as_object()
+                    .and_then(|value| value.get("kind"))
+                    .and_then(JsonValue::as_str)
+                    == Some("turn")
+            }))
+    })
 }
 
 /// Whether run `run_id` is an attached host's session.
@@ -440,7 +448,7 @@ pub fn run_has_inputs(
 /// skill and method each is a turn of, never its invocation, which only its
 /// own driver reads (surface.md section 4).
 pub(super) fn others_turns(
-    store: &KernelStore,
+    store: &impl Source,
     root: &str,
     driver: RunDriver,
     waiting: Vec<WaitedRequest>,
@@ -466,7 +474,7 @@ pub(super) fn others_turns(
 }
 
 fn readable_start(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
 ) -> Result<Box<super::Started>, RunRecordError> {
     let unknown = || RunRecordError::UnknownRun {
@@ -526,7 +534,7 @@ pub(super) enum Leaving {
 /// What the tree of run `run_id` changed, by its claims and how each
 /// settled.
 pub(super) fn claims(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     leaving: Leaving,
 ) -> Result<RunChanges, RunRecordError> {
@@ -565,7 +573,7 @@ impl ClaimProjection {
     /// the same position still establishes new uncertainty.
     pub(super) fn in_flight(
         &mut self,
-        store: &KernelStore,
+        store: &impl Source,
         run_id: &str,
     ) -> Result<bool, RunRecordError> {
         self.refresh(store, run_id, Leaving::Anything)?;
@@ -575,7 +583,7 @@ impl ClaimProjection {
 
     fn refresh(
         &mut self,
-        store: &KernelStore,
+        store: &impl Source,
         run_id: &str,
         leaving: Leaving,
     ) -> Result<(), RunRecordError> {
@@ -592,7 +600,10 @@ impl ClaimProjection {
         let through = store.tree_sequence::<RunEvent>(run_id)?;
         while self.through < through {
             let page = store.tree_after::<RunEvent>(run_id, self.through, PAGE)?;
-            if page.first().is_none_or(|event| event.sequence > through) {
+            if page
+                .first()
+                .is_none_or(|event| event.recorded.sequence > through)
+            {
                 return Err(invalid(
                     run_id,
                     "its claim history ends before its head".to_owned(),
@@ -600,7 +611,7 @@ impl ClaimProjection {
             }
             for event in page
                 .into_iter()
-                .take_while(|event| event.sequence <= through)
+                .take_while(|event| event.recorded.sequence <= through)
             {
                 let key = event.key;
                 match event.recorded.event {
@@ -686,7 +697,7 @@ impl ClaimProjection {
                     }
                     _ => {}
                 }
-                self.through = event.sequence;
+                self.through = event.recorded.sequence;
             }
         }
         Ok(())
@@ -737,7 +748,7 @@ pub(crate) fn read_call_pinned(
 /// Call `index` of step `step_id` of run `run_id` in `store`, as
 /// [`read_call_pinned`] reads it.
 pub(super) fn call_in(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     step_id: &str,
     index: u32,
@@ -858,7 +869,7 @@ impl io::Write for EncodedSize {
 /// completed with receipt `receipt_id`. None when it is, so a decision an
 /// operation names is one its workspace's record holds.
 pub(crate) fn not_decided_by(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     call: &str,
     receipt_id: &str,
@@ -884,7 +895,7 @@ pub(crate) fn not_decided_by(
 type Calls = BTreeMap<(u32, u32), super::CallEvent>;
 
 fn pinned_call<'a>(
-    store: &KernelStore,
+    store: &impl Source,
     calls: &'a Calls,
     index: u32,
     receipt_id: &str,
@@ -914,7 +925,7 @@ fn missing_pin(run_id: &str, step: &str, index: u32, receipt_id: &str) -> RunRec
 /// The calls on the attempts' streams `prefix` names, `<run>/<step>@`, by
 /// attempt and index: each as its latest event has it. Only those streams
 /// are read, whatever else the run holds.
-fn calls_on(store: &KernelStore, prefix: &str) -> Result<Calls, RunRecordError> {
+fn calls_on(store: &impl Source, prefix: &str) -> Result<Calls, RunRecordError> {
     let mut calls = BTreeMap::new();
     for head in store.heads_from::<RunEvent>(prefix)? {
         if head
@@ -934,7 +945,7 @@ fn calls_on(store: &KernelStore, prefix: &str) -> Result<Calls, RunRecordError> 
 
 /// Visit one recorded snapshot of an attempt, verifying its chain in batches.
 fn visit_calls(
-    store: &KernelStore,
+    store: &impl Source,
     stream: &str,
     through: u64,
     mut visit: impl FnMut(super::CallEvent),
@@ -960,7 +971,7 @@ fn visit_calls(
 }
 
 fn call_turn(
-    store: &KernelStore,
+    store: &impl Source,
     call: &super::CallEvent,
 ) -> Result<Option<ResolutionRequest>, RunRecordError> {
     call.turn
@@ -974,7 +985,7 @@ fn call_turn(
 /// given, and, for a call a script made, all the script's own maker had seen
 /// when it made the script call, up to the turn.
 fn seen_before(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     step_id: &str,
     (attempt, index): (u32, u32),
@@ -1025,7 +1036,7 @@ fn seen_before(
 /// Where what a recorded call returned may be shared: its record's labels
 /// and its outputs' artifacts'.
 fn call_labels(
-    store: &KernelStore,
+    store: &impl Source,
     outcome: &CallOutcomeEvent,
 ) -> Result<ArtifactLabels, RunRecordError> {
     #[derive(Deserialize)]
@@ -1119,7 +1130,7 @@ struct ReceiptId {
 /// How a host reads one event of a run's tree; none for the answers a call
 /// used, which the run records beside the call that the read shows.
 pub(super) fn project(
-    store: &KernelStore,
+    store: &impl Source,
     paths: &RunxPaths,
     stream: &str,
     recorded: Recorded<RunEvent>,
@@ -1259,7 +1270,7 @@ pub(super) fn project(
 
 /// How a recorded call stands, as a host reads it.
 fn call_outcome(
-    store: &KernelStore,
+    store: &impl Source,
     outcome: CallOutcomeEvent,
 ) -> Result<(RunCallOutcome, ArtifactLabels), RunRecordError> {
     let mut sharing = ArtifactLabels::CONFIGURED_MODEL;
@@ -1335,7 +1346,7 @@ fn call_outcome(
 
 /// How the step a record names ended, and its receipt's id.
 fn step_status(
-    store: &KernelStore,
+    store: &impl Source,
     record: &str,
     receipt: &str,
 ) -> Result<(StepOutcome, NonEmptyString), RunRecordError> {
@@ -1379,7 +1390,7 @@ pub fn stopped(
 /// What stopped a run whose standing event is `latest`: the failure it
 /// sealed with, else, when it failed, its last step's.
 pub(super) fn stop(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     latest: &RunEvent,
 ) -> Result<Option<crate::Failure>, RunRecordError> {
@@ -1397,7 +1408,7 @@ pub(super) fn stop(
 
 /// The failure of a failed run's last step, placed at it.
 fn failed_step(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
 ) -> Result<Option<crate::Failure>, RunRecordError> {
     let head = store.version::<RunEvent>(run_id)?;
@@ -1460,7 +1471,7 @@ struct TurnStatements {
 /// What a turn stated, from the answer it consumed: the turn's answer is the
 /// one that carries the turn's input digest.
 fn turn_statements(
-    store: &KernelStore,
+    store: &impl Source,
     stream: &str,
     answers: &[AnswerEvent],
 ) -> Result<TurnStatements, RunRecordError> {
@@ -1481,7 +1492,7 @@ fn turn_statements(
 /// result, or, while it waits on the person's trust, what its request asks
 /// them to trust. A load refused before it bound one names none.
 fn loaded(
-    store: &KernelStore,
+    store: &impl Source,
     paths: &RunxPaths,
     stream: &str,
     outcome: &CallOutcomeEvent,

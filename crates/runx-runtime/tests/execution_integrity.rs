@@ -216,7 +216,7 @@ fn a_child_that_fails_after_its_work_seals_and_its_parent_keeps_every_receipt() 
     );
 
     // The child run is sealed, as a run of it would be.
-    let read = runx_runtime::run_record::read_run(&env(root), root, "nested-failure", None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, "nested-failure", None)?;
     let child_receipt = read
         .events
         .iter()

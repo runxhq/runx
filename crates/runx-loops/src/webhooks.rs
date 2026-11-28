@@ -56,7 +56,7 @@ impl Loops {
         webhook: Option<&str>,
         token_digest: &str,
     ) -> Result<String, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let file = self
             .file(name, &state)?
             .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
@@ -89,8 +89,8 @@ impl Loops {
     /// The loop and webhook whose token digests to `token_digest`, among the
     /// loops here taking requests on it.
     pub fn webhook_of(&self, token_digest: &str) -> Result<Option<(LoopName, String)>, LoopError> {
-        for name in self.names()? {
-            let state = self.read(&name)?;
+        for name in self.names_now()? {
+            let state = self.state_now(&name)?;
             let found = state
                 .tokens
                 .iter()
@@ -117,7 +117,7 @@ impl Loops {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<bool, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         if !takes(&state, webhook)? {
             return Err(LoopError::Refused(format!(
                 "loop {name} takes no requests on webhook {webhook} now"

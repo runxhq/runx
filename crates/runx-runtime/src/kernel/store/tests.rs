@@ -51,7 +51,7 @@ fn appends_read_back_in_order_with_versions() {
             .unwrap(),
         vec![2]
     );
-    let events = store.read::<Ledger>("a").unwrap();
+    let events = store.read_stream::<Ledger>("a").unwrap();
     assert_eq!(
         events
             .iter()
@@ -209,7 +209,7 @@ fn rewritten_history_fails_the_chain() {
         )
         .unwrap();
     assert!(matches!(
-        store.read::<Ledger>("a"),
+        store.read_stream::<Ledger>("a"),
         Err(KernelStoreError::Integrity { version: 1, .. })
     ));
     assert!(matches!(
@@ -229,7 +229,7 @@ fn an_event_type_must_match_its_typed_payload() {
         Err(KernelStoreError::Integrity { version: 1, .. })
     ));
     assert!(matches!(
-        store.read::<Ledger>("a"),
+        store.read_stream::<Ledger>("a"),
         Err(KernelStoreError::Integrity { version: 1, .. })
     ));
 }

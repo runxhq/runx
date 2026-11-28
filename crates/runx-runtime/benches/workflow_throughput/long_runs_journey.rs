@@ -138,14 +138,7 @@ impl LongRun {
         let workspace = Workspace::new()?;
         let (run_id, last_turn_call) = workspace.start(shape, size)?;
         let (cursor, waiting) = workspace.read_to_the_end(&run_id)?;
-        let (read, counted_read) = counted(|| {
-            runx_runtime::run_record::read_run(
-                &workspace.env,
-                workspace.root(),
-                &run_id,
-                Some(&cursor),
-            )
-        });
+        let (read, counted_read) = counted(|| workspace.read_run(&run_id, Some(&cursor)));
         let read = read?;
         if !read.events.is_empty() {
             return Err(format!(
@@ -253,6 +246,21 @@ impl Workspace {
         self.directory.path()
     }
 
+    /// Run `run_id`'s read after `cursor`, at one moment of the store.
+    fn read_run(
+        &self,
+        run_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<runx_contracts::RunRead, runx_runtime::run_record::RunRecordError> {
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+            &self.env,
+            self.root(),
+        ))?
+        .read(|read| {
+            runx_runtime::run_record::read_run(read, &self.env, self.root(), run_id, cursor)
+        })
+    }
+
     fn orchestrator() -> Result<LocalOrchestrator, Box<dyn Error>> {
         Ok(LocalOrchestrator::with_effects_and_environment(
             runx_runtime::RuntimeEffectRegistry::local()?,
@@ -354,12 +362,7 @@ impl Workspace {
     fn read_to_the_end(&self, run_id: &str) -> Result<(String, Waiting), Box<dyn Error>> {
         let mut cursor: Option<String> = None;
         loop {
-            let read = runx_runtime::run_record::read_run(
-                &self.env,
-                self.root(),
-                run_id,
-                cursor.as_deref(),
-            )?;
+            let read = self.read_run(run_id, cursor.as_deref())?;
             if !read.more {
                 let waiting = read
                     .waiting

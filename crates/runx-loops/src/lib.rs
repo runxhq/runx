@@ -43,7 +43,7 @@ pub use file::{
 pub use pass::{Passed, PersonRunStart, Wake, stamp};
 pub use proposals::{AskedLoop, GIVE_WHY, NewLoop};
 pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
-pub use schedule::{Range, schedule_lanes, told, wake_of};
+pub use schedule::{Range, line_of, schedule_lanes, wake_of};
 pub use state::{
     Answer, Checking, Frontier, GoalFailure, GoalState, Last, LastCheck, Live, LoopState, Notice,
     OwedRevise, Pending, PersonRun, ProposedWake, Reservation, Status,
@@ -52,7 +52,7 @@ pub use today::{ready_standalone_runs, today_part};
 pub use view::{Host, Trouble, loop_view, loops_view};
 
 use runx_runtime::orchestrator::LocalOrchestrator;
-use runx_runtime::{HostName, HostStreamError, HostStreams};
+use runx_runtime::{At, HostName, HostStreamError, HostStreams, Read};
 
 /// Why a loop act didn't happen.
 #[derive(Debug, thiserror::Error)]
@@ -278,13 +278,20 @@ impl Loops {
         &self.cwd
     }
 
-    /// Every loop here: each file in `loops/`, and each loop with a record
-    /// whose file has gone, unless the person removed it, by name.
-    pub fn names(&self) -> Result<Vec<LoopName>, LoopError> {
+    /// Every loop here at the moment `read` reads: each file in `loops/`,
+    /// and each loop with a record whose file has gone, unless the person
+    /// removed it, by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `loops/` or a record couldn't be read.
+    pub fn names(&self, read: &Read<'_>) -> Result<Vec<LoopName>, LoopError> {
         let mut names = written_names(&self.cwd)?;
         let mut after: Option<String> = None;
         loop {
-            let keys = self.streams.keys(after.as_deref(), 500)?;
+            let keys = self
+                .streams
+                .keys(read, Some("record"), after.as_deref(), 500)?;
             let Some(last) = keys.last() else {
                 break;
             };
@@ -296,7 +303,7 @@ impl Loops {
                     .strip_suffix("/record")
                     .and_then(|name| LoopName::new(name).ok())
                     && !names.contains(&name)
-                    && !self.read(&name)?.removed
+                    && !self.state(read, &name)?.removed
                 {
                     names.insert(name);
                 }
@@ -305,15 +312,14 @@ impl Loops {
         Ok(names.into_iter().collect())
     }
 
-    /// The store the loops are kept in, by its key, and the sequence of its
-    /// latest commit: a read after it holds every commit up to it.
-    pub fn position(&self) -> Result<(String, u64), LoopError> {
-        Ok(self.streams.position()?)
-    }
-
-    /// Loop `name`'s state, folded from its record.
-    pub fn state(&self, name: &LoopName) -> Result<LoopState, LoopError> {
-        self.read(name)
+    /// The store the loops are kept in, by its key, and its position where
+    /// `at` reads: a read at it holds every commit up to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the store couldn't be read.
+    pub fn position(&self, at: &impl At) -> Result<(String, u64), LoopError> {
+        Ok(self.streams.position(at)?)
     }
 
     /// The loop's file as written now, its bytes and what they parse to.

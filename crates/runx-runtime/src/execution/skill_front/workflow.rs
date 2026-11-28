@@ -674,7 +674,8 @@ impl BoundRun {
             .inbox
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (read_to, answers) = super::waiting_answers(log, *through, waiting)?;
+        let (read_to, answers) =
+            super::waiting_answers(log.store(), log.run_id(), *through, waiting)?;
         *through = read_to;
         Ok(answers)
     }
@@ -1129,7 +1130,11 @@ impl RunHost {
     /// which [`Self::check_driver`] judges.
     fn check_owners(&self, log: &RunLog) -> Result<(), SkillRunError> {
         let acted = self.act.as_ref().map(|act| act.turn.as_str());
-        super::check_owners(log, acted.into_iter().chain(self.answers.agent_work()))
+        super::check_owners(
+            log.store(),
+            log.run_id(),
+            acted.into_iter().chain(self.answers.agent_work()),
+        )
     }
 
     /// An action on a turn needs that turn open, but for concluding its
@@ -1441,14 +1446,11 @@ impl Host for RunHost {
     }
 }
 
-/// Whether a bounded retry due at `due_at` may run now. One recorded before
-/// retries carried their time is due.
+/// Whether a bounded retry due at `due_at` may run now, by the one rule of
+/// when a retry is due ([`crate::execution::run_record::retry_due`]).
 fn is_due(due_at: Option<&str>) -> bool {
-    let parse = runx_core::policy::parse_rfc3339_moment;
-    match due_at.map(|due| (parse(due), parse(&crate::time::now_iso8601()))) {
-        Some((Some(due), Some(now))) => now >= due,
-        _ => true,
-    }
+    crate::time::now()
+        >= std::time::SystemTime::from(crate::execution::run_record::retry_due(due_at))
 }
 
 /// Whether `request` is a script's wait the clock has reached.
@@ -1665,7 +1667,7 @@ mod tests {
         use crate::adapters::agent::{
             AgentExecutionTelemetry, AgentToolExecutionTrace, DriveError,
         };
-        use crate::execution::run_record::{RunFilter, RunState, list_runs};
+        use crate::execution::run_record::{RunFilter, RunState};
         use crate::receipts::archive::{ReceiptFilter, list_receipts};
         use runx_core::state_machine::WorkflowState;
 
@@ -1788,7 +1790,11 @@ methods:
                 run.refusal.as_ref(),
                 run.declined.as_deref(),
             )?;
-            let runs = list_runs(&env, temp.path(), &RunFilter::default())?;
+            let runs = crate::execution::run_record::test_reads::list_runs(
+                &env,
+                temp.path(),
+                &RunFilter::default(),
+            )?;
             assert_eq!(runs.runs.len(), 1);
             assert_eq!(runs.runs[0].state, RunState::Sealed);
             assert_eq!(runs.runs[0].outcome, Some(RunOutcome::Failed));

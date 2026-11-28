@@ -22,6 +22,7 @@
 //! a sequence takes one use of bounded evidence however many attempts recover
 //! it. Repeating a settled act opens a new sequence and takes a new use.
 
+use crate::kernel::store::Source as _;
 use std::sync::Arc;
 
 use runx_contracts::connector::Digest;
@@ -365,7 +366,7 @@ impl EffectCustody {
         let mut sequence = 0;
         let mut head = 0;
         let mut pending: Option<Pending> = None;
-        for recorded in self.store.read::<EffectEvent>(&self.key)? {
+        for recorded in self.store.read_stream::<EffectEvent>(&self.key)? {
             head = recorded.version;
             match recorded.event {
                 EffectEvent::Attempted {
@@ -436,7 +437,7 @@ impl EffectCustody {
         // Whether the events read so far ended a sequence, so the next
         // attempt opens another that owes nothing to it.
         let mut between = false;
-        for recorded in self.store.read::<EffectEvent>(&self.key)? {
+        for recorded in self.store.read_stream::<EffectEvent>(&self.key)? {
             match recorded.event {
                 EffectEvent::Attempted {
                     intent_digest,

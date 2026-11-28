@@ -715,17 +715,16 @@ fn on_today(moment: Moment, root: &Path) -> TestResult {
     };
     // Each request asked, and whether it's a claim's retry.
     let asked = || -> TestResult<Vec<(String, bool)>> {
-        Ok(
-            runx_loops::today_part(&loops, "work", &host, day, None, now)?
-                .waiting
-                .into_iter()
-                .flat_map(|run| run.requests)
-                .map(|request| {
-                    let retry = matches!(request.waited.request, ResolutionRequest::Retry { .. });
-                    (request.waited.address.to_string(), retry)
-                })
-                .collect(),
-        )
+        Ok(loops
+            .moment(|read| runx_loops::today_part(&loops, read, "work", &host, day, None, now))?
+            .waiting
+            .into_iter()
+            .flat_map(|run| run.requests)
+            .map(|request| {
+                let retry = matches!(request.waited.request, ResolutionRequest::Retry { .. });
+                (request.waited.address.to_string(), retry)
+            })
+            .collect())
     };
     let undriven = asked()?;
     let driven = {

@@ -216,7 +216,7 @@ fn resume_under(
 
 /// Each call event the run records at its root, as `(index, outcome)`.
 fn call_events(root: &Path, run_id: &str) -> TestResult<Vec<(u32, &'static str)>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -266,7 +266,7 @@ fn a_script_calls_a_tool_and_a_skill_and_replays_its_record_to_seal() -> TestRes
         call_events(temp.path(), &run_id)?,
         [(0, "executing"), (0, "completed"), (1, "child")]
     );
-    let before = runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
+    let before = crate::support::at_once::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
     let (inline, artifacts) = before
         .events
         .iter()
@@ -974,7 +974,7 @@ fn effects_none_refuses_a_write_at_any_depth() -> TestResult {
     );
     let run_id = text(output, "run_id").ok_or("missing run_id")?.to_owned();
     let recorded =
-        runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
+        crate::support::at_once::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
     assert!(
         recorded
             .run
@@ -1038,7 +1038,7 @@ fn a_childs_malformed_step_input_fails_the_call_not_the_run() -> TestResult {
 
 /// Each clock read the stream of run `run_id` records, as `(index, millis)`.
 fn clock_reads(root: &Path, run_id: &str) -> TestResult<Vec<(u32, i64)>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -1101,7 +1101,7 @@ fn ctx_now_is_recorded_at_its_position_and_replays_the_same() -> TestResult {
 /// The time each wait the stream of run `run_id` settled settled at, by its
 /// position.
 fn waited(root: &Path, run_id: &str) -> TestResult<Vec<(u32, i64)>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -1243,7 +1243,7 @@ methods:
 /// The artifacts a call at `index` of run `run_id`'s stream recorded its
 /// output by, by output.
 fn call_outputs(root: &Path, run_id: &str, index: u32) -> TestResult<BTreeMap<String, String>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -1657,7 +1657,7 @@ fn a_run_records_the_implementation_that_started_it() -> TestResult {
         }
     );
     let (skill, method, child) =
-        runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), run_id, None)?
+        crate::support::at_once::read_run(&env(temp.path()), temp.path(), run_id, None)?
             .events
             .into_iter()
             .find_map(|record| match record.event {
@@ -1689,7 +1689,7 @@ fn started_implementation(
     root: &Path,
     run_id: &str,
 ) -> TestResult<runx_contracts::RunImplementation> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -1875,7 +1875,7 @@ fn a_javascript_run_does_not_start_on_a_worker_of_other_sources() -> TestResult 
         )),
         "{refused}"
     );
-    let runs = runx_runtime::run_record::list_runs(
+    let runs = crate::support::at_once::list_runs(
         &env(temp.path()),
         temp.path(),
         &runx_runtime::run_record::RunFilter::default(),
@@ -2378,7 +2378,7 @@ fn a_returned_local_only_descriptor_no_call_of_the_step_returned_fails_the_step(
     // The run's summary says why it stopped, from its record, so a reader
     // holding any page of its events is told.
     let run_id = text(output, "run_id").ok_or("the run has an id")?;
-    let read = runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(temp.path()), temp.path(), run_id, None)?;
     let why = read.run.why.as_ref().ok_or("a failed run says why")?;
     assert!(
         why.as_str()
@@ -2388,7 +2388,7 @@ fn a_returned_local_only_descriptor_no_call_of_the_step_returned_fails_the_step(
     );
     // Its row in the listing says the same, so a reader of the runs is told
     // why without reading each.
-    let listing = runx_runtime::run_record::list_runs(
+    let listing = crate::support::at_once::list_runs(
         &env(temp.path()),
         temp.path(),
         &runx_runtime::run_record::RunFilter::default(),
@@ -2428,7 +2428,7 @@ fn a_skill_call_records_its_reuse_ask_once_and_runs() -> TestResult {
     let output = object(&sealed.output)?;
     assert_eq!(text(output, "status"), Some("sealed"), "{output:?}");
     let run_id = text(output, "run_id").ok_or("missing run_id")?;
-    let read = runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(temp.path()), temp.path(), run_id, None)?;
     let asked = |wanted: u32| {
         read.events
             .iter()
@@ -2501,7 +2501,7 @@ fn last_of(events: &[(u32, &'static str)], index: u32) -> Option<&'static str> {
 
 /// The run a script's skill call at `index` started.
 fn child_of(root: &Path, run_id: &str, index: u32) -> TestResult<String> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     read.events
         .into_iter()
         .find_map(|record| match record.event {
@@ -2520,7 +2520,7 @@ fn child_of(root: &Path, run_id: &str, index: u32) -> TestResult<String> {
 
 /// How `child`, a run beneath `run_id`, sealed, as `run_id`'s read holds it.
 fn seal_of(root: &Path, run_id: &str, child: &str) -> TestResult<serde_json::Value> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     read.events
         .into_iter()
         .filter(|record| record.stream.as_str() == child)
@@ -2941,7 +2941,7 @@ fn nested_depth_through_script_calls_is_counted_and_bounded() -> TestResult {
         Some("0>1>2>3")
     );
     let run_id = text(output, "run_id").ok_or("missing run_id")?.to_owned();
-    let read = runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(temp.path()), temp.path(), &run_id, None)?;
     let runs = read
         .events
         .iter()
@@ -3040,7 +3040,7 @@ fn reuse_decisions(
     root: &Path,
     run_id: &str,
 ) -> TestResult<BTreeMap<u32, runx_contracts::ReuseDecision>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -3311,7 +3311,7 @@ fn run_id_of(ran: &RunResult) -> TestResult<String> {
 fn assert_reused_from(root: &Path, ran: &RunResult, source: &RunResult) -> TestResult {
     let (run_id, source_id) = (run_id_of(ran)?, run_id_of(source)?);
     let source_child = format!("{source_id}/prepare/0");
-    let from = runx_runtime::run_record::read_run(&env(root), root, &source_id, None)?
+    let from = crate::support::at_once::read_run(&env(root), root, &source_id, None)?
         .events
         .into_iter()
         .find_map(|record| match record.event {
@@ -3325,7 +3325,7 @@ fn assert_reused_from(root: &Path, ran: &RunResult, source: &RunResult) -> TestR
         first_decision(root, ran)?,
         runx_contracts::ReuseDecision::Reused { from: from.clone() }
     );
-    let events = runx_runtime::run_record::read_run(&env(root), root, &run_id, None)?.events;
+    let events = crate::support::at_once::read_run(&env(root), root, &run_id, None)?.events;
     let child = format!("{run_id}/prepare/0");
     assert!(
         events.iter().all(|record| record.stream.as_str() != child),
@@ -3840,7 +3840,7 @@ fn a_source_that_read_is_eligible_and_one_that_wrote_is_not() -> TestResult {
 
 /// Each call's recorded input digest, by its index.
 fn input_digests(root: &Path, run_id: &str) -> TestResult<BTreeMap<u32, String>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()
@@ -5182,16 +5182,16 @@ fn a_hosts_claim_and_the_run_it_starts_commit_together() -> TestResult {
         temp.path(),
         runx_runtime::HostName::new("loops")?,
     )?;
-    assert_eq!(streams.version("acme/record")?, 1);
+    assert_eq!(streams.version(streams.store(), "acme/record")?, 1);
     // The same claim again finds the record moved: no run starts.
     let stale =
         LocalOrchestrator::default().run_claimed(&request("run_stale"), None, (claim(None)?, None));
     assert!(stale.is_err(), "a stale claim started a run: {stale:?}");
     assert!(
-        runx_runtime::run_record::read_run(&env(temp.path()), temp.path(), "run_stale", None)
+        crate::support::at_once::read_run(&env(temp.path()), temp.path(), "run_stale", None)
             .is_err()
     );
-    assert_eq!(streams.version("acme/record")?, 1);
+    assert_eq!(streams.version(streams.store(), "acme/record")?, 1);
     Ok(())
 }
 

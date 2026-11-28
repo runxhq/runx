@@ -601,6 +601,9 @@ through. `runx config unset <key>` returns a setting to runx's default.
   long-lived runx holds for each kind of model (a run's glance, a loop's
   wakes), the least recently read let go first and worked out again when it's
   next read;
+- `max.history_kept` (1,000): the most entries of each kind (wakes,
+  proposals, answers, messages) a loop's history keeps for its views, its
+  latest; a view of older ones reads them from the loop's record;
 - `max.web_read_mb` (64): the most of one page the web driver reads, in MiB; a
   longer page is refused, never clipped;
 - `max.http_response_mb` (32): the most of one response body runx reads whole

@@ -4,6 +4,7 @@
 //! them. `revert` applies it with `fs.apply_bundle`, all or none, so a file
 //! changed since is refused, naming it.
 
+use crate::kernel::store::Source as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -176,11 +177,32 @@ fn recorded_edits(
     // change it journaled when it made one.
     let mut latest = BTreeMap::<(String, u32, u32), Recorded>::new();
     let mut steps = Vec::<(String, JsonValue)>::new();
-    let mut cursor = None;
-    loop {
-        let page =
-            crate::execution::run_record::read_run(env, workspace, run_id, cursor.as_deref())
-                .map_err(|error| refused(error.to_string()))?;
+    let kernel =
+        crate::kernel::store::KernelStore::for_project(&crate::RunxPaths::resolve(env, workspace))
+            .map_err(|error| refused(error.to_string()))?;
+    // Every page of the run is read at one moment of its store.
+    let pages = kernel
+        .read(|moment| {
+            let mut pages = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let page = crate::execution::run_record::read_run(
+                    moment,
+                    env,
+                    workspace,
+                    run_id,
+                    cursor.as_deref(),
+                )?;
+                let more = page.more;
+                cursor = Some(page.cursor.to_string());
+                pages.push(page);
+                if !more {
+                    return Ok::<_, crate::execution::run_record::RunRecordError>(pages);
+                }
+            }
+        })
+        .map_err(|error| refused(error.to_string()))?;
+    for page in pages {
         for record in page.events {
             if let RunEventFact::Step {
                 succeeded: true,
@@ -219,10 +241,6 @@ fn recorded_edits(
                 },
             );
         }
-        if !page.more {
-            break;
-        }
-        cursor = Some(page.cursor.as_str().to_owned());
     }
     // Each id names one of the run's own calls: ids are a turn's, so two
     // turns may each have made one.

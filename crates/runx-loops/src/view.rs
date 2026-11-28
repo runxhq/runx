@@ -17,6 +17,7 @@ use runx_contracts::views::{
 };
 use runx_contracts::{JsonObject, VerdictAnswer, loops::Ending};
 use runx_runtime::run_record::RunWaits;
+use runx_runtime::{At, Read};
 use serde::{Deserialize, Serialize};
 
 /// Something the always-on runx can't do, for a workspace, a loop of it or
@@ -53,6 +54,7 @@ pub struct Host {
 /// Returns why the loops' store or a loop's record couldn't be read.
 pub fn loops_view(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     host: &Host,
     now: DateTime<Utc>,
@@ -60,7 +62,7 @@ pub fn loops_view(
     let named = loops.conversation().ok_or_else(|| {
         LoopError::Invalid("the loops' host names no conversation to show".to_owned())
     })?;
-    let (at, mut summaries) = summaries(loops, host, now)?;
+    let (at, mut summaries) = summaries(loops, read, host, now)?;
     // The conversation goes beside the person's loops, as it stands before
     // anything is said to it too.
     let conversation = match summaries
@@ -69,10 +71,11 @@ pub fn loops_view(
     {
         Some(at) => summaries.remove(at),
         None => {
-            let state = loops.state(named)?;
+            let state = loops.state(read, named)?;
             let (file, invalid) = runs(loops, named, &state)?;
             summary(
                 loops,
+                read,
                 named,
                 &state,
                 (file.as_ref(), invalid.as_deref()),
@@ -95,16 +98,18 @@ pub fn loops_view(
 /// the loops view lists, and the day and a turn that answers read.
 pub(crate) fn summaries(
     loops: &Loops,
+    read: &Read<'_>,
     host: &Host,
     now: DateTime<Utc>,
 ) -> Result<(Position, Vec<LoopSummary>), LoopError> {
-    let at = position(loops)?;
+    let at = position(loops, read)?;
     let mut summaries = Vec::new();
-    for name in loops.names()? {
-        let state = loops.state(&name)?;
+    for name in loops.names(read)? {
+        let state = loops.state(read, &name)?;
         let (file, invalid) = runs(loops, &name, &state)?;
         summaries.push(summary(
             loops,
+            read,
             &name,
             &state,
             (file.as_ref(), invalid.as_deref()),
@@ -120,6 +125,7 @@ pub(crate) fn summaries(
 /// counts count, and whatever is open or started since.
 fn latest_wakes(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     name: &LoopName,
     state: &LoopState,
@@ -132,6 +138,7 @@ fn latest_wakes(
         .map_or(now, |first| first.with_timezone(&Utc));
     Ok(crate::schedule::lane(
         loops,
+        read,
         workspace,
         name,
         crate::schedule::Range {
@@ -149,13 +156,14 @@ fn latest_wakes(
 /// Returns that there's no such loop, or why its record couldn't be read.
 pub fn loop_view(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     name: &LoopName,
     host: &Host,
     now: DateTime<Utc>,
 ) -> Result<LoopView, LoopError> {
-    let at = position(loops)?;
-    let state = loops.state(name)?;
+    let at = position(loops, read)?;
+    let state = loops.state(read, name)?;
     if state.version == 0 && !name.path(loops.cwd()).exists() {
         return Err(LoopError::Unknown(name.to_string()));
     }
@@ -185,6 +193,7 @@ pub fn loop_view(
         at,
         summary: summary(
             loops,
+            read,
             name,
             &state,
             (file.as_ref(), invalid.as_deref()),
@@ -203,13 +212,18 @@ pub fn loop_view(
         answered_through: state.position,
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
-        messages_to: loops.messages_to(name)?.as_str().into(),
-        wakes: latest_wakes(loops, workspace, name, &state, now)?,
+        messages_to: {
+            // Where a message goes is read from the skill's profile, which
+            // nothing observes yet: the view is read again each longest wait.
+            read.polled();
+            loops.messages_to(name)?.as_str().into()
+        },
+        wakes: latest_wakes(loops, read, workspace, name, &state, now)?,
     })
 }
 
-pub(crate) fn position(loops: &Loops) -> Result<Position, LoopError> {
-    let (store, sequence) = loops.position()?;
+pub(crate) fn position(loops: &Loops, at: &impl At) -> Result<Position, LoopError> {
+    let (store, sequence) = loops.position(at)?;
     Ok(BTreeMap::from([(store, sequence)]))
 }
 
@@ -231,6 +245,7 @@ pub(crate) fn runs(
 /// doesn't validate.
 fn summary(
     loops: &Loops,
+    read: &Read<'_>,
     name: &LoopName,
     state: &LoopState,
     (runs, invalid): (Option<&LoopFile>, Option<&str>),
@@ -240,7 +255,7 @@ fn summary(
     let (state_name, why) = state_name(state, invalid);
     let live = match &state.live {
         Some(live) => {
-            let (waits_on, until) = waits_on(loops, &live.run)?;
+            let (waits_on, until) = waits_on(loops, read, &live.run)?;
             Some(LiveRun {
                 run: live.run.clone().into(),
                 since: live.at.clone(),
@@ -252,7 +267,7 @@ fn summary(
     };
     let mut open = Vec::new();
     for person in state.people.values() {
-        let (waits_on, until) = waits_on(loops, &person.run)?;
+        let (waits_on, until) = waits_on(loops, read, &person.run)?;
         open.push(OpenRun {
             run: person.run.clone().into(),
             method: person.method.clone().into(),
@@ -288,7 +303,7 @@ fn summary(
             .map(|last| {
                 Ok::<_, LoopError>(LastRun {
                     run: last.run.clone().into(),
-                    line: run_line(loops, name, &last.run)?,
+                    line: run_line(loops, read, name, &last.run)?,
                     at: last.at.clone(),
                     ending: last.ending.clone(),
                 })
@@ -297,7 +312,7 @@ fn summary(
         runs: run_counts(state),
         next_wake: loops
             .next(name, state, now)?
-            .inspect(|next| runx_runtime::kernel::read_model::observe_deadline((*next).into()))
+            .inspect(|next| read.observe_deadline((*next).into()))
             .map(stamp),
         retry_at: state.retry_at.map(stamp),
         failing: failing(name, state, &host.troubles),
@@ -311,7 +326,7 @@ fn summary(
                     run: pending.run.clone().into(),
                     at: pending.at.clone(),
                     wakes_on: proposed_wakes(&pending.proposal),
-                    acts_on: acts_on(loops, &pending.proposal, &pending.revision)?,
+                    acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
                     proposal: pending.proposal.clone(),
                     outdated: loops.outdated(state, pending)?,
                 })
@@ -476,8 +491,12 @@ fn failed(ending: &Ending) -> String {
 }
 
 /// What run `run` waits on, and until when when it's a time.
-pub(crate) fn waits_on(loops: &Loops, run: &str) -> Result<(WaitsOn, Option<String>), LoopError> {
-    Ok(waits_on_of(loops.waiting(run)?))
+pub(crate) fn waits_on(
+    loops: &Loops,
+    read: &Read<'_>,
+    run: &str,
+) -> Result<(WaitsOn, Option<String>), LoopError> {
+    Ok(waits_on_of(loops.waiting(read, run)?))
 }
 
 /// What a run that waits on `waits` waits on, as a view says it, and until
@@ -655,17 +674,15 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
 /// own record says of it.
 pub(crate) fn run_line(
     loops: &Loops,
+    read: &Read<'_>,
     name: &LoopName,
     run: &str,
 ) -> Result<Option<String>, LoopError> {
-    if let Some(line) = loops.history(name)?.line(run) {
-        return Ok(Some(line));
-    }
-    Ok(
-        runx_runtime::run_record::glance(&loops.env, &loops.cwd, run)
+    loops.history(read, name)?.line_or_else(run, || {
+        Ok(runx_runtime::run_record::glance(read, &loops.env, run)
             .map_err(|error| LoopError::Runtime(error.to_string()))?
-            .line(),
-    )
+            .line())
+    })
 }
 
 /// What would wake a proposed new loop, or the loop a change proposes new
@@ -692,6 +709,7 @@ pub(crate) fn proposed_wakes(proposal: &runx_contracts::loops::Proposal) -> Vec<
 /// its file while that's still the one the run read.
 pub(crate) fn acts_on(
     loops: &Loops,
+    read: &Read<'_>,
     proposal: &runx_contracts::loops::Proposal,
     revision: &str,
 ) -> Result<Option<ActsOn>, LoopError> {
@@ -702,7 +720,7 @@ pub(crate) fn acts_on(
     let Ok(name) = LoopName::new(target) else {
         return Ok(None);
     };
-    let bytes = match loops.read(&name)?.revisions.remove(revision) {
+    let bytes = match loops.state(read, &name)?.revisions.remove(revision) {
         Some((bytes, _)) => bytes.into_bytes(),
         None => match std::fs::read(name.path(loops.cwd())) {
             Ok(bytes) if crate::file::digest(&bytes) == revision => bytes,

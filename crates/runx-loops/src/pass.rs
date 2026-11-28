@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome};
+use runx_runtime::Read;
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
 use runx_runtime::registry::resolve::resolve_skill_path;
 use runx_runtime::run_record::{RunJudged, RunStanding, RunWaits};
@@ -163,7 +164,7 @@ impl Loops {
         // What an accepted proposal writes is on disk before the file is read.
         self.write_accepted(name, now)?;
         let valid = self.take_revision(name, now)?;
-        let mut state = self.read(name)?;
+        let mut state = self.state_now(name)?;
         // A stopped or paused loop still settles what its runs finish with.
         self.settle_live(
             name,
@@ -277,7 +278,7 @@ impl Loops {
             }],
             None,
         )?;
-        *state = self.read(name)?;
+        *state = self.state_now(name)?;
         Ok(())
     }
 
@@ -312,7 +313,7 @@ impl Loops {
         else {
             return Ok(true);
         };
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let file_digest = digest(bytes.as_bytes());
         let valid = parsed.is_ok();
         if valid
@@ -373,7 +374,7 @@ impl Loops {
                     }],
                     None,
                 )?;
-                *state = self.read(name)?;
+                *state = self.state_now(name)?;
                 continue;
             };
             let Some(due) = clock::due(trigger, frontier.anchor, frontier.covered_until, now)
@@ -405,7 +406,7 @@ impl Loops {
                 })
             };
             self.commit(name, state, &record, inbox.as_ref())?;
-            *state = self.read(name)?;
+            *state = self.state_now(name)?;
         }
         let due_wakes = state
             .wakes
@@ -428,7 +429,7 @@ impl Loops {
                     away: None,
                 }),
             )?;
-            *state = self.read(name)?;
+            *state = self.state_now(name)?;
         }
         Ok(())
     }
@@ -466,7 +467,7 @@ impl Loops {
         let file = state.active_file().transpose()?;
         let limit = file.as_ref().map_or(100, |file| file.policy.batch);
         Ok(self
-            .inbox_after(name, state.position, limit, u64::MAX)?
+            .inbox_after(self.store(), name, state.position, limit, u64::MAX)?
             .iter()
             .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through))
     }
@@ -492,7 +493,7 @@ impl Loops {
         for wake in state.wakes.values() {
             consider(wake.at);
         }
-        if state.live.is_none() && self.inbox_version(name)? > state.position {
+        if state.live.is_none() && self.inbox_version(self.store(), name)? > state.position {
             consider(state.retry_at.unwrap_or(now).max(now));
         }
         // Nothing wakes a loop past its end, which stops it (§20).
@@ -511,6 +512,7 @@ impl Loops {
         passed: &mut Passed,
     ) -> Result<(), LoopError> {
         let events = self.inbox_after(
+            self.store(),
             name,
             state.position,
             file.policy.batch,
@@ -552,7 +554,7 @@ impl Loops {
             return Ok(());
         }
         if state.setup.contains_key(&revision) {
-            *state = self.read(name)?;
+            *state = self.state_now(name)?;
         }
         let (day, start, end) = file.day_zone().day_bounds(now)?;
         let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
@@ -697,7 +699,7 @@ impl Loops {
         // How long it ran, on the real clock, so a wake that ends in this
         // pass ends when it did, not when the pass began.
         let ran = since(began);
-        *state = self.read(name)?;
+        *state = self.state_now(name)?;
         let ours = state.live.as_ref().is_some_and(|live| live.run == run);
         match started {
             Err(error) if !ours => {
@@ -738,7 +740,7 @@ impl Loops {
             }],
             None,
         )?;
-        *state = self.read(name)?;
+        *state = self.state_now(name)?;
         passed.couldnt = Some(why);
         Ok(())
     }
@@ -884,7 +886,7 @@ impl Loops {
                 }
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
-                *state = self.read(name)?;
+                *state = self.state_now(name)?;
                 passed.settled.push((live.run, ending));
                 Ok(())
             }
@@ -966,41 +968,67 @@ impl Loops {
                 record.extend(asks_done(state, &proposals.events, &stamp(ended)));
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
-                *state = self.read(name)?;
+                *state = self.state_now(name)?;
                 passed.settled.push((person.run, ending));
             }
         }
         Ok(())
     }
 
-    /// What run `run` waits on while it's open, or that it ended, so a
-    /// listing says a wake waiting on the person waits on them.
-    pub fn waiting(&self, run: &str) -> Result<RunWaits, LoopError> {
-        Ok(match self.judge(run)? {
-            Judged::Open(waiting) => waiting,
-            Judged::Ended { .. } => RunWaits::Ended,
+    /// What run `run` waits on at the moment `read` reads while it's open,
+    /// or that it ended, so a listing says a wake waiting on the person
+    /// waits on them. How a sealed run settles is a pass's to work out.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the run's record couldn't be read.
+    pub fn waiting(&self, read: &Read<'_>, run: &str) -> Result<RunWaits, LoopError> {
+        let standing = self.standing(read, run)?;
+        Ok(self.waits(read, &standing)?.0)
+    }
+
+    /// How run `run` stands now: open and on what it waits, or how it
+    /// ended, by its state, what it changed and who ended it (§7), its
+    /// standing and its judging read at one moment.
+    pub(crate) fn judge(&self, run: &str) -> Result<Judged, LoopError> {
+        self.moment(|read| {
+            let standing = self.standing(read, run)?;
+            match self.waits(read, &standing)? {
+                (RunWaits::Ended, judged) => self.sealed(run, &standing, &judged),
+                (waits, _) => Ok(Judged::Open(waits)),
+            }
         })
     }
 
-    /// How run `run` stands: open and on what it waits, or how it ended, by
-    /// its state, what it changed and who ended it (§7).
-    pub(crate) fn judge(&self, run: &str) -> Result<Judged, LoopError> {
-        let standing = runx_runtime::run_record::run_standing(&self.env, &self.cwd, run)
-            .map_err(|error| LoopError::Runtime(error.to_string()))?;
-        match self.waits(&standing)? {
-            (RunWaits::Ended, judged) => self.sealed(run, &standing, &judged),
-            (waits, _) => Ok(Judged::Open(waits)),
-        }
+    /// How run `run` stands at the moment `read` reads.
+    pub(crate) fn standing(&self, read: &Read<'_>, run: &str) -> Result<RunStanding, LoopError> {
+        runx_runtime::run_record::run_standing(read, &self.env, &self.cwd, run)
+            .map_err(|error| LoopError::Runtime(error.to_string()))
     }
 
-    /// What `standing`'s run waits on, as this host drives it, with what it
-    /// was judged by: a model's turn is the loop's own on a model whose spend
-    /// runx can bound, and the person's on any other.
-    pub(crate) fn waits(&self, standing: &RunStanding) -> Result<(RunWaits, RunJudged), LoopError> {
-        let judged = runx_runtime::run_record::run_judged(&self.env, &self.cwd, standing)
+    /// What `standing`'s run waits on, read at the moment `read` reads, as
+    /// this host drives it, with what it was judged by: a model's turn is
+    /// the person's where [`Self::turn_is_persons`] says.
+    pub(crate) fn waits(
+        &self,
+        read: &Read<'_>,
+        standing: &RunStanding,
+    ) -> Result<(RunWaits, RunJudged), LoopError> {
+        let judged = runx_runtime::run_record::run_judged(read, &self.env, standing)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
+        // Whose a model's turn is reads the model's config, which nothing
+        // observes yet: whatever shows it is read again each longest wait.
+        read.polled();
+        // A turn another driver works is that driver's: only the run's own
+        // turns are ever the person's.
+        let owns_a_turn = standing
+            .waiting
+            .iter()
+            .any(|waited| matches!(waited.request, ResolutionRequest::Turn { .. }));
         let waits = match standing.waits(&judged) {
-            RunWaits::Turn if self.bounded_model().is_err() => RunWaits::Person,
+            RunWaits::Turn if owns_a_turn && self.turn_is_persons(standing.run.driven) => {
+                RunWaits::Person
+            }
             waits => waits,
         };
         Ok((waits, judged))
@@ -1008,13 +1036,17 @@ impl Loops {
 
     /// Whether `request`, which a run waits on, is the person's to answer
     /// here, `driven` saying whether a driver holds the run: the run's own
-    /// rule, and a model's turn on a model whose spend runx can't bound,
-    /// which only the person can drive.
+    /// rule, and a model's turn where [`Self::turn_is_persons`] says.
     pub(crate) fn persons(&self, request: &ResolutionRequest, driven: bool) -> bool {
         runx_runtime::run_record::persons(request, driven)
-            || (matches!(request, ResolutionRequest::Turn { .. })
-                && !driven
-                && self.bounded_model().is_err())
+            || (matches!(request, ResolutionRequest::Turn { .. }) && self.turn_is_persons(driven))
+    }
+
+    /// The loop's one rule of whose a model's turn is: the loop's own to
+    /// drive on a model whose spend runx can bound, and the person's while
+    /// nothing drives it on any other, since only the person can drive it.
+    fn turn_is_persons(&self, driven: bool) -> bool {
+        !driven && self.bounded_model().is_err()
     }
 
     /// How run `run`, whose `standing` says it's sealed with nothing it
@@ -1112,8 +1144,11 @@ impl Loops {
             // answer: it moves past its batch, as one their no ended does.
             let refused_by_person =
                 matches!(ending, Ending::Failed { .. } | Ending::Unavailable { .. })
-                    && runx_runtime::run_record::glance(&self.env, &self.cwd, run)
-                        .map_err(|error| LoopError::Runtime(error.to_string()))?
+                    && self
+                        .moment(|read| {
+                            runx_runtime::run_record::glance(read, &self.env, run)
+                                .map_err(|error| LoopError::Runtime(error.to_string()))
+                        })?
                         .answers
                         .iter()
                         .any(|answer| {
@@ -1214,12 +1249,29 @@ impl Loops {
     /// The last output named `key` a step of run `run` itself recorded, as
     /// the step holds it: a packet in its envelope.
     pub(crate) fn last_output(&self, run: &str, key: &str) -> Result<Option<Value>, LoopError> {
+        // Every page of the run is read at one moment.
+        self.moment(|read| self.last_output_at(read, run, key))
+    }
+
+    /// The run's last output `key` as [`Self::last_output`] reads it, at the
+    /// moment `read` reads.
+    fn last_output_at(
+        &self,
+        read: &Read<'_>,
+        run: &str,
+        key: &str,
+    ) -> Result<Option<Value>, LoopError> {
         let mut cursor: Option<String> = None;
         let mut found = None;
         loop {
-            let page =
-                runx_runtime::run_record::read_run(&self.env, &self.cwd, run, cursor.as_deref())
-                    .map_err(|error| LoopError::Runtime(error.to_string()))?;
+            let page = runx_runtime::run_record::read_run(
+                read,
+                &self.env,
+                &self.cwd,
+                run,
+                cursor.as_deref(),
+            )
+            .map_err(|error| LoopError::Runtime(error.to_string()))?;
             for record in &page.events {
                 if record.stream.as_str() != run {
                     continue;
@@ -1421,7 +1473,7 @@ impl Loops {
             return Err(LoopError::Unknown(name.to_string()));
         };
         let file = parsed?;
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let revision = digest(bytes.as_bytes());
         if expected.is_some_and(|expected| expected != state.revision_token(&revision)) {
             return Err(LoopError::Moved(name.to_string()));
@@ -1449,7 +1501,7 @@ impl Loops {
             && state.pending.is_none()
         {
             self.record_setup(name, &state, &revision, &[])?;
-            return self.read(name);
+            return self.state_now(name);
         }
         let mut record = Vec::new();
         if state.removed || !state.revisions.contains_key(&revision) {
@@ -1471,7 +1523,7 @@ impl Loops {
             at: stamp(now),
         });
         self.commit(name, &state, &record, None)?;
-        self.read(name)
+        self.state_now(name)
     }
 
     fn check_setup(
@@ -1586,7 +1638,7 @@ impl Loops {
             .written(name)?
             .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
         let revision = digest(written.bytes.as_bytes());
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let setup =
             self.check_setup(name, &written.file?, state.connections.get(&revision), now)?;
         Ok(runx_contracts::views::LoopSetup {
@@ -1602,7 +1654,7 @@ impl Loops {
         revision: &str,
         now: DateTime<Utc>,
     ) -> Result<Vec<runx_contracts::SetupRequirement>, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         self.setup_at_revision(name, revision, now, &state)
             .map(|(_, requirements)| requirements)
     }
@@ -1644,7 +1696,7 @@ impl Loops {
         selection: &runx_contracts::admission::ConnectionSelection,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let (digest, needed) = self.setup_at_revision(name, revision, now, &state)?;
         let prior = state.connections.get(&digest);
         if uses
@@ -1702,7 +1754,7 @@ impl Loops {
         // A try that loses saw the record move: read it again and try until
         // this lands.
         loop {
-            let state = self.read(name)?;
+            let state = self.state_now(name)?;
             if state.version == 0 {
                 return Err(LoopError::Unknown(name.to_string()));
             }
@@ -1724,7 +1776,7 @@ impl Loops {
                 Err(LoopError::Moved(_)) => {}
                 committed => {
                     committed?;
-                    return self.read(name);
+                    return self.state_now(name);
                 }
             }
         }
@@ -1735,7 +1787,7 @@ impl Loops {
     pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<Wake, LoopError> {
         self.require(name)?;
         let identity = fresh("manual")?;
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let event = InboxEvent::Manual {
             identity,
             by: by.clone(),
@@ -1762,7 +1814,7 @@ impl Loops {
     /// Returns why the loop's record couldn't be read.
     pub fn woken(&self, name: &LoopName, wake: Wake) -> Result<Option<String>, LoopError> {
         let mut took = None;
-        self.each_fact_after(name, wake.after, |_, event| {
+        self.each_fact_after(self.store(), name, wake.after, |_, event| {
             if let RecordEvent::Woke {
                 run, from, through, ..
             } = event
@@ -1771,13 +1823,14 @@ impl Loops {
             {
                 took = Some(run);
             }
+            Ok(())
         })?;
         Ok(took)
     }
 
     /// Put `event` in loop `name`'s inbox, once for its identity.
     pub(crate) fn put(&self, name: &LoopName, event: &InboxEvent) -> Result<Committed, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         self.commit(name, &state, &[], Some(event))
     }
 
@@ -1789,7 +1842,7 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let Status::Paused { .. } = state.status else {
             return Err(LoopError::Refused(format!(
                 "loop {name} isn't paused: nothing to retry"
@@ -1807,7 +1860,7 @@ impl Loops {
             }],
             None,
         )?;
-        self.read(name)
+        self.state_now(name)
     }
 
     /// After a failure, move past its batch: the person's skip. The loop
@@ -1818,7 +1871,7 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<LoopState, LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         if state.live.is_some() {
             return Err(LoopError::Refused(format!(
                 "loop {name}'s wake is still open: answer or close its run with `runx resume`, then skip"
@@ -1849,11 +1902,11 @@ impl Loops {
             ],
             None,
         )?;
-        self.read(name)
+        self.state_now(name)
     }
 
     pub(crate) fn require(&self, name: &LoopName) -> Result<(), LoopError> {
-        if self.written(name)?.is_none() && self.read(name)?.version == 0 {
+        if self.written(name)?.is_none() && self.state_now(name)?.version == 0 {
             return Err(LoopError::Unknown(name.to_string()));
         }
         Ok(())
@@ -1957,7 +2010,7 @@ impl Loops {
         let here = driven == Driven::Here;
         // One that ended since is settled first, so it isn't taken as open.
         // Only a start driven here takes the loop's other open runs further.
-        let mut state = self.read(name)?;
+        let mut state = self.state_now(name)?;
         self.settle_people(name, &mut state, now, &mut Passed::default(), here)?;
         let file = match state.active_file() {
             Some(file) => file?,
@@ -2117,7 +2170,7 @@ impl Loops {
         } else {
             self.orchestrator.submit_claimed(&request, method, claimed)
         };
-        let mut after = self.read(name)?;
+        let mut after = self.state_now(name)?;
         let ours = after.people.get(method).is_some_and(|live| live.run == run);
         let result = match started {
             // The record moved before the claim committed: no run started.
@@ -2268,7 +2321,10 @@ mod tests {
         let file = |name: &str| -> Result<LoopFile, Box<dyn std::error::Error>> {
             let name = LoopName::new(name)?;
             loops.start(&name, &kam(), Utc::now())?;
-            Ok(loops.read(&name)?.active_file().ok_or("no active file")??)
+            Ok(loops
+                .state_now(&name)?
+                .active_file()
+                .ok_or("no active file")??)
         };
         let (plain, budgeted) = (file("plain")?, file("budgeted")?);
 
@@ -2371,7 +2427,7 @@ mod tests {
                         if guidance.as_str().contains("no model is set up"))),
             "{result:?}"
         );
-        assert_eq!(loops.state(&lines)?.status, Status::New);
+        assert_eq!(loops.state_now(&lines)?.status, Status::New);
         Ok(())
     }
 
@@ -2390,7 +2446,7 @@ mod tests {
         let now = Utc::now();
         loops.start(&name, &kam(), now)?;
         loops.run_now(&name, &kam())?;
-        let mut state = loops.read(&name)?;
+        let mut state = loops.state_now(&name)?;
         let file = state.active_file().ok_or("no active file")??;
         giving_way.store(true, std::sync::atomic::Ordering::Release);
         let mut passed = Passed::default();
@@ -2413,7 +2469,7 @@ mod tests {
             matches!(next.settled.as_slice(), [(settled, Ending::Answered { .. })] if *settled == run),
             "{next:?}"
         );
-        assert_eq!(loops.state(&name)?.position, 1);
+        assert_eq!(loops.state_now(&name)?.position, 1);
         Ok(())
     }
 
@@ -2427,7 +2483,7 @@ mod tests {
         let now = Utc::now();
         loops.start(&name, &kam(), now)?;
         loops.run_now(&name, &kam())?;
-        let mut state = loops.read(&name)?;
+        let mut state = loops.state_now(&name)?;
         let file = state.active_file().ok_or("no active file")??;
         // The person stops it after the wake read the record, before its
         // claim commits. The stale claim starts nothing and changes nothing.
@@ -2451,7 +2507,7 @@ mod tests {
         loops.start(&name, &kam(), now)?;
         let next = loops.pass(&name, now)?;
         assert!(next.woke.is_some(), "{next:?}");
-        assert_eq!(loops.state(&name)?.position, 1);
+        assert_eq!(loops.state_now(&name)?.position, 1);
         Ok(())
     }
 }

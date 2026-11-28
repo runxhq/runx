@@ -17,12 +17,18 @@ pub const CALL_ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_se
 /// command given, as whom a session's channel vouches for. Both block; the
 /// server runs them apart from its own runtime.
 pub trait ControlHost: Send + Sync + 'static {
-    /// The view at `uri`, one JSON document for each workspace it spans.
+    /// The view at `uri`, one JSON document for each workspace it spans,
+    /// read for `reading`, which keeps what it read.
     ///
     /// # Errors
     ///
     /// Returns why the view can't be read, said to the client.
-    fn read(&self, by: &Answerers, uri: &str) -> Result<Vec<Value>, String>;
+    fn read(
+        &self,
+        by: &Answerers,
+        uri: &str,
+        reading: &crate::kernel::read_model::Reading,
+    ) -> Result<Vec<Value>, String>;
 
     /// Give the command tool `tool` names, with `arguments`.
     ///

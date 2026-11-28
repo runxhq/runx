@@ -615,7 +615,7 @@ fn a_load_waiting_on_trust_reads_back_the_package_it_bound() -> TestResult {
     )?;
     drop(turn);
 
-    let read = serde_json::to_value(runx_runtime::run_record::read_run(
+    let read = serde_json::to_value(crate::support::at_once::read_run(
         &ws.env(),
         &ws.root,
         &run_id,

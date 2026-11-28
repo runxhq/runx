@@ -1,12 +1,13 @@
 //! Exact retained claims, addressed by the receipt that seals them. Reading a
 //! claim never replays a run or resolves its current skill package.
 
+use crate::kernel::store::Source;
 use std::collections::BTreeSet;
 
 use runx_contracts::{JsonObject, Receipt};
 use serde::Deserialize;
 
-use super::{Blob, CallOutcomeEvent, KernelStore, RunEvent, RunRecordError, calls_key};
+use super::{Blob, CallOutcomeEvent, RunEvent, RunRecordError, calls_key};
 
 #[derive(Deserialize)]
 struct RetainedClaim {
@@ -16,7 +17,7 @@ struct RetainedClaim {
 }
 
 pub(crate) fn retained_claim(
-    store: &KernelStore,
+    store: &impl Source,
     receipt: &Receipt,
 ) -> Result<Option<JsonObject>, RunRecordError> {
     let Some((run_id, fragment)) = receipt
@@ -57,7 +58,7 @@ pub(crate) fn retained_claim(
 
 /// The claim the step or call that sealed `receipt` retained, on `stream`.
 fn claim_on(
-    store: &KernelStore,
+    store: &impl Source,
     receipt: &Receipt,
     receipt_blob: &Blob,
     run_id: &str,

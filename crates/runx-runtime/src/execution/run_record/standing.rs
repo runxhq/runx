@@ -3,21 +3,22 @@
 //! ([`crate::kernel::read_model`]) and worked out again when its record
 //! moves. Whether a driver holds it now is read as it's shown, never held.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use runx_contracts::{
     ResolutionRequest, RunOutcome, RunReadSummary, RunState, WaitedRequest, WaitedTurn,
 };
 
-use super::read::{Leaving, RunChanges, claims, invalid, others_turns, reason, stop};
+use super::read::{
+    ClaimProjection, Leaving, RunChanges, claims, invalid, others_turns, reason, stop,
+};
 use super::{
     RunEvent, RunRecordError, Started, Stranded, driven, held, standing, standing_event,
-    stopped_why, truthful, validate_run_id, waiting_requests,
+    stopped_why, stranded_by, truthful, validate_run_id, waiting_requests,
 };
-use crate::kernel::read_model::{Reducer, pull};
-use crate::kernel::store::KernelStore;
+use crate::kernel::read_model::{Fold, Reducer, pull};
+use crate::kernel::store::{Read, Source};
 use crate::paths::RunxPaths;
 
 /// How a run stands: its summary, with whether a driver holds it now, and
@@ -31,18 +32,23 @@ pub struct RunStanding {
     pub turns: Vec<WaitedTurn>,
     /// The request its step is held on, while it's paused.
     pub pending_request_id: Option<String>,
+    /// When the bounded retry it's held on is due, as its hold records it,
+    /// by the engine's rule ([`super::retry_due`]).
+    pub retry_due: Option<DateTime<Utc>>,
     /// What stopped it short, as its record holds it.
     pub stopped: Option<crate::Failure>,
 }
 
 /// What a host judges a run by beside how it stands, read only where its
 /// state needs it: while it's stopped or paused, whether this runx can go on
-/// with it; while it's paused, whether a person's answer waits for a driver;
-/// once it's sealed, what its tree changed.
+/// with it; while it's paused, which of the requests it waits on a person's
+/// answer waits for a driver on; once it's sealed, what its tree changed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunJudged {
     pub stranded: Option<Stranded>,
-    pub answered: bool,
+    /// The requests it waits on, by address, whose answers wait for a
+    /// driver: no one is asked them again.
+    pub answered: BTreeSet<String>,
     pub changes: RunChanges,
 }
 
@@ -109,7 +115,7 @@ impl RunStanding {
             RunState::Stopped => RunWaits::Orphaned,
             RunState::Paused if driven => RunWaits::Driving,
             RunState::Paused if judged.stranded.is_some() => RunWaits::Stranded,
-            RunState::Paused if judged.answered => RunWaits::Answered,
+            RunState::Paused if !judged.answered.is_empty() => RunWaits::Answered,
             RunState::Paused => {
                 let mut waits = None;
                 for waited in &self.waiting {
@@ -121,17 +127,11 @@ impl RunStanding {
                                 DateTime::from_timestamp_millis(*until)
                                     .map_or(RunWaits::Person, RunWaits::Until)
                             }
-                            ResolutionRequest::Retry {
-                                retry_after_seconds,
-                                ..
-                            } => DateTime::parse_from_rfc3339(self.run.updated_at.as_str())
-                                .ok()
-                                .and_then(|at| {
-                                    at.with_timezone(&Utc).checked_add_signed(Duration::seconds(
-                                        i64::try_from(*retry_after_seconds).unwrap_or(i64::MAX),
-                                    ))
-                                })
-                                .map_or(RunWaits::Person, RunWaits::Until),
+                            // When its hold says it's due; one whose hold says
+                            // nothing is due already.
+                            ResolutionRequest::Retry { .. } => RunWaits::Until(
+                                self.retry_due.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+                            ),
                             ResolutionRequest::Turn { .. } => RunWaits::Turn,
                             _ => RunWaits::Person,
                         }
@@ -167,43 +167,69 @@ fn outranks(waits: Option<RunWaits>, this: RunWaits) -> RunWaits {
     }
 }
 
-/// How run `run_id` of the workspace at `cwd` stands.
+/// How run `run_id` of the workspace at `cwd` stands, at the moment `read`
+/// reads.
 ///
 /// # Errors
 ///
 /// Returns that there's no such run, or why its record couldn't be read.
 pub fn run_standing(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
     cwd: &std::path::Path,
     run_id: &str,
 ) -> Result<RunStanding, RunRecordError> {
     let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
-    standing_in(&store, &paths, validate_run_id(run_id)?, bound(env))
+    standing_in(read, &paths, validate_run_id(run_id)?, bound(env))
         .and_then(|standing| standing.ok_or_else(|| unknown(run_id)))
 }
 
-/// How run `run_id` of `store` stands, read in the paths `paths` give it;
-/// none for a stream that isn't a run's. `bound` bounds how many runs'
-/// standings are kept.
+/// How run `run_id` stands at the moment `read` reads, in the paths `paths`
+/// give it; none for a stream that isn't a run's. `bound` bounds how many
+/// runs' standings are kept. Whether a driver holds it is read wherever it's
+/// shown: a sealed run's driver may hold it still.
 pub(super) fn standing_in(
-    store: &Arc<KernelStore>,
+    read: &Read<'_>,
     paths: &RunxPaths,
     run_id: &str,
     bound: usize,
 ) -> Result<Option<RunStanding>, RunRecordError> {
-    let stood = pull(&Standings, store, &run_id.to_owned(), bound)?;
+    let stood = pull(&Standings, read, &run_id.to_owned(), bound)?;
     let Some(stood) = stood.as_ref() else {
         return Ok(None);
     };
+    Ok(Some(standing_of(
+        stood,
+        paths,
+        run_id,
+        driven(read, paths, run_id)?,
+    )))
+}
+
+/// Run `run_id` as a listing shows it at the moment `read` reads, which
+/// shows no driver: its lock is read only for a run its record holds
+/// running, which has stopped when nothing drives it.
+pub(super) fn listed_in(
+    read: &Read<'_>,
+    paths: &RunxPaths,
+    run_id: &str,
+    bound: usize,
+) -> Result<Option<super::RunListEntry>, RunRecordError> {
+    let stood = pull(&Standings, read, &run_id.to_owned(), bound)?;
+    let Some(stood) = stood.as_ref() else {
+        return Ok(None);
+    };
+    let driven = stood.state == RunState::Running && driven(read, paths, run_id)?;
+    Ok(Some(super::list_entry(standing_of(
+        stood, paths, run_id, driven,
+    ))))
+}
+
+/// How run `run_id` stands from `stood`, with whether a driver holds it.
+fn standing_of(stood: &Stood, paths: &RunxPaths, run_id: &str, driven: bool) -> RunStanding {
     let started = &stood.started;
-    // A run's lock is read only where it can change what's shown: a run
-    // recorded running stops when nothing drives it, and a paused run's
-    // driver works what it waits on.
-    let driven =
-        matches!(stood.state, RunState::Running | RunState::Paused) && driven(paths, run_id)?;
     let state = truthful(stood.state, driven);
-    Ok(Some(RunStanding {
+    RunStanding {
         run: RunReadSummary {
             run_id: run_id.into(),
             skill: started.skill.as_str().into(),
@@ -230,8 +256,9 @@ pub(super) fn standing_in(
         waiting: stood.waiting.clone(),
         turns: stood.turns.clone(),
         pending_request_id: stood.pending_request_id.clone(),
+        retry_due: stood.retry_due,
         stopped: stood.stop.clone(),
-    }))
+    }
 }
 
 fn unknown(run_id: &str) -> RunRecordError {
@@ -264,10 +291,11 @@ pub(super) struct Stood {
     waiting: Vec<WaitedRequest>,
     turns: Vec<WaitedTurn>,
     pending_request_id: Option<String>,
+    retry_due: Option<DateTime<Utc>>,
 }
 
-/// The reducer of a run's standing: worked out again from its record, in
-/// one snapshot, each time something it read moves.
+/// The reducer of a run's standing: worked out again from its record, at
+/// one moment, each time something it read moves.
 struct Standings;
 
 impl Reducer for Standings {
@@ -279,18 +307,18 @@ impl Reducer for Standings {
 
     fn advance(
         &self,
-        store: &Arc<KernelStore>,
+        fold: &Fold<'_>,
         run_id: &String,
         stood: &mut Option<Stood>,
         _from: u64,
         _to: u64,
     ) -> Result<(), RunRecordError> {
-        *stood = stood_in(store, run_id)?;
+        *stood = stood_in(fold, run_id)?;
         Ok(())
     }
 }
 
-fn stood_in(store: &Arc<KernelStore>, run_id: &str) -> Result<Option<Stood>, RunRecordError> {
+fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecordError> {
     let Some(first) = store.first::<RunEvent>(run_id)? else {
         return Ok(None);
     };
@@ -318,14 +346,16 @@ fn stood_in(store: &Arc<KernelStore>, run_id: &str) -> Result<Option<Stood>, Run
         })
         .collect::<Result<Vec<_>, RunRecordError>>()?;
     let (waiting, turns) = others_turns(store, run_id, started.driver, waiting)?;
-    let pending_request_id = match latest.event {
+    let held = match latest.event {
         RunEvent::Suspended(_) | RunEvent::SetupChanged(_) | RunEvent::Started(_)
             if state == RunState::Paused =>
         {
-            held(store, run_id)?.map(|held| held.request.id)
+            held(store, run_id)?
         }
         _ => None,
     };
+    let retry_due = held.as_ref().and_then(|held| held.retry_due);
+    let pending_request_id = held.map(|held| held.request.id);
     Ok(Some(Stood {
         stop: stop(store, run_id, &latest.event)?,
         started,
@@ -336,19 +366,20 @@ fn stood_in(store: &Arc<KernelStore>, run_id: &str) -> Result<Option<Stood>, Run
         waiting,
         turns,
         pending_request_id,
+        retry_due,
     }))
 }
 
-/// What a host judges run `run_id` of the workspace at `cwd` by, given how
-/// it stands: what its state needs, held as a model of its record and worked
-/// out again as that moves.
+/// What a host judges the run `standing` is of by, at the moment `read`
+/// reads, which `standing` was read at: what its state needs, held as a model
+/// of its record and worked out again as that moves.
 ///
 /// # Errors
 ///
 /// Returns why the run's record couldn't be read.
 pub fn run_judged(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
     standing: &RunStanding,
 ) -> Result<RunJudged, RunRecordError> {
     // Whether a driver holds it is read, never held: a paused run a driver
@@ -358,15 +389,13 @@ pub fn run_judged(
         RunState::Paused if standing.run.driven => return Ok(RunJudged::default()),
         _ => {}
     }
-    let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
     let run_id = standing.run.run_id.as_str();
-    Ok((*pull(&Judgings, &store, &run_id.to_owned(), bound(env))?).clone())
+    Ok((*pull(&Judgings, read, &run_id.to_owned(), bound(env))?).clone())
 }
 
 /// The reducer of what a host judges a run by: worked out again from its
-/// record, in one snapshot, each time something it read moves, for the
-/// state the record holds it in.
+/// record, at one moment, each time something it read moves, for the state
+/// the record holds it in, by the engine's own rules.
 struct Judgings;
 
 impl Reducer for Judgings {
@@ -377,25 +406,35 @@ impl Reducer for Judgings {
 
     fn advance(
         &self,
-        store: &Arc<KernelStore>,
+        fold: &Fold<'_>,
         run_id: &String,
         judged: &mut RunJudged,
         _from: u64,
         _to: u64,
     ) -> Result<(), RunRecordError> {
-        let latest = standing_event(store, run_id)?.ok_or_else(|| unknown(run_id))?;
+        let latest = standing_event(fold, run_id)?.ok_or_else(|| unknown(run_id))?;
         let (state, ..) = standing(&latest.event);
+        let stranded = match fold.first::<RunEvent>(run_id)?.map(|first| first.event) {
+            Some(RunEvent::Started(started))
+                if matches!(state, RunState::Running | RunState::Paused) =>
+            {
+                stranded_by(&started, || {
+                    ClaimProjection::default()
+                        .in_flight(fold, crate::kernel::store::tree_of(run_id))
+                })?
+            }
+            _ => None,
+        };
         *judged = RunJudged {
-            stranded: if matches!(state, RunState::Running | RunState::Paused) {
-                super::RunLog::open(Arc::clone(store), run_id)?.stranded()?
+            stranded,
+            answered: if state == RunState::Paused {
+                crate::execution::skill_front::answers_waiting(fold, run_id)
+                    .map_err(|error| invalid(run_id, error.to_string()))?
             } else {
-                None
+                BTreeSet::new()
             },
-            answered: state == RunState::Paused
-                && crate::execution::skill_front::answer_waits(Arc::clone(store), run_id)
-                    .map_err(|error| invalid(run_id, error.to_string()))?,
             changes: if state == RunState::Sealed {
-                claims(store, run_id, Leaving::World)?
+                claims(fold, run_id, Leaving::World)?
             } else {
                 RunChanges::default()
             },

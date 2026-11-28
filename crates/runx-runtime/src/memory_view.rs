@@ -5,7 +5,6 @@
 //! store a call there would reach.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use runx_contracts::JsonObject;
 use runx_contracts::views::{
@@ -20,18 +19,28 @@ use crate::{Instances, KernelStore, RunxPaths};
 const MEMORY: &str = "runx/memory";
 const DISABLED: &str = "memory.disabled";
 
-/// The memory the runs of the workspace at `cwd` keep: the store they keep
-/// it in, by path, its position, and its entries, newest kept first.
+/// The memory the runs of the workspace `read` reads keep: the store they keep
+/// it in, by its key (the digest of its path, as a view names a store), its
+/// position, and its entries, newest kept first.
 ///
 /// # Errors
 ///
 /// Returns why the store couldn't be found or read.
 pub fn workspace_memory(
+    read: &crate::kernel::store::Read<'_>,
     env: &BTreeMap<String, String>,
-    cwd: &Path,
 ) -> Result<(String, u64, Vec<MemoryEntry>), String> {
-    let paths = RunxPaths::resolve(env, cwd);
-    let parameters = private_parameters(env, &paths)?;
+    // Where a call would read it is read at the moment `read` reads; the
+    // private store holds no revision yet, so whoever shows it reads it
+    // again each longest wait.
+    if let Some(reading) = read.reading() {
+        reading.polled();
+    }
+    let parameters = private_connector()
+        .and_then(|private| {
+            Instances::resolve_at(read, &private, env).map_err(|error| error.to_string())
+        })
+        .map(|instance| instance.parameters)?;
     let (path, position, events) =
         private_events(env, &parameters, MEMORY).map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
@@ -46,7 +55,7 @@ pub fn workspace_memory(
         entries.extend(entry(&history));
     }
     entries.sort_by(|left, right| right.kept.cmp(&left.kept));
-    Ok((path.display().to_string(), position, entries))
+    Ok((KernelStore::key_of(&path), position, entries))
 }
 
 /// The parameters of the `private` instance the runs of the workspace at
@@ -55,15 +64,20 @@ pub(crate) fn private_parameters(
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,
 ) -> Result<JsonObject, String> {
-    let private = ConnectorScope::runtime_capabilities()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .find(|connector| connector.name.as_str() == crate::drivers::store::PRIVATE)
-        .ok_or("runx carries no private connector")?;
+    let private = private_connector()?;
     Instances::new(KernelStore::for_project(paths).map_err(|error| error.to_string())?)
         .resolve(&private, env)
         .map(|instance| instance.parameters)
         .map_err(|error| error.to_string())
+}
+
+/// The `private` connector runx carries.
+fn private_connector() -> Result<std::sync::Arc<crate::LoadedConnector>, String> {
+    ConnectorScope::runtime_capabilities()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|connector| connector.name.as_str() == crate::drivers::store::PRIVATE)
+        .ok_or_else(|| "runx carries no private connector".to_owned())
 }
 
 /// One key's events, in version order, as the entry it is now: none when

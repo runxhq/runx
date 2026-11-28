@@ -1,3 +1,4 @@
+use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -70,7 +71,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
     assert_eq!(fs::read_to_string(root.join("gone.md"))?, "gone\n");
     assert!(!root.join("made").exists(), "a directory it made is gone");
-    let events = store.read::<BundleEvent>("run_journal")?;
+    let events = store.read_stream::<BundleEvent>("run_journal")?;
     assert!(matches!(
         events.last().map(|recorded| &recorded.event),
         Some(BundleEvent::Ended(ended)) if ended.outcome == Outcome::RolledBack
@@ -78,7 +79,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
     // Recovering again changes nothing.
     recover(&store, "run_journal", root, || lock(&env, root))?;
     assert_eq!(
-        store.read::<BundleEvent>("run_journal")?.len(),
+        store.read_stream::<BundleEvent>("run_journal")?.len(),
         events.len()
     );
 
@@ -131,7 +132,7 @@ fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult 
     );
     assert!(root.join("gone.md").is_dir());
     assert!(!root.join("made/new.md").exists());
-    let events = store.read::<BundleEvent>("run_journal")?;
+    let events = store.read_stream::<BundleEvent>("run_journal")?;
     assert!(matches!(
         events.last().map(|recorded| &recorded.event),
         Some(BundleEvent::Ended(ended))
@@ -170,7 +171,7 @@ fn a_rollback_never_follows_a_directory_turned_link_out_of_the_workspace() -> Te
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
     recover(&store, "run_journal", root, || lock(&env, root))?;
     assert_eq!(fs::read_to_string(outside.path().join("new.md"))?, "new\n");
-    let events = store.read::<BundleEvent>("run_journal")?;
+    let events = store.read_stream::<BundleEvent>("run_journal")?;
     assert!(matches!(
         events.last().map(|recorded| &recorded.event),
         Some(BundleEvent::Ended(ended)) if ended.left == ["made/new.md", "made"]
@@ -204,7 +205,7 @@ fn a_rollback_follows_no_link_and_rolls_back_a_moved_workspace_where_it_is() -> 
             Ok(env)
         };
     let left = |store: &crate::kernel::store::KernelStore| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        match store.read::<BundleEvent>("run_journal")?.pop().map(|recorded| recorded.event) {
+        match store.read_stream::<BundleEvent>("run_journal")?.pop().map(|recorded| recorded.event) {
             Some(BundleEvent::Ended(ended)) => Ok(ended.left),
             _ => Err("the bundle didn't end".into()),
         }

@@ -18,6 +18,7 @@
 //! before the retry's own attempt can't lose what the earlier one left
 //! uncertain.
 
+use crate::kernel::store::Source as _;
 use serde::{Deserialize, Serialize};
 
 use runx_contracts::sha256_prefixed;
@@ -179,7 +180,7 @@ pub(crate) fn entries(
     role: Role,
 ) -> Result<Vec<Entry>, LinkError> {
     let mut entries = Vec::new();
-    for recorded in store.read::<LinkEvent>(&key(claim, role))? {
+    for recorded in store.read_stream::<LinkEvent>(&key(claim, role))? {
         let (stream, version, recorded_role, attempts) = match recorded.event {
             LinkEvent::Attempt {
                 claim_stream,

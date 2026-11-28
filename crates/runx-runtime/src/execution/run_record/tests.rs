@@ -11,6 +11,8 @@ use crate::adapter::InvocationOutput;
 use crate::execution::engine::StepRun;
 use crate::receipts::{RunScope, RuntimeReceiptSignatureConfig, step_receipt, workflow_receipt};
 
+use super::test_reads::{glance, list_runs, read_run, run_judged, run_standing, run_view};
+
 fn signature() -> RuntimeReceiptSignatureConfig {
     RuntimeReceiptSignatureConfig::fixture().expect("fixture signer")
 }
@@ -422,7 +424,7 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
         parent
             .record_child_hold("drafts", 1, child.run_id())
             .unwrap();
-        super::read_run(&env, root.path(), run, None).unwrap()
+        read_run(&env, root.path(), run, None).unwrap()
     };
     let opaque = read("run_opaque_1", RunDriver::Managed);
     assert!(opaque.waiting.is_empty(), "{:?}", opaque.waiting);
@@ -1445,9 +1447,22 @@ fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
 /// A call of step `step_id` settled by `outcome`, as a turn or a script
 /// records it.
 fn record_call(log: &RunLog, step_id: &str, index: u32, outcome: &CallOutcome) {
+    record_call_in(log, step_id, 1, index, &JsonObject::new(), outcome);
+}
+
+/// Record call `index` of attempt `attempt` of step `step_id`, made with
+/// `input`.
+fn record_call_in(
+    log: &RunLog,
+    step_id: &str,
+    attempt: u32,
+    index: u32,
+    input: &JsonObject,
+    outcome: &CallOutcome,
+) {
     log.record_call(&CallRecord {
         step_id,
-        attempt: 1,
+        attempt,
         turn: None,
         index,
         call_id: None,
@@ -1455,7 +1470,7 @@ fn record_call(log: &RunLog, step_id: &str, index: u32, outcome: &CallOutcome) {
             tool: "fs.write".into(),
         },
         context: &[],
-        input: &JsonObject::new(),
+        input,
         outcome,
         outputs: &[],
         standing: None,
@@ -1501,7 +1516,11 @@ fn a_glance_counts_what_a_call_asks_as_asked() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_glance_1").unwrap();
     start(&log, &JsonObject::new());
-    let glance = || glance::fold(&store, "run_glance_1", 64).unwrap();
+    let glance = || {
+        store
+            .read(|read| glance::fold(read, "run_glance_1", 64))
+            .unwrap()
+    };
 
     let first = approval("ask/1");
     record_call(&log, "ask", 1, &pending(&first));
@@ -1541,7 +1560,11 @@ fn a_glance_asks_nothing_a_step_or_a_call_has_put_behind_it() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_glance_2").unwrap();
     start(&log, &JsonObject::new());
-    let glance = || glance::fold(&store, "run_glance_2", 64).unwrap();
+    let glance = || {
+        store
+            .read(|read| glance::fold(read, "run_glance_2", 64))
+            .unwrap()
+    };
     let retry_of = |at: &str| {
         crate::execution::engine::unsettled_retry(
             log.address(&format!("{at}/retry")),
@@ -2295,7 +2318,7 @@ fn a_calls_packet_is_written_once_its_artifact_which_the_record_names_and_replay
 
     // The record keeps the packet's place and the field it holds inline.
     let event = store
-        .read::<RunEvent>(&calls_key("run_held", "script", 1))
+        .read_stream::<RunEvent>(&calls_key("run_held", "script", 1))
         .unwrap()
         .remove(0)
         .event;
@@ -2923,10 +2946,18 @@ fn models(
     env: &BTreeMap<String, String>,
     workspace: &std::path::Path,
     run_id: &str,
-) -> (RunGlance, RunStanding, runx_contracts::views::RunView) {
+) -> (
+    RunGlance,
+    RunStanding,
+    RunJudged,
+    runx_contracts::views::RunView,
+) {
+    let standing = run_standing(env, workspace, run_id).unwrap();
+    let judged = run_judged(env, workspace, &standing).unwrap();
     (
         glance(env, workspace, run_id).unwrap(),
-        run_standing(env, workspace, run_id).unwrap(),
+        standing,
+        judged,
         run_view(env, workspace, run_id).unwrap(),
     )
 }
@@ -2942,7 +2973,7 @@ fn a_runs_models_folded_on_are_its_models_worked_out_whole() {
     let log = RunLog::open(Arc::clone(&store), "run_models").unwrap();
     let same = |when: &str| {
         let held = models(&env, at, "run_models");
-        crate::kernel::read_model::forget(store.path());
+        crate::kernel::read_model::forget(&store);
         assert_eq!(held, models(&env, at, "run_models"), "{when}");
     };
     start(&log, &JsonObject::new());
@@ -2950,6 +2981,28 @@ fn a_runs_models_folded_on_are_its_models_worked_out_whole() {
     let asked = approval("ask/1");
     record_call(&log, "ask", 1, &pending(&asked));
     same("its call asks");
+    // The same call made again in a later attempt, with another input.
+    let input = |path: &str| {
+        JsonObject::from_iter([("path".to_owned(), JsonValue::String(path.to_owned()))])
+    };
+    record_call_in(
+        &log,
+        "copy",
+        1,
+        1,
+        &input("a.txt"),
+        &pending(&approval("copy/1")),
+    );
+    same("a call's first attempt");
+    record_call_in(
+        &log,
+        "copy",
+        2,
+        1,
+        &input("b.txt"),
+        &pending(&approval("copy/1")),
+    );
+    same("the call made again");
     log.record_answer(&persons_answer(&asked, "ask/1")).unwrap();
     same("the person answers");
     let read = step("run_models", "ask");
@@ -2996,6 +3049,113 @@ fn a_run_its_driver_let_go_is_shown_driven_by_nobody() {
     assert_eq!(waits(), (false, RunWaits::Person));
 }
 
+/// The test binary, run as another process, holds the driver lock of run
+/// `RUNX_HOLD_LOCK_RUN` in the workspace at `RUNX_HOLD_LOCK_AT`, says so on
+/// its error output (the test harness writes its own lines to the other),
+/// and holds it until it's killed. Run alone, it does nothing.
+#[test]
+fn another_process_drives_a_run() {
+    let (Some(at), Ok(run)) = (
+        std::env::var_os("RUNX_HOLD_LOCK_AT"),
+        std::env::var("RUNX_HOLD_LOCK_RUN"),
+    ) else {
+        return;
+    };
+    let at = std::path::PathBuf::from(at);
+    let env = BTreeMap::from([(
+        crate::paths::RUNX_PROJECT_DIR_ENV.to_owned(),
+        at.join(".runx").display().to_string(),
+    )]);
+    let _lock = DriverLock::acquire(&crate::paths::RunxPaths::resolve(&env, &at), &run).unwrap();
+    std::io::Write::write_all(&mut std::io::stderr(), b"held\n").unwrap();
+    // Held until this process is killed: its input never ends first.
+    let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+}
+
+/// A run another process drives is shown driven, and once that process is
+/// killed, with nothing committed, what showed it driven no longer stands
+/// and the run is shown driven by nobody.
+#[test]
+fn a_run_whose_driver_was_killed_is_shown_driven_by_nobody() {
+    use std::io::BufRead as _;
+    let workspace = tempfile::tempdir().unwrap();
+    let (env, store) = project_env(&workspace);
+    let at = workspace.path();
+    let log = RunLog::open(Arc::clone(&store), "run_killed").unwrap();
+    start(&log, &JsonObject::new());
+    log.record_request("send", 1, &approval("send.approval"))
+        .unwrap();
+    let mut driver = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "execution::run_record::tests::another_process_drives_a_run",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("RUNX_HOLD_LOCK_AT", at)
+        .env("RUNX_HOLD_LOCK_RUN", "run_killed")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(driver.stderr.take().unwrap()).lines();
+    assert!(
+        said.any(|line| line.is_ok_and(|line| line == "held")),
+        "the driver took its lock"
+    );
+    let reading = crate::kernel::read_model::Reading::new();
+    let shown = reading
+        .read(&store, |read| super::run_view(read, &env, at, "run_killed"))
+        .unwrap();
+    let read = reading.finish();
+    assert!(shown.run.driven, "shown driven while its driver holds it");
+    assert!(read.observations_stand());
+    let position = store.position().unwrap();
+    driver.kill().unwrap();
+    driver.wait().unwrap();
+    assert_eq!(store.position().unwrap(), position, "nothing was committed");
+    assert!(
+        !read.observations_stand(),
+        "what showed it driven no longer stands"
+    );
+    assert!(!run_view(&env, at, "run_killed").unwrap().run.driven);
+}
+
+/// A run its driver sealed is shown driven while the driver holds it still,
+/// and driven by nobody once the driver lets it go: whoever waits for a
+/// sealed run's driver to let go before reading its result reads it then.
+#[test]
+fn a_sealed_run_is_shown_driven_while_its_driver_holds_it() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (env, store) = project_env(&workspace);
+    let at = workspace.path();
+    let log = RunLog::open(Arc::clone(&store), "run_sealing").unwrap();
+    start(&log, &JsonObject::new());
+    let paths = crate::paths::RunxPaths::resolve(&env, at);
+    let lock = DriverLock::acquire(&paths, "run_sealing").unwrap();
+    let read = step("run_sealing", "ask");
+    log.record_step(&read, &[]).unwrap();
+    let receipt = workflow_receipt(
+        RunScope {
+            run_id: "run_sealing",
+            workflow_name: "models",
+        },
+        &[read],
+        "2026-10-09T00:00:00.000Z",
+        signature().signature_policy(),
+    )
+    .unwrap();
+    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    let shown = || {
+        let standing = run_standing(&env, at, "run_sealing").unwrap();
+        (standing.run.state, standing.run.driven)
+    };
+    assert_eq!(shown(), (RunState::Sealed, true));
+    drop(lock);
+    assert_eq!(shown(), (RunState::Sealed, false));
+}
+
 /// Models held past their bound are let go, the least recently read first,
 /// and worked out whole again: each read of runs taking turns is what a cold
 /// read of it gives.
@@ -3013,7 +3173,7 @@ fn models_past_their_bound_are_worked_out_whole_again() {
     for _ in 0..3 {
         for run in ["run_bound_a", "run_bound_b"] {
             let held = models(&env, at, run);
-            crate::kernel::read_model::forget(store.path());
+            crate::kernel::read_model::forget(&store);
             assert_eq!(held, models(&env, at, run), "{run}");
         }
     }

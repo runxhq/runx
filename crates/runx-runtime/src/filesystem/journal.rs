@@ -6,6 +6,7 @@
 //! journal alone: what each change restores, what it is bound to, and the
 //! order the changes were made.
 
+use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -251,13 +252,13 @@ pub(crate) fn applied_changes(
         let Some(last) = page.last() else {
             break;
         };
-        after = last.sequence;
+        after = last.recorded.sequence;
         for event in page.into_iter().filter(|event| mine(&event.key)) {
             match event.recorded.event {
                 BundleEvent::Begun(opened) => {
                     begun.insert(
                         (event.key, event.recorded.version),
-                        (event.sequence, opened),
+                        (event.recorded.sequence, opened),
                     );
                 }
                 BundleEvent::Ended(ended) if ended.outcome == Outcome::Applied => {
@@ -320,7 +321,7 @@ pub(crate) fn recover(
         .map_err(journal_error)?
     {
         let events = store
-            .read::<BundleEvent>(&head.key)
+            .read_stream::<BundleEvent>(&head.key)
             .map_err(journal_error)?;
         let mut open = BTreeMap::new();
         for recorded in events {

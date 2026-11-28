@@ -106,12 +106,19 @@ fn local_response(request: &Value) -> TestResult<Value> {
 /// which Lead Qualify reuses for a week inside each qualification, while the
 /// qualification itself binds the current enrichment and contact policy.
 fn assert_reuse(root: &Path, expected: bool) -> TestResult {
-    let read = runx_runtime::run_record::read_run(
+    let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
         &std::collections::BTreeMap::new(),
         root,
-        "revised",
-        None,
-    )?;
+    ))?
+    .read(|read| {
+        runx_runtime::run_record::read_run(
+            read,
+            &std::collections::BTreeMap::new(),
+            root,
+            "revised",
+            None,
+        )
+    })?;
     let paths = runx_runtime::RunxPaths::resolve(&std::collections::BTreeMap::new(), root);
     let receipts = runx_runtime::LocalReceiptStore::of_project(root.join("receipts"), &paths);
     let mut reused = std::collections::BTreeSet::new();
@@ -183,6 +190,28 @@ fn assert_bob_waits(root: &Path, held: &Value) -> TestResult {
         .and_then(|id| id.strip_suffix("/retry"))
         .ok_or("the send's retry has no call index")?
         .parse::<u32>()?;
+    // A reader of the run reads it waits on what its driver says, though the
+    // answer that sent the other recipient's mail came after the step's hold.
+    let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &std::collections::BTreeMap::new(),
+        root,
+    ))?
+    .read(|read| {
+        runx_runtime::run_record::read_run_summary(
+            read,
+            &std::collections::BTreeMap::new(),
+            root,
+            "revised",
+        )
+    })?;
+    assert_eq!(
+        read.waiting
+            .iter()
+            .map(|waits| waits.address.as_str())
+            .collect::<Vec<_>>(),
+        [requests[0]["id"].as_str().ok_or("the retry has no id")?],
+        "{held}"
+    );
     let connection = rusqlite::Connection::open_with_flags(
         root.join(".runx/kernel-v2.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -268,12 +297,22 @@ impl Model {
                     // completed, so the next is answered only then. There's no
                     // deadline: one that never completes is the defect.
                     loop {
-                        let read = runx_runtime::run_record::read_run(
-                            &std::collections::BTreeMap::new(),
-                            &root,
-                            RUN_ID,
-                            None,
+                        let read = runx_runtime::KernelStore::for_project(
+                            &runx_runtime::RunxPaths::resolve(
+                                &std::collections::BTreeMap::new(),
+                                &root,
+                            ),
                         )
+                        .map_err(|error| io::Error::other(error.to_string()))?
+                        .read(|read| {
+                            runx_runtime::run_record::read_run(
+                                read,
+                                &std::collections::BTreeMap::new(),
+                                &root,
+                                RUN_ID,
+                                None,
+                            )
+                        })
                         .map_err(|error| io::Error::other(error.to_string()))?;
                         let completed = read.events.iter().filter(|record| matches!(&record.event,
                         runx_contracts::RunEventFact::Call { target: runx_contracts::CallTarget::Skill { skill, .. }, outcome, .. }

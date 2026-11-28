@@ -30,7 +30,9 @@ pub(crate) fn mark(workspace: &WorkspaceEnv, person: &Actor, through: &str) -> R
         .map_err(|error| format!("seen through {through}: {error}"))?;
     let streams = streams(workspace)?;
     let key = key(person)?;
-    let version = streams.version(&key).map_err(|error| error.to_string())?;
+    let version = streams
+        .version(streams.store(), &key)
+        .map_err(|error| error.to_string())?;
     let data = serde_json::from_value(serde_json::json!({ "through": through }))
         .map_err(|error| error.to_string())?;
     streams
@@ -44,23 +46,27 @@ pub(crate) fn mark(workspace: &WorkspaceEnv, person: &Actor, through: &str) -> R
         .map_err(|error| error.to_string())
 }
 
-/// What `person` has seen `workspace` up to, when they've marked it.
+/// What `person` has seen `workspace` up to at the moment `read` reads,
+/// when they've marked it.
 ///
 /// # Errors
 ///
 /// Returns why the mark couldn't be read.
 pub(crate) fn through(
+    read: &runx_runtime::Read<'_>,
     workspace: &WorkspaceEnv,
     person: &Actor,
 ) -> Result<Option<DateTime<Utc>>, String> {
     let streams = streams(workspace)?;
     let key = key(person)?;
-    let version = streams.version(&key).map_err(|error| error.to_string())?;
+    let version = streams
+        .version(read, &key)
+        .map_err(|error| error.to_string())?;
     let Some(last) = version.checked_sub(1) else {
         return Ok(None);
     };
     let read = streams
-        .read_after(&key, last, 1)
+        .read_after(read, &key, last, 1)
         .map_err(|error| error.to_string())?;
     Ok(read.first().and_then(|record| {
         serde_json::to_value(&record.data)

@@ -2,6 +2,7 @@
 //! id, holding what was started, its supervisor's confirmation, and how it
 //! exited.
 
+use crate::kernel::store::Source as _;
 use std::sync::Arc;
 
 use runx_contracts::{
@@ -102,7 +103,7 @@ impl Record {
 /// Process `id`'s record, when it has one.
 pub(super) fn read(store: &KernelStore, id: &str) -> Result<Option<Record>, KernelStoreError> {
     let mut record: Option<Record> = None;
-    for recorded in store.read::<ProcessEvent>(id)? {
+    for recorded in store.read_stream::<ProcessEvent>(id)? {
         match (recorded.event, record.as_mut()) {
             (ProcessEvent::Started(started), None) => {
                 record = Some(Record {

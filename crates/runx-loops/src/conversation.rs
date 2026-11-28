@@ -14,9 +14,10 @@ use runx_contracts::{Actor, ContextEntry, JsonObject};
 use serde_json::{Value, json};
 
 use crate::file::LoopName;
-use crate::pass::{fresh, instant, stamp};
+use crate::pass::{fresh, stamp};
 use crate::records::{Ending, InboxEvent, Proposal};
 use crate::{LoopError, Loops, context};
+use runx_runtime::Read;
 
 /// The most exchanges a wake that answers the person is given.
 const EXCHANGES: usize = 40;
@@ -140,7 +141,7 @@ impl Loops {
     ) -> Result<bool, LoopError> {
         let count = u32::try_from(through.saturating_sub(from) + 1).unwrap_or(u32::MAX);
         Ok(self
-            .inbox_after(name, from.saturating_sub(1), count, u64::MAX)?
+            .inbox_after(self.store(), name, from.saturating_sub(1), count, u64::MAX)?
             .iter()
             .any(|(_, event)| matches!(event, InboxEvent::Message { .. })))
     }
@@ -155,7 +156,7 @@ impl Loops {
         answering: &LoopName,
         said: &[Value],
     ) -> Result<Vec<LoopName>, LoopError> {
-        let names = self.names()?;
+        let names = self.names_now()?;
         let mut about: Vec<LoopName> = Vec::new();
         let mut add = |name: &LoopName| {
             if name != answering && !about.contains(name) {
@@ -198,6 +199,20 @@ impl Loops {
         now: DateTime<Utc>,
         about: &[LoopName],
     ) -> Result<Vec<ContextEntry>, LoopError> {
+        // What a turn is given is read at one moment.
+        self.moment(|read| self.answering_context_at(read, name, from, now, about))
+    }
+
+    /// The context [`Self::answering_context`] gives, at the moment `read`
+    /// reads.
+    fn answering_context_at(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+        from: u64,
+        now: DateTime<Utc>,
+        about: &[LoopName],
+    ) -> Result<Vec<ContextEntry>, LoopError> {
         let now_text = stamp(now);
         let host = crate::Host {
             status: HostStatus {
@@ -213,7 +228,7 @@ impl Loops {
         // an id is read by its loops' lines alone.
         if let Some(workspace) = workspace {
             for loop_name in about {
-                let view = crate::view::loop_view(self, workspace, loop_name, &host, now)?;
+                let view = crate::view::loop_view(self, read, workspace, loop_name, &host, now)?;
                 let data = context::about_loop(loop_name.as_str(), &view)?;
                 // What the loop found is what a person asks of it most, so
                 // its last run's result comes with it, in the room the loop
@@ -223,8 +238,7 @@ impl Loops {
                     .saturating_sub(data.to_string().len() + RETURNED_WRAP);
                 let returned = match view.summary.last.as_ref() {
                     Some(last) => runx_runtime::run_record::returned(
-                        &self.env,
-                        &self.cwd,
+                        read,
                         last.run.as_str(),
                         room.returned.min(left),
                     )
@@ -241,7 +255,7 @@ impl Loops {
                 )?);
             }
         }
-        let (exchanges, earlier) = self.exchanges(name, from, &room)?;
+        let (exchanges, earlier) = self.exchanges(read, name, from, &room)?;
         entries.push(context::exchanges(
             name.as_str(),
             exchanges,
@@ -249,7 +263,7 @@ impl Loops {
             from.saturating_sub(1),
             &now_text,
         )?);
-        let (at, listed) = crate::view::summaries(self, &host, now)?;
+        let (at, listed) = crate::view::summaries(self, read, &host, now)?;
         let mut lines = Vec::new();
         // Every loop but the one answering: what it said before is in its
         // exchanges, never a fact about the workspace to read back.
@@ -302,6 +316,7 @@ impl Loops {
     /// no answer settles yet says it waits on the person.
     fn exchanges(
         &self,
+        read: &Read<'_>,
         name: &LoopName,
         before: u64,
         room: &runx_runtime::ConversationRoom,
@@ -313,17 +328,20 @@ impl Loops {
         const ANSWER: u8 = 0;
         const MESSAGE: u8 = 1;
         const RUN: u8 = 2;
-        let history = self.history(name)?;
+        let history = self.history(read, name)?;
         let mut all = Vec::new();
+        // Each message by its inbox version and its place in the store's
+        // commit order, which places an answer among them whatever their
+        // times say.
         let mut sent = Vec::new();
-        for (version, at, event) in &history.messages {
-            if let InboxEvent::Message { text, about, .. } = event
-                && *version < before
+        for message in &history.messages {
+            if let InboxEvent::Message { text, about, .. } = &message.event
+                && message.version < before
             {
-                sent.push((*version, instant(at)));
+                sent.push((message.version, message.sequence));
                 all.push((
-                    (*version, MESSAGE),
-                    json!({ "at": at, "from": "person", "text": text, "about": about }),
+                    (message.version, MESSAGE),
+                    json!({ "at": message.at, "from": "person", "text": text, "about": about }),
                 ));
             }
         }
@@ -362,10 +380,10 @@ impl Loops {
         }
         let mut answered = std::collections::BTreeSet::new();
         for answer in &history.answered {
-            let answered_at = instant(&answer.at);
+            // An answer comes before the first message committed after it.
             let place = sent
                 .iter()
-                .find(|(_, sent_at)| *sent_at > answered_at)
+                .find(|(_, sequence)| *sequence > answer.sequence)
                 .map_or(u64::MAX, |(version, _)| *version);
             all.push((
                 (place, ANSWER),
@@ -408,7 +426,9 @@ impl Loops {
             bytes += size;
             kept.push(exchange);
         }
-        let earlier = all.len() - kept.len();
+        // Those the history let go came earlier still.
+        let earlier =
+            all.len() - kept.len() + history.let_go.as_ref().map_or(0, |let_go| let_go.exchanges);
         kept.reverse();
         Ok((kept, earlier))
     }
@@ -422,7 +442,8 @@ pub(crate) fn answers_in(
     history: &crate::history::History,
 ) -> std::collections::BTreeMap<u64, MessageAnswer> {
     let mut answers = std::collections::BTreeMap::new();
-    for (version, ..) in &history.messages {
+    for message in &history.messages {
+        let version = &message.version;
         // The latest wake that took it: a failed one's batch is taken again.
         let Some(woke) = history.runs.iter().rev().find(|woke| {
             woke.batch

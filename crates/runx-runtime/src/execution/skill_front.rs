@@ -165,7 +165,7 @@ pub(crate) fn deliver_answers(
             )));
         }
         delivered.check_waiting(run_id, &waiting)?;
-        check_owners(&log, delivered.agent_work())?;
+        check_owners(log.store(), run_id, delivered.agent_work())?;
         match crate::execution::run_record::inbox::deliver(log.store(), run_id, answers, standing) {
             Ok(()) => return Ok(RunResult::accepted(run_id)),
             // The run moved, or another delivery reached its inbox first:
@@ -186,15 +186,16 @@ pub(crate) fn deliver_answers(
 /// nobody does (surface.md section 4). A turn of the root is its driver's,
 /// which the pass judges.
 pub(super) fn check_owners<'a>(
-    log: &crate::execution::run_record::RunLog,
+    store: &impl crate::kernel::store::Source,
+    run_id: &str,
     addresses: impl Iterator<Item = &'a str>,
 ) -> Result<(), SkillRunError> {
     for address in addresses {
-        let run = crate::execution::run_record::run_of_address(log.run_id(), address);
-        if run == log.run_id() {
+        let run = crate::execution::run_record::run_of_address(run_id, address);
+        if run == run_id {
             continue;
         }
-        match crate::execution::run_record::worked_by(log.store(), &run)? {
+        match crate::execution::run_record::worked_by(store, &run)? {
             Some((runx_contracts::RunDriver::Managed, skill, method)) => {
                 return Err(invalid(format!(
                     "turn {address} of {skill}#{method} is runx's to work, so another host cannot work it"
@@ -227,20 +228,21 @@ fn refuse_stranded(log: &crate::execution::run_record::RunLog) -> Result<(), Ski
 /// applies these between its actions; a delivery that answers nothing the
 /// run waits on any more is passed over.
 pub(super) fn waiting_answers(
-    log: &crate::execution::run_record::RunLog,
+    store: &impl crate::kernel::store::Source,
+    run_id: &str,
     after: u64,
     waiting: &[crate::execution::run_record::PendingRequest],
 ) -> Result<(u64, resolution_answers::ResolutionAnswers), SkillRunError> {
     let (read_to, documents) =
-        crate::execution::run_record::inbox::delivered_after(log.store(), log.run_id(), after)
+        crate::execution::run_record::inbox::delivered_after(store, run_id, after)
             .map_err(crate::execution::run_record::RunRecordError::from)?;
     let mut answers = resolution_answers::ResolutionAnswers::default();
     for delivery in documents {
         let mut delivered =
             resolution_answers::ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
         delivered.retain_waiting(waiting);
-        if delivered.check_waiting(log.run_id(), waiting).is_ok()
-            && check_owners(log, delivered.agent_work()).is_ok()
+        if delivered.check_waiting(run_id, waiting).is_ok()
+            && check_owners(store, run_id, delivered.agent_work()).is_ok()
         {
             answers.absorb(delivered);
         }
@@ -265,24 +267,27 @@ pub fn answered(
         WorkspaceEnv::new(env.clone(), cwd.to_path_buf()).map_err(RuntimeError::from)?;
     let store = crate::kernel::store::KernelStore::for_project(workspace.paths())
         .map_err(crate::execution::run_record::RunRecordError::from)?;
-    answer_waits(
-        store,
-        crate::execution::run_record::validate_run_id(run_id)?,
-    )
+    let run_id = crate::execution::run_record::validate_run_id(run_id)?;
+    Ok(!answers_waiting(&store, run_id)?.is_empty())
 }
 
-/// Whether a person's answer waits in run `run_id`'s inbox in `store` for a
-/// driver, as [`answered`] says.
-pub(crate) fn answer_waits(
-    store: std::sync::Arc<crate::kernel::store::KernelStore>,
+/// Each request run `run_id` waits on, as `store` reads it, whose answer
+/// waits in its inbox for a driver: it answers what the run waits on now,
+/// and nothing has applied it yet.
+pub(crate) fn answers_waiting(
+    store: &impl crate::kernel::store::Source,
     run_id: &str,
-) -> Result<bool, SkillRunError> {
-    let log = crate::execution::run_record::RunLog::open(store, run_id)?;
-    let waiting = log.waiting()?;
+) -> Result<std::collections::BTreeSet<String>, SkillRunError> {
+    let waiting = crate::execution::run_record::waiting_requests(store, run_id)?;
     if waiting.is_empty() {
-        return Ok(false);
+        return Ok(std::collections::BTreeSet::new());
     }
-    Ok(!waiting_answers(&log, 0, &waiting)?.1.is_empty())
+    let (_, answers) = waiting_answers(store, run_id, 0, &waiting)?;
+    Ok(waiting
+        .into_iter()
+        .filter(|request| answers.get(&request.id, &request.digest).is_some())
+        .map(|request| request.id)
+        .collect())
 }
 
 /// Per-run choices and explicitly shared native host services. Every entry

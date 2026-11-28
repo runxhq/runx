@@ -9,6 +9,7 @@
 //! ([`super::run_record`]) and continues from it. The internal state machine
 //! and the per-step execution helpers live in private submodules.
 
+use crate::kernel::store::Source as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

@@ -82,7 +82,8 @@ pub fn run_history_command(
             "--after continues one run's read: runx history <run-id> --after <cursor>",
         ));
     }
-    let listing = list_runs(env, cwd, &parsed.filter).map_err(HistoryCliError::Runs)?;
+    let listing = at_once(env, cwd, |read| list_runs(read, env, cwd, &parsed.filter))
+        .map_err(HistoryCliError::Runs)?;
     let output = if parsed.json {
         format!(
             "{}\n",
@@ -98,6 +99,15 @@ pub fn run_history_command(
     Ok(successful_result(output))
 }
 
+/// Run `read` at one moment of the workspace's store at `cwd`.
+fn at_once<T>(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    read: impl FnOnce(&runx_runtime::Read<'_>) -> Result<T, RunRecordError>,
+) -> Result<T, RunRecordError> {
+    runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(env, cwd))?.read(read)
+}
+
 /// The run the one positional names, read after `--after`; `None` when it
 /// names no run of this workspace, so the positional searches instead.
 fn read_named_run(
@@ -108,7 +118,9 @@ fn read_named_run(
     let Some(run_id) = parsed.run_id.as_deref() else {
         return Ok(None);
     };
-    match read_run(env, cwd, run_id, parsed.after.as_deref()) {
+    match at_once(env, cwd, |read| {
+        read_run(read, env, cwd, run_id, parsed.after.as_deref())
+    }) {
         Ok(_) if parsed.filter.has_list_filters() => {
             Err(invalid_args("history <run-id> takes no list filters"))
         }

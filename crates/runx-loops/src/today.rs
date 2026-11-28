@@ -21,6 +21,7 @@ use crate::records::Ending;
 use crate::schedule::{Range, schedule_lanes};
 use crate::view::position;
 use crate::{Host, LoopError, LoopName, Loops, Status};
+use runx_runtime::Read;
 use runx_runtime::run_record::RunWaits;
 
 /// How long past its time a loop that hasn't woken is overdue.
@@ -39,14 +40,18 @@ const PAUSED_RUNS: usize = usize::MAX;
 /// Returns why a loop's record, its inbox or a run couldn't be read.
 pub fn today_part(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     host: &Host,
     day: Range,
     seen_through: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<TodayView, LoopError> {
-    let at = position(loops)?;
-    let (_, listed) = crate::view::summaries(loops, host, now)?;
+    let at = position(loops, read)?;
+    let (_, listed) = crate::view::summaries(loops, read, host, now)?;
+    // Whose a model's turn is reads the model's config, which nothing
+    // observes yet: the day is read again each longest wait.
+    read.polled();
     // Which loop each open run is a run of.
     let mut runs_of: BTreeMap<String, String> = BTreeMap::new();
     let mut proposals = Vec::new();
@@ -57,7 +62,7 @@ pub fn today_part(
     let mut running = 0_u32;
     for summary in &listed {
         let name = LoopName::new(summary.name.as_str())?;
-        let state = loops.state(&name)?;
+        let state = loops.state(read, &name)?;
         let loop_name = summary.name.clone();
         if let Some(live) = &summary.live {
             runs_of.insert(live.run.to_string(), loop_name.to_string());
@@ -126,9 +131,7 @@ pub fn today_part(
             && let Some(due) = summary.next_wake.as_deref().and_then(instant)
             && due + Duration::seconds(OVERDUE_AFTER) >= now
         {
-            runx_runtime::kernel::read_model::observe_deadline(
-                (due + Duration::seconds(OVERDUE_AFTER)).into(),
-            );
+            read.observe_deadline((due + Duration::seconds(OVERDUE_AFTER)).into());
         }
         if state.status == Status::Running
             && state.live.is_none()
@@ -145,7 +148,9 @@ pub fn today_part(
                     "runx is off"
                 }
                 .into(),
-                queued: loops.inbox_version(&name)?.saturating_sub(state.position),
+                queued: loops
+                    .inbox_version(read, &name)?
+                    .saturating_sub(state.position),
             });
         }
         let unseen =
@@ -164,12 +169,14 @@ pub fn today_part(
         // A reply is read in the conversation's thread: Today says in a line
         // what it answered, in the person's own words, never the reply again.
         if loops.conversation() == Some(&name) {
-            let history = loops.history(&name)?;
+            let history = loops.history(read, &name)?;
             let said = history
                 .messages
                 .iter()
-                .filter_map(|(version, _, event)| match event {
-                    crate::records::InboxEvent::Message { text, .. } => Some((*version, text)),
+                .filter_map(|message| match &message.event {
+                    crate::records::InboxEvent::Message { text, .. } => {
+                        Some((message.version, text))
+                    }
                     _ => None,
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -196,14 +203,14 @@ pub fn today_part(
     }
     changed.sort_by(|left, right| right.at.cmp(&left.at));
     let unready = unready_model(loops, outages);
-    let (waiting, stranded) = waiting(loops, workspace, &runs_of)?;
+    let (waiting, stranded) = waiting(loops, read, workspace, &runs_of)?;
     // The day's wakes, and the week ahead's.
     let ahead = Range {
         from: day.from,
         until: day.until.max(now + Duration::days(NEXT_WITHIN_DAYS)),
     };
-    let (_, lanes) = schedule_lanes(loops, workspace, ahead)?;
-    let decided = decided(loops, workspace, &lanes, day)?;
+    let (_, lanes) = schedule_lanes(loops, read, workspace, ahead)?;
+    let decided = decided(loops, read, workspace, &lanes, day)?;
     let mut next = lanes
         .iter()
         .filter_map(|lane| {
@@ -223,7 +230,7 @@ pub fn today_part(
     next.sort_by(|left, right| left.at.cmp(&right.at));
     // The next wake shown is another once its time comes.
     if let Some(first) = next.first().and_then(|wake| instant(wake.at.as_str())) {
-        runx_runtime::kernel::read_model::observe_deadline(first.into());
+        read.observe_deadline(first.into());
     }
     // What the loops did: a check of a goal is none of their work.
     let ran = lanes
@@ -272,6 +279,7 @@ pub fn today_part(
 /// name.
 fn decided(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     lanes: &[ScheduleLane],
     day: Range,
@@ -300,6 +308,7 @@ fn decided(
     // superseded. One started after the day ended can't have been, so a day
     // further back reads the runs of its own day, never every run since.
     let moved = list_runs(
+        read,
         &loops.env,
         &loops.cwd,
         &RunFilter {
@@ -325,7 +334,7 @@ fn decided(
     );
     let mut decided = Vec::new();
     for run_id in &answered {
-        let glance = glance(&loops.env, &loops.cwd, run_id).map_err(runtime)?;
+        let glance = glance(read, &loops.env, run_id).map_err(runtime)?;
         let given = glance
             .answers
             .iter()
@@ -338,35 +347,35 @@ fn decided(
         if given.is_empty() && closed.is_none() {
             continue;
         }
-        let read = run_standing(&loops.env, &loops.cwd, run_id).map_err(runtime)?;
+        let standing = run_standing(read, &loops.env, &loops.cwd, run_id).map_err(runtime)?;
         let (loop_name, told) = of_loops.get(run_id).map_or((None, None), |(name, line)| {
             (Some((*name).clone()), line.cloned())
         });
-        if let (Some((at, by)), Some(outcome)) = (closed, read.run.outcome) {
+        if let (Some((at, by)), Some(outcome)) = (closed, standing.run.outcome) {
             decided.push(Decided {
                 workspace: workspace.into(),
                 loop_name: loop_name.clone(),
                 at: at.clone().into(),
                 by: by.clone(),
                 what: DecidedWhat::Close {
-                    run: read.run.run_id.clone(),
-                    skill: read.run.skill.clone(),
-                    method: read.run.method.clone(),
+                    run: standing.run.run_id.clone(),
+                    skill: standing.run.skill.clone(),
+                    method: standing.run.method.clone(),
                     outcome,
                 },
             });
         }
-        let after = match (read.run.state, read.run.outcome) {
+        let after = match (standing.run.state, standing.run.outcome) {
             (RunState::Sealed, Some(outcome)) => RunAfter::Ended {
-                at: read.run.updated_at.clone(),
+                at: standing.run.updated_at.clone(),
                 outcome,
                 line: told.or_else(|| glance.line()),
-                why: read.run.why.as_ref().map(ToString::to_string),
+                why: standing.run.why.as_ref().map(ToString::to_string),
             },
-            _ if read
+            _ if standing
                 .waiting
                 .iter()
-                .any(|waited| loops.persons(&waited.request, read.run.driven)) =>
+                .any(|waited| loops.persons(&waited.request, standing.run.driven)) =>
             {
                 RunAfter::Waiting {}
             }
@@ -382,9 +391,9 @@ fn decided(
                 at: answer.at.clone().into(),
                 by: answer.by.clone(),
                 what: DecidedWhat::Answer {
-                    run: read.run.run_id.clone(),
-                    skill: read.run.skill.clone(),
-                    method: read.run.method.clone(),
+                    run: standing.run.run_id.clone(),
+                    skill: standing.run.skill.clone(),
+                    method: standing.run.method.clone(),
                     waited: WaitedRequest {
                         address: answer.address.clone().into(),
                         request_digest: answer.request_digest.clone().into(),
@@ -397,8 +406,8 @@ fn decided(
             });
         }
     }
-    for name in loops.names()? {
-        let history = loops.history(&name)?;
+    for name in loops.names(read)? {
+        let history = loops.history_since(read, &name, &stamp(day.from))?;
         for answer in history.answered.iter().filter(|answer| in_day(&answer.at)) {
             // An answer answers a proposal its record holds.
             let Some(proposed) = history
@@ -422,6 +431,7 @@ fn decided(
                         wakes_on: crate::view::proposed_wakes(&proposed.proposal),
                         acts_on: crate::view::acts_on(
                             loops,
+                            read,
                             &proposed.proposal,
                             &proposed.revision,
                         )?,
@@ -483,40 +493,42 @@ pub fn ready_standalone_runs(
     if candidates.is_empty() {
         return Ok(candidates);
     }
-    let loop_owned = || {
-        let mut owned = BTreeSet::new();
-        for name in loops.names()? {
-            let state = loops.state(&name)?;
-            owned.extend(state.live.map(|live| live.run));
-            owned.extend(state.people.into_values().map(|person| person.run));
-            owned.extend(state.goal.checking.map(|checking| checking.run));
+    loops.moment(|read| {
+        let loop_owned = || {
+            let mut owned = BTreeSet::new();
+            for name in loops.names(read)? {
+                let state = loops.state(read, &name)?;
+                owned.extend(state.live.map(|live| live.run));
+                owned.extend(state.people.into_values().map(|person| person.run));
+                owned.extend(state.goal.checking.map(|checking| checking.run));
+            }
+            Ok(owned)
+        };
+        let owned = match loop_owned() {
+            Ok(owned) => Some(owned),
+            Err(why) => {
+                unreadable(None, why);
+                None
+            }
+        };
+        let mut ready = Vec::new();
+        for run in candidates {
+            let submission = is_submission(&run);
+            if owned
+                .as_ref()
+                .map_or(!submission, |owned| owned.contains(&run))
+            {
+                continue;
+            }
+            match loops.waiting(read, &run) {
+                Ok(RunWaits::Answered) => ready.push(run),
+                Ok(RunWaits::Orphaned | RunWaits::Turn) if submission => ready.push(run),
+                Err(why) => unreadable(Some(&run), why),
+                _ => {}
+            }
         }
-        Ok(owned)
-    };
-    let owned = match loop_owned() {
-        Ok(owned) => Some(owned),
-        Err(why) => {
-            unreadable(None, why);
-            None
-        }
-    };
-    let mut ready = Vec::new();
-    for run in candidates {
-        let submission = is_submission(&run);
-        if owned
-            .as_ref()
-            .map_or(!submission, |owned| owned.contains(&run))
-        {
-            continue;
-        }
-        match loops.waiting(&run) {
-            Ok(RunWaits::Answered) => ready.push(run),
-            Ok(RunWaits::Orphaned | RunWaits::Turn) if submission => ready.push(run),
-            Err(why) => unreadable(Some(&run), why),
-            _ => {}
-        }
-    }
-    Ok(ready)
+        Ok(ready)
+    })
 }
 
 /// Every run of the workspace paused on the person, each with its requests
@@ -525,12 +537,14 @@ pub fn ready_standalone_runs(
 /// with an act under way, which waits on the person only to close it.
 fn waiting(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     runs_of: &BTreeMap<String, String>,
 ) -> Result<(Vec<WaitingRun>, Vec<StrandedRun>), LoopError> {
     let runtime =
         |error: runx_runtime::run_record::RunRecordError| LoopError::Runtime(error.to_string());
     let listing = list_runs(
+        read,
         &loops.env,
         &loops.cwd,
         &RunFilter {
@@ -544,12 +558,10 @@ fn waiting(
     let mut stranded = Vec::new();
     for entry in listing.runs {
         let run_id = entry.run_id.to_string();
-        let standing = run_standing(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
-        if let Some(older) =
-            &runx_runtime::run_record::run_judged(&loops.env, &loops.cwd, &standing)
-                .map_err(runtime)?
-                .stranded
-        {
+        let standing = run_standing(read, &loops.env, &loops.cwd, &run_id).map_err(runtime)?;
+        let judged =
+            runx_runtime::run_record::run_judged(read, &loops.env, &standing).map_err(runtime)?;
+        if let Some(older) = &judged.stranded {
             stranded.push(StrandedRun {
                 workspace: workspace.into(),
                 loop_name: runs_of.get(&run_id).map(|name| name.clone().into()),
@@ -562,18 +574,23 @@ fn waiting(
             });
             continue;
         }
+        // The person is asked what's theirs that no answer of theirs waits
+        // for a driver on: one they answered isn't asked again.
         let driven = standing.run.driven;
         let asked = standing
             .waiting
             .iter()
-            .filter(|waited| loops.persons(&waited.request, driven))
+            .filter(|waited| {
+                loops.persons(&waited.request, driven)
+                    && !judged.answered.contains(waited.address.as_str())
+            })
             .cloned()
             .collect::<Vec<_>>();
         if asked.is_empty() {
             continue;
         }
-        let glance = glance(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
-        let view = run_view(&loops.env, &loops.cwd, &run_id).map_err(runtime)?;
+        let glance = glance(read, &loops.env, &run_id).map_err(runtime)?;
+        let view = run_view(read, &loops.env, &loops.cwd, &run_id).map_err(runtime)?;
         let mut requests = asked
             .into_iter()
             .map(|waited| {

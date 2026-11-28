@@ -244,8 +244,9 @@ pub fn run_native_resume_with_workspace(
 /// waits on. Anywhere else an answers document is given.
 fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDocument, String> {
     use std::io::IsTerminal;
-    let read = runx_runtime::run_record::read_run(workspace.env(), workspace.cwd(), run_id, None)
-        .map_err(|error| error.to_string())?;
+    let read = crate::workspace::read_now(workspace, |read| {
+        runx_runtime::run_record::read_run(read, workspace.env(), workspace.cwd(), run_id, None)
+    })?;
     if !read.waiting.is_empty()
         && read.waiting.iter().all(|waited| {
             matches!(

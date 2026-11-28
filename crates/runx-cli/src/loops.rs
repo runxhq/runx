@@ -222,7 +222,7 @@ pub(crate) fn converse(
     }
     // Paused, it waits on the person's retry or skip of the turn that
     // paused it, which a start would pass over.
-    let state = loops.state(to).map_err(|error| error.to_string())?;
+    let state = loops.state_now(to).map_err(|error| error.to_string())?;
     let started = match state.status {
         runx_loops::Status::Paused { .. } => true,
         runx_loops::Status::Running => state.pending.is_none(),
@@ -532,13 +532,12 @@ fn json<T: serde::Serialize>(view: &T) -> Result<String, String> {
 /// `--json`, else a few lines each.
 fn listing(loops: &Loops, workspace: &WorkspaceEnv, json_out: bool) -> Result<String, String> {
     let now = runx_loops::now();
-    let view = runx_loops::loops_view(
-        loops,
-        &crate::workspace::id(workspace)?,
-        &crate::always_on::host(workspace),
-        now,
-    )
-    .map_err(|error| error.to_string())?;
+    let id = crate::workspace::id(workspace)?;
+    let view = loops
+        .moment(|read| {
+            runx_loops::loops_view(loops, read, &id, &crate::always_on::host(workspace), now)
+        })
+        .map_err(|error| error.to_string())?;
     if json_out {
         return json(&view);
     }
@@ -586,7 +585,9 @@ fn show(
 ) -> Result<String, String> {
     let now = runx_loops::now();
     let host = crate::always_on::host(workspace);
-    let view = runx_loops::loop_view(loops, &crate::workspace::id(workspace)?, name, &host, now)
+    let id = crate::workspace::id(workspace)?;
+    let view = loops
+        .moment(|read| runx_loops::loop_view(loops, read, &id, name, &host, now))
         .map_err(|error| error.to_string())?;
     if json_out {
         return json(&view);

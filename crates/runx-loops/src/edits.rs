@@ -62,7 +62,7 @@ impl Loops {
     ///
     /// Returns why the file couldn't be read, or isn't a YAML document.
     pub fn written_file(&self, name: &LoopName) -> Result<Option<WrittenFile>, LoopError> {
-        let state = self.state(name)?;
+        let state = self.state_now(name)?;
         self.written_file_for(name, &state)
     }
 
@@ -136,7 +136,7 @@ impl Loops {
         edit: Edit<'_>,
     ) -> Result<String, LoopError> {
         let _change = self.lock_file_change(name)?;
-        let state = self.state(name)?;
+        let state = self.state_now(name)?;
         let Some(WrittenFile {
             revision: current,
             document,
@@ -291,7 +291,7 @@ impl Loops {
         // A try that loses saw the record move: read it again and try until
         // this lands.
         loop {
-            let mut state = self.state(name)?;
+            let mut state = self.state_now(name)?;
             if draft_only && !state.removed && state.status != Status::New {
                 return Err(LoopError::Refused(
                     "this loop has already started; discard only removes a draft".to_owned(),

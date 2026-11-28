@@ -73,6 +73,9 @@ pub(crate) enum Work {
     /// A package's closure walked: each package it reaches resolved and
     /// each binding it makes verified.
     ClosureWalk,
+    /// A model a pull worked out whole for a snapshot behind the one kept,
+    /// and didn't keep.
+    ModelWorkedOutBehind,
 }
 
 static PROCESS_SPAWNS: AtomicU64 = AtomicU64::new(0);
@@ -102,6 +105,7 @@ static SCRIPT_SETTLEMENTS_DELIVERED: AtomicU64 = AtomicU64::new(0);
 static STORE_OPENS: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_INSTALLS: AtomicU64 = AtomicU64::new(0);
 static CLOSURE_WALKS: AtomicU64 = AtomicU64::new(0);
+static MODELS_WORKED_OUT_BEHIND: AtomicU64 = AtomicU64::new(0);
 
 /// The points an artifact's bytes are copied at, from the store to a worker
 /// and to a result.
@@ -171,6 +175,7 @@ pub(crate) fn count_many(work: Work, units: usize) {
         Work::StoreOpen => &STORE_OPENS,
         Work::PackageInstall => &PACKAGE_INSTALLS,
         Work::ClosureWalk => &CLOSURE_WALKS,
+        Work::ModelWorkedOutBehind => &MODELS_WORKED_OUT_BEHIND,
     };
     counter.fetch_add(u64::try_from(units).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
@@ -301,6 +306,9 @@ pub struct WorkCounts {
     pub package_installs: u64,
     /// Package closures walked.
     pub closure_walks: u64,
+    /// Models a pull worked out whole for a snapshot behind the one kept,
+    /// unkept: a reader that began before another moved the model on.
+    pub models_worked_out_behind: u64,
 }
 
 #[must_use]
@@ -347,6 +355,7 @@ pub fn snapshot() -> WorkCounts {
         store_opens: STORE_OPENS.load(Ordering::Relaxed),
         package_installs: PACKAGE_INSTALLS.load(Ordering::Relaxed),
         closure_walks: CLOSURE_WALKS.load(Ordering::Relaxed),
+        models_worked_out_behind: MODELS_WORKED_OUT_BEHIND.load(Ordering::Relaxed),
     }
 }
 

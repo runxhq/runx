@@ -87,7 +87,9 @@ fn reflection() -> Result<JsonValue, Box<dyn Error>> {
         let surveyed = run(root, &env, "survey", "survey")?;
         let after = snapshot();
         let run_id = surveyed["run_id"].as_str().ok_or("the survey's run id")?;
-        let read = runx_runtime::run_record::read_run(&env, root, run_id, None)?;
+        let read =
+            runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(&env, root))?
+                .read(|read| runx_runtime::run_record::read_run(read, &env, root, run_id, None))?;
         let made = read
             .events
             .iter()

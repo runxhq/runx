@@ -13,10 +13,10 @@ use runx_contracts::views::Position;
 use runx_contracts::{Actor, Answerers};
 use runx_loops::Loops;
 use runx_loops::home::{Home, HomeView};
-use runx_runtime::WorkspaceEnv;
 use runx_runtime::adapters::mcp::{ControlCommand, ControlListing, ControlView};
 use runx_runtime::control::{ControlHost, ControlRefusal};
 use runx_runtime::link::Attention;
+use runx_runtime::{Read, Reading, WorkspaceEnv};
 use serde_json::{Map, Value};
 
 use crate::commands::{self, Executed};
@@ -32,8 +32,8 @@ pub(crate) struct Host {
 }
 
 impl ControlHost for Host {
-    fn read(&self, by: &Answerers, uri: &str) -> Result<Vec<Value>, String> {
-        self.view(by, uri, runx_loops::now())
+    fn read(&self, by: &Answerers, uri: &str, reading: &Reading) -> Result<Vec<Value>, String> {
+        self.view(by, uri, runx_loops::now(), reading)
     }
 
     fn call(
@@ -54,11 +54,17 @@ impl Host {
     /// The view at `uri`, one JSON document for each workspace it spans:
     /// runx's own settings, which this host keeps, or one of the person's
     /// views across what it serves.
-    fn view(&self, by: &Answerers, uri: &str, now: DateTime<Utc>) -> Result<Vec<Value>, String> {
+    fn view(
+        &self,
+        by: &Answerers,
+        uri: &str,
+        now: DateTime<Utc>,
+        reading: &Reading,
+    ) -> Result<Vec<Value>, String> {
         if uri == SETTINGS.uri {
-            // Settings read the home's config, which nothing records.
-            runx_runtime::kernel::read_model::polled();
-            return serde_json::to_value(crate::settings::settings_view(&self.home)?)
+            // Settings read the home's config, which nothing observes yet.
+            reading.polled();
+            return serde_json::to_value(crate::settings::settings_view(&self.home, reading)?)
                 .map(|view| vec![view])
                 .map_err(|error| error.to_string());
         }
@@ -66,11 +72,11 @@ impl Host {
         // A run's tab is read live from its browser, not folded (§12).
         if let Some((workspace, run, after)) = crate::browser::address(uri) {
             let workspace = runx_loops::home::workspace_of(&home, workspace)?;
-            return serde_json::to_value(crate::browser::view(&workspace, run, after)?)
+            return serde_json::to_value(crate::browser::view(&workspace, run, after, reading)?)
                 .map(|view| vec![view])
                 .map_err(|error| error.to_string());
         }
-        runx_loops::home::read(&home, by.person.as_ref(), uri, now)?
+        runx_loops::home::read(&home, by.person.as_ref(), uri, now, reading)?
             .ok_or_else(|| format!("runx has no view {uri}"))
     }
 
@@ -147,10 +153,16 @@ impl RunHost {
 }
 
 impl ControlHost for RunHost {
-    fn read(&self, by: &Answerers, uri: &str) -> Result<Vec<Value>, String> {
+    fn read(&self, by: &Answerers, uri: &str, reading: &Reading) -> Result<Vec<Value>, String> {
         let workspace = self.workspace()?;
-        runx_loops::home::read(&Own(&workspace), by.person.as_ref(), uri, runx_loops::now())?
-            .ok_or_else(|| format!("runx has no view {uri}"))
+        runx_loops::home::read(
+            &Own(&workspace),
+            by.person.as_ref(),
+            uri,
+            runx_loops::now(),
+            reading,
+        )?
+        .ok_or_else(|| format!("runx has no view {uri}"))
     }
 
     fn call(
@@ -235,10 +247,11 @@ impl Home for Own<'_> {
 
     fn seen(
         &self,
+        read: &Read<'_>,
         workspace: &WorkspaceEnv,
         person: &Actor,
     ) -> Result<Option<DateTime<Utc>>, String> {
-        crate::seen::through(workspace, person)
+        crate::seen::through(read, workspace, person)
     }
 }
 
@@ -276,10 +289,11 @@ impl Home for Served<'_> {
 
     fn seen(
         &self,
+        read: &Read<'_>,
         workspace: &WorkspaceEnv,
         person: &Actor,
     ) -> Result<Option<DateTime<Utc>>, String> {
-        crate::seen::through(workspace, person)
+        crate::seen::through(read, workspace, person)
     }
 }
 
@@ -301,9 +315,19 @@ fn read_served(home: &WorkspaceEnv) -> Result<Vec<ServedRead>, String> {
 }
 
 /// What waits on the person across every workspace `home` serves, as the
-/// notices its link announces.
-pub(crate) fn attention(home: &WorkspaceEnv, now: DateTime<Utc>) -> Result<Vec<Attention>, String> {
-    let day = runx_loops::home::today(&Served(home), None, runx_loops::home::day_of(now), now)?;
+/// notices its link announces, read for `reading`.
+pub(crate) fn attention(
+    home: &WorkspaceEnv,
+    now: DateTime<Utc>,
+    reading: &Reading,
+) -> Result<Vec<Attention>, String> {
+    let day = runx_loops::home::today(
+        &Served(home),
+        None,
+        runx_loops::home::day_of(now),
+        now,
+        reading,
+    )?;
     Ok(runx_runtime::link::attention(&day))
 }
 

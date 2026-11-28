@@ -1276,14 +1276,25 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
             root.join("project").display().to_string(),
         ),
     ]);
-    let listing = runx_runtime::run_record::list_runs(
-        &env,
-        &workspace,
-        &runx_runtime::run_record::RunFilter::default(),
-    )?;
+    let listing = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &env, &workspace,
+    ))?
+    .read(|read| {
+        runx_runtime::run_record::list_runs(
+            read,
+            &env,
+            &workspace,
+            &runx_runtime::run_record::RunFilter::default(),
+        )
+    })?;
     let mut drivers = Vec::new();
     for entry in listing.runs.iter().rev() {
-        let read = runx_runtime::run_record::read_run(&env, &workspace, &entry.run_id, None)?;
+        let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+            &env, &workspace,
+        ))?
+        .read(|read| {
+            runx_runtime::run_record::read_run(read, &env, &workspace, &entry.run_id, None)
+        })?;
         for event in serde_json::to_value(&read)?["events"]
             .as_array()
             .ok_or("events")?
@@ -1445,19 +1456,27 @@ fn a_departed_sessions_children_are_taken_further_and_it_closes()
     session(Some("gated"), None)?;
     session(None, None)?;
     let sessions = || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-        let listing = runx_runtime::run_record::list_runs(
-            &env,
-            &workspace,
-            &runx_runtime::run_record::RunFilter::default(),
-        )?;
-        let mut runs = Vec::new();
-        for entry in listing.runs.iter().rev() {
-            runs.push(serde_json::to_value(runx_runtime::run_record::read_run(
+        let listing = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+            &env, &workspace,
+        ))?
+        .read(|read| {
+            runx_runtime::run_record::list_runs(
+                read,
                 &env,
                 &workspace,
-                &entry.run_id,
-                None,
-            )?)?);
+                &runx_runtime::run_record::RunFilter::default(),
+            )
+        })?;
+        let mut runs = Vec::new();
+        for entry in listing.runs.iter().rev() {
+            runs.push(serde_json::to_value(
+                runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+                    &env, &workspace,
+                ))?
+                .read(|read| {
+                    runx_runtime::run_record::read_run(read, &env, &workspace, &entry.run_id, None)
+                })?,
+            )?);
         }
         Ok(runs)
     };

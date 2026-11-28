@@ -11,10 +11,48 @@ use runx_contracts::views::{
 };
 use runx_loops::{
     Edit, Ending, Host, LastCheck, LoopError, LoopName, Loops, PersonRunStart, Range, Status,
-    Trouble, loop_view, schedule_lanes, today_part,
+    Trouble,
 };
 use runx_runtime::orchestrator::LocalOrchestrator;
 use runx_runtime::run_record::RunWaits;
+
+/// A loop's day as a test reads it: at one moment of the loops' store.
+fn today_part(
+    loops: &Loops,
+    workspace: &str,
+    host: &Host,
+    day: Range,
+    seen: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<runx_contracts::views::TodayView, LoopError> {
+    loops.moment(|read| runx_loops::today_part(loops, read, workspace, host, day, seen, now))
+}
+
+/// A loop in full as a test reads it: at one moment of the loops' store.
+fn loop_view(
+    loops: &Loops,
+    workspace: &str,
+    name: &LoopName,
+    host: &Host,
+    now: DateTime<Utc>,
+) -> Result<runx_contracts::views::LoopView, LoopError> {
+    loops.moment(|read| runx_loops::loop_view(loops, read, workspace, name, host, now))
+}
+
+/// The loops' lanes over `range` as a test reads them: at one moment.
+fn schedule_lanes(
+    loops: &Loops,
+    workspace: &str,
+    range: Range,
+) -> Result<
+    (
+        runx_contracts::views::Position,
+        Vec<runx_contracts::views::ScheduleLane>,
+    ),
+    LoopError,
+> {
+    loops.moment(|read| runx_loops::schedule_lanes(loops, read, workspace, range))
+}
 
 /// The person these tests act as, at this machine's terminal.
 fn kam() -> runx_contracts::Actor {
@@ -221,7 +259,11 @@ fn result(root: &Path, run: &str) -> TestResult<serde_json::Value> {
 /// What run `run` of `method` of the skill at `skill` returned, read back by
 /// its id.
 fn sealed(root: &Path, run: &str, skill: &str, method: &str) -> TestResult<serde_json::Value> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run, None)?;
+    let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &env(root),
+        root,
+    ))?
+    .read(|read| runx_runtime::run_record::read_run(read, &env(root), root, run, None))?;
     assert_eq!(
         read.run.state,
         runx_contracts::RunState::Sealed,
@@ -292,7 +334,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     assert_eq!(told["count"], 1);
     assert_eq!(told["kinds"], serde_json::json!(["manual"]));
     assert_eq!(told["brief"], "Count Acme's ticks.");
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.position, 1);
     assert_eq!(
         state.notices.last().map(|notice| notice.text.as_str()),
@@ -315,7 +357,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     let told = result(root, &run)?;
     assert_eq!(told["kinds"], serde_json::json!(["clock", "clock"]));
     assert_eq!(told["count"], 4);
-    assert_eq!(loops.state(&acme)?.position, 4);
+    assert_eq!(loops.state_now(&acme)?.position, 4);
 
     // Another loop on the same skill, writing the same key, keeps its own
     // records: it counts from one.
@@ -326,7 +368,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     assert_eq!(result(root, &run)?["count"], 1);
     // It asked to wake in ten minutes; its min_interval paces it to thirty
     // after its run ended, when the wake was checked.
-    let state = loops.state(&beta)?;
+    let state = loops.state_now(&beta)?;
     let ended = chrono::DateTime::parse_from_rfc3339(&state.last().ok_or("beta's run")?.at)?
         .with_timezone(&chrono::Utc);
     let wakes: Vec<_> = state.wakes.into_values().map(|wake| wake.at).collect();
@@ -811,7 +853,11 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     let said = sealed(root, &first, "skills/talker", "converse")?;
     assert_eq!(said["before"], serde_json::json!([]));
     // It read the person's memory under its file's terms: no call refused.
-    let read = runx_runtime::run_record::read_run(&env(root), root, &first, None)?;
+    let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &env(root),
+        root,
+    ))?
+    .read(|read| runx_runtime::run_record::read_run(read, &env(root), root, &first, None))?;
     let refused: Vec<_> = read
         .events
         .iter()
@@ -864,7 +910,10 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     // What the conversation proposed is in what it reads next, waiting on
     // the person until they answer it, and then with their words, in the
     // order it all happened.
-    let revision = loops.state(&acme)?.active.ok_or("acme runs no revision")?;
+    let revision = loops
+        .state_now(&acme)?
+        .active
+        .ok_or("acme runs no revision")?;
     let proposed = loops.propose_change(
         (&runx, &third),
         &acme,
@@ -925,7 +974,7 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     assert_eq!(tidy_lane[0]["answer"]["text"], "you said: why so quiet?");
     // A reply is read in the thread, so it's no notice; the person's day
     // says in a line what each answered, in their own words.
-    assert!(loops.state(&runx)?.notices.is_empty());
+    assert!(loops.state_now(&runx)?.notices.is_empty());
     let today = today_part(
         &loops,
         "work",
@@ -998,12 +1047,15 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     assert!(passed.settled.is_empty(), "{passed:?}");
     assert_eq!(passed.waiting, Some(RunWaits::Person));
     assert_eq!(
-        loops.state(&asking)?.live.map(|live| live.run),
+        loops.state_now(&asking)?.live.map(|live| live.run),
         Some(run.clone())
     );
-    assert_eq!(loops.waiting(&run)?, RunWaits::Person);
+    assert_eq!(
+        loops.moment(|read| loops.waiting(read, &run))?,
+        RunWaits::Person
+    );
     assert!(!root.join("told.txt").exists());
-    let state = loops.state(&asking)?;
+    let state = loops.state_now(&asking)?;
     assert_eq!(
         state.reservations[&run].micro_usd, 100_000,
         "a waiting wake reserves only what its authority lets it spend"
@@ -1015,9 +1067,12 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         &kam(),
         start + Duration::seconds(10),
     )?;
-    let state = loops.state(&asking)?;
+    let state = loops.state_now(&asking)?;
     let person_run = &state.people["write"].run;
-    assert_eq!(loops.waiting(person_run)?, RunWaits::Person);
+    assert_eq!(
+        loops.moment(|read| loops.waiting(read, person_run))?,
+        RunWaits::Person
+    );
     let reopened = open(root)?;
     let while_waiting = start + Duration::seconds(11);
     assert_eq!(
@@ -1035,7 +1090,10 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         return Err("a different request opened the earlier approval".into());
     };
     assert!(error.to_string().contains(person_run), "{error}");
-    assert_eq!(reopened.state(&asking)?.people["write"].run, *person_run);
+    assert_eq!(
+        reopened.state_now(&asking)?.people["write"].run,
+        *person_run
+    );
     assert_eq!(state.reservations[person_run].micro_usd, 100_000);
     assert_eq!(state.left_today(1_000_000, "2026-11-17"), 800_000);
 
@@ -1062,7 +1120,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     );
     assert_eq!(
         view.at.values().copied().collect::<Vec<_>>(),
-        [loops.position()?.1]
+        [loops.position(loops.store())?.1]
     );
 
     // A schedule shows the wake open on the person since it asked, and the
@@ -1125,7 +1183,11 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     // Their answer goes to the run's inbox alone, as the app's does, and the
     // driver that would take it never comes, as when the always-on stops
     // first: the next pass finds it answered and drives it on.
-    let read = runx_runtime::run_record::read_run(&env(root), root, &run, None)?;
+    let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &env(root),
+        root,
+    ))?
+    .read(|read| runx_runtime::run_record::read_run(read, &env(root), root, &run, None))?;
     let asked = &read.waiting[0];
     let approval = runx_contracts::BoundApproval {
         request_digest: asked.request_digest.clone(),
@@ -1302,7 +1364,7 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
     loops.run_now(&acme, &kam())?;
     let now = start + Duration::hours(1);
     let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
-    let revision = loops.state(&acme)?.active.ok_or("no revision")?;
+    let revision = loops.state_now(&acme)?.active.ok_or("no revision")?;
     let propose = |brief: &str| {
         loops.propose_change(
             (&acme, &run),
@@ -1343,9 +1405,9 @@ fn a_change_that_changes_nothing_waits_on_no_one() -> TestResult {
         ),
         "{misplaced}"
     );
-    assert!(loops.state(&acme)?.proposals.is_empty());
+    assert!(loops.state_now(&acme)?.proposals.is_empty());
     propose("Count acme's ticks, 2 so far.")?;
-    assert_eq!(loops.state(&acme)?.proposals.len(), 1);
+    assert_eq!(loops.state_now(&acme)?.proposals.len(), 1);
     Ok(())
 }
 
@@ -1369,7 +1431,7 @@ fn a_run_proposes_what_the_person_sets_and_accepting_writes_it() -> TestResult {
     loops.run_now(&acme, &kam())?;
     let now = start + Duration::hours(1);
     let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
-    let revision = loops.state(&acme)?.active.ok_or("no revision")?;
+    let revision = loops.state_now(&acme)?.active.ok_or("no revision")?;
     let id = loops.propose_change(
         (&acme, &run),
         &acme,
@@ -1385,7 +1447,7 @@ fn a_run_proposes_what_the_person_sets_and_accepting_writes_it() -> TestResult {
         "they asked for hourly counts within $5 a day",
         now,
     )?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     let pending = state.proposals.get(&id).ok_or("no proposal")?;
     let runx_loops::Proposal::Change {
         brief,
@@ -1403,6 +1465,70 @@ fn a_run_proposes_what_the_person_sets_and_accepting_writes_it() -> TestResult {
     let written = std::fs::read_to_string(root.join("loops/acme.yaml"))?;
     assert!(written.contains("every: 1h"), "{written}");
     assert!(written.contains("per_day_usd: 5"), "{written}");
+    Ok(())
+}
+
+/// A day's decisions hold an answer its loop's history let go to keep within
+/// its bound: what the history no longer holds is read from the record.
+#[test]
+fn a_days_decisions_hold_an_answer_its_history_let_go() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\non:\n  - {every: 1d}\n",
+    )?;
+    let mut held = env(root);
+    held.insert("RUNX_MAX_HISTORY_KEPT".to_owned(), "1".to_owned());
+    let loops = Loops::open(held, root, orchestrator()?)?.conversing(LoopName::new("runx")?);
+    let acme = LoopName::new("acme")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&acme, &kam(), start)?;
+    let mut answered = Vec::new();
+    for day in 0..3 {
+        let now = start + Duration::days(day) + Duration::hours(1);
+        loops.run_now(&acme, &kam())?;
+        let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
+        let revision = loops.state_now(&acme)?.active.ok_or("no revision")?;
+        let id = loops.propose_change(
+            (&acme, &run),
+            &acme,
+            &revision,
+            &Edit {
+                per_day_usd: Some(f64::from(u32::try_from(day)?) + 1.0),
+                ..Edit::default()
+            },
+            "a budget for the day",
+            now,
+        )?;
+        // Declined, so the file each day's run proposes against stays as it is.
+        loops.decline(&acme, &id, &kam(), Some("not today"), now)?;
+        answered.push(id);
+    }
+    let first_day = Range {
+        from: start,
+        until: start + Duration::days(1),
+    };
+    let decided = today_part(
+        &loops,
+        "work",
+        &off(),
+        first_day,
+        None,
+        start + Duration::days(3),
+    )?
+    .decided
+    .into_iter()
+    .filter_map(|decided| match decided.what {
+        runx_contracts::views::DecidedWhat::Proposal { proposal, .. } => {
+            Some(proposal.id.to_string())
+        }
+        _ => None,
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(decided, [answered[0].to_string()], "the first day's answer");
     Ok(())
 }
 
@@ -1427,7 +1553,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
         loops.run_now(&acme, &kam())?;
         let now = start + Duration::hours(hours);
         let run = loops.pass(&acme, now)?.woke.ok_or("no wake")?;
-        let revision = loops.state(&acme)?.active.ok_or("no revision")?;
+        let revision = loops.state_now(&acme)?.active.ok_or("no revision")?;
         proposed.push(loops.propose_change(
             (&acme, &run),
             &acme,
@@ -1442,7 +1568,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     }
     let brief = |id: &str| -> TestResult<String> {
         match &loops
-            .state(&acme)?
+            .state_now(&acme)?
             .proposals
             .get(id)
             .ok_or("no proposal")?
@@ -1460,7 +1586,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     loops.accept(&acme, newer, &kam(), None, now)?;
     let file = || std::fs::read_to_string(root.join("loops/acme.yaml"));
     assert!(file()?.contains(&accepted), "{}", file()?);
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(loops.outdated(&state, state.proposals.get(older).ok_or("no proposal")?)?);
     let view = loop_view(&loops, "work", &acme, &off(), now)?;
     assert_eq!(
@@ -1479,7 +1605,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
     assert!(refused.to_string().contains("no longer runs"), "{refused}");
     assert!(file()?.contains(&accepted), "{}", file()?);
     loops.decline(&acme, older, &kam(), Some("it's out of date"), now)?;
-    assert!(loops.state(&acme)?.proposals.is_empty());
+    assert!(loops.state_now(&acme)?.proposals.is_empty());
     // Both answers stay in the person's day, with their words.
     let day = Range {
         from: start,
@@ -1533,7 +1659,7 @@ fn a_wake_whose_loop_output_doesnt_read_fails_saying_why() -> TestResult {
     };
     assert!(why.contains("isn't runx/loop.result.v1"), "{why}");
     assert!(why.contains("notice"), "it names what didn't read: {why}");
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.failures, 1);
     assert!(state.notices.is_empty(), "{:?}", state.notices);
     let day = Range {
@@ -1573,7 +1699,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     // Why, in the failure's own words: what decided it and where are its
     // run's view's, never the person's line.
     assert_eq!(why, "told to fail");
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(
         (state.failures, state.position),
         (1, 0),
@@ -1608,7 +1734,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
         .pass(&acme, start + Duration::minutes(8))?
         .woke
         .ok_or("the ladder tried it again")?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(
         matches!(&state.status, Status::Paused { why, .. } if why.starts_with("3 failures in a row")),
         "{:?}",
@@ -1659,7 +1785,9 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     // The wake the retry started names who retried; the ladder's own names
     // no one.
     let retried_by = |run: &str| -> TestResult<Option<runx_contracts::Actor>> {
-        Ok(runx_loops::wake_of(&loops, "work", run)?
+        // Its wake, read from any time on.
+        Ok(loops
+            .moment(|read| runx_loops::wake_of(&loops, read, "work", run, ""))?
             .ok_or("no wake")?
             .woken_by
             .retried_by)
@@ -1667,7 +1795,7 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     assert_eq!(retried_by(&again.settled[0].0)?, Some(kam()));
     assert_eq!(retried_by(&ladder)?, None);
     // Both of the person's wakes are answered.
-    assert_eq!(loops.state(&acme)?.position, 2);
+    assert_eq!(loops.state_now(&acme)?.position, 2);
     assert!(failing(start + Duration::hours(2))?.is_empty());
     Ok(())
 }
@@ -1696,7 +1824,7 @@ fn a_run_that_failed_after_a_step_returned_its_loop_result_proposes_nothing() ->
         matches!(failed.settled.as_slice(), [(_, Ending::Failed { .. })]),
         "{failed:?}"
     );
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(state.notices.is_empty(), "{:?}", state.notices);
     assert!(state.wakes.is_empty(), "{:?}", state.wakes);
     assert!(state.proposals.is_empty());
@@ -1720,13 +1848,17 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
     let acme = LoopName::new("acme")?;
     let start = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), start)?;
-    let first = loops.state(&acme)?.active;
+    let first = loops.state_now(&acme)?.active;
     write_loop(root, "acme", b)?;
     loops.pass(&acme, start)?;
-    assert_ne!(loops.state(&acme)?.active, first, "B is the loop's now");
+    assert_ne!(loops.state_now(&acme)?.active, first, "B is the loop's now");
     write_loop(root, "acme", a)?;
     loops.pass(&acme, start)?;
-    assert_eq!(loops.state(&acme)?.active, first, "back to A, A runs again");
+    assert_eq!(
+        loops.state_now(&acme)?.active,
+        first,
+        "back to A, A runs again"
+    );
 
     write_loop(root, "acme", "calls: [not a skill\n")?;
     loops.run_now(&acme, &kam())?;
@@ -1735,7 +1867,7 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
         invalid.woke, None,
         "nothing starts on a file that doesn't validate"
     );
-    assert!(loops.state(&acme)?.couldnt.is_some());
+    assert!(loops.state_now(&acme)?.couldnt.is_some());
     let not_ready = loop_view(&loops, "work", &acme, &off(), start + Duration::minutes(1))?.summary;
     assert_eq!(not_ready.state, LoopStateName::NotReady);
     assert!(
@@ -1752,7 +1884,7 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
         fixed.woke.is_some(),
         "the person's run now goes once it's fixed"
     );
-    assert_eq!(loops.state(&acme)?.couldnt, None);
+    assert_eq!(loops.state_now(&acme)?.couldnt, None);
     Ok(())
 }
 
@@ -1893,15 +2025,15 @@ fn a_feed_s_events_go_into_the_inbox_once_and_wake_the_loop_with_them() -> TestR
         0,
         "nothing twice"
     );
-    let inbox = loops.state(&acme)?;
+    let inbox = loops.state_now(&acme)?;
     assert_eq!(
         inbox.cursors.get("example/mail/inbox").map(String::as_str),
         Some("\"2\"")
     );
-    let before = loops.state(&acme)?.version;
+    let before = loops.state_now(&acme)?.version;
     assert_eq!(loops.poll(&acme, &feeds[0], wait)?.taken, 0);
     assert_eq!(
-        loops.state(&acme)?.version,
+        loops.state_now(&acme)?.version,
         before,
         "a poll that finds nothing records nothing"
     );
@@ -1932,7 +2064,7 @@ fn a_feed_s_events_go_into_the_inbox_once_and_wake_the_loop_with_them() -> TestR
     assert_eq!(gap.taken, 1);
     assert_eq!(
         loops
-            .state(&acme)?
+            .state_now(&acme)?
             .cursors
             .get("example/mail/inbox")
             .map(String::as_str),
@@ -1980,7 +2112,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         .err()
         .ok_or("a page with no events read")?;
     let failing = loops
-        .state(&acme)?
+        .state_now(&acme)?
         .feeds_failing
         .get("example/mail/inbox")
         .cloned()
@@ -2020,16 +2152,16 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
             (FailingWhat::Host, "its host is gone")
         ]
     );
-    let version = loops.state(&acme)?.version;
+    let version = loops.state_now(&acme)?.version;
     assert!(loops.poll(&acme, &feeds[0], wait).is_err());
     assert_eq!(
-        loops.state(&acme)?.version,
+        loops.state_now(&acme)?.version,
         version,
         "the same reason is said once"
     );
     loops.poll(&acme, &feeds[0], wait)?;
     assert!(
-        loops.state(&acme)?.feeds_failing.is_empty(),
+        loops.state_now(&acme)?.feeds_failing.is_empty(),
         "a read that works clears it"
     );
     Ok(())
@@ -2235,7 +2367,7 @@ fn discarding_a_loop_invalidates_actions_for_an_identical_replacement() -> TestR
         loops.remove_revision(&name, &kam(), now, Some(&replacement), true),
         Err(LoopError::Refused(_))
     ));
-    assert_eq!(loops.state(&name)?.status, Status::Running);
+    assert_eq!(loops.state_now(&name)?.status, Status::Running);
     Ok(())
 }
 
@@ -2407,7 +2539,10 @@ fn a_runs_new_loop_from_a_skills_own_loop_waits_with_its_whole_file() -> TestRes
     )?;
     let now = at("2026-11-17T00:00:00Z")?;
     loops.start(&acme, &kam(), now)?;
-    let revision = loops.state(&acme)?.active.ok_or("acme runs a revision")?;
+    let revision = loops
+        .state_now(&acme)?
+        .active
+        .ok_or("acme runs a revision")?;
     let new = loops.asked_loop(runx_loops::AskedLoop {
         name: "counts".to_owned(),
         from: Some("./skills/acme".to_owned()),
@@ -2416,7 +2551,7 @@ fn a_runs_new_loop_from_a_skills_own_loop_waits_with_its_whole_file() -> TestRes
     })?;
     let id = loops.propose_new_loop((&acme, "run_acme", &revision), new, now)?;
     let pending = loops
-        .state(&acme)?
+        .state_now(&acme)?
         .proposals
         .get(&id)
         .cloned()
@@ -2535,7 +2670,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     )?;
     let now = at("2026-11-17T00:00:01Z")?;
     loops.pass(&acme, now)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.pending.as_deref(), Some(funded.as_str()));
     let active = loops.file(&acme, &state)?.ok_or("active file")?;
     assert!(active.authority.is_none());
@@ -2553,7 +2688,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
             .to_string()
             .contains("no saved authority is named fixture")
     );
-    assert_eq!(loops.state(&acme)?.active, state.active);
+    assert_eq!(loops.state_now(&acme)?.active, state.active);
     runx_runtime::saved_authorities::save(
         &env(root),
         root,
@@ -2575,14 +2710,17 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     );
     std::fs::write(root.join("loops/acme.yaml"), &last)?;
     let last = runx_loops::digest(last.as_bytes());
-    assert!(!loops.state(&acme)?.revisions.contains_key(&last));
+    assert!(!loops.state_now(&acme)?.revisions.contains_key(&last));
     loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
     assert!(!root.join("loops/acme.yaml").exists());
-    assert!(loops.state(&acme)?.revisions.contains_key(&last));
+    assert!(loops.state_now(&acme)?.revisions.contains_key(&last));
     // Its record stays, stopped, and it leaves the listing; its name is free
     // again.
-    assert!(matches!(loops.state(&acme)?.status, Status::Stopped { .. }));
-    assert!(!loops.names()?.contains(&acme));
+    assert!(matches!(
+        loops.state_now(&acme)?.status,
+        Status::Stopped { .. }
+    ));
+    assert!(!loops.names_now()?.contains(&acme));
     loops.create_calling(
         &acme,
         "./skills/ticker#tick",
@@ -2590,7 +2728,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         inputs("acme")?,
         vec![],
     )?;
-    assert!(loops.names()?.contains(&acme));
+    assert!(loops.names_now()?.contains(&acme));
     Ok(())
 }
 
@@ -2629,6 +2767,7 @@ impl runx_loops::home::Home for Serving {
 
     fn seen(
         &self,
+        _: &runx_runtime::Read<'_>,
         _: &runx_runtime::WorkspaceEnv,
         _: &runx_contracts::Actor,
     ) -> Result<Option<DateTime<Utc>>, String> {
@@ -2679,7 +2818,13 @@ fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads(
         env(&work),
     );
     let now = at("2026-11-17T00:00:00Z")?;
-    let today = runx_loops::home::today(&home, None, runx_loops::home::day_of(now), now)?;
+    let today = runx_loops::home::today(
+        &home,
+        None,
+        runx_loops::home::day_of(now),
+        now,
+        &runx_runtime::Reading::new(),
+    )?;
     let unready: Vec<_> = today
         .unready
         .iter()
@@ -2986,7 +3131,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     // a window on.
     loops.start(&acme, &kam(), start)?;
     loops.pass(&acme, start)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.last, None);
     let view = loop_view(&loops, "ws", &acme, &off(), start)?;
     let goal = view.summary.goal.ok_or("its view shows its goal")?;
@@ -3003,7 +3148,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     loops.run_now(&acme, &kam())?;
     let first = loops.pass(&acme, start + Duration::seconds(5))?;
     let wake = first.woke.clone().ok_or("no wake")?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     let last = state.goal.last.clone().ok_or("no check")?;
     assert_eq!(last.answer(), "not_met", "{last:?}");
     assert_eq!(last.failures.len(), 1);
@@ -3058,7 +3203,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
         "1 ticks"
     );
     // And checked again, an hour on: still not met.
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(
         state
             .goal
@@ -3073,7 +3218,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     // told once, and its revision started once, told the miss.
     let missed_at = start + Duration::hours(26) + Duration::minutes(1);
     loops.pass(&acme, missed_at)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(state.goal.missed.is_some(), "{:?}", state.goal);
     let missed = state
         .notices
@@ -3089,7 +3234,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     assert_eq!(state.goal.revise_owed, None);
     // Its host's next pass drives the revision.
     loops.pass(&acme, missed_at + Duration::seconds(5))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(
         state
             .notices
@@ -3103,7 +3248,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     loops.pass(&acme, missed_at + Duration::seconds(10))?;
     assert_eq!(
         loops
-            .state(&acme)?
+            .state_now(&acme)?
             .notices
             .iter()
             .filter(|notice| notice.text.starts_with("acme revised after a miss"))
@@ -3114,7 +3259,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     // A third tick meets it, and the loop works on.
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, missed_at + Duration::hours(2))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
     assert_eq!(state.status, Status::Running);
     // Its first met is news, told once; the next met isn't.
@@ -3132,7 +3277,7 @@ fn a_loops_goal_is_judged_apart_from_its_work_and_a_miss_starts_its_revision() -
     );
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, missed_at + Duration::hours(4))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
     assert_eq!(met(&state).len(), 1, "{:?}", state.notices);
     let view = loop_view(&loops, "ws", &acme, &off(), missed_at + Duration::hours(2))?;
@@ -3161,12 +3306,12 @@ fn a_goal_met_stops_a_loop_that_stops_on_it_and_the_person_checks_it_now() -> Te
     // The person's check, before anything ticked: not met, and the loop runs.
     let checked = loops.check_now(&acme, &kam(), start)?.ok_or("no check")?;
     assert_eq!(checked.answer(), "not_met");
-    assert_eq!(loops.state(&acme)?.status, Status::Running);
+    assert_eq!(loops.state_now(&acme)?.status, Status::Running);
 
     // One tick meets it, and a loop that stops on its goal stops, saying so.
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, start + Duration::hours(2))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
     assert_eq!(
         state.status,
@@ -3202,7 +3347,7 @@ fn a_verdict_for_another_subject_or_criteria_set_couldnt_check_and_the_wakes_go_
     loops.run_now(&acme, &kam())?;
     let woke = loops.pass(&acme, start + Duration::seconds(5))?;
     assert!(woke.woke.is_some());
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     let last = state.goal.last.clone().ok_or("no check")?;
     assert_eq!(last.answer(), "couldnt_check");
     assert!(
@@ -3226,7 +3371,7 @@ fn a_verdict_for_another_subject_or_criteria_set_couldnt_check_and_the_wakes_go_
     loops.run_now(&acme, &kam())?;
     let again = loops.pass(&acme, start + Duration::minutes(3))?;
     assert!(again.woke.is_some());
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.couldnts, 2, "{:?}", state.goal);
     assert_eq!(told(&state), 1);
 
@@ -3239,7 +3384,7 @@ fn a_verdict_for_another_subject_or_criteria_set_couldnt_check_and_the_wakes_go_
     loops.pass(&drift, start + Duration::seconds(5))?;
     assert_eq!(
         loops
-            .state(&drift)?
+            .state_now(&drift)?
             .goal
             .last
             .as_ref()
@@ -3248,7 +3393,11 @@ fn a_verdict_for_another_subject_or_criteria_set_couldnt_check_and_the_wakes_go_
     );
     loops.run_now(&drift, &kam())?;
     loops.pass(&drift, start + Duration::hours(2))?;
-    let last = loops.state(&drift)?.goal.last.ok_or("no second check")?;
+    let last = loops
+        .state_now(&drift)?
+        .goal
+        .last
+        .ok_or("no second check")?;
     assert!(
         last.couldnt
             .as_deref()
@@ -3356,7 +3505,7 @@ fn runx_off_longer_than_a_window_starts_the_miss_count_again() -> TestResult {
     loops.pass(&acme, start + Duration::seconds(5))?;
     assert_eq!(
         loops
-            .state(&acme)?
+            .state_now(&acme)?
             .goal
             .last
             .as_ref()
@@ -3368,7 +3517,7 @@ fn runx_off_longer_than_a_window_starts_the_miss_count_again() -> TestResult {
     // ending at it, and nothing judged the days between, so no miss is told.
     let back = start + Duration::days(3);
     loops.pass(&acme, back)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(
         state.goal.last.as_ref().map(LastCheck::answer),
         Some("not_met")
@@ -3386,7 +3535,7 @@ fn runx_off_longer_than_a_window_starts_the_miss_count_again() -> TestResult {
     // Its checks a window apart, within its grace, span the window: a day
     // on, with none met, it's missed.
     loops.pass(&acme, back + Duration::days(1) + Duration::minutes(1))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(state.goal.missed.is_some(), "{:?}", state.goal);
     Ok(())
 }
@@ -3407,7 +3556,7 @@ fn a_check_that_waits_on_a_person_is_closed_and_the_next_one_runs() -> TestResul
     loops.start(&acme, &kam(), start)?;
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, start + Duration::seconds(5))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     // Nobody watches a check: one that asks is closed where it stands, and
     // couldn't check, saying why; nothing is left open to hold the next.
     let last = state.goal.last.clone().ok_or("no check")?;
@@ -3425,7 +3574,7 @@ fn a_check_that_waits_on_a_person_is_closed_and_the_next_one_runs() -> TestResul
     loops.run_now(&acme, &kam())?;
     let again = loops.pass(&acme, start + Duration::minutes(3))?;
     assert!(again.woke.is_some());
-    assert_eq!(loops.state(&acme)?.goal.couldnts, 2);
+    assert_eq!(loops.state_now(&acme)?.goal.couldnts, 2);
     Ok(())
 }
 
@@ -3443,7 +3592,7 @@ fn an_edited_goal_is_judged_afresh_and_a_new_evaluator_waits_for_a_start() -> Te
     loops.pass(&acme, start + Duration::seconds(5))?;
     assert_eq!(
         loops
-            .state(&acme)?
+            .state_now(&acme)?
             .goal
             .last
             .as_ref()
@@ -3483,7 +3632,7 @@ fn an_edited_goal_is_judged_afresh_and_a_new_evaluator_waits_for_a_start() -> Te
             .replace("counter#measure", "counter#measure_asking"),
     )?;
     loops.pass(&acme, now + Duration::minutes(1))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(
         state.pending.is_some(),
         "a new evaluator didn't wait for a start"
@@ -3508,10 +3657,10 @@ fn a_met_check_of_a_loop_never_started_leaves_it_as_it_is() -> TestResult {
     // by itself, and the person's own check, met, stops nothing.
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, start)?;
-    assert_eq!(loops.state(&acme)?.goal.last, None);
+    assert_eq!(loops.state_now(&acme)?.goal.last, None);
     let checked = loops.check_now(&acme, &kam(), start + Duration::minutes(1))?;
     assert_eq!(checked.as_ref().map(LastCheck::answer), Some("met"));
-    assert_eq!(loops.state(&acme)?.status, Status::New);
+    assert_eq!(loops.state_now(&acme)?.status, Status::New);
     Ok(())
 }
 
@@ -3545,7 +3694,7 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
         .woke
         .ok_or("no wake")?;
     let id = format!("{woke}/done");
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(
         state.status,
         Status::Paused {
@@ -3576,7 +3725,7 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
     // it leaves the loop paused on the first.
     loops.person_run(&acme, "propose", serde_json::Map::new(), &kam(), now)?;
     loops.pass(&acme, now)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.proposals.len(), 2, "{:?}", state.proposals);
     let second = state
         .proposals
@@ -3585,12 +3734,12 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
         .cloned()
         .ok_or("the second done")?;
     loops.decline(&acme, &second, &kam(), None, now)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.asks().map(|asks| asks.id.clone()), Some(id.clone()));
 
     // Declined, the loop goes on.
     loops.decline(&acme, &id, &kam(), Some("there's more to do"), now)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.status, Status::Running);
     assert!(state.proposals.is_empty());
 
@@ -3600,7 +3749,7 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
     let later = start + Duration::hours(2);
     let woke = loops.pass(&acme, later)?.woke.ok_or("no second wake")?;
     loops.accept(&acme, &format!("{woke}/done"), &kam(), None, later)?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(
         state.status,
         Status::Stopped {
@@ -3619,7 +3768,7 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
             .woke
             .is_some()
     );
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert!(matches!(state.status, Status::Stopped { .. }));
     assert!(state.proposals.is_empty(), "{:?}", state.proposals);
 
@@ -3628,14 +3777,14 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
     loops.start(&acme, &kam(), again)?;
     loops.run_now(&acme, &kam())?;
     loops.pass(&acme, again + Duration::seconds(5))?;
-    assert!(loops.state(&acme)?.asks().is_some());
+    assert!(loops.state_now(&acme)?.asks().is_some());
     loops.stop(
         &acme,
         &kam(),
         "the person stopped it",
         again + Duration::minutes(1),
     )?;
-    assert!(loops.state(&acme)?.proposals.is_empty());
+    assert!(loops.state_now(&acme)?.proposals.is_empty());
 
     // A stop the person didn't make is told them once, naming who made it.
     loops.start(&acme, &kam(), again + Duration::minutes(2))?;
@@ -3645,7 +3794,7 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
         "it gave no reason",
         again + Duration::minutes(3),
     )?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     let told = state.notices.last().ok_or("no stop told")?;
     assert_eq!(
         told.text,
@@ -3703,14 +3852,14 @@ fn a_loop_stops_at_its_end_tells_the_person_once_and_runs_no_more() -> TestResul
             .woke
             .is_some()
     );
-    assert!(loops.state(&acme)?.wakes.is_empty());
+    assert!(loops.state_now(&acme)?.wakes.is_empty());
 
     // runx off past its end: the first pass back stops it before any late
     // clock time runs, and tells the person once, no run named.
     let back = at("2026-11-17T18:00:00Z")?;
     assert!(loops.pass(&acme, back)?.woke.is_none());
     loops.pass(&acme, back + Duration::hours(1))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(
         state.status,
         Status::Stopped {
@@ -3782,11 +3931,11 @@ fn a_loop_stops_at_its_end_tells_the_person_once_and_runs_no_more() -> TestResul
     )?;
     loops.pass(&acme, back)?;
     assert!(
-        loops.state(&acme)?.pending.is_some(),
+        loops.state_now(&acme)?.pending.is_some(),
         "a later end widens it"
     );
     loops.start(&acme, &kam(), back)?;
-    assert_eq!(loops.state(&acme)?.status, Status::Running);
+    assert_eq!(loops.state_now(&acme)?.status, Status::Running);
     Ok(())
 }
 
@@ -3810,7 +3959,7 @@ fn a_goal_missed_two_windows_in_a_row_pauses_its_loop_and_asks() -> TestResult {
     loops.pass(&acme, hours(2, 0))?;
     loops.pass(&acme, hours(26, 1))?;
     loops.pass(&acme, hours(26, 1) + Duration::seconds(5))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.missed_in_a_row, 1, "{:?}", state.goal);
     assert_eq!(state.status, Status::Running);
     let revised = |state: &runx_loops::LoopState| {
@@ -3826,7 +3975,7 @@ fn a_goal_missed_two_windows_in_a_row_pauses_its_loop_and_asks() -> TestResult {
     // plan isn't revised a second time.
     loops.pass(&acme, hours(27, 2))?;
     loops.pass(&acme, hours(51, 3))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.goal.missed_in_a_row, 2, "{:?}", state.goal);
     assert_eq!(
         state.status,
@@ -3838,7 +3987,7 @@ fn a_goal_missed_two_windows_in_a_row_pauses_its_loop_and_asks() -> TestResult {
     );
     assert!(state.people.is_empty(), "{:?}", state.people);
     loops.pass(&acme, hours(51, 4))?;
-    assert_eq!(revised(&loops.state(&acme)?), 1);
+    assert_eq!(revised(&loops.state_now(&acme)?), 1);
     let missed = state
         .notices
         .iter()
@@ -3869,7 +4018,7 @@ fn a_goal_missed_two_windows_in_a_row_pauses_its_loop_and_asks() -> TestResult {
 
     // The person resumes it: the count starts again.
     loops.retry(&acme, &kam(), hours(51, 5))?;
-    let state = loops.state(&acme)?;
+    let state = loops.state_now(&acme)?;
     assert_eq!(state.status, Status::Running);
     assert_eq!(state.goal.missed_in_a_row, 0);
     Ok(())
@@ -3907,7 +4056,7 @@ fn a_loops_views_from_its_models_are_its_views_worked_out_whole() -> TestResult 
     };
     let same = |now: DateTime<Utc>, when: &str| -> TestResult {
         let held = views(now)?;
-        runx_runtime::kernel::read_model::forget(store.path());
+        runx_runtime::kernel::read_model::forget(&store);
         assert_eq!(held, views(now)?, "{when}");
         Ok(())
     };
@@ -3956,11 +4105,17 @@ fn second_day_read(wakes: usize) -> TestResult<u64> {
         until: start + Duration::days(1),
     };
     let now = start + Duration::hours(2);
-    let read = || loops.at_once(|| today_part(&loops, "work", &off(), day, None, now));
-    read()?;
+    let read = || {
+        loops.read(&runx_runtime::Reading::new(), |read| {
+            runx_loops::today_part(&loops, read, "work", &off(), day, None, now)
+        })
+    };
+    let first = read()?;
     let before = runx_runtime::work_counts::snapshot().store_reads;
-    read()?;
-    Ok(runx_runtime::work_counts::snapshot().store_reads - before)
+    let again = read()?;
+    let reads = runx_runtime::work_counts::snapshot().store_reads - before;
+    assert_eq!(again, first, "the day read again shows the same");
+    Ok(reads)
 }
 
 /// A second read of the day with nothing moved reads only the store's

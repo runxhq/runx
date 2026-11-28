@@ -19,9 +19,8 @@
 //! binding cannot open it, and this store refuses any other database.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -201,12 +200,17 @@ pub(crate) struct StoredRow {
     pub(crate) event_type: String,
     pub(crate) data: Vec<u8>,
     pub(crate) committed_at: String,
+    /// Its place in the store's commit order.
+    pub(crate) sequence: u64,
 }
 
 /// One stored event, decoded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recorded<E> {
     pub version: u64,
+    /// Its place in the store's commit order, which orders two streams'
+    /// events whatever their times say.
+    pub sequence: u64,
     pub committed_at: String,
     pub event: E,
 }
@@ -227,7 +231,6 @@ pub struct Head {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeEvent<E> {
     pub key: String,
-    pub sequence: u64,
     pub recorded: Recorded<E>,
 }
 
@@ -324,13 +327,26 @@ impl Durability {
 /// standing approvals and effect custody travel together.
 pub struct KernelStore {
     path: PathBuf,
+    /// This opening of the store, apart from every other in the process: a
+    /// store set aside and opened again at its path is another.
+    id: u64,
     readers: Readers,
     writer: Mutex<Connection>,
 }
 
+/// The next opening of a store's id.
+static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Drop for KernelStore {
+    /// What's kept of this store's history goes with it.
+    fn drop(&mut self) {
+        super::read_model::let_go(self.id);
+    }
+}
+
 /// A store's read connections: those idle, how many are open, and as many as
 /// may be.
-struct Readers {
+pub(crate) struct Readers {
     idle: Mutex<(Vec<Connection>, usize)>,
     freed: std::sync::Condvar,
     most: usize,
@@ -347,13 +363,13 @@ impl Readers {
 }
 
 /// A read connection for one read: lent from the store's readers until it
-/// drops, or the one this thread's snapshot of the store holds.
-enum Reader<'a> {
+/// drops, or the one a [`Read`] holds.
+pub(crate) enum Reader<'a> {
     Lent {
         readers: &'a Readers,
         connection: Option<Connection>,
     },
-    Pinned(Rc<Connection>),
+    Pinned(&'a Connection),
 }
 
 impl<'a> Reader<'a> {
@@ -366,8 +382,9 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The connection a snapshot holds, for one read, which is counted.
-    fn pinned(connection: Rc<Connection>) -> Self {
+    /// The connection a read holds, for one read through it, which is
+    /// counted.
+    pub(crate) fn pinned(connection: &'a Connection) -> Self {
         crate::work_counts::count(crate::work_counts::Work::StoreRead);
         Self::Pinned(connection)
     }
@@ -409,53 +426,6 @@ impl Readers {
             .push(connection);
         self.freed.notify_one();
     }
-}
-
-/// A snapshot this thread holds of a store, until it drops: its read
-/// transaction then ends and its connection goes back to the readers.
-struct Snapshot<'a> {
-    store: &'a KernelStore,
-    readers: &'a Readers,
-    connection: Option<Rc<Connection>>,
-}
-
-impl Snapshot<'_> {
-    fn connection(&self) -> &Rc<Connection> {
-        self.connection
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("a snapshot holds its connection until it drops"))
-    }
-}
-
-impl Drop for Snapshot<'_> {
-    fn drop(&mut self) {
-        SNAPSHOTS.with(|held| held.borrow_mut().remove(&self.store.path));
-        let Some(connection) = self.connection.take() else {
-            return;
-        };
-        // Every read in the snapshot let its connection go as it returned.
-        match Rc::try_unwrap(connection) {
-            Ok(connection) if connection.execute_batch("COMMIT").is_ok() => {
-                self.readers.give_back(connection);
-            }
-            // A connection that can't end its transaction is closed, and a
-            // new one is opened in its place when a read needs one.
-            _ => {
-                self.readers
-                    .idle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .1 -= 1;
-                self.readers.freed.notify_one();
-            }
-        }
-    }
-}
-
-thread_local! {
-    /// The snapshot this thread holds of each store, by the store's path:
-    /// every read of that store the thread makes while it's held reads in it.
-    static SNAPSHOTS: RefCell<HashMap<PathBuf, (Rc<Connection>, u64)>> = RefCell::new(HashMap::new());
 }
 
 /// A stream committed to in a range of the store's positions: its kind, its
@@ -544,6 +514,7 @@ impl KernelStore {
         stores.retain(|_, store| store.strong_count() > 0);
         let store = Arc::new(Self {
             path: path.clone(),
+            id: OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             readers: Readers::new(),
             writer: Mutex::new(connection),
         });
@@ -554,6 +525,11 @@ impl KernelStore {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// This opening of the store, apart from every other in the process.
+    pub(crate) const fn id(&self) -> u64 {
+        self.id
     }
 
     /// What names this store to whoever reads a view of it: the digest of
@@ -571,24 +547,14 @@ impl KernelStore {
         runx_contracts::sha256_prefixed(path.as_os_str().as_encoded_bytes())
     }
 
-    /// The position of the store this process holds open whose key is
-    /// `key`, as every process's commits have moved it: None when this
-    /// process holds no such store, or its position can't be read.
+    /// The store this process holds open at `path`, if it holds one.
     #[must_use]
-    pub fn position_of_key(key: &str) -> Option<u64> {
-        Self::held_of_key(key)?.position().ok()
-    }
-
-    /// The store this process holds open whose key is `key`, if it holds
-    /// one.
-    #[must_use]
-    pub fn held_of_key(key: &str) -> Option<Arc<Self>> {
+    pub fn held_at(path: &Path) -> Option<Arc<Self>> {
         open_stores()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .find(|(path, _)| Self::key_of(path) == key)
-            .and_then(|(_, store)| store.upgrade())
+            .get(path)
+            .and_then(Weak::upgrade)
     }
 
     /// The authoritative project state directory this store was opened in.
@@ -800,798 +766,19 @@ impl KernelStore {
         Ok(versions)
     }
 
-    /// Every event in a kernel stream, verified against its chain.
-    pub(crate) fn read<E: StreamEvent>(
-        &self,
-        key: &str,
-    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
-        self.read_kind(E::KIND, key)
-    }
-
-    /// The current event for a hot-path projection. The head and its
-    /// predecessor link are checked; use `read` to audit the whole chain.
-    pub(crate) fn latest<E: StreamEvent>(
-        &self,
-        key: &str,
-    ) -> Result<Option<Recorded<E>>, KernelStoreError> {
-        self.latest_kind(E::KIND, key)
-    }
-
-    /// The event that opened a kernel stream, checked against its chain link.
-    pub(crate) fn first<E: StreamEvent>(
-        &self,
-        key: &str,
-    ) -> Result<Option<Recorded<E>>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Stream {
-            kind: E::KIND.to_owned(),
-            key: key.to_owned(),
-        });
-        let row = self
-            .read_lock()?
-            .query_row(
-                "SELECT event_type, data, chain, committed_at FROM kernel_events
-                 WHERE stream = ?1 AND key = ?2 AND version = 1",
-                params![E::KIND, key],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Vec<u8>>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|source| self.database("reading the first event", source))?;
-        let Some((event_type, data, chain, committed_at)) = row else {
-            return Ok(None);
-        };
-        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-        #[cfg(feature = "probe-fixtures")]
-        crate::work_counts::stream_event_read(E::KIND, key, 1);
-        let invalid = || KernelStoreError::Integrity {
-            kind: E::KIND.to_owned(),
-            key: key.to_owned(),
-            version: 1,
-        };
-        if chain_link("", &event_type, &data) != chain {
-            return Err(invalid());
-        }
-        let event: E = serde_json::from_slice(&data).map_err(KernelStoreError::encode)?;
-        if event.event_type() != event_type {
-            return Err(invalid());
-        }
-        Ok(Some(Recorded {
-            version: 1,
-            committed_at,
-            event,
-        }))
-    }
-
-    /// The current version of a kernel stream; zero when it does not exist.
-    pub(crate) fn version<E: StreamEvent>(&self, key: &str) -> Result<u64, KernelStoreError> {
-        self.version_of(E::KIND, key)
-    }
-
-    /// Stream heads of one kernel kind, in key order after `after`.
-    pub(crate) fn heads<E: StreamEvent>(
-        &self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<Head>, KernelStoreError> {
-        self.heads_of(E::KIND, after, limit)
-    }
-
-    /// The heads of `root`'s stream and of every stream below it, keyed
-    /// `<root>/...`, in key order. A root key holds no `/`, so the range
-    /// `[<root>/, <root>0)` holds exactly its descendants.
-    pub(crate) fn tree_heads<E: StreamEvent>(
-        &self,
-        root: &str,
-    ) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: root.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND (key = ?2 OR (key >= ?3 AND key < ?4)) ORDER BY key",
-            )
-            .map_err(|source| self.database("preparing a stream tree listing", source))?;
-        statement
-            .query_map(
-                params![E::KIND, root, format!("{root}/"), format!("{root}0")],
-                head_row,
-            )
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing a stream tree", source))
-    }
-
-    /// The heads of the streams whose key begins with `prefix`, in key
-    /// order: what one call's streams hold, read without the rest of its
-    /// run's tree.
-    pub(crate) fn heads_from<E: StreamEvent>(
-        &self,
-        prefix: &str,
-    ) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: tree_of(prefix).to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND key >= ?2 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
-            )
-            .map_err(|source| self.database("preparing a stream listing", source))?;
-        statement
-            .query_map(params![E::KIND, prefix], head_row)
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing streams", source))
-    }
-
-    /// The keys of `root`'s stream and the streams below it that hold an
-    /// event of `event_type`, in key order.
-    pub(crate) fn tree_keys_with<E: StreamEvent>(
-        &self,
-        root: &str,
-        event_type: &str,
-    ) -> Result<Vec<String>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: root.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT DISTINCT key FROM kernel_events
-                 WHERE stream = ?1 AND event_type = ?2 AND (key = ?3 OR (key >= ?4 AND key < ?5))
-                 ORDER BY key",
-            )
-            .map_err(|source| self.database("preparing a stream tree search", source))?;
-        statement
-            .query_map(
-                params![
-                    E::KIND,
-                    event_type,
-                    root,
-                    format!("{root}/"),
-                    format!("{root}0")
-                ],
-                |row| {
-                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-                    row.get::<_, String>(0)
-                },
-            )
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("searching a stream tree", source))
-    }
-
-    /// Every event of a kernel stream after version `after`, verified against
-    /// its chain from there.
-    pub(crate) fn read_all_after<E: StreamEvent>(
-        &self,
-        key: &str,
-        after: u64,
-    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
-        self.read_range(E::KIND, key, after, None)
-    }
-
-    /// At most `limit` events of `root`'s stream tree committed after
-    /// `after`, in the order they were committed, each checked against the
-    /// link before it in its own stream's chain. What it reads is what the
-    /// tree committed since `after`, however much the tree already holds.
-    pub(crate) fn tree_after<E: StreamEvent>(
-        &self,
-        root: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<TreeEvent<E>>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: root.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT e.key, e.version, e.event_type, e.data, e.chain, e.committed_at, e.sequence,
-                        (SELECT p.chain FROM kernel_events p
-                         WHERE p.stream = e.stream AND p.key = e.key AND p.version = e.version - 1)
-                 FROM kernel_events e
-                 WHERE e.stream = ?1 AND e.tree = ?2 AND e.sequence > ?3
-                 ORDER BY e.sequence LIMIT ?4",
-            )
-            .map_err(|source| self.database("preparing a stream tree read", source))?;
-        let rows = statement
-            .query_map(params![E::KIND, root, after as i64, limit as i64], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? as u64,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)? as u64,
-                    row.get::<_, Option<String>>(7)?,
-                ))
-            })
-            .map_err(|source| self.database("reading a stream tree", source))?;
-        let mut events = Vec::new();
-        for row in rows {
-            let (key, version, event_type, data, chain, committed_at, sequence, previous) =
-                row.map_err(|source| self.database("reading a stream tree", source))?;
-            crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-            #[cfg(feature = "probe-fixtures")]
-            crate::work_counts::stream_event_read(E::KIND, &key, version);
-            let integrity = || KernelStoreError::Integrity {
-                kind: E::KIND.to_owned(),
-                key: key.clone(),
-                version,
-            };
-            if (version > 1 && previous.is_none())
-                || chain_link(previous.as_deref().unwrap_or(""), &event_type, &data) != chain
-            {
-                return Err(integrity());
-            }
-            let event: E = serde_json::from_slice(&data).map_err(KernelStoreError::encode)?;
-            if event.event_type() != event_type {
-                return Err(integrity());
-            }
-            events.push(TreeEvent {
-                key,
-                sequence,
-                recorded: Recorded {
-                    version,
-                    committed_at,
-                    event,
-                },
-            });
-        }
-        Ok(events)
-    }
-
-    /// The last commit in `root`'s stream tree; zero when it holds none.
-    pub(crate) fn tree_sequence<E: StreamEvent>(
-        &self,
-        root: &str,
-    ) -> Result<u64, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Tree {
-            kind: E::KIND.to_owned(),
-            root: root.to_owned(),
-        });
-        let sequence = self
-            .read_lock()?
-            .query_row(
-                "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
-                params![E::KIND, root],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(|source| self.database("reading a stream tree's last commit", source))?;
-        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-        Ok(sequence as u64)
-    }
-
-    /// At most `limit` events of a kernel stream after version `after`.
-    pub(crate) fn read_after<E: StreamEvent>(
-        &self,
-        key: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
-        self.read_range(E::KIND, key, after, Some(limit))
-    }
-
-    /// Stream heads of one kernel kind, its root streams alone when `roots`
-    /// says so, their keys holding no `/`: most recently advanced first by the
-    /// store's commit order, strictly before the `before` head when one is
-    /// given, and only those advanced at or after `since`, a time as the store
-    /// writes one, when it's given, so a listing back to a time reads the heads
-    /// since it and no row before. Heads advanced in one instant still page
-    /// once each.
-    pub(crate) fn recent_heads<E: StreamEvent>(
-        &self,
-        before: Option<&Head>,
-        limit: usize,
-        since: Option<&str>,
-        roots: bool,
-    ) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| {
-            let kind = E::KIND.to_owned();
-            if roots {
-                super::read_model::Watch::Roots { kind }
-            } else {
-                super::read_model::Watch::Kind { kind }
-            }
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND (?5 = 0 OR instr(key, '/') = 0)
-                   AND (?2 IS NULL OR sequence < ?2) AND (?4 IS NULL OR updated_at >= ?4)
-                 ORDER BY sequence DESC LIMIT ?3",
-            )
-            .map_err(|source| self.database("preparing a recent head listing", source))?;
-        statement
-            .query_map(
-                params![
-                    E::KIND,
-                    before.map(|head| head.sequence as i64),
-                    limit.min(1000) as i64,
-                    since,
-                    roots
-                ],
-                head_row,
-            )
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing recent stream heads", source))
-    }
-
-    /// Root runs still open, from the partial head index in one snapshot.
-    /// A head may be an answer, so the caller must still judge readiness.
-    pub(crate) fn open_run_keys(&self) -> Result<Vec<String>, KernelStoreError> {
-        Ok(self
-            .open_run_heads()?
-            .into_iter()
-            .map(|head| head.key)
-            .collect())
-    }
-
-    /// The heads of root runs still open, oldest activity first, from the
-    /// partial head index.
-    pub(crate) fn open_run_heads(&self) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Roots {
-            kind: "run".to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(OPEN_RUN_HEADS)
-            .map_err(|source| self.database("preparing open run heads", source))?;
-        statement
-            .query_map([], head_row)
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing open run heads", source))
-    }
-
-    /// The bytes committed under `digest`, verified against it.
-    pub(crate) fn blob(&self, digest: &str) -> Result<Vec<u8>, KernelStoreError> {
-        self.blob_up_to(digest, i64::MAX)?
-            .ok_or_else(|| KernelStoreError::BlobIntegrity {
-                digest: digest.to_owned(),
-            })
-    }
-
-    /// Read and verify a blob only if it fits. SQLite can read a blob's length
-    /// without transferring its content. A missing row is still an integrity error.
-    pub(crate) fn blob_up_to(
-        &self,
-        digest: &str,
-        limit: i64,
-    ) -> Result<Option<Vec<u8>>, KernelStoreError> {
-        let data = self
-            .read_lock()?
-            .query_row(
-                "SELECT CASE WHEN length(data) <= ?2 THEN data END FROM kernel_blobs WHERE digest = ?1",
-                params![digest, limit],
-                |row| row.get::<_, Option<Vec<u8>>>(0),
-            )
-            .optional()
-            .map_err(|source| self.database("reading a blob", source))?;
-        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-        match data {
-            Some(None) => Ok(None),
-            Some(Some(bytes)) if runx_contracts::sha256_prefixed(&bytes) == digest => {
-                Ok(Some(bytes))
-            }
-            _ => Err(KernelStoreError::BlobIntegrity {
-                digest: digest.to_owned(),
-            }),
-        }
-    }
-
-    /// Every receipt the record holds of the run tree the receipt `id`
-    /// belongs to, by id with the blob that holds it; none when the record
-    /// holds no receipt by that id.
-    pub(crate) fn receipts_beside(
-        &self,
-        id: &str,
-    ) -> Result<Vec<(String, String)>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Kind {
-            kind: "run".to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let tree = connection
-            .query_row(
-                "SELECT tree FROM kernel_receipts WHERE receipt_id = ?1",
-                params![id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|source| self.database("finding a receipt", source))?;
-        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-        let Some(tree) = tree else {
-            return Ok(Vec::new());
-        };
-        let mut statement = connection
-            .prepare("SELECT receipt_id, digest FROM kernel_receipts WHERE tree = ?1 ORDER BY receipt_id")
-            .map_err(|source| self.database("listing a run's receipts", source))?;
-        let rows = statement
-            .query_map(params![tree], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|source| self.database("listing a run's receipts", source))?;
-        let mut receipts = Vec::new();
-        for row in rows {
-            receipts.push(row.map_err(|source| self.database("listing a run's receipts", source))?);
-            crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-        }
-        Ok(receipts)
-    }
-
-    /// Retained receipt ids from sealed root runs. Open runs still publish
-    /// receipt projections through their normal completion path.
-    pub(crate) fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Kind {
-            kind: "run".to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut query = connection
-            .prepare_cached(
-                "SELECT receipt_id FROM kernel_receipts AS receipt
-                 JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
-                 WHERE head.event_type = 'sealed' ORDER BY receipt_id",
-            )
-            .map_err(|source| self.database("preparing sealed receipt inventory", source))?;
-        query
-            .query_map([], |row| row.get(0))
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing sealed receipts", source))
-    }
-
-    pub(crate) fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Kind {
-            kind: "run".to_owned(),
-        });
-        self.read_lock()?
-            .query_row(
-                "SELECT digest FROM kernel_receipts AS receipt
-                 JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
-                 WHERE receipt_id = ?1 AND head.event_type = 'sealed'",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|source| self.database("finding a sealed receipt", source))
-    }
-
-    /// A blob decoded as JSON.
-    pub(crate) fn blob_json<T: DeserializeOwned>(
-        &self,
-        digest: &str,
-    ) -> Result<T, KernelStoreError> {
-        serde_json::from_slice(&self.blob(digest)?).map_err(KernelStoreError::encode)
-    }
-
-    fn read_kind<E: StreamEvent>(
-        &self,
-        kind: &str,
-        key: &str,
-    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
-        self.read_range(kind, key, 0, None)
-    }
-
-    /// The events of a stream after version `after`, at most `limit`, each
-    /// checked against the chain from the event at `after`, or from the
-    /// stream's start. A ranged read trusts its anchor's stored link, as
-    /// `latest` trusts its head's; reading from the start audits the chain.
-    fn read_range<E: StreamEvent>(
-        &self,
-        kind: &str,
-        key: &str,
-        after: u64,
-        limit: Option<usize>,
-    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
-        self.read_rows(kind, key, after, limit)?
-            .into_iter()
-            .map(|row| {
-                let event: E =
-                    serde_json::from_slice(&row.data).map_err(KernelStoreError::encode)?;
-                if event.event_type() != row.event_type {
-                    return Err(KernelStoreError::Integrity {
-                        kind: kind.to_owned(),
-                        key: key.to_owned(),
-                        version: row.version,
-                    });
-                }
-                Ok(Recorded {
-                    version: row.version,
-                    committed_at: row.committed_at,
-                    event,
-                })
-            })
-            .collect()
-    }
-
-    /// At most `limit` events of any stream after version `after`, each
-    /// checked against its stream's chain, as stored.
-    pub(crate) fn read_rows(
-        &self,
-        kind: &str,
-        key: &str,
-        after: u64,
-        limit: Option<usize>,
-    ) -> Result<Vec<StoredRow>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Stream {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT version, event_type, data, chain, committed_at FROM kernel_events
-                 WHERE stream = ?1 AND key = ?2 AND version >= ?3 ORDER BY version LIMIT ?4",
-            )
-            .map_err(|source| self.database("preparing a stream read", source))?;
-        let anchored = after > 0;
-        // SQLite reads a negative limit as none; an anchored read also
-        // returns its anchor.
-        let limit = limit.map_or(-1, |limit| (limit + usize::from(anchored)) as i64);
-        let rows = statement
-            .query_map(params![kind, key, after.max(1) as i64, limit], |row| {
-                Ok((
-                    row.get::<_, i64>(0)? as u64,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })
-            .map_err(|source| self.database("reading a stream", source))?;
-        let integrity = |version| KernelStoreError::Integrity {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-            version,
-        };
-        let mut chain = String::new();
-        let mut expected = after.max(1);
-        let mut events = Vec::new();
-        for row in rows {
-            let (version, event_type, data, stored_chain, committed_at) =
-                row.map_err(|source| self.database("reading a stream", source))?;
-            crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-            if version != expected {
-                return Err(integrity(version));
-            }
-            expected += 1;
-            // The anchor of a ranged read is checked, never read again.
-            if !(anchored && version == after) {
-                #[cfg(feature = "probe-fixtures")]
-                crate::work_counts::stream_event_read(kind, key, version);
-                if chain_link(&chain, &event_type, &data) != stored_chain {
-                    return Err(integrity(version));
-                }
-                events.push(StoredRow {
-                    version,
-                    event_type,
-                    data,
-                    committed_at,
-                });
-            }
-            chain = stored_chain;
-        }
-        if anchored && expected == after {
-            return Err(integrity(after));
-        }
-        Ok(events)
-    }
-
-    fn latest_kind<E: StreamEvent>(
-        &self,
-        kind: &str,
-        key: &str,
-    ) -> Result<Option<Recorded<E>>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Stream {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        latest_kind_on(&connection, &self.path, kind, key)
-    }
-
     /// The store's position: the sequence of its latest commit, which every
     /// commit after it passes (control.md §6). A view read at one position
-    /// is what the store held through it.
+    /// is what the store held through it; a [`Read`] holds its own.
     ///
     /// # Errors
     ///
     /// Returns why the store can't be read.
     pub fn position(&self) -> Result<u64, KernelStoreError> {
-        // In a snapshot, the store is where the snapshot holds it.
-        if let Some((_, position)) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
-            return Ok(position);
-        }
-        self.read_lock()?
-            .query_row(
-                "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|sequence| u64::try_from(sequence).unwrap_or(0))
-            .map_err(|source| self.database("reading the store's position", source))
-    }
-
-    /// Each stream committed to after position `after`, up to and at
-    /// `through`, with its last commit there: one range of the commit order,
-    /// whichever process committed.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the store couldn't be read.
-    pub fn moved(&self, after: u64, through: u64) -> Result<Vec<MovedStream>, KernelStoreError> {
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT stream, key, tree, MAX(sequence), MIN(version) FROM kernel_events
-                 WHERE sequence > ?1 AND sequence <= ?2 GROUP BY stream, key",
-            )
-            .map_err(|source| self.database("preparing what moved", source))?;
-        statement
-            .query_map(params![after as i64, through as i64], |row| {
-                crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-                Ok(MovedStream {
-                    stream: row.get(0)?,
-                    key: row.get(1)?,
-                    tree: row.get(2)?,
-                    sequence: row.get::<_, i64>(3)? as u64,
-                    began: row.get::<_, i64>(4)? == 1,
-                })
-            })
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("reading what moved", source))
-    }
-
-    pub(crate) fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Stream {
-            kind: kind.to_owned(),
-            key: key.to_owned(),
-        });
-        self.read_lock()?
-            .query_row(
-                "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
-                params![kind, key],
-                |row| {
-                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-                    row.get::<_, i64>(0)
-                },
-            )
-            .optional()
-            .map(|version| version.map_or(0, |version| version as u64))
-            .map_err(|source| self.database("reading a stream version", source))
-    }
-
-    /// At most `limit` keys of the streams of `kind`, in key order after
-    /// `after`: which streams there are, read without their heads.
-    pub(crate) fn keys_of(
-        &self,
-        kind: &str,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<String>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Keys {
-            kind: kind.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT key FROM kernel_keys WHERE stream = ?1 AND key > ?2 ORDER BY key LIMIT ?3",
-            )
-            .map_err(|source| self.database("preparing a key listing", source))?;
-        statement
-            .query_map(
-                params![kind, after.unwrap_or(""), limit.min(1000) as i64],
-                |row| {
-                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
-                    row.get(0)
-                },
-            )
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing stream keys", source))
-    }
-
-    pub(crate) fn heads_of(
-        &self,
-        kind: &str,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<Head>, KernelStoreError> {
-        self.watch(|| super::read_model::Watch::Kind {
-            kind: kind.to_owned(),
-        });
-        let connection = self.read_lock()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND key > ?2 ORDER BY key LIMIT ?3",
-            )
-            .map_err(|source| self.database("preparing a head listing", source))?;
-        statement
-            .query_map(
-                params![kind, after.unwrap_or(""), limit.min(1000) as i64],
-                head_row,
-            )
-            .and_then(Iterator::collect)
-            .map_err(|source| self.database("listing stream heads", source))
-    }
-
-    /// Record what a read of the store depended on, for each read this
-    /// thread is making ([`super::read_model::recording`]).
-    fn watch(&self, watch: impl FnOnce() -> super::read_model::Watch) {
-        super::read_model::observe(&self.path, watch);
-    }
-
-    /// The connection this thread's snapshot of the store holds, while it
-    /// holds one; else an idle read connection, else a new one while fewer
-    /// are open than the machine runs threads at once, else the first one
-    /// another read gives back.
-    fn read_lock(&self) -> Result<Reader<'_>, KernelStoreError> {
-        if let Some((pinned, _)) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
-            return Ok(Reader::pinned(pinned));
-        }
         let (readers, connection) = self.lease()?;
-        Ok(Reader::lent(readers, connection))
+        position_on(&Reader::lent(readers, connection), self)
     }
 
-    /// Run `read` with every read this thread makes of the store in one read
-    /// transaction, given the store's position in it: what `read` reads is
-    /// the store at that one moment, whatever commits meanwhile. Inside a
-    /// snapshot this thread already holds of the store, `read` reads in that.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the transaction couldn't be begun or read, or what `read`
-    /// returned.
-    pub fn snapshot<T, E: From<KernelStoreError>>(
-        &self,
-        read: impl FnOnce(u64) -> Result<T, E>,
-    ) -> Result<T, E> {
-        if let Some((_, position)) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
-            return read(position);
-        }
-        let (readers, connection) = self.lease()?;
-        connection
-            .execute_batch("BEGIN DEFERRED")
-            .map_err(|source| self.database("beginning a snapshot", source))?;
-        let held = Snapshot {
-            store: self,
-            readers,
-            connection: Some(Rc::new(connection)),
-        };
-        // The transaction's first read fixes the moment it reads.
-        let position = {
-            let reader = Reader::pinned(Rc::clone(held.connection()));
-            reader
-                .query_row(
-                    "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map(|sequence| u64::try_from(sequence).unwrap_or(0))
-                .map_err(|source| self.database("reading the store's position", source))?
-        };
-        SNAPSHOTS.with(|snapshots| {
-            snapshots
-                .borrow_mut()
-                .insert(self.path.clone(), (Rc::clone(held.connection()), position));
-        });
-        let read = read(position);
-        drop(held);
-        read
-    }
-
-    /// A read connection of the store's own, not this thread's snapshot.
+    /// A read connection of the store's own.
     fn lease(&self) -> Result<(&Readers, Connection), KernelStoreError> {
         let readers = &self.readers;
         let mut idle = readers
@@ -1649,6 +836,936 @@ SELECT head.key, head.version, head.event_type, head.updated_at, head.sequence
                   AND start.version = 1 AND start.event_type = 'started')
  ORDER BY head.sequence";
 
+/// Where a read of a store's history reads: the store's latest, a reader
+/// leased for each read, as the writer side reads it; or one moment of it, a
+/// [`Read`] or a model worked out at one ([`super::read_model::Fold`]),
+/// recording what each read depended on. Each read is written once, here.
+pub(crate) trait Source {
+    /// The store it reads.
+    fn store(&self) -> &KernelStore;
+
+    /// The connection a read reads on.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no reader could be had.
+    fn connection(&self) -> Result<Reader<'_>, KernelStoreError>;
+
+    /// A read depended on `watch`.
+    fn depends(&self, watch: impl FnOnce() -> super::read_model::Watch);
+
+    /// Every event in a kernel stream, verified against its chain.
+    fn read_stream<E: StreamEvent>(&self, key: &str) -> Result<Vec<Recorded<E>>, KernelStoreError> {
+        self.read_kind(E::KIND, key)
+    }
+
+    /// The current event for a hot-path projection. The head and its
+    /// predecessor link are checked; use `read` to audit the whole chain.
+    fn latest<E: StreamEvent>(&self, key: &str) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.latest_kind(E::KIND, key)
+    }
+
+    /// The event that opened a kernel stream, checked against its chain link.
+    fn first<E: StreamEvent>(&self, key: &str) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Stream {
+            kind: E::KIND.to_owned(),
+            key: key.to_owned(),
+        });
+        let row = self
+            .connection()?
+            .query_row(
+                "SELECT event_type, data, chain, committed_at, sequence FROM kernel_events
+                 WHERE stream = ?1 AND key = ?2 AND version = 1",
+                params![E::KIND, key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)? as u64,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|source| self.store().database("reading the first event", source))?;
+        let Some((event_type, data, chain, committed_at, sequence)) = row else {
+            return Ok(None);
+        };
+        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        #[cfg(feature = "probe-fixtures")]
+        crate::work_counts::stream_event_read(E::KIND, key, 1);
+        let invalid = || KernelStoreError::Integrity {
+            kind: E::KIND.to_owned(),
+            key: key.to_owned(),
+            version: 1,
+        };
+        if chain_link("", &event_type, &data) != chain {
+            return Err(invalid());
+        }
+        let event: E = serde_json::from_slice(&data).map_err(KernelStoreError::encode)?;
+        if event.event_type() != event_type {
+            return Err(invalid());
+        }
+        Ok(Some(Recorded {
+            version: 1,
+            sequence,
+            committed_at,
+            event,
+        }))
+    }
+
+    /// The current version of a kernel stream; zero when it does not exist.
+    fn version<E: StreamEvent>(&self, key: &str) -> Result<u64, KernelStoreError> {
+        self.version_of(E::KIND, key)
+    }
+
+    /// Stream heads of one kernel kind, in key order after `after`.
+    fn heads<E: StreamEvent>(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Head>, KernelStoreError> {
+        self.heads_of(E::KIND, after, limit)
+    }
+
+    /// The heads of `root`'s stream and of every stream below it, keyed
+    /// `<root>/...`, in key order. A root key holds no `/`, so the range
+    /// `[<root>/, <root>0)` holds exactly its descendants.
+    fn tree_heads<E: StreamEvent>(&self, root: &str) -> Result<Vec<Head>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            // A commit names the root of its tree: one below a child is a
+            // commit to its root's tree.
+            root: tree_of(root).to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
+                 WHERE stream = ?1 AND (key = ?2 OR (key >= ?3 AND key < ?4)) ORDER BY key",
+            )
+            .map_err(|source| {
+                self.store()
+                    .database("preparing a stream tree listing", source)
+            })?;
+        statement
+            .query_map(
+                params![E::KIND, root, format!("{root}/"), format!("{root}0")],
+                head_row,
+            )
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing a stream tree", source))
+    }
+
+    /// The heads of the streams whose key begins with `prefix`, in key
+    /// order: what one call's streams hold, read without the rest of its
+    /// run's tree.
+    fn heads_from<E: StreamEvent>(&self, prefix: &str) -> Result<Vec<Head>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: tree_of(prefix).to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
+                 WHERE stream = ?1 AND key >= ?2 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
+            )
+            .map_err(|source| self.store().database("preparing a stream listing", source))?;
+        statement
+            .query_map(params![E::KIND, prefix], head_row)
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing streams", source))
+    }
+
+    /// The keys of `root`'s stream and the streams below it that hold an
+    /// event of `event_type`, in key order.
+    fn tree_keys_with<E: StreamEvent>(
+        &self,
+        root: &str,
+        event_type: &str,
+    ) -> Result<Vec<String>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            // A commit names the root of its tree: one below a child is a
+            // commit to its root's tree.
+            root: tree_of(root).to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT DISTINCT key FROM kernel_events
+                 WHERE stream = ?1 AND event_type = ?2 AND (key = ?3 OR (key >= ?4 AND key < ?5))
+                 ORDER BY key",
+            )
+            .map_err(|source| {
+                self.store()
+                    .database("preparing a stream tree search", source)
+            })?;
+        statement
+            .query_map(
+                params![
+                    E::KIND,
+                    event_type,
+                    root,
+                    format!("{root}/"),
+                    format!("{root}0")
+                ],
+                |row| {
+                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+                    row.get::<_, String>(0)
+                },
+            )
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("searching a stream tree", source))
+    }
+
+    /// Every event of a kernel stream after version `after`, verified against
+    /// its chain from there.
+    fn read_all_after<E: StreamEvent>(
+        &self,
+        key: &str,
+        after: u64,
+    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
+        self.read_range(E::KIND, key, after, None)
+    }
+
+    /// At most `limit` events of `root`'s stream tree committed after
+    /// `after`, in the order they were committed, each checked against the
+    /// link before it in its own stream's chain. What it reads is what the
+    /// tree committed since `after`, however much the tree already holds.
+    fn tree_after<E: StreamEvent>(
+        &self,
+        root: &str,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<TreeEvent<E>>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: root.to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT e.key, e.version, e.event_type, e.data, e.chain, e.committed_at, e.sequence,
+                        (SELECT p.chain FROM kernel_events p
+                         WHERE p.stream = e.stream AND p.key = e.key AND p.version = e.version - 1)
+                 FROM kernel_events e
+                 WHERE e.stream = ?1 AND e.tree = ?2 AND e.sequence > ?3
+                 ORDER BY e.sequence LIMIT ?4",
+            )
+            .map_err(|source| self.store().database("preparing a stream tree read", source))?;
+        let rows = statement
+            .query_map(params![E::KIND, root, after as i64, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)? as u64,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .map_err(|source| self.store().database("reading a stream tree", source))?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (key, version, event_type, data, chain, committed_at, sequence, previous) =
+                row.map_err(|source| self.store().database("reading a stream tree", source))?;
+            crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+            #[cfg(feature = "probe-fixtures")]
+            crate::work_counts::stream_event_read(E::KIND, &key, version);
+            let integrity = || KernelStoreError::Integrity {
+                kind: E::KIND.to_owned(),
+                key: key.clone(),
+                version,
+            };
+            if (version > 1 && previous.is_none())
+                || chain_link(previous.as_deref().unwrap_or(""), &event_type, &data) != chain
+            {
+                return Err(integrity());
+            }
+            let event: E = serde_json::from_slice(&data).map_err(KernelStoreError::encode)?;
+            if event.event_type() != event_type {
+                return Err(integrity());
+            }
+            events.push(TreeEvent {
+                key,
+                recorded: Recorded {
+                    version,
+                    sequence,
+                    committed_at,
+                    event,
+                },
+            });
+        }
+        Ok(events)
+    }
+
+    /// The last commit in `root`'s stream tree; zero when it holds none.
+    fn tree_sequence<E: StreamEvent>(&self, root: &str) -> Result<u64, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: root.to_owned(),
+        });
+        let sequence = self
+            .connection()?
+            .query_row(
+                "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
+                params![E::KIND, root],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|source| self.store().database("reading a stream tree's last commit", source))?;
+        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        Ok(sequence as u64)
+    }
+
+    /// At most `limit` events of a kernel stream after version `after`.
+    fn read_after<E: StreamEvent>(
+        &self,
+        key: &str,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
+        self.read_range(E::KIND, key, after, Some(limit))
+    }
+
+    /// Stream heads of one kernel kind, its root streams alone when `roots`
+    /// says so, their keys holding no `/`: most recently advanced first by the
+    /// store's commit order, strictly before the `before` head when one is
+    /// given, and only those advanced at or after `since`, a time as the store
+    /// writes one, when it's given, so a listing back to a time reads the heads
+    /// since it and no row before. Heads advanced in one instant still page
+    /// once each.
+    fn recent_heads<E: StreamEvent>(
+        &self,
+        before: Option<&Head>,
+        limit: usize,
+        since: Option<&str>,
+        roots: bool,
+    ) -> Result<Vec<Head>, KernelStoreError> {
+        self.depends(|| {
+            let kind = E::KIND.to_owned();
+            if roots {
+                super::read_model::Watch::Roots { kind }
+            } else {
+                super::read_model::Watch::Kind { kind }
+            }
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
+                 WHERE stream = ?1 AND (?5 = 0 OR instr(key, '/') = 0)
+                   AND (?2 IS NULL OR sequence < ?2) AND (?4 IS NULL OR updated_at >= ?4)
+                 ORDER BY sequence DESC LIMIT ?3",
+            )
+            .map_err(|source| {
+                self.store()
+                    .database("preparing a recent head listing", source)
+            })?;
+        statement
+            .query_map(
+                params![
+                    E::KIND,
+                    before.map(|head| head.sequence as i64),
+                    limit.min(1000) as i64,
+                    since,
+                    roots
+                ],
+                head_row,
+            )
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing recent stream heads", source))
+    }
+
+    /// Root runs still open, from the partial head index in one snapshot.
+    /// A head may be an answer, so the caller must still judge readiness.
+    fn open_run_keys(&self) -> Result<Vec<String>, KernelStoreError> {
+        Ok(self
+            .open_run_heads()?
+            .into_iter()
+            .map(|head| head.key)
+            .collect())
+    }
+
+    /// The heads of root runs still open, oldest activity first, from the
+    /// partial head index.
+    fn open_run_heads(&self) -> Result<Vec<Head>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Roots {
+            kind: "run".to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(OPEN_RUN_HEADS)
+            .map_err(|source| self.store().database("preparing open run heads", source))?;
+        statement
+            .query_map([], head_row)
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing open run heads", source))
+    }
+
+    /// The bytes committed under `digest`, verified against it.
+    fn blob(&self, digest: &str) -> Result<Vec<u8>, KernelStoreError> {
+        self.blob_up_to(digest, i64::MAX)?
+            .ok_or_else(|| KernelStoreError::BlobIntegrity {
+                digest: digest.to_owned(),
+            })
+    }
+
+    /// Read and verify a blob only if it fits. SQLite can read a blob's length
+    /// without transferring its content. A missing row is still an integrity error.
+    fn blob_up_to(&self, digest: &str, limit: i64) -> Result<Option<Vec<u8>>, KernelStoreError> {
+        let data = self
+            .connection()?
+            .query_row(
+                "SELECT CASE WHEN length(data) <= ?2 THEN data END FROM kernel_blobs WHERE digest = ?1",
+                params![digest, limit],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()
+            .map_err(|source| self.store().database("reading a blob", source))?;
+        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        match data {
+            Some(None) => Ok(None),
+            Some(Some(bytes)) if runx_contracts::sha256_prefixed(&bytes) == digest => {
+                Ok(Some(bytes))
+            }
+            _ => Err(KernelStoreError::BlobIntegrity {
+                digest: digest.to_owned(),
+            }),
+        }
+    }
+
+    /// Every receipt the record holds of the run tree the receipt `id`
+    /// belongs to, by id with the blob that holds it; none when the record
+    /// holds no receipt by that id.
+    fn receipts_beside(&self, id: &str) -> Result<Vec<(String, String)>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
+        let connection = self.connection()?;
+        let tree = connection
+            .query_row(
+                "SELECT tree FROM kernel_receipts WHERE receipt_id = ?1",
+                params![id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|source| self.store().database("finding a receipt", source))?;
+        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        let Some(tree) = tree else {
+            return Ok(Vec::new());
+        };
+        let mut statement = connection
+            .prepare("SELECT receipt_id, digest FROM kernel_receipts WHERE tree = ?1 ORDER BY receipt_id")
+            .map_err(|source| self.store().database("listing a run's receipts", source))?;
+        let rows = statement
+            .query_map(params![tree], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|source| self.store().database("listing a run's receipts", source))?;
+        let mut receipts = Vec::new();
+        for row in rows {
+            receipts.push(
+                row.map_err(|source| self.store().database("listing a run's receipts", source))?,
+            );
+            crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        }
+        Ok(receipts)
+    }
+
+    /// Retained receipt ids from sealed root runs. Open runs still publish
+    /// receipt projections through their normal completion path.
+    fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare_cached(
+                "SELECT receipt_id FROM kernel_receipts AS receipt
+                 JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
+                 WHERE head.event_type = 'sealed' ORDER BY receipt_id",
+            )
+            .map_err(|source| {
+                self.store()
+                    .database("preparing sealed receipt inventory", source)
+            })?;
+        query
+            .query_map([], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing sealed receipts", source))
+    }
+
+    fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
+        self.connection()?
+            .query_row(
+                "SELECT digest FROM kernel_receipts AS receipt
+                 JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
+                 WHERE receipt_id = ?1 AND head.event_type = 'sealed'",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|source| self.store().database("finding a sealed receipt", source))
+    }
+
+    /// A blob decoded as JSON.
+    fn blob_json<T: DeserializeOwned>(&self, digest: &str) -> Result<T, KernelStoreError> {
+        serde_json::from_slice(&self.blob(digest)?).map_err(KernelStoreError::encode)
+    }
+
+    fn read_kind<E: StreamEvent>(
+        &self,
+        kind: &str,
+        key: &str,
+    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
+        self.read_range(kind, key, 0, None)
+    }
+
+    /// The events of a stream after version `after`, at most `limit`, each
+    /// checked against the chain from the event at `after`, or from the
+    /// stream's start. A ranged read trusts its anchor's stored link, as
+    /// `latest` trusts its head's; reading from the start audits the chain.
+    fn read_range<E: StreamEvent>(
+        &self,
+        kind: &str,
+        key: &str,
+        after: u64,
+        limit: Option<usize>,
+    ) -> Result<Vec<Recorded<E>>, KernelStoreError> {
+        self.read_rows(kind, key, after, limit)?
+            .into_iter()
+            .map(|row| {
+                let event: E =
+                    serde_json::from_slice(&row.data).map_err(KernelStoreError::encode)?;
+                if event.event_type() != row.event_type {
+                    return Err(KernelStoreError::Integrity {
+                        kind: kind.to_owned(),
+                        key: key.to_owned(),
+                        version: row.version,
+                    });
+                }
+                Ok(Recorded {
+                    version: row.version,
+                    sequence: row.sequence,
+                    committed_at: row.committed_at,
+                    event,
+                })
+            })
+            .collect()
+    }
+
+    /// At most `limit` events of any stream after version `after`, each
+    /// checked against its stream's chain, as stored.
+    fn read_rows(
+        &self,
+        kind: &str,
+        key: &str,
+        after: u64,
+        limit: Option<usize>,
+    ) -> Result<Vec<StoredRow>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Stream {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT version, event_type, data, chain, committed_at, sequence FROM kernel_events
+                 WHERE stream = ?1 AND key = ?2 AND version >= ?3 ORDER BY version LIMIT ?4",
+            )
+            .map_err(|source| self.store().database("preparing a stream read", source))?;
+        let anchored = after > 0;
+        // SQLite reads a negative limit as none; an anchored read also
+        // returns its anchor.
+        let limit = limit.map_or(-1, |limit| (limit + usize::from(anchored)) as i64);
+        let rows = statement
+            .query_map(params![kind, key, after.max(1) as i64, limit], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as u64,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)? as u64,
+                ))
+            })
+            .map_err(|source| self.store().database("reading a stream", source))?;
+        let integrity = |version| KernelStoreError::Integrity {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+            version,
+        };
+        let mut chain = String::new();
+        let mut expected = after.max(1);
+        let mut events = Vec::new();
+        for row in rows {
+            let (version, event_type, data, stored_chain, committed_at, sequence) =
+                row.map_err(|source| self.store().database("reading a stream", source))?;
+            crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+            if version != expected {
+                return Err(integrity(version));
+            }
+            expected += 1;
+            // The anchor of a ranged read is checked, never read again.
+            if !(anchored && version == after) {
+                #[cfg(feature = "probe-fixtures")]
+                crate::work_counts::stream_event_read(kind, key, version);
+                if chain_link(&chain, &event_type, &data) != stored_chain {
+                    return Err(integrity(version));
+                }
+                events.push(StoredRow {
+                    version,
+                    event_type,
+                    data,
+                    committed_at,
+                    sequence,
+                });
+            }
+            chain = stored_chain;
+        }
+        if anchored && expected == after {
+            return Err(integrity(after));
+        }
+        Ok(events)
+    }
+
+    fn latest_kind<E: StreamEvent>(
+        &self,
+        kind: &str,
+        key: &str,
+    ) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Stream {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        });
+        let connection = self.connection()?;
+        latest_kind_on(&connection, self.store().path(), kind, key)
+    }
+
+    /// Each stream committed to after position `after`, up to and at
+    /// `through`, with its last commit there: one range of the commit order,
+    /// whichever process committed.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the store couldn't be read.
+    fn moved(&self, after: u64, through: u64) -> Result<Vec<MovedStream>, KernelStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT stream, key, tree, MAX(sequence), MIN(version) FROM kernel_events
+                 WHERE sequence > ?1 AND sequence <= ?2 GROUP BY stream, key",
+            )
+            .map_err(|source| self.store().database("preparing what moved", source))?;
+        statement
+            .query_map(params![after as i64, through as i64], |row| {
+                crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+                Ok(MovedStream {
+                    stream: row.get(0)?,
+                    key: row.get(1)?,
+                    tree: row.get(2)?,
+                    sequence: row.get::<_, i64>(3)? as u64,
+                    began: row.get::<_, i64>(4)? == 1,
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("reading what moved", source))
+    }
+
+    fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Stream {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        });
+        self.connection()?
+            .query_row(
+                "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
+                params![kind, key],
+                |row| {
+                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+                    row.get::<_, i64>(0)
+                },
+            )
+            .optional()
+            .map(|version| version.map_or(0, |version| version as u64))
+            .map_err(|source| self.store().database("reading a stream version", source))
+    }
+
+    /// At most `limit` keys of the streams of `kind`, those whose key's last
+    /// segment is `last` alone when it's given, in key order after `after`:
+    /// which streams there are, read without their heads.
+    fn keys_of(
+        &self,
+        kind: &str,
+        last: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Keys {
+            kind: kind.to_owned(),
+            last: last.map(str::to_owned),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT key FROM kernel_keys WHERE stream = ?1 AND key > ?2
+                 AND (?4 IS NULL OR substr(key, -length(?4) - 1) = '/' || ?4)
+                 ORDER BY key LIMIT ?3",
+            )
+            .map_err(|source| self.store().database("preparing a key listing", source))?;
+        statement
+            .query_map(
+                params![kind, after.unwrap_or(""), limit.min(1000) as i64, last],
+                |row| {
+                    crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+                    row.get(0)
+                },
+            )
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing stream keys", source))
+    }
+
+    fn heads_of(
+        &self,
+        kind: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Head>, KernelStoreError> {
+        self.depends(|| super::read_model::Watch::Kind {
+            kind: kind.to_owned(),
+        });
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
+                 WHERE stream = ?1 AND key > ?2 ORDER BY key LIMIT ?3",
+            )
+            .map_err(|source| self.store().database("preparing a head listing", source))?;
+        statement
+            .query_map(
+                params![kind, after.unwrap_or(""), limit.min(1000) as i64],
+                head_row,
+            )
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing stream heads", source))
+    }
+}
+
+impl Source for KernelStore {
+    fn store(&self) -> &KernelStore {
+        self
+    }
+
+    fn connection(&self) -> Result<Reader<'_>, KernelStoreError> {
+        let (readers, connection) = self.lease()?;
+        Ok(Reader::lent(readers, connection))
+    }
+
+    /// The writer side reads the latest, and depends on nothing a reader
+    /// is told of.
+    fn depends(&self, _watch: impl FnOnce() -> super::read_model::Watch) {}
+}
+
+impl Source for Arc<KernelStore> {
+    fn store(&self) -> &KernelStore {
+        self
+    }
+
+    fn connection(&self) -> Result<Reader<'_>, KernelStoreError> {
+        Source::connection(&**self)
+    }
+
+    fn depends(&self, _watch: impl FnOnce() -> super::read_model::Watch) {}
+}
+
+/// The store's position as `connection` reads it.
+fn position_on(connection: &Connection, store: &KernelStore) -> Result<u64, KernelStoreError> {
+    connection
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|sequence| u64::try_from(sequence).unwrap_or(0))
+        .map_err(|source| store.database("reading the store's position", source))
+}
+
+/// One moment of a store's history, as a reader reads it
+/// ([`KernelStore::read`], [`super::read_model::Reading::read`]): every
+/// read through it reads in one read transaction, at the store's position as
+/// it began, whatever commits meanwhile, and what each read depended on is
+/// kept for the reading it belongs to. It holds one of the store's readers
+/// until it ends, so whoever reads through it never waits on another
+/// thread's read.
+pub struct Read<'a> {
+    store: &'a Arc<KernelStore>,
+    connection: Option<Connection>,
+    /// Its position, once its transaction began and read it.
+    at: Option<u64>,
+    depended: RefCell<HashSet<super::read_model::Watch>>,
+    reading: Option<&'a super::read_model::Reading>,
+}
+
+impl<'a> Read<'a> {
+    /// A moment of `store`, for `reading` when one asks what it depends on.
+    pub(crate) fn begin(
+        store: &'a Arc<KernelStore>,
+        reading: Option<&'a super::read_model::Reading>,
+    ) -> Result<Self, KernelStoreError> {
+        let (_, connection) = store.lease()?;
+        // Held before its transaction begins, so a connection that can't
+        // begin one goes back to the readers as it closes.
+        let mut read = Self {
+            store,
+            connection: Some(connection),
+            at: None,
+            depended: RefCell::default(),
+            reading,
+        };
+        let connection = read.held();
+        connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(|source| store.database("beginning a read", source))?;
+        // The transaction's first read fixes the moment it reads.
+        crate::work_counts::count(crate::work_counts::Work::StoreRead);
+        let at = position_on(connection, store)?;
+        read.at = Some(at);
+        Ok(read)
+    }
+
+    /// The connection it reads on.
+    pub(crate) fn held(&self) -> &Connection {
+        self.connection
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("a read holds its connection until it ends"))
+    }
+
+    /// The store's position it reads at.
+    #[must_use]
+    pub fn at(&self) -> u64 {
+        self.at.unwrap_or_default()
+    }
+
+    /// The store it reads.
+    #[must_use]
+    pub fn store(&self) -> &Arc<KernelStore> {
+        self.store
+    }
+
+    /// The reading it's for, when one asks what it depends on.
+    #[must_use]
+    pub fn reading(&self) -> Option<&super::read_model::Reading> {
+        self.reading
+    }
+
+    /// Where what each read through it depended on is kept.
+    pub(crate) const fn depended(&self) -> &RefCell<HashSet<super::read_model::Watch>> {
+        &self.depended
+    }
+
+    /// It read the file or directory at `path`, as it is now, for its
+    /// reading.
+    pub fn observe_file(&self, path: &Path) {
+        if let Some(reading) = self.reading {
+            reading.observe_file(path);
+        }
+    }
+
+    /// It found the lock file at `path` held, or not, for its reading.
+    pub(crate) fn observe_lock(&self, path: &Path, held: bool) {
+        if let Some(reading) = self.reading {
+            reading.observe_lock(path, held);
+        }
+    }
+
+    /// What it shows changes at `at`, on runx's clock, with nothing else
+    /// moving, for its reading.
+    pub fn observe_deadline(&self, at: std::time::SystemTime) {
+        if let Some(reading) = self.reading {
+            reading.observe_deadline(at);
+        }
+    }
+
+    /// It read something no commit moves and no observation says, which
+    /// only reading it again tells, for its reading.
+    pub fn polled(&self) {
+        if let Some(reading) = self.reading {
+            reading.polled();
+        }
+    }
+
+    /// What a model pulled at it depended on.
+    pub(crate) fn depends_on(&self, watches: &HashSet<super::read_model::Watch>) {
+        self.depended.borrow_mut().extend(watches.iter().cloned());
+    }
+}
+
+impl Source for Read<'_> {
+    fn store(&self) -> &KernelStore {
+        self.store
+    }
+
+    fn connection(&self) -> Result<Reader<'_>, KernelStoreError> {
+        Ok(Reader::pinned(self.held()))
+    }
+
+    fn depends(&self, watch: impl FnOnce() -> super::read_model::Watch) {
+        self.depended.borrow_mut().insert(watch());
+    }
+}
+
+impl Drop for Read<'_> {
+    /// What it read goes to its reading, its transaction ends and its
+    /// connection goes back to the readers.
+    fn drop(&mut self) {
+        if let (Some(reading), Some(at)) = (self.reading, self.at) {
+            reading.record(self.store, at, self.depended.take());
+        }
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        let readers = &self.store.readers;
+        if connection.execute_batch("COMMIT").is_ok() {
+            readers.give_back(connection);
+        } else {
+            // A connection that can't end its transaction is closed, and a
+            // new one is opened in its place when a read needs one.
+            drop(connection);
+            readers
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .1 -= 1;
+            readers.freed.notify_one();
+        }
+    }
+}
+
+impl KernelStore {
+    /// Run `read` at one moment of this store, whose dependencies no one
+    /// asks for: a command's read, or the writer side's where it needs one
+    /// moment.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the read couldn't begin, or what `read` returned.
+    pub fn read<T, E: From<KernelStoreError>>(
+        self: &Arc<Self>,
+        read: impl FnOnce(&Read<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let moment = Read::begin(self, None)?;
+        read(&moment)
+    }
+}
+
 fn head_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
     crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
     Ok(Head {
@@ -1675,7 +1792,8 @@ fn latest_kind_on<E: StreamEvent>(
         .query_row(
             "SELECT s.version, s.event_type, s.chain, e.event_type, e.data, e.chain, e.committed_at,
                     (SELECT p.chain FROM kernel_events p
-                     WHERE p.stream = s.stream AND p.key = s.key AND p.version = s.version - 1)
+                     WHERE p.stream = s.stream AND p.key = s.key AND p.version = s.version - 1),
+                    e.sequence
              FROM kernel_keys s
              LEFT JOIN kernel_events e ON e.stream = s.stream AND e.key = s.key
                   AND e.version = s.version
@@ -1691,6 +1809,7 @@ fn latest_kind_on<E: StreamEvent>(
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
                 ))
             },
         )
@@ -1709,6 +1828,7 @@ fn latest_kind_on<E: StreamEvent>(
         event_chain,
         committed_at,
         previous,
+        sequence,
     )) = row
     else {
         return Ok(None);
@@ -1721,7 +1841,8 @@ fn latest_kind_on<E: StreamEvent>(
         key: key.to_owned(),
         version,
     };
-    let (Some(data), Some(event_chain), Some(committed_at)) = (data, event_chain, committed_at)
+    let (Some(data), Some(event_chain), Some(committed_at), Some(sequence)) =
+        (data, event_chain, committed_at, sequence)
     else {
         return Err(invalid());
     };
@@ -1740,6 +1861,7 @@ fn latest_kind_on<E: StreamEvent>(
     }
     Ok(Some(Recorded {
         version,
+        sequence: sequence as u64,
         committed_at,
         event,
     }))

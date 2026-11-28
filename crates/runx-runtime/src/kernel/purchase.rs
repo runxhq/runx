@@ -15,6 +15,7 @@
 //! returns the purchase as its buyer reads it, with what runx holds for it,
 //! never a held value.
 
+use crate::kernel::store::Source as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -745,7 +746,7 @@ fn recover(
     }
     let mut sent = None;
     let mut answered = false;
-    for recorded in store.read::<PurchaseEvent>(key).map_err(state)? {
+    for recorded in store.read_stream::<PurchaseEvent>(key).map_err(state)? {
         match recorded.event {
             PurchaseEvent::Decided {
                 idempotency_key,
@@ -1066,7 +1067,7 @@ fn quoted_before(
     quote_key: &str,
 ) -> Result<Option<(SentRequest, String)>, RuntimeError> {
     Ok(store
-        .read::<PurchaseEvent>(key)
+        .read_stream::<PurchaseEvent>(key)
         .map_err(state)?
         .into_iter()
         .find_map(|recorded| match recorded.event {

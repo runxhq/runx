@@ -141,17 +141,18 @@ fn a_run_starts_a_worker_only_when_its_method_can_run_javascript() {
         );
         assert_eq!(javascript.spawned_process_count(), spawned, "{name}");
         let run_id = output["run_id"].as_str().unwrap();
-        let started = crate::execution::run_record::read_run(&env, root.path(), run_id, None)
-            .unwrap()
-            .events
-            .into_iter()
-            .find_map(|record| match record.event {
-                runx_contracts::RunEventFact::Started { implementation, .. } => {
-                    Some(implementation)
-                }
-                _ => None,
-            })
-            .unwrap();
+        let started =
+            crate::execution::run_record::test_reads::read_run(&env, root.path(), run_id, None)
+                .unwrap()
+                .events
+                .into_iter()
+                .find_map(|record| match record.event {
+                    runx_contracts::RunEventFact::Started { implementation, .. } => {
+                        Some(implementation)
+                    }
+                    _ => None,
+                })
+                .unwrap();
         assert_eq!(started.worker.as_deref(), worker, "{name}");
     }
 }
@@ -206,7 +207,7 @@ fn a_resume_takes_its_run_whole_once() {
         .as_str()
         .unwrap()
         .to_owned();
-    let held = crate::execution::run_record::read_run(&env, root.path(), &run_id, None)
+    let held = crate::execution::run_record::test_reads::read_run(&env, root.path(), &run_id, None)
         .unwrap()
         .waiting
         .remove(0);
@@ -303,10 +304,11 @@ fn a_resume_reads_the_same_whatever_its_settled_steps_called() {
             .as_str()
             .unwrap()
             .to_owned();
-        let held = crate::execution::run_record::read_run(&env, root.path(), &run_id, None)
-            .unwrap()
-            .waiting
-            .remove(0);
+        let held =
+            crate::execution::run_record::test_reads::read_run(&env, root.path(), &run_id, None)
+                .unwrap()
+                .waiting
+                .remove(0);
         let before = crate::work_counts::snapshot().store_rows_read;
         orchestrator
             .resume(&crate::execution::orchestrator::ResumeRequest {
@@ -388,7 +390,8 @@ fn a_resume_reads_each_event_of_its_run_once() {
         .as_str()
         .unwrap()
         .to_owned();
-    let read = crate::execution::run_record::read_run(&env, root.path(), &run_id, None).unwrap();
+    let read = crate::execution::run_record::test_reads::read_run(&env, root.path(), &run_id, None)
+        .unwrap();
     let hold = read.events.last().unwrap().version;
     let held = read.waiting[0].clone();
     let reads = crate::work_counts::alone(test, || {
@@ -660,7 +663,7 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
             .unwrap();
     }
     let refused = |address: &str| {
-        super::check_owners(&log, std::iter::once(address))
+        super::check_owners(log.store(), log.run_id(), std::iter::once(address))
             .err()
             .map(|error| error.to_string())
     };

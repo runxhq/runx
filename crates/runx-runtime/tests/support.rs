@@ -245,7 +245,7 @@ pub(crate) fn bind_resume(
     run_id: &str,
     unbound: serde_json::Value,
 ) -> Result<runx_contracts::ResumeDocument, Box<dyn std::error::Error>> {
-    let waiting = runx_runtime::run_record::read_run(env, cwd, run_id, None)?.waiting;
+    let waiting = crate::support::at_once::read_run(env, cwd, run_id, None)?.waiting;
     let digest = |address: &str| {
         waiting
             .iter()
@@ -292,5 +292,65 @@ impl Viewed for runx_contracts::TurnCallResult {
 impl Viewed for runx_contracts::TurnCallView {
     fn viewed(&self) -> runx_contracts::TurnCallView {
         self.clone()
+    }
+}
+
+/// The run reads a test makes as a command makes them: each at one moment
+/// of the workspace's store, whose dependencies no one asks for.
+pub(crate) mod at_once {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use runx_contracts::RunRead;
+    use runx_runtime::run_record::{RunFilter, RunGlance, RunListing};
+    use runx_runtime::{KernelStore, Read, RunRecordError, RunxPaths};
+
+    fn reading<T>(
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        read: impl FnOnce(&Read<'_>) -> Result<T, RunRecordError>,
+    ) -> Result<T, RunRecordError> {
+        KernelStore::for_project(&RunxPaths::resolve(env, cwd))?.read(read)
+    }
+
+    pub(crate) fn read_run(
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        run_id: &str,
+        after: Option<&str>,
+    ) -> Result<RunRead, RunRecordError> {
+        reading(env, cwd, |read| {
+            runx_runtime::run_record::read_run(read, env, cwd, run_id, after)
+        })
+    }
+
+    pub(crate) fn run_view(
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        run_id: &str,
+    ) -> Result<runx_contracts::views::RunView, RunRecordError> {
+        reading(env, cwd, |read| {
+            runx_runtime::run_record::run_view(read, env, cwd, run_id)
+        })
+    }
+
+    pub(crate) fn list_runs(
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        filter: &RunFilter,
+    ) -> Result<RunListing, RunRecordError> {
+        reading(env, cwd, |read| {
+            runx_runtime::run_record::list_runs(read, env, cwd, filter)
+        })
+    }
+
+    pub(crate) fn glance(
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        run_id: &str,
+    ) -> Result<RunGlance, RunRecordError> {
+        reading(env, cwd, |read| {
+            runx_runtime::run_record::glance(read, env, run_id)
+        })
     }
 }

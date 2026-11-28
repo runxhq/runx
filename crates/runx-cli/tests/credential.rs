@@ -661,7 +661,7 @@ fn an_active_loop_keeps_its_queued_wake_until_the_same_account_is_restored()
     let by = runx_contracts::Actor::person_at_terminal("fixture-person".into());
     let now = runx_loops::now();
     let plan = serde_json::to_value(loops.inspect_setup(&name, now)?)?;
-    assert!(loops.state(&name)?.active.is_none());
+    assert!(loops.state_now(&name)?.active.is_none());
     let bind = |plan: &serde_json::Value, secret: &str| {
         let setup = &plan["requirements"][0]["readiness"]["setup"];
         let action = serde_json::json!({
@@ -789,7 +789,7 @@ fn loop_activation_projects_a_required_action_and_keeps_its_account()
         "{plan}"
     );
     assert!(loops.start(&name, &by, now).is_err());
-    assert!(loops.state(&name)?.active.is_none());
+    assert!(loops.state_now(&name)?.active.is_none());
 
     let mut keep = command(&root, &home)?;
     keep.args(["secret", "set", "selected-notes", "--json"]);

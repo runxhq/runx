@@ -5,6 +5,7 @@
 //! its actions. Each delivery is checked against what the run waits on, its
 //! digests and lanes, as it's written and again as it's applied.
 
+use crate::kernel::store::Source;
 use serde::{Deserialize, Serialize};
 
 use crate::execution::orchestrator::Answers;
@@ -59,7 +60,7 @@ pub(crate) fn deliver(
 /// What was delivered to run `run_id` after version `after`, in the order
 /// it was delivered, and the version read through.
 pub(crate) fn delivered_after(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     after: u64,
 ) -> Result<(u64, Vec<Answers>), KernelStoreError> {

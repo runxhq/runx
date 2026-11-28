@@ -306,7 +306,7 @@ impl Loops {
     ) -> Result<Option<LastCheck>, LoopError> {
         self.require(name)?;
         self.take_revision(name, now)?;
-        let mut state = self.read(name)?;
+        let mut state = self.state_now(name)?;
         let mut passed = Passed::default();
         if state.goal.checking.is_none() {
             let file = state.active_file().transpose()?.ok_or_else(|| {
@@ -340,7 +340,7 @@ impl Loops {
                 &mut passed,
             )?;
             if !started {
-                state = self.read(name)?;
+                state = self.state_now(name)?;
             }
         }
         self.settle_check(name, &mut state, now, &mut passed)?;
@@ -441,7 +441,7 @@ impl Loops {
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });
-        *state = self.read(name)?;
+        *state = self.state_now(name)?;
         let ours = state
             .goal
             .checking
@@ -632,7 +632,7 @@ impl Loops {
             });
         }
         self.commit(name, state, &record, None)?;
-        *state = self.read(name)?;
+        *state = self.state_now(name)?;
         passed.settled.push((checking.run, ending));
         Ok(())
     }
@@ -784,7 +784,7 @@ impl Loops {
             }
             Err(error) => return Err(error),
         }
-        *state = self.read(name)?;
+        *state = self.state_now(name)?;
         Ok(())
     }
 }

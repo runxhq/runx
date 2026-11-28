@@ -16,13 +16,16 @@ use runx_runtime::{Instances, KernelStore, WorkspaceEnv};
 /// # Errors
 ///
 /// Returns why its config, a workspace's store or its link couldn't be read.
-pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String> {
+pub(crate) fn settings_view(
+    home: &WorkspaceEnv,
+    reading: &runx_runtime::Reading,
+) -> Result<SettingsView, String> {
     let config = runx_runtime::load_runx_config_file(&home.paths().config_file())
         .map_err(|error| error.to_string())?;
     let mut at = Position::new();
     let mut workspaces = Vec::new();
     let mut connections = Vec::new();
-    let mut newest_wake: Option<(String, String, WorkspaceEnv)> = None;
+    let mut newest_wake: Option<(String, Option<LastModelCall>)> = None;
     let saved = runx_runtime::saved_authorities::list(home.paths()).unwrap_or_default();
     for (_, loaded) in crate::always_on::operator_workspaces(home)? {
         let Ok(workspace) = loaded else { continue };
@@ -41,44 +44,23 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
                 .map_or_else(|| id.clone(), |name| name.to_string_lossy().into_owned())
                 .into(),
         });
-        if let Some((started, run)) = newest_model_wake(&workspace, &id)?
-            && newest_wake
-                .as_ref()
-                .is_none_or(|(newest, _, _)| started > *newest)
-        {
-            newest_wake = Some((started, run, workspace.clone()));
-        }
         let store =
             KernelStore::for_project(workspace.paths()).map_err(|error| error.to_string())?;
-        at.insert(
-            store.path().display().to_string(),
-            store.position().map_err(|error| error.to_string())?,
-        );
-        let reaches = loop_connectors(&workspace)?;
-        for record in Instances::new(store)
-            .list()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|record| !record.revoked)
+        // Each workspace's store is read at one moment.
+        let read = reading
+            .read(&store, |read| {
+                Ok::<_, runx_runtime::KernelStoreError>(of_workspace(read, &workspace, &id))
+            })
+            .map_err(|error| error.to_string())??;
+        at.insert(store.key(), read.position);
+        if let Some((started, call)) = read.newest_wake
+            && newest_wake
+                .as_ref()
+                .is_none_or(|(newest, _)| started > *newest)
         {
-            let connector = record.instance.connector.to_string();
-            let loops = reaches
-                .iter()
-                .filter(|(_, connectors)| connectors.contains(&connector))
-                .map(|(name, _)| name.as_str().into())
-                .collect();
-            connections.push(Connection {
-                workspace: id.as_str().into(),
-                connector: record.instance.connector.to_string().into(),
-                instance: record.instance.instance_id.to_string().into(),
-                account: record
-                    .instance
-                    .account_id
-                    .map(|account| account.to_string()),
-                selected: record.selected,
-                loops,
-            });
+            newest_wake = Some((started, call));
         }
+        connections.extend(read.connections);
     }
     let model = runx_runtime::load_drive_config(home.env(), home.cwd())
         .map_err(|error| error.to_string())?
@@ -98,8 +80,7 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
                 why: state.why,
                 at: state.at.as_str().into(),
             }),
-            last_call: newest_wake
-                .and_then(|(_, run, workspace)| last_model_call(&workspace, &run)),
+            last_call: newest_wake.and_then(|(_, call)| call),
         });
     Ok(SettingsView {
         schema: SettingsViewSchema::V1,
@@ -113,16 +94,67 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
     })
 }
 
+/// What a served workspace's store holds of runx's settings, read at one
+/// moment: where it's read, its newest wake that called the model with that
+/// wake's last call, and its connections.
+struct OfWorkspace {
+    position: u64,
+    newest_wake: Option<(String, Option<LastModelCall>)>,
+    connections: Vec<Connection>,
+}
+
+fn of_workspace(
+    read: &runx_runtime::Read<'_>,
+    workspace: &WorkspaceEnv,
+    id: &str,
+) -> Result<OfWorkspace, String> {
+    let position = read.at();
+    let loops = crate::loops::open(workspace)?;
+    let newest_wake = newest_model_wake(&loops, read, id)?
+        .map(|(started, run)| (started, last_model_call(read, workspace, &run)));
+    let reaches = loop_connectors(&loops, read, workspace)?;
+    let mut connections = Vec::new();
+    for record in Instances::list_at(read)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|record| !record.revoked)
+    {
+        let connector = record.instance.connector.to_string();
+        let loops = reaches
+            .iter()
+            .filter(|(_, connectors)| connectors.contains(&connector))
+            .map(|(name, _)| name.as_str().into())
+            .collect();
+        connections.push(Connection {
+            workspace: id.into(),
+            connector: record.instance.connector.to_string().into(),
+            instance: record.instance.instance_id.to_string().into(),
+            account: record
+                .instance
+                .account_id
+                .map(|account| account.to_string()),
+            selected: record.selected,
+            loops,
+        });
+    }
+    Ok(OfWorkspace {
+        position,
+        newest_wake,
+        connections,
+    })
+}
+
 /// The newest wake of a loop in `workspace` in the last four weeks that
 /// called the model: when it started, and its run.
 fn newest_model_wake(
-    workspace: &WorkspaceEnv,
+    loops: &runx_loops::Loops,
+    read: &runx_runtime::Read<'_>,
     id: &str,
 ) -> Result<Option<(String, String)>, String> {
     let now = runx_loops::now();
-    let loops = crate::loops::open(workspace)?;
     let (_, lanes) = runx_loops::schedule_lanes(
-        &loops,
+        loops,
+        read,
         id,
         runx_loops::Range {
             from: now - Duration::days(28),
@@ -140,8 +172,13 @@ fn newest_model_wake(
 
 /// The last call to the model `run` recorded: how it came out, and how long
 /// it took. None when its record doesn't read, which its own view says.
-fn last_model_call(workspace: &WorkspaceEnv, run: &str) -> Option<LastModelCall> {
-    let view = runx_runtime::run_record::run_view(workspace.env(), workspace.cwd(), run).ok()?;
+fn last_model_call(
+    read: &runx_runtime::Read<'_>,
+    workspace: &WorkspaceEnv,
+    run: &str,
+) -> Option<LastModelCall> {
+    let view =
+        runx_runtime::run_record::run_view(read, workspace.env(), workspace.cwd(), run).ok()?;
     let call = view
         .steps
         .iter()
@@ -169,12 +206,15 @@ fn last_model_call(workspace: &WorkspaceEnv, run: &str) -> Option<LastModelCall>
 /// skill's method may call. A loop whose skill doesn't weigh here reaches
 /// none, and its own view says why.
 fn loop_connectors(
+    loops: &runx_loops::Loops,
+    read: &runx_runtime::Read<'_>,
     workspace: &WorkspaceEnv,
 ) -> Result<Vec<(String, std::collections::BTreeSet<String>)>, String> {
-    let loops = crate::loops::open(workspace)?;
     let mut reaches = Vec::new();
-    for name in loops.names().map_err(|error| error.to_string())? {
-        let state = loops.state(&name).map_err(|error| error.to_string())?;
+    for name in loops.names(read).map_err(|error| error.to_string())? {
+        let state = loops
+            .state(read, &name)
+            .map_err(|error| error.to_string())?;
         let Ok(Some(file)) = loops.file(&name, &state) else {
             continue;
         };

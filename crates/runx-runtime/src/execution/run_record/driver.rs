@@ -86,12 +86,16 @@ impl Drop for DriverLock {
     }
 }
 
-/// Whether a process holds `run_id`'s driver lock now.
-/// What's read is recorded for whoever shows it ([`crate::kernel::read_model`]).
-pub fn driven(paths: &RunxPaths, run_id: &str) -> Result<bool, RunRecordError> {
+/// Whether a process holds `run_id`'s driver lock now, observed for the
+/// reading `read` is for, so whoever shows it reads it again.
+pub(crate) fn driven(
+    read: &crate::kernel::store::Read<'_>,
+    paths: &RunxPaths,
+    run_id: &str,
+) -> Result<bool, RunRecordError> {
     let path = lock_path(paths, run_id);
     let held = crate::kernel::read_model::lock_held(&path).map_err(unavailable(run_id))?;
-    crate::kernel::read_model::observe_lock(&path, held);
+    read.observe_lock(&path, held);
     Ok(held)
 }
 
@@ -119,16 +123,18 @@ mod tests {
     fn a_held_lock_reads_as_driven_and_refuses_a_second_driver() -> Result<(), RunRecordError> {
         let root = tempfile::tempdir().unwrap_or_else(|error| unreachable!("tempdir: {error}"));
         let paths = RunxPaths::resolve(&Default::default(), root.path());
-        assert!(!driven(&paths, "run_a")?);
+        let store = crate::kernel::store::KernelStore::open(root.path())?;
+        let driven = |run: &str| store.read(|read| driven(read, &paths, run));
+        assert!(!driven("run_a")?);
         let lock = DriverLock::acquire(&paths, "run_a")?;
-        assert!(driven(&paths, "run_a")?);
-        assert!(!driven(&paths, "run_b")?);
+        assert!(driven("run_a")?);
+        assert!(!driven("run_b")?);
         assert!(matches!(
             DriverLock::acquire(&paths, "run_a"),
             Err(RunRecordError::Driven { .. })
         ));
         drop(lock);
-        assert!(!driven(&paths, "run_a")?);
+        assert!(!driven("run_a")?);
         assert!(!lock_path(&paths, "run_a").exists());
         Ok(())
     }

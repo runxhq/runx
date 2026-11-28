@@ -4,14 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use std::sync::Arc;
-
 use runx_contracts::{Actor, JsonValue, ModelCallUsage, ResolutionRequest};
 
 use super::{HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id};
-use crate::kernel::read_model::{Reducer, pull};
-use crate::kernel::store::KernelStore;
-use crate::paths::RunxPaths;
+use crate::kernel::read_model::{Fold, Reducer, pull};
+use crate::kernel::store::{Read, Source};
 
 /// The most events one page of the tree takes.
 const PAGE: usize = 500;
@@ -128,36 +125,32 @@ impl Said {
 /// A step of a run in the tree: the run's key, the step and its attempt.
 type StepAt = (String, String, u32);
 
-/// Run `run_id` of the workspace at `cwd`, at a glance.
+/// Run `run_id` of the workspace `env` names, at a glance, at the moment
+/// `read` reads.
 ///
 /// # Errors
 ///
 /// Returns why its tree couldn't be read.
 pub fn glance(
+    read: &Read<'_>,
     env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
     run_id: &str,
 ) -> Result<RunGlance, RunRecordError> {
-    let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
-    fold(
-        &store,
-        validate_run_id(run_id)?,
-        super::standing::bound(env),
-    )
+    fold(read, validate_run_id(run_id)?, super::standing::bound(env))
 }
 
-/// The glance of the run at `run_id` in `store`, held as a model of its
+/// The glance of the run at `run_id` at the moment `read` reads, held as a
+/// model of its
 /// tree and folded on in commit order as the tree moves. What it asks is kept
 /// as the record keeps it: a step's hold names all the step asks, a call that
 /// asks asks until its next event, and a step that ended, or a run that
 /// sealed, asks nothing.
 pub(super) fn fold(
-    store: &Arc<KernelStore>,
+    read: &Read<'_>,
     run_id: &str,
     bound: usize,
 ) -> Result<RunGlance, RunRecordError> {
-    let folding = pull(&Glances, store, &run_id.to_owned(), bound)?;
+    let folding = pull(&Glances, read, &run_id.to_owned(), bound)?;
     let mut glance = folding.glance.clone();
     glance.asked = folding
         .open
@@ -179,13 +172,13 @@ impl Reducer for Glances {
 
     fn advance(
         &self,
-        store: &Arc<KernelStore>,
+        fold: &Fold<'_>,
         run_id: &String,
         folding: &mut Folding,
         _from: u64,
         _to: u64,
     ) -> Result<(), RunRecordError> {
-        folding.advance(store, run_id)
+        folding.advance(fold, run_id)
     }
 }
 
@@ -206,7 +199,7 @@ pub(super) struct Folding {
 
 impl Folding {
     /// Fold on the tree's events committed after the commit it stands at.
-    fn advance(&mut self, store: &KernelStore, run_id: &str) -> Result<(), RunRecordError> {
+    fn advance(&mut self, store: &impl Source, run_id: &str) -> Result<(), RunRecordError> {
         let Self {
             glance,
             open,
@@ -220,7 +213,7 @@ impl Folding {
 
 #[allow(clippy::too_many_lines)]
 fn advance(
-    store: &KernelStore,
+    store: &impl Source,
     run_id: &str,
     glance: &mut RunGlance,
     open: &mut BTreeMap<String, (String, StepAt)>,
@@ -233,7 +226,7 @@ fn advance(
         let Some(last) = page.last() else {
             break;
         };
-        *after = last.sequence;
+        *after = last.recorded.sequence;
         for event in page {
             let at = event.recorded.committed_at;
             let run = event.key;
@@ -244,10 +237,10 @@ fn advance(
                         (at, (run, String::new(), 0)),
                     );
                 }
+                // Setup completing names no one who answered it, so it ends
+                // its ask but no span the person waited.
                 RunEvent::SetupCompleted(_) => {
-                    if let Some((since, _)) = open.remove(super::SETUP_REQUEST_ID) {
-                        glance.waited.push((since, at));
-                    }
+                    open.remove(super::SETUP_REQUEST_ID);
                 }
                 RunEvent::ModelCall(call) => {
                     glance.model_calls += 1;
@@ -278,6 +271,10 @@ fn advance(
                     open.extend(held);
                 }
                 RunEvent::Call(call) => {
+                    // A call's events are on its step's calls stream: its
+                    // step is its run's, as the step's hold and end name it.
+                    let run = super::calls_run(&run, &call.step_id, call.attempt)
+                        .map_or_else(|| run.clone(), str::to_owned);
                     let step = (run, call.step_id, call.attempt);
                     let waits = match WaitingCallEvent::of(call.index, &call.outcome) {
                         Some(WaitingCallEvent::Request {

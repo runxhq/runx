@@ -249,23 +249,33 @@ fn a_run_starts_a_loops_method_with_inputs_and_its_loops_pass_drives_it() -> Tes
     // run that gave the command.
     let loops = loops(&root)?;
     let acme = runx_loops::LoopName::new("acme")?;
-    let open = loops.state(&acme)?.people;
+    let open = loops.state_now(&acme)?.people;
     let person = open.get("tally").ok_or("acme's open run of tally")?;
     assert_eq!(person.run, run);
-    let read = |run: &str| runx_runtime::run_record::read_run(&env(&root), &root, run, None);
+    let read = |run: &str| {
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+            &env(&root),
+            &root,
+        ))?
+        .read(|read| runx_runtime::run_record::read_run(read, &env(&root), &root, run, None))
+    };
     assert_ne!(read(run)?.run.state, runx_contracts::RunState::Sealed);
-    let lane = runx_loops::schedule_lanes(
-        &loops,
-        "ws",
-        runx_loops::Range {
-            from: runx_loops::now() - chrono::Duration::hours(1),
-            until: runx_loops::now() + chrono::Duration::hours(1),
-        },
-    )?
-    .1
-    .into_iter()
-    .find(|lane| lane.name.as_str() == "acme")
-    .ok_or("acme's lane")?;
+    let lane = loops
+        .moment(|read| {
+            runx_loops::schedule_lanes(
+                &loops,
+                read,
+                "ws",
+                runx_loops::Range {
+                    from: runx_loops::now() - chrono::Duration::hours(1),
+                    until: runx_loops::now() + chrono::Duration::hours(1),
+                },
+            )
+        })?
+        .1
+        .into_iter()
+        .find(|lane| lane.name.as_str() == "acme")
+        .ok_or("acme's lane")?;
     let wake = lane
         .wakes
         .iter()
@@ -290,7 +300,7 @@ fn a_run_starts_a_loops_method_with_inputs_and_its_loops_pass_drives_it() -> Tes
         Some(runx_contracts::RunOutcome::Completed),
         "{driven:?}"
     );
-    assert!(loops.state(&acme)?.people.is_empty());
+    assert!(loops.state_now(&acme)?.people.is_empty());
     Ok(())
 }
 
@@ -342,7 +352,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
 
     let loops = loops(&root)?;
     let name = |text: &str| runx_loops::LoopName::new(text);
-    let boss = loops.state(&name("boss")?)?;
+    let boss = loops.state_now(&name("boss")?)?;
     let proposals: Vec<_> = boss
         .proposals
         .values()
@@ -385,7 +395,9 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
             },
             troubles: Vec::new(),
         };
-        let view = runx_loops::loop_view(loops, "ws", &name("boss")?, &host, runx_loops::now())?;
+        let view = loops.moment(|read| {
+            runx_loops::loop_view(loops, read, "ws", &name("boss")?, &host, runx_loops::now())
+        })?;
         Ok(view
             .summary
             .proposals
@@ -436,7 +448,11 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         .ok_or("boss ran no run")?;
     // Its record says what each command acted on and how it came out, as the
     // person's app shows its calls.
-    let view = runx_runtime::run_record::run_view(&env(&root), &root, &run)?;
+    let view = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &env(&root),
+        &root,
+    ))?
+    .read(|read| runx_runtime::run_record::run_view(read, &env(&root), &root, &run))?;
     let calls: Vec<(String, Option<String>, Option<String>)> = view
         .steps
         .iter()
@@ -489,7 +505,9 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         .woke
         .clone()
         .ok_or_else(|| format!("acme didn't wake: {passed:?}"))?;
-    let wake = runx_loops::wake_of(&loops, "ws", &woke)?.ok_or("no wake")?;
+    let wake = loops
+        .moment(|read| runx_loops::wake_of(&loops, read, "ws", &woke, ""))?
+        .ok_or("no wake")?;
     assert_eq!(wake.woken_by.by, Some(runx_contracts::Actor::run(&run)));
     Ok(())
 }
@@ -596,7 +614,7 @@ fn a_persons_no_to_a_runs_install_is_theirs_and_never_asked_again() -> TestResul
     assert_eq!(settled.woke, None, "{settled:?}");
     // Nothing is left to take, so no time says it tries again, and a day on
     // still wakes nothing.
-    assert_eq!(loops.state(&giver)?.retry_at, None);
+    assert_eq!(loops.state_now(&giver)?.retry_at, None);
     let due = runx_loops::now() + chrono::Duration::days(1);
     assert_eq!(loops.pass(&giver, due)?.woke, None);
     Ok(())
@@ -660,7 +678,7 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
     }
     let talk = runx_loops::LoopName::new("runx")?;
     let loops = loops(&root)?.conversing(talk.clone());
-    let state = loops.state(&talk)?;
+    let state = loops.state_now(&talk)?;
     assert_eq!(state.status, runx_loops::Status::New);
     // Its start waits only on a model: a first message asks for no
     // connector, whatever its turns may reach.
@@ -708,7 +726,7 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
         from: now - chrono::Duration::days(1),
         until: now + chrono::Duration::days(1),
     };
-    let (_, lanes) = runx_loops::schedule_lanes(&loops, "ws", range)?;
+    let (_, lanes) = loops.moment(|read| runx_loops::schedule_lanes(&loops, read, "ws", range))?;
     let lane = lanes
         .iter()
         .find(|lane| lane.name.as_str() == "runx")
@@ -805,7 +823,10 @@ fn a_conversation_gives_only_its_commands_with_their_own_arguments() -> TestResu
         Ok(packet.idempotency_key.ok_or("the native request key")?)
     };
     let first_key = key(0)?;
-    let read = runx_runtime::run_record::read_run(&settings, &root, run, None)?;
+    let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+        &settings, &root,
+    ))?
+    .read(|read| runx_runtime::run_record::read_run(read, &settings, &root, run, None))?;
     let read = serde_json::to_value(read)?;
     let address = read["waiting"]
         .as_array()
@@ -890,7 +911,7 @@ fn a_conversation_gives_only_its_commands_with_their_own_arguments() -> TestResu
             .all(|result| result["outcome"]["status"] == "completed"),
         "{command_results:?}"
     );
-    assert!(loops.state(&tidy)?.people.contains_key("count"));
+    assert!(loops.state_now(&tidy)?.people.contains_key("count"));
     Ok(())
 }
 
@@ -927,14 +948,17 @@ fn running_out_of_rounds_gives_each_reader_its_next_step() -> TestResult {
     let passed = loops.pass(&conversation, runx_loops::now())?;
     assert!(passed.woke.is_some(), "{passed:?}");
     let now = runx_loops::now();
-    let (_, lanes) = runx_loops::schedule_lanes(
-        &loops,
-        "ws",
-        runx_loops::Range {
-            from: now - chrono::Duration::hours(1),
-            until: now + chrono::Duration::hours(1),
-        },
-    )?;
+    let (_, lanes) = loops.moment(|read| {
+        runx_loops::schedule_lanes(
+            &loops,
+            read,
+            "ws",
+            runx_loops::Range {
+                from: now - chrono::Duration::hours(1),
+                until: now + chrono::Duration::hours(1),
+            },
+        )
+    })?;
     let message = lanes
         .iter()
         .flat_map(|lane| &lane.messages)
@@ -1073,11 +1097,11 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
     let loops = loops(&root)?;
     let name = |text: &str| runx_loops::LoopName::new(text);
     assert!(matches!(
-        loops.state(&name("acme")?)?.status,
+        loops.state_now(&name("acme")?)?.status,
         runx_loops::Status::Stopped { .. }
     ));
     assert!(root.join("loops/tidy.yaml").exists());
-    let proposals = loops.state(&name("keeper")?)?.proposals;
+    let proposals = loops.state_now(&name("keeper")?)?.proposals;
     let id = |starts: bool| {
         proposals
             .values()
@@ -1110,7 +1134,16 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
         briefs.sort();
         briefs
     };
-    let view = runx_loops::loop_view(&loops, "ws", &name("keeper")?, &host, runx_loops::now())?;
+    let view = loops.moment(|read| {
+        runx_loops::loop_view(
+            &loops,
+            read,
+            "ws",
+            &name("keeper")?,
+            &host,
+            runx_loops::now(),
+        )
+    })?;
     assert_eq!(
         briefs(&view.summary.proposals),
         [
@@ -1127,7 +1160,7 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
     assert!(
         String::from_utf8_lossy(&accepted.stdout).contains("started acme as keeper's run proposed")
     );
-    let acme = loops.state(&name("acme")?)?;
+    let acme = loops.state_now(&name("acme")?)?;
     assert_eq!(acme.status, runx_loops::Status::Running, "{acme:?}");
     let accepted = runx(&root, &["loop", "accept", "keeper", &removal])?;
     ok(&accepted)?;
@@ -1136,7 +1169,7 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
             .contains("removed tidy as keeper's run proposed; its record stays")
     );
     assert!(!root.join("loops/tidy.yaml").exists());
-    assert!(loops.state(&name("keeper")?)?.proposals.is_empty());
+    assert!(loops.state_now(&name("keeper")?)?.proposals.is_empty());
     // Removed, what it was stays said in the person's day: its record keeps
     // the file the run read.
     let now = runx_loops::now();
@@ -1144,7 +1177,8 @@ fn a_runs_start_and_removal_of_a_loop_wait_for_the_person() -> TestResult {
         from: now - chrono::Duration::hours(1),
         until: now + chrono::Duration::hours(1),
     };
-    let decided = runx_loops::today_part(&loops, "ws", &host, day, None, now)?
+    let decided = loops
+        .moment(|read| runx_loops::today_part(&loops, read, "ws", &host, day, None, now))?
         .decided
         .into_iter()
         .filter_map(|decided| match decided.what {

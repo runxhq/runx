@@ -553,7 +553,7 @@ fn a_turns_call_says_what_it_came_to_though_an_artifact_holds_its_output() -> Te
         input(serde_json::json!({"path": "notes.txt"}))?,
     )?;
     drop(turn);
-    let view = runx_runtime::run_record::run_view(&env(temp.path()), temp.path(), &paused.run_id)?;
+    let view = crate::support::at_once::run_view(&env(temp.path()), temp.path(), &paused.run_id)?;
     let results: Vec<_> = view
         .steps
         .iter()
@@ -579,7 +579,7 @@ fn a_run_view_places_a_child_runs_steps_under_what_started_it() -> TestResult {
     /// calls' addresses.
     type Placed = (String, Option<String>, Vec<String>);
     let placed = |root: &Path, run_id: &str| -> TestResult<Vec<Placed>> {
-        let view = runx_runtime::run_record::run_view(&env(root), root, run_id)?;
+        let view = crate::support::at_once::run_view(&env(root), root, run_id)?;
         Ok(view
             .steps
             .iter()
@@ -2675,7 +2675,7 @@ fn a_standing_approval_admits_what_it_covers_and_the_record_names_it() -> TestRe
         "a command under its prefix runs at once"
     );
     let recorded = recorded_calls(&paused)?;
-    let read = runx_runtime::run_record::read_run(&env(root), root, &run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, &run_id, None)?;
     let standing_of = |index: u32| {
         read.events
             .iter()
@@ -2718,7 +2718,7 @@ fn a_standing_approval_admits_what_it_covers_and_the_record_names_it() -> TestRe
     assert_eq!(std::fs::read_to_string(root.join("src/b.rs"))?, "made\n");
     let turn = paused.open()?;
     assert!(completed(&write(&turn, "anywhere.md")?));
-    let read = runx_runtime::run_record::read_run(&env(root), root, &run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, &run_id, None)?;
     assert!(read.events.iter().any(|record| matches!(
         &record.event,
         RunEventFact::Standing { approvals, .. } if approvals.iter().any(|entry| entry.local)
@@ -2817,7 +2817,7 @@ methods:
     let run_id = text(object(&started.output)?, "run_id")
         .ok_or("missing run_id")?
         .to_owned();
-    let read = runx_runtime::run_record::read_run(&env(root), root, &run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, &run_id, None)?;
     assert!(
         !read.events.iter().any(|record| matches!(
             record.event,
@@ -2845,7 +2845,7 @@ methods:
 /// its latest event records, in index order.
 fn recorded_calls(paused: &Paused) -> TestResult<Vec<(Option<String>, RunCallOutcome)>> {
     let read =
-        runx_runtime::run_record::read_run(&env(&paused.root), &paused.root, &paused.run_id, None)?;
+        crate::support::at_once::read_run(&env(&paused.root), &paused.root, &paused.run_id, None)?;
     let mut calls = BTreeMap::new();
     for record in read.events {
         if let RunEventFact::Call {
@@ -4065,7 +4065,7 @@ fn an_unattended_edit_under_a_standing_approval_never_reads_a_credential() -> Te
 type CallEvent = (String, u32, runx_contracts::CallTarget, RunCallOutcome);
 
 fn call_events(root: &Path, run_id: &str) -> TestResult<Vec<CallEvent>> {
-    let read = runx_runtime::run_record::read_run(&env(root), root, run_id, None)?;
+    let read = crate::support::at_once::read_run(&env(root), root, run_id, None)?;
     Ok(read
         .events
         .into_iter()

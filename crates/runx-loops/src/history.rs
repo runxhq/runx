@@ -3,18 +3,20 @@
 //! what each run told the person, what couldn't run, the answers the record
 //! holds, and each message the person said, with the wake that took it. Held
 //! as a model of the loop's record and inbox
-//! ([`runx_runtime::kernel::read_model`]) and folded on as they move: what
-//! woke a wake is read once, as its wake is folded, since its batch is
-//! committed before it.
+//! ([`runx_runtime::kernel::read_model`]) and folded on as they move, a page
+//! at a time: what woke a wake is read once, as its wake is folded, since its
+//! batch is committed before it. It keeps its latest entries of each kind,
+//! as many as `max.history_kept`; a view that asks for older ones has them
+//! read from the record at its moment ([`Loops::history_since`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use runx_contracts::Actor;
 use runx_contracts::loops::Proposal;
 use runx_contracts::views::{Late, WakeKind, WokenBy};
-use runx_runtime::KernelStore;
-use runx_runtime::kernel::read_model::{Reducer, pull};
+use runx_runtime::kernel::read_model::{Fold, Reducer, pull};
+use runx_runtime::{At, Read};
 
 use crate::records::{Ending, GoalRun, InboxEvent, RecordEvent};
 use crate::{LoopError, LoopName, Loops};
@@ -27,8 +29,8 @@ pub(crate) struct History {
     inbox_at: u64,
     /// Each run the loop started, in the order it started.
     pub(crate) runs: Vec<Woke>,
-    /// What each run told the person, as it was told: its latest notice or
-    /// reply that wasn't refused.
+    /// What each run it holds told the person, as it was told: its latest
+    /// notice or reply that wasn't refused.
     pub(crate) told: BTreeMap<String, Told>,
     /// Each wake that couldn't run: when, and why.
     pub(crate) couldnt: Vec<(String, String)>,
@@ -36,9 +38,31 @@ pub(crate) struct History {
     pub(crate) proposed: Vec<Proposed>,
     /// Each answer to a proposal, in the record's order.
     pub(crate) answered: Vec<Answered>,
-    /// Each message the person said to it, by its inbox version, with when.
-    pub(crate) messages: Vec<(u64, String, InboxEvent)>,
+    /// Each message the person said to it, in the inbox's order.
+    pub(crate) messages: Vec<Message>,
+    /// What it let go to keep within its bound; none while it holds all.
+    pub(crate) let_go: Option<LetGo>,
     retried: Retried,
+}
+
+/// What a history let go to keep within its bound: the latest time among
+/// what it let go, so a view that asks for anything at or before it reads
+/// the record, and how many exchanges of the person's it let go, so the
+/// conversation says how many came before what it holds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LetGo {
+    pub(crate) until: String,
+    pub(crate) exchanges: usize,
+}
+
+/// A message the person said: its inbox version, its place in the store's
+/// commit order, and when it was committed.
+#[derive(Clone, Debug)]
+pub(crate) struct Message {
+    pub(crate) version: u64,
+    pub(crate) sequence: u64,
+    pub(crate) at: String,
+    pub(crate) event: InboxEvent,
 }
 
 /// A run a wake or a person started, as the record has it so far.
@@ -70,6 +94,9 @@ pub(crate) struct Proposed {
 #[derive(Clone, Debug)]
 pub(crate) struct Answered {
     pub(crate) at: String,
+    /// Its place in the store's commit order, which places it among the
+    /// person's messages whatever their times say.
+    pub(crate) sequence: u64,
     pub(crate) by: Actor,
     pub(crate) id: String,
     pub(crate) accepted: bool,
@@ -90,11 +117,85 @@ impl History {
         self.runs.iter().rev().find(|woke| woke.run == run)
     }
 
-    /// What run `run` told the person, in its first line.
-    pub(crate) fn line(&self, run: &str) -> Option<String> {
-        self.told
+    /// Run `run`'s line, by the one rule of it: what the run told the
+    /// person, in its first line, when it told them anything, else what
+    /// `otherwise` gives, the line its own record gives, read only then.
+    pub(crate) fn line_or_else<E>(
+        &self,
+        run: &str,
+        otherwise: impl FnOnce() -> Result<Option<String>, E>,
+    ) -> Result<Option<String>, E> {
+        match self
+            .told
             .get(run)
             .and_then(|told| runx_runtime::run_record::first_line(&told.latest.1))
+        {
+            Some(line) => Ok(Some(line)),
+            None => otherwise(),
+        }
+    }
+
+    /// Whether it holds everything at and after `since`.
+    fn holds_since(&self, since: &str) -> bool {
+        self.let_go
+            .as_ref()
+            .is_none_or(|let_go| *let_go.until < *since)
+    }
+
+    /// Keep its latest `kept` entries of each kind, and what's told of the
+    /// runs it keeps: what it lets go is said in `let_go`.
+    fn keep(&mut self, kept: usize) {
+        let mut let_go = self.let_go.take().unwrap_or_default();
+        let until = |at: &str, let_go: &mut LetGo| {
+            if *at > *let_go.until {
+                let_go.until = at.to_owned();
+            }
+        };
+        if self.runs.len() > kept {
+            // An open run is never let go; one that ended is let go by
+            // when it ended, the latest a view of it needs.
+            let mut over = self.runs.len() - kept;
+            self.runs.retain(|woke| match &woke.ended {
+                Some((ended, _)) if over > 0 => {
+                    over -= 1;
+                    until(ended, &mut let_go);
+                    false
+                }
+                _ => true,
+            });
+            let held = self
+                .runs
+                .iter()
+                .map(|woke| woke.run.as_str())
+                .collect::<BTreeSet<_>>();
+            self.told.retain(|run, _| held.contains(run.as_str()));
+        }
+        if self.couldnt.len() > kept {
+            for (at, _) in self.couldnt.drain(..self.couldnt.len() - kept) {
+                until(&at, &mut let_go);
+            }
+        }
+        if self.proposed.len() > kept {
+            for proposed in self.proposed.drain(..self.proposed.len() - kept) {
+                if matches!(proposed.proposal, Proposal::Reply { .. }) {
+                    let_go.exchanges += 1;
+                }
+                until(&proposed.at, &mut let_go);
+            }
+        }
+        if self.answered.len() > kept {
+            for answered in self.answered.drain(..self.answered.len() - kept) {
+                let_go.exchanges += 1;
+                until(&answered.at, &mut let_go);
+            }
+        }
+        if self.messages.len() > kept {
+            for message in self.messages.drain(..self.messages.len() - kept) {
+                let_go.exchanges += 1;
+                until(&message.at, &mut let_go);
+            }
+        }
+        self.let_go = (!let_go.until.is_empty()).then_some(let_go);
     }
 }
 
@@ -122,19 +223,54 @@ impl Retried {
 }
 
 impl Loops {
-    /// Loop `name`'s history, as its record and inbox hold it now.
+    /// Loop `name`'s history at the moment `read` reads: its latest entries
+    /// of each kind.
     ///
     /// # Errors
     ///
     /// Returns why its record or its inbox couldn't be read.
-    pub(crate) fn history(&self, name: &LoopName) -> Result<Arc<History>, LoopError> {
+    pub(crate) fn history(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+    ) -> Result<Arc<History>, LoopError> {
         let (_, host) = self.streams.identity();
         pull(
             &Histories { loops: self },
-            self.streams.store(),
+            read,
             &(host, name.as_str().to_owned()),
             self.held_models(),
         )
+    }
+
+    /// Loop `name`'s history at the moment `read` reads, holding everything
+    /// at and after `since`: what's kept, when it holds that, and else what
+    /// the record holds since then, read from it now and kept for none.
+    ///
+    /// # Errors
+    ///
+    /// Returns why its record or its inbox couldn't be read.
+    pub(crate) fn history_since(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+        since: &str,
+    ) -> Result<Arc<History>, LoopError> {
+        let kept = self.history(read, name)?;
+        if kept.holds_since(since) {
+            return Ok(kept);
+        }
+        let mut older = History::default();
+        fold(self, read, name, &mut older, |at| *at >= *since)?;
+        Ok(Arc::new(older))
+    }
+
+    /// How many entries of each kind a loop's history keeps.
+    fn history_kept(&self) -> usize {
+        let kept = runx_runtime::settings::Count::HistoryKept
+            .read(&self.env)
+            .unwrap_or_else(|_| runx_runtime::settings::Count::HistoryKept.default_count());
+        usize::try_from(kept.get()).unwrap_or(usize::MAX)
     }
 }
 
@@ -151,131 +287,161 @@ impl Reducer for Histories<'_> {
 
     fn advance(
         &self,
-        _store: &Arc<KernelStore>,
+        fold_at: &Fold<'_>,
         (_, name): &(String, String),
         history: &mut History,
         _from: u64,
         _to: u64,
     ) -> Result<(), LoopError> {
         let name = LoopName::new(name)?;
-        let loops = self.loops;
-        let History {
-            inbox_at, messages, ..
-        } = history;
-        loops.each_inbox_after(&name, *inbox_at, |version, at, event| {
-            *inbox_at = (*inbox_at).max(version);
-            if matches!(event, InboxEvent::Message { .. }) {
-                messages.push((version, at.to_owned(), event));
-            }
-        })?;
-        let mut facts = Vec::new();
-        loops.each_fact_after(&name, history.record_at, |version, event| {
-            facts.push((version, event));
-        })?;
-        for (version, event) in facts {
-            history.record_at = history.record_at.max(version);
-            history.retried.see(&event);
-            match event {
-                RecordEvent::Proposed {
-                    run,
-                    revision,
-                    id,
-                    proposal,
-                    refused: None,
-                    at,
-                } => {
-                    match &proposal {
-                        Proposal::Notice { text, .. } => {
-                            history.told.entry(run.clone()).or_default().latest =
-                                (at.clone(), text.clone());
-                        }
-                        Proposal::Reply { text } => {
-                            let told = history.told.entry(run.clone()).or_default();
-                            told.latest = (at.clone(), text.clone());
-                            told.reply = Some((at.clone(), text.clone()));
-                        }
-                        _ => {}
+        fold(self.loops, fold_at, &name, history, |_| true)?;
+        history.keep(self.loops.history_kept());
+        Ok(())
+    }
+}
+
+/// Fold loop `name`'s inbox and record after where `history` stands, as
+/// `at` reads them, into it a page at a time, each entry whose time `keeps`
+/// keeps, and what's told only of the runs it keeps.
+fn fold(
+    loops: &Loops,
+    at: &impl At,
+    name: &LoopName,
+    history: &mut History,
+    keeps: impl Fn(&str) -> bool,
+) -> Result<(), LoopError> {
+    let History {
+        inbox_at, messages, ..
+    } = history;
+    loops.each_inbox_after(at, name, *inbox_at, |placed, event| {
+        *inbox_at = (*inbox_at).max(placed.version);
+        if matches!(event, InboxEvent::Message { .. }) && keeps(placed.at) {
+            messages.push(Message {
+                version: placed.version,
+                sequence: placed.sequence,
+                at: placed.at.to_owned(),
+                event,
+            });
+        }
+    })?;
+    loops.each_fact_after(at, name, history.record_at, |placed, event| {
+        history.record_at = history.record_at.max(placed.version);
+        history.retried.see(&event);
+        match event {
+            RecordEvent::Proposed {
+                run,
+                revision,
+                id,
+                proposal,
+                refused: None,
+                at: when,
+            } if keeps(&when) => {
+                match &proposal {
+                    Proposal::Notice { text, .. } => {
+                        history.told.entry(run.clone()).or_default().latest =
+                            (when.clone(), text.clone());
                     }
-                    history.proposed.push(Proposed {
-                        at,
-                        run,
-                        id,
-                        revision,
-                        proposal,
-                    });
+                    Proposal::Reply { text } => {
+                        let told = history.told.entry(run.clone()).or_default();
+                        told.latest = (when.clone(), text.clone());
+                        told.reply = Some((when.clone(), text.clone()));
+                    }
+                    _ => {}
                 }
-                RecordEvent::Woke {
+                history.proposed.push(Proposed {
+                    at: when,
                     run,
-                    from,
-                    through,
-                    at,
-                    ..
-                } => {
-                    let (woken_by, late) =
-                        woken_by(loops, &name, from, through, history.retried.by.take())?;
+                    id,
+                    revision,
+                    proposal,
+                });
+            }
+            RecordEvent::Woke {
+                run,
+                from,
+                through,
+                at: when,
+                ..
+            } => {
+                let retried_by = history.retried.by.take();
+                // A run started before what's kept may still be open there:
+                // it's held until its end says otherwise.
+                {
+                    let (woken_by, late) = woken_by(loops, at, name, from, through, retried_by)?;
                     history.runs.push(Woke {
                         run,
-                        started: at,
+                        started: when,
                         batch: Some((from, through)),
                         woken_by,
                         late,
                         ended: None,
                     });
                 }
-                RecordEvent::Ran {
-                    run,
-                    method,
-                    by,
-                    at,
-                    goal,
-                    ..
-                } => {
-                    history.runs.push(Woke {
-                        run,
-                        started: at,
-                        batch: None,
-                        woken_by: WokenBy {
-                            kind: if matches!(goal, Some(GoalRun::Check { .. })) {
-                                WakeKind::Check
-                            } else {
-                                WakeKind::Person
-                            },
-                            name: Some(method),
-                            by: Some(by),
-                            events: 0,
-                            retried_by: None,
-                        },
-                        late: None,
-                        ended: None,
-                    });
-                }
-                RecordEvent::Settled {
-                    run, ending, at, ..
-                } => {
-                    if let Some(woke) = history.runs.iter_mut().rev().find(|woke| woke.run == run) {
-                        woke.ended = Some((at, ending));
-                    }
-                }
-                RecordEvent::Couldnt { why, at, .. } => history.couldnt.push((at, why)),
-                RecordEvent::Answered {
-                    id,
-                    accepted,
-                    by,
-                    words,
-                    at,
-                    ..
-                } => history.answered.push(Answered {
-                    at,
-                    by,
-                    id,
-                    accepted,
-                    words,
-                }),
-                _ => {}
             }
+            RecordEvent::Ran {
+                run,
+                method,
+                by,
+                at: when,
+                goal,
+                ..
+            } => {
+                history.runs.push(Woke {
+                    run,
+                    started: when,
+                    batch: None,
+                    woken_by: WokenBy {
+                        kind: if matches!(goal, Some(GoalRun::Check { .. })) {
+                            WakeKind::Check
+                        } else {
+                            WakeKind::Person
+                        },
+                        name: Some(method),
+                        by: Some(by),
+                        events: 0,
+                        retried_by: None,
+                    },
+                    late: None,
+                    ended: None,
+                });
+            }
+            RecordEvent::Settled {
+                run,
+                ending,
+                at: when,
+                ..
+            } => {
+                if !keeps(&when) {
+                    // It ended before what's kept: none of it is.
+                    history.runs.retain(|woke| woke.run != run);
+                } else if let Some(woke) =
+                    history.runs.iter_mut().rev().find(|woke| woke.run == run)
+                {
+                    woke.ended = Some((when, ending));
+                }
+            }
+            RecordEvent::Couldnt { why, at: when, .. } if keeps(&when) => {
+                history.couldnt.push((when, why));
+            }
+            RecordEvent::Answered {
+                id,
+                accepted,
+                by,
+                words,
+                at: when,
+                ..
+            } if keeps(&when) => history.answered.push(Answered {
+                at: when,
+                sequence: placed.sequence,
+                by,
+                id,
+                accepted,
+                words,
+            }),
+            _ => {}
         }
         Ok(())
-    }
+    })
 }
 
 /// What woke the wake that took loop `name`'s inbox events `from` to
@@ -284,13 +450,14 @@ impl Reducer for Histories<'_> {
 /// batch it runs again.
 fn woken_by(
     loops: &Loops,
+    at: &impl At,
     name: &LoopName,
     from: u64,
     through: u64,
     retried_by: Option<Actor>,
 ) -> Result<(WokenBy, Option<Late>), LoopError> {
     let count = u32::try_from(through.saturating_sub(from) + 1).unwrap_or(u32::MAX);
-    let events = loops.inbox_after(name, from.saturating_sub(1), count, u64::MAX)?;
+    let events = loops.inbox_after(at, name, from.saturating_sub(1), count, u64::MAX)?;
     let late = events.iter().find_map(|(_, event)| match event {
         InboxEvent::Clock {
             late: Some(_),
@@ -332,9 +499,82 @@ fn woken_by(
 
 #[cfg(test)]
 mod tests {
-    use super::Retried;
-    use crate::records::RecordEvent;
+    use super::{Answered, History, Retried, Woke};
+    use crate::records::{Ending, RecordEvent};
     use runx_contracts::Actor;
+    use runx_contracts::views::{WakeKind, WokenBy};
+
+    fn woke(run: &str, started: &str, ended: Option<&str>) -> Woke {
+        Woke {
+            run: run.to_owned(),
+            started: started.to_owned(),
+            batch: None,
+            woken_by: WokenBy {
+                kind: WakeKind::Clock,
+                name: None,
+                by: None,
+                events: 0,
+                retried_by: None,
+            },
+            late: None,
+            ended: ended.map(|at| {
+                (
+                    at.to_owned(),
+                    Ending::Answered {
+                        outcome: "completed".to_owned(),
+                    },
+                )
+            }),
+        }
+    }
+
+    /// A history keeps its latest entries of each kind within its bound,
+    /// never an open run, and says what it let go: the latest time among
+    /// it, so a view of anything at or before then reads the record, and
+    /// how many of the person's exchanges it was.
+    #[test]
+    fn a_history_keeps_its_latest_never_an_open_run_and_says_what_it_let_go() {
+        let at = |hour: u32| format!("2026-11-28T{hour:02}:00:00Z");
+        let mut history = History {
+            runs: vec![
+                woke("run_open", &at(1), None),
+                woke("run_a", &at(2), Some(&at(3))),
+                woke("run_b", &at(4), Some(&at(5))),
+                woke("run_c", &at(6), Some(&at(7))),
+            ],
+            answered: (0..3)
+                .map(|n| Answered {
+                    at: at(8 + n),
+                    sequence: u64::from(n),
+                    by: Actor::run("run_a"),
+                    id: format!("proposal_{n}"),
+                    accepted: true,
+                    words: None,
+                })
+                .collect(),
+            ..History::default()
+        };
+        assert!(history.holds_since(&at(0)), "it holds everything");
+        history.keep(2);
+        let runs = history
+            .runs
+            .iter()
+            .map(|woke| woke.run.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(runs, ["run_open", "run_c"], "the open run stays");
+        assert_eq!(history.answered.len(), 2);
+        let let_go = history
+            .let_go
+            .as_ref()
+            .map(|let_go| (let_go.until.clone(), let_go.exchanges));
+        assert_eq!(
+            let_go,
+            Some((at(8), 1)),
+            "a run let go is let go by when it ended"
+        );
+        assert!(!history.holds_since(&at(8)));
+        assert!(history.holds_since(&at(9)));
+    }
 
     /// A retry names who gave it for the next wake alone; a skip's resume
     /// retries nothing.

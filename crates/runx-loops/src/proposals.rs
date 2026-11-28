@@ -343,7 +343,7 @@ pub(crate) fn check_new_loop(
 ) -> Result<crate::LoopState, LoopError> {
     let name = LoopName::new(&new.name).map_err(|error| LoopError::at("/loop", error))?;
     // A loop the person removed leaves its name free; its record carries on.
-    let state = loops.state(&name)?;
+    let state = loops.state_now(&name)?;
     if name.path(loops.cwd()).exists() || (state.version > 0 && !state.removed) {
         return Err(LoopError::at(
             "/loop",
@@ -422,7 +422,7 @@ impl Loops {
         let Some(name) = scope.and_then(|scope| LoopName::new(scope.scope()).ok()) else {
             return Ok(None);
         };
-        let state = self.state(&name)?;
+        let state = self.state_now(&name)?;
         let revision = state
             .live
             .iter()
@@ -466,7 +466,7 @@ impl Loops {
         let path = target.path(self.cwd());
         match std::fs::read(&path) {
             Ok(bytes) if digest(&bytes) != pending.revision => Ok(true),
-            Ok(_) => Ok(starts && running_on(&self.read(&target)?, &pending.revision)),
+            Ok(_) => Ok(starts && running_on(&self.state_now(&target)?, &pending.revision)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(LoopError::io(format!("reading {}", path.display()), error)),
         }
@@ -484,7 +484,7 @@ impl Loops {
         revision: &str,
         target: &LoopName,
     ) -> Result<bool, LoopError> {
-        let state = self.read(from)?;
+        let state = self.state_now(from)?;
         let (bytes, _) = state.revisions.get(revision).ok_or_else(|| {
             LoopError::Runtime(format!(
                 "loop {from}'s record holds no revision {revision} its run runs under"
@@ -560,7 +560,7 @@ impl Loops {
         // One change to a loop for each run: a second the run gives replaces
         // its first, the latest being what it asks.
         let id = format!("{run}/change/{target}");
-        let state = self.read(from)?;
+        let state = self.state_now(from)?;
         self.commit(
             from,
             &state,
@@ -712,7 +712,7 @@ impl Loops {
         }
         check_new_loop(self, &mut new, true)?;
         let id = format!("{run}/new_loop/{}", new.name);
-        let state = self.read(from)?;
+        let state = self.state_now(from)?;
         self.commit(
             from,
             &state,
@@ -763,7 +763,7 @@ impl Loops {
             ));
         }
         let (_, base) = written_file(self, target)?;
-        let state = self.read(target)?;
+        let state = self.state_now(target)?;
         if expected.is_some_and(|expected| expected != state.revision_token(&base)) {
             return Err(LoopError::at(
                 "/expected_revision",
@@ -799,7 +799,7 @@ impl Loops {
             )
         };
         let id = format!("{run}/{kind}/{target}");
-        let proposer = self.read(from)?;
+        let proposer = self.state_now(from)?;
         self.commit(
             from,
             &proposer,
@@ -829,7 +829,7 @@ impl Loops {
         authority: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         let pending =
             state.proposals.get(id).cloned().ok_or_else(|| {
                 LoopError::Refused(format!("loop {name} has no open proposal {id}"))
@@ -1022,7 +1022,7 @@ impl Loops {
         removes: bool,
     ) -> Result<(), LoopError> {
         let target = LoopName::new(target)?;
-        let expected = self.read(&target)?.revision_token(revision);
+        let expected = self.state_now(&target)?.revision_token(revision);
         let done = if removes {
             self.remove_revision(&target, by, now, Some(&expected), false)
         } else {
@@ -1036,7 +1036,7 @@ impl Loops {
         }
         self.commit(
             name,
-            &self.read(name)?,
+            &self.state_now(name)?,
             &[RecordEvent::Answered {
                 id: id.to_owned(),
                 accepted: true,
@@ -1058,7 +1058,7 @@ impl Loops {
         name: &LoopName,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         if state.unwritten.is_empty() {
             return Ok(());
         }
@@ -1107,7 +1107,7 @@ impl Loops {
         words: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.read(name)?;
+        let state = self.state_now(name)?;
         if !state.proposals.contains_key(id) {
             return Err(LoopError::Refused(format!(
                 "loop {name} has no open proposal {id}"

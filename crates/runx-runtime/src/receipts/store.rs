@@ -1,5 +1,6 @@
 // Module rationale: local store read/write/index semantics stay
 // together.
+use crate::kernel::store::Source as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};

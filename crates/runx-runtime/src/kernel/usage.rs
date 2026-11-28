@@ -5,6 +5,7 @@
 //! admissions race safely. A use is keyed by the act's attempt sequence, so
 //! recovering an attempt, from any run, never uses the evidence twice.
 
+use crate::kernel::store::Source as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -92,7 +93,7 @@ impl UsageLedger {
 
     pub(crate) fn status(&self, evidence_key: &str) -> Result<UsageStatus, UsageError> {
         let mut status = UsageStatus::default();
-        for recorded in self.store.read::<UsageEvent>(evidence_key)? {
+        for recorded in self.store.read_stream::<UsageEvent>(evidence_key)? {
             match recorded.event {
                 UsageEvent::Reserved { use_key, day, .. } => {
                     if status

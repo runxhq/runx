@@ -13,6 +13,7 @@ use crate::pass::stamp;
 use crate::records::InboxEvent;
 use crate::view::{position, runs, state_name, waits_on_of};
 use crate::{LoopError, LoopName, Loops, Status, Trigger, clock};
+use runx_runtime::Read;
 
 /// The most of one clock trigger's wakes to come a lane shows: a range of
 /// four weeks of a trigger every five minutes.
@@ -31,8 +32,8 @@ impl Range {
     }
 }
 
-/// Every loop of the workspace `loops` keeps as a lane over `range`, under
-/// the name the workspace is shown by.
+/// Every loop of the workspace `loops` keeps as a lane over `range`, at the
+/// moment `read` reads, under the name the workspace is shown by.
 ///
 /// # Errors
 ///
@@ -40,27 +41,30 @@ impl Range {
 /// read.
 pub fn schedule_lanes(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     range: Range,
 ) -> Result<(Position, Vec<ScheduleLane>), LoopError> {
-    let at = position(loops)?;
+    let at = position(loops, read)?;
     let mut lanes = Vec::new();
-    for name in loops.names()? {
-        lanes.push(lane(loops, workspace, &name, range)?);
+    for name in loops.names(read)? {
+        lanes.push(lane(loops, read, workspace, &name, range)?);
     }
     Ok((at, lanes))
 }
 
 pub(crate) fn lane(
     loops: &Loops,
+    read: &Read<'_>,
     workspace: &str,
     name: &LoopName,
     range: Range,
 ) -> Result<ScheduleLane, LoopError> {
-    let state = loops.state(name)?;
+    let state = loops.state(read, name)?;
     let (file, invalid) = runs(loops, name, &state)?;
     let (state_name, _) = state_name(&state, invalid.as_deref());
-    let history = loops.history(name)?;
+    let since = stamp(range.from);
+    let history = loops.history_since(read, name, &since)?;
     let in_range = |at: &str| instant(at).is_some_and(|at| range.holds(at));
     let couldnt = history
         .couldnt
@@ -96,7 +100,7 @@ pub(crate) fn lane(
         {
             continue;
         }
-        let glance = runx_runtime::run_record::glance(&loops.env, &loops.cwd, &woke.run)
+        let glance = runx_runtime::run_record::glance(read, &loops.env, &woke.run)
             .map_err(|error| LoopError::Runtime(error.to_string()))?;
         for answer in &glance.answers {
             if in_range(&answer.at) {
@@ -113,9 +117,7 @@ pub(crate) fn lane(
         let (open, waiting_since) = match &woke.ended {
             Some(_) => (None, None),
             None => {
-                let standing =
-                    runx_runtime::run_record::run_standing(&loops.env, &loops.cwd, &woke.run)
-                        .map_err(|error| LoopError::Runtime(error.to_string()))?;
+                let standing = loops.standing(read, &woke.run)?;
                 let since = glance
                     .waiting_since(
                         standing
@@ -125,12 +127,12 @@ pub(crate) fn lane(
                             .map(|waited| waited.address.as_str()),
                     )
                     .cloned();
-                (Some(waits_on_of(loops.waits(&standing)?.0).0), since)
+                (Some(waits_on_of(loops.waits(read, &standing)?.0).0), since)
             }
         };
         wakes.push(ScheduledWake {
             run: woke.run.clone().into(),
-            line: history.line(&woke.run).or_else(|| glance.line()),
+            line: history.line_or_else(&woke.run, || Ok::<_, LoopError>(glance.line()))?,
             woken_by: woke.woken_by.clone(),
             started: woke.started.clone().into(),
             late: woke.late.clone(),
@@ -201,25 +203,25 @@ pub(crate) fn lane(
         inboxes.push((conversation.clone(), true));
     }
     for (inbox, about_only) in inboxes {
-        let history = loops.history(&inbox)?;
+        let history = loops.history_since(read, &inbox, &since)?;
         let mut answers = crate::conversation::answers_in(&inbox, &history);
-        for (version, at, event) in &history.messages {
+        for message in &history.messages {
             if let InboxEvent::Message {
                 identity,
                 by,
                 text,
                 about,
-            } = event
+            } = &message.event
                 && (!about_only || about.as_deref() == Some(name.as_str()))
-                && in_range(at)
+                && in_range(&message.at)
             {
                 messages.push(LoopMessage {
                     id: identity.clone().into(),
-                    at: at.clone().into(),
+                    at: message.at.clone().into(),
                     by: by.clone(),
                     text: text.clone(),
                     about: about.clone().map(Into::into),
-                    answer: answers.remove(version),
+                    answer: answers.remove(&message.version),
                 });
             }
         }
@@ -244,30 +246,45 @@ pub(crate) fn lane(
     })
 }
 
-/// What run `run` of a loop told the person, its own line, when it told
-/// them anything.
+/// A run's line at the moment `read` reads, by the one rule of it: what
+/// the loop's run started at `started` told the person, when it told them
+/// anything, else `otherwise`, the line its own record gives.
 ///
 /// # Errors
 ///
 /// Returns why a loop's record couldn't be read.
-pub fn told(loops: &Loops, run: &str) -> Result<Option<String>, LoopError> {
-    for name in loops.names()? {
-        if let Some(line) = loops.history(&name)?.line(run) {
-            return Ok(Some(line));
+pub fn line_of(
+    loops: &Loops,
+    read: &Read<'_>,
+    run: &str,
+    started: &str,
+    otherwise: Option<String>,
+) -> Result<Option<String>, LoopError> {
+    for name in loops.names(read)? {
+        let history = loops.history_since(read, &name, started)?;
+        if history.run(run).is_some() {
+            return history.line_or_else(run, || Ok(otherwise));
         }
     }
-    Ok(None)
+    Ok(otherwise)
 }
 
-/// The loop wake run `run` of the workspace `loops` keeps is, shown as
-/// `workspace`; none for a run outside every loop.
+/// The loop wake run `run`, started at `started`, of the workspace `loops`
+/// keeps is, at the moment `read` reads, shown as `workspace`; none for a
+/// run outside every loop.
 ///
 /// # Errors
 ///
 /// Returns why a loop's record or its inbox couldn't be read.
-pub fn wake_of(loops: &Loops, workspace: &str, run: &str) -> Result<Option<RunWake>, LoopError> {
-    for name in loops.names()? {
-        if let Some(woke) = loops.history(&name)?.run(run) {
+pub fn wake_of(
+    loops: &Loops,
+    read: &Read<'_>,
+    workspace: &str,
+    run: &str,
+    started: &str,
+) -> Result<Option<RunWake>, LoopError> {
+    for name in loops.names(read)? {
+        if let Some(woke) = loops.history_since(read, &name, started)?.run(run) {
             return Ok(Some(RunWake {
                 workspace: workspace.into(),
                 loop_name: name.as_str().into(),

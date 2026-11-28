@@ -6,7 +6,9 @@
 //! what each view and command means; this carries them, and tells whoever
 //! watches a view when its store moved.
 
-use std::collections::{BTreeMap, BTreeSet};
+use crate::kernel::store::Source as _;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +24,8 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use runx_contracts::Answerers;
 
 use crate::control::ControlHost;
+use crate::kernel::read_model::{ReadSet, StoreRead};
+use crate::kernel::store::MovedStream;
 use serde_json::{Map, Value};
 
 use super::http_server::{PlainRoutes, PortServer, serve_port};
@@ -125,6 +129,14 @@ impl ControlPort {
         (self.teller())(Moved::Anything);
     }
 
+    /// The first instant to come, on runx's clock, at which a view held
+    /// shows something else with nothing moving: a telling of what's
+    /// observed then tells it.
+    #[must_use]
+    pub fn deadline(&self) -> Option<std::time::SystemTime> {
+        self.control.subscribers.deadline()
+    }
+
     /// What tells whoever watches a view that what it shows moved, as
     /// something any thread may call, as often as stores move: what moves
     /// while a telling is on its way is told in it, so a run's burst of
@@ -217,107 +229,94 @@ struct Subscribed {
     watching: BTreeMap<String, Watch>,
 }
 
-/// A view a session watches: the stores its last read named, None until a
-/// read of it succeeded; how many reads of it are on their way; and what it
+/// A view a session watches: what its last read read, and the stores it
+/// read or named, none until a read of it succeeded; how many reads of it
+/// are on their way; how many times it's been told it moved; and what it
 /// last showed, held while it stands ([`Shown`]).
 #[derive(Clone, Default)]
 struct Watch {
-    stores: Option<BTreeSet<String>>,
+    last: Option<ReadSet>,
+    stores: BTreeSet<String>,
     reading: usize,
+    told: u64,
     shown: Option<Shown>,
 }
 
-/// What a view showed, held while it stands: nothing its read read in the
-/// stores its documents name has moved since they were worked out, what it
-/// read that no commit moves reads as it read, and nothing told every view
-/// it moved. A view is held when its documents name the stores they show,
-/// or what its read read is known.
+/// What a view showed, held while it stands: nothing it read has moved
+/// since it read it, what it read that no commit moves reads as it read,
+/// and nothing told every view it moved.
 #[derive(Clone)]
 struct Shown {
     documents: Vec<Value>,
     anything: u64,
-    /// What its read read, as the stores and its observations recorded it;
-    /// none when that isn't known, and then any commit to a store it names
-    /// may have moved it.
-    read: Option<crate::kernel::read_model::ReadSet>,
-    /// Where each store its read read that its documents don't name was as
-    /// the read ended: any commit to one moves what it shows.
-    unnamed: BTreeMap<String, u64>,
+    /// What its read read, as the stores and its observations recorded it.
+    read: ReadSet,
 }
 
 impl Shown {
-    /// What `documents`, worked out from the stores at `before` with
-    /// `anything` told, show while they stand: None unless each document
-    /// names its stores, each at the position it was at as the work began.
-    fn of(
-        documents: &[Value],
-        before: &BTreeMap<String, u64>,
-        anything: u64,
-        read: Option<crate::kernel::read_model::ReadSet>,
-    ) -> Option<Self> {
-        // A document that names its stores names each at the position it was
-        // at as the work began; one that names none is held only while what
-        // its read read is known.
-        let held = !documents.is_empty()
-            && documents.iter().all(|document| {
-                match document.get("at").and_then(Value::as_object) {
-                    Some(at) if !at.is_empty() => at.iter().all(|(store, position)| {
-                        position.as_u64().is_some()
-                            && position.as_u64() == before.get(store).copied()
-                    }),
-                    _ => read.is_some(),
+    /// What `documents`, read with anything told `anything` times as `read`
+    /// records, show while they stand. None unless whether they stand can
+    /// be told: nothing read live; each store read at one position, in the
+    /// opening of it held open now; and each store a document names, named
+    /// at the position it was read at, or, for one it names and didn't
+    /// read, read again each longest wait.
+    fn of(documents: &[Value], anything: u64, read: ReadSet) -> Option<Self> {
+        if documents.is_empty() || read.live() {
+            return None;
+        }
+        for (path, store) in read.stores() {
+            store.at()?;
+            if crate::KernelStore::held_at(path)?.id() != store.opening() {
+                return None;
+            }
+        }
+        for document in documents {
+            let Some(at) = document.get("at") else {
+                continue;
+            };
+            for (key, position) in at.as_object()? {
+                let position = position.as_u64()?;
+                match read
+                    .stores()
+                    .find(|(path, _)| crate::KernelStore::key_of(path) == *key)
+                {
+                    Some((_, store)) if store.at() == Some(position) => {}
+                    Some(_) => return None,
+                    None if read.polled() => {}
+                    None => return None,
                 }
-            });
-        let named = positions(documents);
-        let unnamed = read
-            .iter()
-            .flat_map(crate::kernel::read_model::ReadSet::stores)
-            .map(crate::KernelStore::key_of)
-            .filter(|key| !named.contains_key(key))
-            .filter_map(|key| Some((key.clone(), crate::KernelStore::position_of_key(&key)?)))
-            .collect();
-        held.then(|| Self {
+            }
+        }
+        Some(Self {
             documents: documents.to_vec(),
             anything,
             read,
-            unnamed,
         })
-    }
-
-    /// Each store it shows or read, by key.
-    fn stores(&self) -> BTreeSet<String> {
-        positions(&self.documents)
-            .into_keys()
-            .chain(self.unnamed.keys().cloned())
-            .collect()
     }
 
     /// What it shows now, while it still shows what is: nothing told every
     /// view it moved, what it read that no commit moves reads as it read,
     /// unless `polled` says a longest wait passed and it read something only
-    /// reading it again tells of, and no commit to a store it names, by any
-    /// process, moved what it read there. Its documents are then where each
-    /// store is now. None once it may not show what is.
-    fn now(&self, anything: u64, polled: bool) -> Option<Self> {
+    /// reading it again tells of, and no commit to a store it read, by any
+    /// process, moved what it read there, as `movements` say. What it read,
+    /// and each position its documents name of a store it read, then stand
+    /// where each store is now. None once it may not show what is.
+    fn now(&self, anything: u64, polled: bool, movements: &Movements) -> Option<Self> {
         if self.anything != anything {
             return None;
         }
-        if let Some(read) = &self.read
-            && ((polled && read.polled()) || !read.observations_stand())
-        {
+        if (polled && self.read.polled()) || !self.read.observations_stand() {
             return None;
         }
+        let mut read = self.read.clone();
         let mut documents = self.documents.clone();
-        for (key, at) in positions(&self.documents) {
-            let store = crate::KernelStore::held_of_key(&key)?;
-            let now = store.position().ok()?;
-            if now == at {
-                continue;
-            }
-            let read = self.read.as_ref()?;
-            if read.moved_by(store.path(), &store.moved(at, now).ok()?) {
+        for (path, store) in self.read.stores() {
+            let (now, moved) = movements.since(path, store)?;
+            if store.moved_by(moved) {
                 return None;
             }
+            read.stands_at(path, now);
+            let key = crate::KernelStore::key_of(path);
             for document in &mut documents {
                 if let Some(positions) = document.get_mut("at").and_then(Value::as_object_mut)
                     && positions.contains_key(&key)
@@ -326,18 +325,10 @@ impl Shown {
                 }
             }
         }
-        if self
-            .unnamed
-            .iter()
-            .any(|(key, at)| crate::KernelStore::position_of_key(key) != Some(*at))
-        {
-            return None;
-        }
         Some(Self {
             documents,
             anything,
-            read: self.read.clone(),
-            unnamed: self.unnamed.clone(),
+            read,
         })
     }
 }
@@ -354,28 +345,179 @@ fn positions(documents: &[Value]) -> BTreeMap<String, u64> {
         .collect()
 }
 
-/// Where each of `stores` is now.
-fn now_at(stores: &BTreeSet<String>) -> BTreeMap<String, u64> {
-    stores
-        .iter()
-        .filter_map(|store| Some((store.clone(), crate::KernelStore::position_of_key(store)?)))
-        .collect()
+/// Where each store a telling looks at is now, and what moved in it after
+/// the earliest position a view held of it read it at: each store read
+/// once a telling, whatever views read it.
+#[derive(Default)]
+struct Movements(HashMap<PathBuf, Option<Movement>>);
+
+/// Where a store is now, in the opening of it held open, and each stream
+/// committed to in it after `after`.
+struct Movement {
+    opening: u64,
+    now: u64,
+    after: u64,
+    moved: Vec<MovedStream>,
+}
+
+impl Movements {
+    /// What moved in each store `shown` read, since the earliest position
+    /// any of them read it at.
+    fn of<'a>(shown: impl IntoIterator<Item = &'a Shown>) -> Self {
+        let mut earliest = HashMap::<PathBuf, u64>::new();
+        for shown in shown {
+            for (path, store) in shown.read.stores() {
+                if let Some(at) = store.at() {
+                    earliest
+                        .entry(path.to_path_buf())
+                        .and_modify(|earliest| *earliest = (*earliest).min(at))
+                        .or_insert(at);
+                }
+            }
+        }
+        Self(
+            earliest
+                .into_iter()
+                .map(|(path, after)| {
+                    let movement = Movement::read(&path, after);
+                    (path, movement)
+                })
+                .collect(),
+        )
+    }
+
+    /// Where the store at `path` is now, and each stream committed to there
+    /// after where `store` read it: none when the store isn't held open in
+    /// the opening `store` read, or couldn't be read.
+    fn since<'a>(
+        &'a self,
+        path: &Path,
+        store: &StoreRead,
+    ) -> Option<(u64, impl Iterator<Item = &'a MovedStream>)> {
+        let movement = self.0.get(path)?.as_ref()?;
+        let at = store.at()?;
+        if movement.opening != store.opening() || movement.now < at || movement.after > at {
+            return None;
+        }
+        Some((
+            movement.now,
+            movement
+                .moved
+                .iter()
+                .filter(move |moved| moved.sequence > at),
+        ))
+    }
+}
+
+impl Movement {
+    fn read(path: &Path, after: u64) -> Option<Self> {
+        let store = crate::KernelStore::held_at(path)?;
+        let now = store.position().ok()?;
+        let moved = if now > after {
+            store.moved(after, now).ok()?
+        } else {
+            Vec::new()
+        };
+        Some(Self {
+            opening: store.id(),
+            now,
+            after,
+            moved,
+        })
+    }
 }
 
 impl Watch {
     /// Whether what moved is something this view shows: a store its last
-    /// read named, none for a view whose documents name none; for one not yet
-    /// read, or one being read, which may name another, any store.
+    /// read read or named, what it observed, or what only reading it again
+    /// tells of; for one not yet read, or one being read, anything. A live
+    /// view is read again each time it's shown, so only what moved every
+    /// view tells it.
     fn shows(&self, moved: &Pending) -> bool {
-        moved.anything
-            || moved.observed
-            || moved.polled
-            || match &self.stores {
-                Some(stores) if self.reading == 0 => {
-                    moved.stores.iter().any(|store| stores.contains(store))
-                }
-                _ => !moved.stores.is_empty(),
+        if moved.anything {
+            return true;
+        }
+        let Some(last) = self.last.as_ref().filter(|_| self.reading == 0) else {
+            return moved.observed || moved.polled || !moved.stores.is_empty();
+        };
+        if last.live() {
+            return false;
+        }
+        (moved.observed && last.observes())
+            || (moved.polled && (last.polled() || last.observes()))
+            || moved.stores.iter().any(|store| self.stores.contains(store))
+    }
+
+    /// What it showed, while that shows what is, held where its stores are
+    /// now; one that no longer does is let go.
+    fn held(&mut self, anything: u64) -> Option<Vec<Value>> {
+        let shown = self.shown.take()?;
+        let now = shown.now(anything, false, &Movements::of([&shown]))?;
+        let documents = now.documents.clone();
+        self.shown = Some(now);
+        Some(documents)
+    }
+
+    /// A read of it begins: until it's done, any store that moves is told,
+    /// since the read may read it. How many times it's been told so far.
+    const fn reading(&mut self) -> u64 {
+        self.reading += 1;
+        self.told
+    }
+
+    /// A read of it, begun when it had been told `told` times and anything
+    /// `anything` times, read `documents` as `read` records, or failed. A
+    /// read told of a move while it was on its way may show what was before
+    /// it: its documents aren't held, and the read it's told to make reads
+    /// afresh.
+    fn read(
+        &mut self,
+        documents: Option<&[Value]>,
+        (anything, told): (u64, u64),
+        read: Option<ReadSet>,
+    ) {
+        self.reading = self.reading.saturating_sub(1);
+        let (Some(documents), Some(read)) = (documents, read) else {
+            self.last = None;
+            self.stores = BTreeSet::new();
+            self.shown = None;
+            return;
+        };
+        self.stores = positions(documents)
+            .into_keys()
+            .chain(
+                read.stores()
+                    .map(|(path, _)| crate::KernelStore::key_of(path)),
+            )
+            .collect();
+        self.shown = (self.told == told)
+            .then(|| Shown::of(documents, anything, read.clone()))
+            .flatten();
+        self.last = Some(read);
+    }
+
+    /// Whether this view is to be told of what `moved`, as `movements` say
+    /// where its stores are: what it showed, if it still shows what is, is
+    /// held where its stores are now, and else let go, so the read it's
+    /// told to make reads afresh.
+    fn told_of(&mut self, moved: &Pending, anything: u64, movements: &Movements) -> bool {
+        if !self.shows(moved) {
+            return false;
+        }
+        match self
+            .shown
+            .take()
+            .and_then(|shown| shown.now(anything, moved.polled, movements))
+        {
+            Some(now) => {
+                self.shown = Some(now);
+                false
             }
+            None => {
+                self.told += 1;
+                true
+            }
+        }
     }
 }
 
@@ -401,98 +543,95 @@ impl Subscribers {
         }
     }
 
+    /// The first deadline to come of any view held.
+    fn deadline(&self) -> Option<std::time::SystemTime> {
+        self.sessions
+            .lock()
+            .ok()?
+            .values()
+            .flat_map(|subscribed| subscribed.watching.values())
+            .filter_map(|watch| watch.shown.as_ref()?.read.deadline())
+            .min()
+    }
+
     /// What session `session` holds of `uri`, while it shows what is.
     fn held(&self, session: u64, uri: &str) -> Option<Vec<Value>> {
         let anything = self.anything.load(Ordering::SeqCst);
         let mut sessions = self.sessions.lock().ok()?;
-        let watch = sessions.get_mut(&session)?.watching.get_mut(uri)?;
-        let now = watch.shown.as_ref()?.now(anything, false)?;
-        let documents = now.documents.clone();
-        watch.shown = Some(now);
-        Some(documents)
+        sessions
+            .get_mut(&session)?
+            .watching
+            .get_mut(uri)?
+            .held(anything)
     }
 
-    /// Session `session` begins to read `uri`: until the read is done, any
-    /// store that moves is told, since the read may name it. Where the stores
-    /// it last named are now, and how many times anything has moved.
-    fn reading(&self, session: u64, uri: &str) -> (BTreeMap<String, u64>, u64) {
+    /// Session `session` begins to read `uri`: how many times anything has
+    /// moved, and how many times the view has been told it moved.
+    fn reading(&self, session: u64, uri: &str) -> (u64, u64) {
         let anything = self.anything.load(Ordering::SeqCst);
-        let mut stores = BTreeSet::new();
-        if let Ok(mut held) = self.sessions.lock()
-            && let Some(watch) = held
-                .get_mut(&session)
-                .and_then(|subscribed| subscribed.watching.get_mut(uri))
-        {
-            watch.reading += 1;
-            stores = watch.stores.clone().unwrap_or_default();
-        }
-        (now_at(&stores), anything)
+        let told = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|mut held| {
+                held.get_mut(&session)
+                    .and_then(|subscribed| subscribed.watching.get_mut(uri))
+                    .map(Watch::reading)
+            })
+            .unwrap_or_default();
+        (anything, told)
     }
 
-    /// Session `session` read `uri` as `documents`, begun with the stores at
-    /// `before` and anything told `anything` times: the view shows what the
-    /// stores their positions (`at`) name hold, is told again when one of
-    /// them moves, and is held while they stand.
+    /// Session `session` read `uri` as `documents`, as `read` records, begun
+    /// as `began` says: the view is told again when what it read moves, and
+    /// held while it stands.
     fn read(
         &self,
         session: u64,
         uri: &str,
         documents: Option<&[Value]>,
-        (before, anything): (BTreeMap<String, u64>, u64),
-        read: Option<crate::kernel::read_model::ReadSet>,
+        began: (u64, u64),
+        read: Option<ReadSet>,
     ) {
         if let Ok(mut held) = self.sessions.lock()
             && let Some(watch) = held
                 .get_mut(&session)
                 .and_then(|subscribed| subscribed.watching.get_mut(uri))
         {
-            watch.reading = watch.reading.saturating_sub(1);
-            if let Some(documents) = documents {
-                watch.shown = Shown::of(documents, &before, anything, read);
-                watch.stores = Some(
-                    watch
-                        .shown
-                        .as_ref()
-                        .map_or_else(|| positions(documents).into_keys().collect(), Shown::stores),
-                );
-            } else {
-                watch.stores = None;
-                watch.shown = None;
-            }
+            watch.read(documents, began, read);
         }
     }
 
-    /// Tell each session of each view it watches that shows what `moved`
-    /// names, unless what it last showed still shows what is, which is then
-    /// held where its stores are now. A session that's gone is dropped.
+    /// Tell each session of each view it watches that what `moved` may move
+    /// it, unless what it last showed still shows what is, which is then
+    /// held where its stores are now. Each store a held view read is read
+    /// once. A session that's gone is dropped.
     async fn changed(&self, moved: &Pending) {
         let anything = self.anything.load(Ordering::SeqCst);
         let told = match self.sessions.lock() {
-            Ok(mut held) => held
-                .iter_mut()
-                .map(|(session, subscribed)| {
-                    let uris = subscribed
-                        .watching
-                        .iter_mut()
-                        .filter(|(_, watch)| watch.shows(moved))
-                        .filter_map(|(uri, watch)| {
-                            match watch
-                                .shown
-                                .as_ref()
-                                .and_then(|shown| shown.now(anything, moved.polled))
-                            {
-                                Some(now) => {
-                                    watch.shown = Some(now);
-                                    None
-                                }
-                                None => Some(uri.clone()),
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    (*session, subscribed.peer.clone(), uris)
-                })
-                .filter(|(_, _, uris)| !uris.is_empty())
-                .collect::<Vec<_>>(),
+            Ok(mut held) => {
+                let movements = Movements::of(
+                    held.values()
+                        .flat_map(|subscribed| subscribed.watching.values())
+                        .filter(|watch| watch.shows(moved))
+                        .filter_map(|watch| watch.shown.as_ref()),
+                );
+                held.iter_mut()
+                    .map(|(session, subscribed)| {
+                        let uris = subscribed
+                            .watching
+                            .iter_mut()
+                            .filter_map(|(uri, watch)| {
+                                watch
+                                    .told_of(moved, anything, &movements)
+                                    .then(|| uri.clone())
+                            })
+                            .collect::<Vec<_>>();
+                        (*session, subscribed.peer.clone(), uris)
+                    })
+                    .filter(|(_, _, uris)| !uris.is_empty())
+                    .collect::<Vec<_>>()
+            }
             Err(_) => return,
         };
         let mut gone = BTreeSet::new();
@@ -620,9 +759,12 @@ impl ServerHandler for ControlSession {
                 let began = self.control.subscribers.reading(self.id, &request.uri);
                 // What the read reads is recorded, so the view is told only
                 // when that moves.
-                let read =
-                    apart(move || crate::kernel::read_model::recording(|| host.read(&by, &uri)))
-                        .await;
+                let read = apart(move || {
+                    let reading = crate::kernel::read_model::Reading::new();
+                    let read = host.read(&by, &uri, &reading);
+                    (read, reading.finish())
+                })
+                .await;
                 let (read, recorded) = match read {
                     Ok((read, recorded)) => (Ok(read), Some(recorded)),
                     Err(error) => (Err(error), None),
@@ -733,23 +875,29 @@ impl ServerHandler for ControlSession {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::path::Path;
+    use std::sync::Arc;
 
-    use super::Shown;
-    use crate::kernel::read_model::{observe_file, recording};
-    use crate::kernel::store::{Append, Expected, KernelStore};
+    use serde_json::{Value, json};
+
+    use super::{Movements, Pending, Shown, Watch};
+    use crate::kernel::read_model::{ReadSet, Reading};
+    use crate::kernel::store::Source as _;
+    use crate::kernel::store::{Append, Expected, KernelStore, KernelStoreError};
 
     type Tested = Result<(), Box<dyn std::error::Error>>;
 
+    const KIND: &str = "host:views";
+
     fn append(store: &KernelStore, key: &str) -> Tested {
-        let version = store.version_of("host:views", key)?;
+        let version = store.version_of(KIND, key)?;
         let expected = if version == 0 {
             Expected::Absent
         } else {
             Expected::Version(version)
         };
         store.append(vec![Append::host(
-            "host:views".to_owned(),
+            KIND.to_owned(),
             key.to_owned(),
             expected,
             "said".to_owned(),
@@ -758,49 +906,195 @@ mod tests {
         Ok(())
     }
 
+    /// A view's read of `key`, in one snapshot of `store`, the file at
+    /// `file` read with it: where it read the store, and what it read.
+    fn read_in(
+        store: &Arc<KernelStore>,
+        key: &str,
+        file: Option<&Path>,
+    ) -> Result<(u64, ReadSet), KernelStoreError> {
+        let reading = Reading::new();
+        let at = reading.read(store, |read| {
+            if let Some(file) = file {
+                read.observe_file(file);
+            }
+            read.read_rows(KIND, key, 0, None)?;
+            Ok::<_, KernelStoreError>(read.at())
+        })?;
+        Ok((at, reading.finish()))
+    }
+
+    /// A document naming `store` at `at`.
+    fn named(store: &KernelStore, at: u64) -> Vec<Value> {
+        vec![json!({"at": {store.key(): at}})]
+    }
+
+    fn now(shown: &Shown) -> Option<Shown> {
+        shown.now(0, false, &Movements::of([shown]))
+    }
+
     /// What a view showed is held, at where its store is now, while nothing
     /// it read moves: a commit to what it didn't read leaves it shown, one to
-    /// what it read, or a file it read that changes, doesn't.
+    /// what it read doesn't.
     #[test]
     fn a_view_stands_until_what_it_read_moves() -> Tested {
+        let root = tempfile::tempdir()?;
+        let store = KernelStore::open(root.path())?;
+        append(&store, "read")?;
+        let (at, read) = read_in(&store, "read", None)?;
+        let shown = Shown::of(&named(&store, at), 0, read).ok_or("held")?;
+        append(&store, "unread")?;
+        let held = now(&shown).ok_or("a commit it didn't read leaves it shown")?;
+        assert_eq!(held.documents[0]["at"][store.key()], at + 1);
+        append(&store, "read")?;
+        assert!(now(&held).is_none(), "a commit to what it read moves it");
+        Ok(())
+    }
+
+    /// A held view read again with nothing moved reads the store's position
+    /// alone, however much the view read.
+    #[test]
+    fn a_held_view_read_again_with_nothing_moved_reads_the_position_alone() -> Tested {
+        let reads = crate::work_counts::alone(
+            concat!(
+                module_path!(),
+                "::a_held_view_read_again_with_nothing_moved_reads_the_position_alone"
+            ),
+            || -> Result<u64, String> {
+                let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+                let store = KernelStore::open(root.path()).map_err(|error| error.to_string())?;
+                for key in ["read", "also", "more"] {
+                    append(&store, key).map_err(|error| error.to_string())?;
+                }
+                let reading = Reading::new();
+                let at = reading
+                    .read(&store, |read| {
+                        for key in ["read", "also", "more"] {
+                            read.read_rows(KIND, key, 0, None)?;
+                        }
+                        Ok::<_, KernelStoreError>(read.at())
+                    })
+                    .map_err(|error| error.to_string())?;
+                let mut watch = Watch::default();
+                let began = (0, watch.reading());
+                watch.read(Some(&named(&store, at)), began, Some(reading.finish()));
+                let before = crate::work_counts::snapshot().store_reads;
+                watch.held(0).ok_or("held")?;
+                Ok(crate::work_counts::snapshot().store_reads - before)
+            },
+        )?;
+        assert_eq!(reads, 1, "the store's position alone");
+        Ok(())
+    }
+
+    /// A file a view read that changes moves it, with no store moving.
+    #[test]
+    fn a_view_whose_file_changed_moved_with_no_store_moving() -> Tested {
         let root = tempfile::tempdir()?;
         let store = KernelStore::open(root.path())?;
         let file = root.path().join("loop.yaml");
         std::fs::write(&file, "calls: ./skills/a#b\n")?;
         append(&store, "read")?;
-        let (_, read) = recording(|| {
-            observe_file(&file);
-            store.read_rows("host:views", "read", 0, None)
-        });
-        let at = store.position()?;
-        let shown = Shown::of(
-            &[json!({"at": {store.key(): at}})],
-            &std::collections::BTreeMap::from([(store.key(), at)]),
-            0,
-            Some(read),
-        )
-        .ok_or("held")?;
+        let (at, read) = read_in(&store, "read", Some(&file))?;
+        let shown = Shown::of(&named(&store, at), 0, read).ok_or("held")?;
+        assert!(now(&shown).is_some(), "nothing moved");
+        std::fs::write(&file, "calls: ./skills/a#c, edited by hand\n")?;
+        assert_eq!(store.position()?, at, "no store moved");
+        assert!(
+            now(&shown).is_none(),
+            "a file it read that changed moves it"
+        );
+        Ok(())
+    }
+
+    /// A view told it moved isn't served what it showed: the read it's told
+    /// to make reads afresh. A read on its way when it was told isn't held,
+    /// since it may show what was before; the next one is.
+    #[test]
+    fn a_view_told_it_moved_is_read_afresh() -> Tested {
+        let root = tempfile::tempdir()?;
+        let store = KernelStore::open(root.path())?;
+        append(&store, "read")?;
+        let polled_read = || {
+            let reading = Reading::new();
+            reading.polled();
+            let at = reading.read(&store, |read| {
+                read.read_rows(KIND, "read", 0, None)?;
+                Ok::<_, KernelStoreError>(read.at())
+            });
+            (at, reading.finish())
+        };
+        let a_wait_passed = Pending {
+            polled: true,
+            ..Pending::default()
+        };
+        let mut watch = Watch::default();
+        let (at, read) = polled_read();
+        let began = (0, watch.reading());
+        watch.read(Some(&named(&store, at?)), began, Some(read));
+        assert!(watch.held(0).is_some(), "it's held while it stands");
+        let movements = Movements::of(watch.shown.as_ref());
+        assert!(watch.told_of(&a_wait_passed, 0, &movements), "told");
+        assert!(watch.held(0).is_none(), "what it showed isn't served again");
+
+        // A read begins, the view is told, and then the read ends.
+        let began = (0, watch.reading());
+        let (at, read) = polled_read();
+        assert!(watch.told_of(&a_wait_passed, 0, &Movements::default()));
+        watch.read(Some(&named(&store, at?)), began, Some(read));
+        assert!(watch.held(0).is_none(), "a read told of a move on its way");
+        let began = (0, watch.reading());
+        let (at, read) = polled_read();
+        watch.read(Some(&named(&store, at?)), began, Some(read));
+        assert!(watch.held(0).is_some(), "the next read is held");
+        Ok(())
+    }
+
+    /// A view is held only where whether it stands can be told: a store
+    /// named at a position it didn't read it at, a live read, or a store
+    /// opened again where the one it read was, isn't. A store it read and
+    /// doesn't name stands at where it read it, so a commit made while it
+    /// was shown moves it.
+    #[test]
+    fn a_view_is_held_only_where_whether_it_stands_can_be_told() -> Tested {
+        let root = tempfile::tempdir()?;
+        let store = KernelStore::open(root.path())?;
+        append(&store, "read")?;
+
+        let (at, read) = read_in(&store, "read", None)?;
         append(&store, "unread")?;
-        let held = shown
-            .now(0, false)
-            .ok_or("a commit it didn't read leaves it shown")?;
-        assert_eq!(held.documents[0]["at"][store.key()], at + 1);
+        assert!(
+            Shown::of(&named(&store, at + 1), 0, read.clone()).is_none(),
+            "named past where it read"
+        );
+
+        // Committed to what it read as it was shown, naming no store.
+        let unnamed = Shown::of(&[json!({"view": "unnamed"})], 0, read).ok_or("held")?;
         append(&store, "read")?;
         assert!(
-            held.now(0, false).is_none(),
-            "a commit to what it read moves it"
+            now(&unnamed).is_none(),
+            "an unnamed store moved after it read"
         );
-        let unmoved = Shown::of(
-            &held.documents,
-            &std::collections::BTreeMap::from([(store.key(), at + 1)]),
-            0,
-            held.read.clone(),
-        )
-        .ok_or("held")?;
-        std::fs::write(&file, "calls: ./skills/a#c, edited by hand\n")?;
+
+        let live_read = {
+            let reading = Reading::new();
+            reading.live();
+            reading.read(&store, |read| read.read_rows(KIND, "read", 0, None))?;
+            reading.finish()
+        };
         assert!(
-            unmoved.now(0, false).is_none(),
-            "a file it read that changed moves it"
+            Shown::of(&[json!({"view": "live"})], 0, live_read).is_none(),
+            "read live"
+        );
+
+        let (at, read) = read_in(&store, "read", None)?;
+        let shown = Shown::of(&named(&store, at), 0, read.clone()).ok_or("held")?;
+        drop(store);
+        let again = KernelStore::open(root.path())?;
+        assert!(now(&shown).is_none(), "the store opened again is another");
+        assert!(
+            Shown::of(&named(&again, at), 0, read).is_none(),
+            "read in another opening"
         );
         Ok(())
     }
