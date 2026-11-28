@@ -1475,57 +1475,73 @@ impl Loops {
             return Err(LoopError::Unknown(name.to_string()));
         };
         let file = parsed?;
-        let state = self.state_now(name)?;
         let revision = digest(bytes.as_bytes());
-        if expected.is_some_and(|expected| expected != state.revision_token(&revision)) {
-            return Err(LoopError::Moved(name.to_string()));
-        }
-        // A start takes the file as written, which may widen what the loop
-        // does: only the person approves that. A run starts a loop again only
-        // on the revision it already runs.
-        if matches!(by, Actor::Run { .. })
-            && (state.active.as_deref() != Some(revision.as_str()) || state.pending.is_some())
-        {
-            return Err(LoopError::Refused(format!(
-                "loop {name}'s file isn't the revision it runs: the person starts it on what its file says now"
-            )));
-        }
-        let setup = self.check_setup(name, &file, state.connections.get(&revision), now)?;
-        if !setup.requirements.is_empty() {
-            self.record_setup(name, &state, &revision, &setup.requirements)?;
-            return Err(LoopError::NeedsSetup(runx_contracts::views::LoopSetup {
-                revision: state.revision_token(&revision),
-                requirements: setup.requirements,
-            }));
-        }
-        if state.status == Status::Running
-            && state.active.as_deref() == Some(revision.as_str())
-            && state.pending.is_none()
-        {
-            self.record_setup(name, &state, &revision, &[])?;
-            return self.state_now(name);
-        }
-        let mut record = Vec::new();
-        if state.removed || !state.revisions.contains_key(&revision) {
-            record.push(RecordEvent::Revision {
-                digest: revision.clone(),
-                bytes,
+        // A try that loses saw the record move, a pass taking the file's
+        // revision as written among them: read it again and decide again
+        // until this lands. The file stands meanwhile, its change held.
+        loop {
+            let state = self.state_now(name)?;
+            if expected.is_some_and(|expected| expected != state.revision_token(&revision)) {
+                return Err(LoopError::Moved(name.to_string()));
+            }
+            // A start takes the file as written, which may widen what the
+            // loop does: only the person approves that. A run starts a loop
+            // again only on the revision it already runs.
+            if matches!(by, Actor::Run { .. })
+                && (state.active.as_deref() != Some(revision.as_str()) || state.pending.is_some())
+            {
+                return Err(LoopError::Refused(format!(
+                    "loop {name}'s file isn't the revision it runs: the person starts it on what its file says now"
+                )));
+            }
+            let setup = self.check_setup(name, &file, state.connections.get(&revision), now)?;
+            if !setup.requirements.is_empty() {
+                match self.record_setup(name, &state, &revision, &setup.requirements) {
+                    Err(LoopError::Moved(_)) => continue,
+                    recorded => recorded?,
+                }
+                return Err(LoopError::NeedsSetup(runx_contracts::views::LoopSetup {
+                    revision: state.revision_token(&revision),
+                    requirements: setup.requirements,
+                }));
+            }
+            if state.status == Status::Running
+                && state.active.as_deref() == Some(revision.as_str())
+                && state.pending.is_none()
+            {
+                match self.record_setup(name, &state, &revision, &[]) {
+                    Err(LoopError::Moved(_)) => continue,
+                    recorded => recorded?,
+                }
+                return self.state_now(name);
+            }
+            let mut record = Vec::new();
+            if state.removed || !state.revisions.contains_key(&revision) {
+                record.push(RecordEvent::Revision {
+                    digest: revision.clone(),
+                    bytes: bytes.clone(),
+                    at: stamp(now),
+                });
+            }
+            if !setup.connections.is_empty() {
+                record.push(RecordEvent::SetupBound {
+                    revision: revision.clone(),
+                    connections: setup.connections,
+                });
+            }
+            record.push(RecordEvent::Started {
+                by: by.clone(),
+                revision: revision.clone(),
                 at: stamp(now),
             });
+            match self.commit(name, &state, &record, None) {
+                Err(LoopError::Moved(_)) => {}
+                committed => {
+                    committed?;
+                    return self.state_now(name);
+                }
+            }
         }
-        if !setup.connections.is_empty() {
-            record.push(RecordEvent::SetupBound {
-                revision: revision.clone(),
-                connections: setup.connections,
-            });
-        }
-        record.push(RecordEvent::Started {
-            by: by.clone(),
-            revision,
-            at: stamp(now),
-        });
-        self.commit(name, &state, &record, None)?;
-        self.state_now(name)
     }
 
     fn check_setup(
