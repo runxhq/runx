@@ -3,6 +3,8 @@
 //! - `store`: the protected state store. Append-only streams with expected
 //!   versions, atomic multi-stream batches and a hash chain per stream. No
 //!   `store` connector binding, tool or grant can reach it.
+//! - `read_model`: the store's history held for readers, worked out again
+//!   only where it moved.
 //! - `connectors`: the registry of runx-maintained and plugin-local connectors.
 //! - `instances`: what a connector requirement resolves to, with no fallback.
 //! - `session`: tokens read from a tool the person is signed into.
@@ -25,6 +27,7 @@ pub mod instances;
 pub(crate) mod link;
 pub mod operation;
 pub(crate) mod purchase;
+pub mod read_model;
 pub(crate) mod session;
 pub mod setup;
 pub(crate) mod spend;

@@ -18,8 +18,10 @@
 //! The file carries its own SQLite `application_id`. A `store` connector
 //! binding cannot open it, and this store refuses any other database.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -344,34 +346,126 @@ impl Readers {
     }
 }
 
-/// A read connection, lent until it drops.
-pub(crate) struct Reader<'a> {
-    readers: &'a Readers,
-    connection: Option<Connection>,
+/// A read connection for one read: lent from the store's readers until it
+/// drops, or the one this thread's snapshot of the store holds.
+enum Reader<'a> {
+    Lent {
+        readers: &'a Readers,
+        connection: Option<Connection>,
+    },
+    Pinned(Rc<Connection>),
+}
+
+impl<'a> Reader<'a> {
+    /// `connection`, lent from `readers` for one read, which is counted.
+    fn lent(readers: &'a Readers, connection: Connection) -> Self {
+        crate::work_counts::count(crate::work_counts::Work::StoreRead);
+        Self::Lent {
+            readers,
+            connection: Some(connection),
+        }
+    }
+
+    /// The connection a snapshot holds, for one read, which is counted.
+    fn pinned(connection: Rc<Connection>) -> Self {
+        crate::work_counts::count(crate::work_counts::Work::StoreRead);
+        Self::Pinned(connection)
+    }
 }
 
 impl std::ops::Deref for Reader<'_> {
     type Target = Connection;
 
     fn deref(&self) -> &Connection {
-        self.connection
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("a reader holds its connection until it drops"))
+        match self {
+            Self::Lent { connection, .. } => connection
+                .as_ref()
+                .unwrap_or_else(|| unreachable!("a reader holds its connection until it drops")),
+            Self::Pinned(connection) => connection,
+        }
     }
 }
 
 impl Drop for Reader<'_> {
     fn drop(&mut self) {
-        if let Some(connection) = self.connection.take() {
-            self.readers
-                .idle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0
-                .push(connection);
-            self.readers.freed.notify_one();
+        if let Self::Lent {
+            readers,
+            connection,
+        } = self
+            && let Some(connection) = connection.take()
+        {
+            readers.give_back(connection);
         }
     }
+}
+
+impl Readers {
+    /// A connection back among the idle, for the next read.
+    fn give_back(&self, connection: Connection) {
+        self.idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .push(connection);
+        self.freed.notify_one();
+    }
+}
+
+/// A snapshot this thread holds of a store, until it drops: its read
+/// transaction then ends and its connection goes back to the readers.
+struct Snapshot<'a> {
+    store: &'a KernelStore,
+    readers: &'a Readers,
+    connection: Option<Rc<Connection>>,
+}
+
+impl Snapshot<'_> {
+    fn connection(&self) -> &Rc<Connection> {
+        self.connection
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("a snapshot holds its connection until it drops"))
+    }
+}
+
+impl Drop for Snapshot<'_> {
+    fn drop(&mut self) {
+        SNAPSHOTS.with(|held| held.borrow_mut().remove(&self.store.path));
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        // Every read in the snapshot let its connection go as it returned.
+        match Rc::try_unwrap(connection) {
+            Ok(connection) if connection.execute_batch("COMMIT").is_ok() => {
+                self.readers.give_back(connection);
+            }
+            // A connection that can't end its transaction is closed, and a
+            // new one is opened in its place when a read needs one.
+            _ => {
+                self.readers
+                    .idle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .1 -= 1;
+                self.readers.freed.notify_one();
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The snapshot this thread holds of each store, by the store's path:
+    /// every read of that store the thread makes while it's held reads in it.
+    static SNAPSHOTS: RefCell<HashMap<PathBuf, Rc<Connection>>> = RefCell::new(HashMap::new());
+}
+
+/// A stream committed to in a range of the store's positions: its kind, its
+/// key, the root of its tree, and its last commit in the range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovedStream {
+    pub stream: String,
+    pub key: String,
+    pub tree: String,
+    pub sequence: u64,
 }
 
 impl std::fmt::Debug for KernelStore {
@@ -720,6 +814,10 @@ impl KernelStore {
         &self,
         key: &str,
     ) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Stream {
+            kind: E::KIND.to_owned(),
+            key: key.to_owned(),
+        });
         let row = self
             .read_lock()?
             .query_row(
@@ -783,6 +881,10 @@ impl KernelStore {
         &self,
         root: &str,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: root.to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -806,6 +908,10 @@ impl KernelStore {
         &self,
         prefix: &str,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: tree_of(prefix).to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -826,6 +932,10 @@ impl KernelStore {
         root: &str,
         event_type: &str,
     ) -> Result<Vec<String>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: root.to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -872,6 +982,10 @@ impl KernelStore {
         after: u64,
         limit: usize,
     ) -> Result<Vec<TreeEvent<E>>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: root.to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -936,6 +1050,10 @@ impl KernelStore {
         &self,
         root: &str,
     ) -> Result<u64, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Tree {
+            kind: E::KIND.to_owned(),
+            root: root.to_owned(),
+        });
         let sequence = self
             .read_lock()?
             .query_row(
@@ -970,6 +1088,9 @@ impl KernelStore {
         limit: usize,
         since: Option<&str>,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Kind {
+            kind: E::KIND.to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -995,6 +1116,9 @@ impl KernelStore {
     /// Root runs still open, from the partial head index in one snapshot.
     /// A head may be an answer, so the caller must still judge readiness.
     pub(crate) fn open_run_keys(&self) -> Result<Vec<String>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(OPEN_RUN_KEYS)
@@ -1048,6 +1172,9 @@ impl KernelStore {
         &self,
         id: &str,
     ) -> Result<Vec<(String, String)>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
         let connection = self.read_lock()?;
         let tree = connection
             .query_row(
@@ -1080,6 +1207,9 @@ impl KernelStore {
     /// Retained receipt ids from sealed root runs. Open runs still publish
     /// receipt projections through their normal completion path.
     pub(crate) fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut query = connection
             .prepare_cached(
@@ -1095,6 +1225,9 @@ impl KernelStore {
     }
 
     pub(crate) fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Kind {
+            kind: "run".to_owned(),
+        });
         self.read_lock()?
             .query_row(
                 "SELECT digest FROM kernel_receipts AS receipt
@@ -1164,6 +1297,10 @@ impl KernelStore {
         after: u64,
         limit: Option<usize>,
     ) -> Result<Vec<StoredRow>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Stream {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -1229,6 +1366,10 @@ impl KernelStore {
         kind: &str,
         key: &str,
     ) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Stream {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        });
         let connection = self.read_lock()?;
         latest_kind_on(&connection, &self.path, kind, key)
     }
@@ -1251,7 +1392,40 @@ impl KernelStore {
             .map_err(|source| self.database("reading the store's position", source))
     }
 
+    /// Each stream committed to after position `after`, up to and at
+    /// `through`, with its last commit there: one range of the commit order,
+    /// whichever process committed.
+    pub(crate) fn moved(
+        &self,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<MovedStream>, KernelStoreError> {
+        let connection = self.read_lock()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT stream, key, tree, MAX(sequence) FROM kernel_events
+                 WHERE sequence > ?1 AND sequence <= ?2 GROUP BY stream, key",
+            )
+            .map_err(|source| self.database("preparing what moved", source))?;
+        statement
+            .query_map(params![after as i64, through as i64], |row| {
+                crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+                Ok(MovedStream {
+                    stream: row.get(0)?,
+                    key: row.get(1)?,
+                    tree: row.get(2)?,
+                    sequence: row.get::<_, i64>(3)? as u64,
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(|source| self.database("reading what moved", source))
+    }
+
     pub(crate) fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Stream {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        });
         self.read_lock()?
             .query_row(
                 "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
@@ -1272,6 +1446,9 @@ impl KernelStore {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        self.watch(|| super::read_model::Watch::Kind {
+            kind: kind.to_owned(),
+        });
         let connection = self.read_lock()?;
         let mut statement = connection
             .prepare_cached(
@@ -1288,10 +1465,63 @@ impl KernelStore {
             .map_err(|source| self.database("listing stream heads", source))
     }
 
-    /// An idle read connection, else a new one while fewer are open than
-    /// the machine runs threads at once, else the first one another read
-    /// gives back.
+    /// Record what a read of the store depended on, for each read this
+    /// thread is making ([`super::read_model::recording`]).
+    fn watch(&self, watch: impl FnOnce() -> super::read_model::Watch) {
+        super::read_model::observe(&self.path, watch);
+    }
+
+    /// The connection this thread's snapshot of the store holds, while it
+    /// holds one; else an idle read connection, else a new one while fewer
+    /// are open than the machine runs threads at once, else the first one
+    /// another read gives back.
     fn read_lock(&self) -> Result<Reader<'_>, KernelStoreError> {
+        if let Some(pinned) = SNAPSHOTS.with(|held| held.borrow().get(&self.path).cloned()) {
+            return Ok(Reader::pinned(pinned));
+        }
+        let (readers, connection) = self.lease()?;
+        Ok(Reader::lent(readers, connection))
+    }
+
+    /// Run `read` with every read this thread makes of the store in one read
+    /// transaction, given the store's position in it: what `read` reads is
+    /// the store at that one moment, whatever commits meanwhile. Inside a
+    /// snapshot this thread already holds of the store, `read` reads in that.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the transaction couldn't be begun or read, or what `read`
+    /// returned.
+    pub(crate) fn snapshot<T, E: From<KernelStoreError>>(
+        &self,
+        read: impl FnOnce(u64) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if SNAPSHOTS.with(|held| held.borrow().contains_key(&self.path)) {
+            let position = self.position()?;
+            return read(position);
+        }
+        let (readers, connection) = self.lease()?;
+        connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(|source| self.database("beginning a snapshot", source))?;
+        let held = Snapshot {
+            store: self,
+            readers,
+            connection: Some(Rc::new(connection)),
+        };
+        SNAPSHOTS.with(|snapshots| {
+            snapshots
+                .borrow_mut()
+                .insert(self.path.clone(), Rc::clone(held.connection()));
+        });
+        let position = self.position()?;
+        let read = read(position);
+        drop(held);
+        read
+    }
+
+    /// A read connection of the store's own, not this thread's snapshot.
+    fn lease(&self) -> Result<(&Readers, Connection), KernelStoreError> {
         let readers = &self.readers;
         let mut idle = readers
             .idle
@@ -1299,19 +1529,13 @@ impl KernelStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if let Some(connection) = idle.0.pop() {
-                return Ok(Reader {
-                    readers,
-                    connection: Some(connection),
-                });
+                return Ok((readers, connection));
             }
             if idle.1 < readers.most {
                 idle.1 += 1;
                 drop(idle);
                 return match schema::open_reader(&self.path) {
-                    Ok(connection) => Ok(Reader {
-                        readers,
-                        connection: Some(connection),
-                    }),
+                    Ok(connection) => Ok((readers, connection)),
                     Err(source) => {
                         readers
                             .idle
@@ -1461,6 +1685,7 @@ pub(crate) fn sealed_root_keys(
         source,
     };
     let connection = schema::open_reader(path).map_err(database)?;
+    crate::work_counts::count(crate::work_counts::Work::StoreRead);
     let mut statement = connection.prepare(
         "SELECT EXISTS (SELECT 1 FROM kernel_keys WHERE stream = 'run' AND key = ?1 AND event_type = 'sealed')",
     ).map_err(database)?;

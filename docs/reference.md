@@ -597,6 +597,10 @@ through. `runx config unset <key>` returns a setting to runx's default.
 - `max.script_calls` (10,000): the calls a script a turn runs may make, since
   no step states its `max_calls`; a script step's own `max_calls` is any
   count;
+- `max.held_models` (4,096): the most models of a workspace's history a
+  long-lived runx holds for each kind of model (a run's glance, a loop's
+  wakes), the least recently read let go first and worked out again when it's
+  next read;
 - `max.web_read_mb` (64): the most of one page the web driver reads, in MiB; a
   longer page is refused, never clipped;
 - `max.http_response_mb` (32): the most of one response body runx reads whole

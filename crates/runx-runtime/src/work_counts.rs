@@ -41,6 +41,10 @@ pub(crate) enum Work {
     RunMaterialization,
     /// A row the kernel store read: an event, a stream's head or a blob.
     StoreRowRead,
+    /// A read the kernel store answered on a reader: its position, a
+    /// stream's version, head or events, a listing, a receipt or a blob,
+    /// however many rows it returned.
+    StoreRead,
     /// An entry of the receipt directory listed.
     ReceiptDirectoryEntryRead,
     /// An entry of the receipt index read back.
@@ -85,6 +89,7 @@ static ARTIFACT_STORE_BYTES_READ: AtomicU64 = AtomicU64::new(0);
 static ARTIFACT_BYTES_TO_WORKER: AtomicU64 = AtomicU64::new(0);
 static ARTIFACT_BYTES_TO_RESULT: AtomicU64 = AtomicU64::new(0);
 static STORE_ROWS_READ: AtomicU64 = AtomicU64::new(0);
+static STORE_READS: AtomicU64 = AtomicU64::new(0);
 static RECEIPT_DIRECTORY_ENTRIES_READ: AtomicU64 = AtomicU64::new(0);
 static RECEIPT_INDEX_ENTRIES_READ: AtomicU64 = AtomicU64::new(0);
 static RECEIPT_INDEX_ENTRIES_WRITTEN: AtomicU64 = AtomicU64::new(0);
@@ -153,6 +158,7 @@ pub(crate) fn count_many(work: Work, units: usize) {
         Work::ProviderCall => &PROVIDER_CALLS,
         Work::RunMaterialization => &RUN_MATERIALIZATIONS,
         Work::StoreRowRead => &STORE_ROWS_READ,
+        Work::StoreRead => &STORE_READS,
         Work::ReceiptDirectoryEntryRead => &RECEIPT_DIRECTORY_ENTRIES_READ,
         Work::ReceiptIndexEntryRead => &RECEIPT_INDEX_ENTRIES_READ,
         Work::ReceiptIndexEntryWritten => &RECEIPT_INDEX_ENTRIES_WRITTEN,
@@ -262,6 +268,10 @@ pub struct WorkCounts {
     pub artifact_bytes_to_result: u64,
     /// Rows the kernel store read: events, stream heads and blobs.
     pub store_rows_read: u64,
+    /// Reads the kernel store answered, each on a reader, however many rows
+    /// each returned: its position and each version, head, listing, stream
+    /// read, receipt and blob.
+    pub store_reads: u64,
     /// Entries of the receipt directory listed, which only an index rebuild
     /// and its coverage check do.
     pub receipt_directory_entries_read: u64,
@@ -324,6 +334,7 @@ pub fn snapshot() -> WorkCounts {
         artifact_bytes_to_worker: ARTIFACT_BYTES_TO_WORKER.load(Ordering::Relaxed),
         artifact_bytes_to_result: ARTIFACT_BYTES_TO_RESULT.load(Ordering::Relaxed),
         store_rows_read: STORE_ROWS_READ.load(Ordering::Relaxed),
+        store_reads: STORE_READS.load(Ordering::Relaxed),
         receipt_directory_entries_read: RECEIPT_DIRECTORY_ENTRIES_READ.load(Ordering::Relaxed),
         receipt_index_entries_read: RECEIPT_INDEX_ENTRIES_READ.load(Ordering::Relaxed),
         receipt_index_entries_written: RECEIPT_INDEX_ENTRIES_WRITTEN.load(Ordering::Relaxed),

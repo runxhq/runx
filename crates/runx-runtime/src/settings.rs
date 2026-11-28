@@ -126,10 +126,18 @@ pub enum Count {
     /// `max.script_calls`: the calls a script a turn runs may make, since no
     /// step states its `max_calls`.
     ScriptCalls,
+    /// `max.held_models`: the most models of history a process holds for
+    /// each store and kind of model, the least recently read let go first.
+    HeldModels,
 }
 
 impl Count {
-    pub const ALL: [Self; 3] = [Self::Concurrency, Self::ActiveRuns, Self::ScriptCalls];
+    pub const ALL: [Self; 4] = [
+        Self::Concurrency,
+        Self::ActiveRuns,
+        Self::ScriptCalls,
+        Self::HeldModels,
+    ];
 
     #[must_use]
     pub const fn key(self) -> &'static str {
@@ -137,6 +145,7 @@ impl Count {
             Self::Concurrency => "max.concurrency",
             Self::ActiveRuns => "max.active_runs",
             Self::ScriptCalls => "max.script_calls",
+            Self::HeldModels => "max.held_models",
         }
     }
 
@@ -147,6 +156,7 @@ impl Count {
             Self::Concurrency => 16,
             Self::ActiveRuns => 4,
             Self::ScriptCalls => 10_000,
+            Self::HeldModels => 4_096,
         };
         NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN)
     }
@@ -420,6 +430,7 @@ impl Setting {
             Self::Count(Count::Concurrency) => "RUNX_MAX_CONCURRENCY",
             Self::Count(Count::ActiveRuns) => "RUNX_MAX_ACTIVE_RUNS",
             Self::Count(Count::ScriptCalls) => "RUNX_MAX_SCRIPT_CALLS",
+            Self::Count(Count::HeldModels) => "RUNX_MAX_HELD_MODELS",
             Self::Number(Number::Retries) => "RUNX_AGENT_RETRIES",
             Self::Number(Number::OutputTokens) => "RUNX_AGENT_OUTPUT_TOKENS",
             Self::Number(Number::MaxOutputTokens) => "RUNX_AGENT_MAX_OUTPUT_TOKENS",
