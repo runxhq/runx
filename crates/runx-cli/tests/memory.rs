@@ -1941,9 +1941,19 @@ fn long_talk_focus_fits_the_store_query_without_losing_a_named_subject() -> Test
         "observe",
         json!({"level": "workspace", "subject": "company/product/digest", "text": "Digest delivery has a known source.", "summary": "Digest delivery has a known source.", "sources": ["operator"], "date": "2026-11-24"}),
     )?;
-    let focus = format!("{} {} company/product/digest", "界".repeat(180), "review ".repeat(20));
+    let focus = format!(
+        "{} {} company/product/digest",
+        "界".repeat(180),
+        "review ".repeat(20)
+    );
     let response = memory.completed("index", json!({"focus": focus}))?;
     let report = response.to_string();
-    assert!(report.contains(observed["handle"].as_str().ok_or("missing observation handle")?));
+    assert!(
+        report.contains(
+            observed["handle"]
+                .as_str()
+                .ok_or("missing observation handle")?
+        )
+    );
     Ok(())
 }

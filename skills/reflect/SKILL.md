@@ -19,7 +19,7 @@ original decision receipt for records made before the link was recorded.
 
 Reflect can answer whether a deliberate change moved a real outcome enough to
 reuse it. The project supplies the measurement method and the evidence of
-application. Runx keeps the decision under one key in the workspace store.
+application. runx keeps the decision under one key in the workspace store.
 These methods require no model and perform no intervention themselves.
 
 1. Run an independent measurement and call `runx/reflect#track` with its run
@@ -46,7 +46,7 @@ successful top-level step. Give it a stable `metric` and `cohort` (a cohort
 definition, not a list of people), `from` and exclusive `until` with time zone,
 a finite numeric `value`, and integer `samples`. Reflect checks that the runs
 sealed successfully in this workspace, the evaluator path, method and
-execution closure match before and after, and the windows have equal length
+closure match before and after, and the windows have equal length
 with the follow-up entirely after the intervention. The action readback uses
 a separate method. The project owns data quality, cohort selection, metric
 units, confounding checks, and any control group or required guardrails;
