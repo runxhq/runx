@@ -48,3 +48,18 @@ test("recall reads where the run works and where each loop it's told about works
   assert.deepEqual(asked.find(({ref}) => ref === "runx/memory#index").inputs.levels, [{level: "personal"}],
     "every brand is no one stream to read");
 });
+
+
+test("a long Unicode chat message recalls within the store's byte limit without indexing documents", async () => {
+  const calls = [];
+  const ctx = {
+    ...context("Queue status " + "’".repeat(400)),
+    async skill(ref, inputs) { calls.push({ref, inputs}); return {entries: []}; },
+    async read(entries) { return entries; },
+  };
+  await recall(ctx);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].ref, "runx/memory#index");
+  assert.ok(Buffer.byteLength(calls[0].inputs.focus, "utf8") <= 512);
+  assert.ok(!calls[0].inputs.focus.includes("�"));
+});

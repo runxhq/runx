@@ -122,8 +122,8 @@ fn why_of(why: Option<&NonEmptyString>) -> Result<&str, ControlRefusal> {
         })
 }
 
-/// Whether loop `name` is stopped, refused when a run would wake it or run
-/// its method: a stopped loop runs only on the person's word, as it starts
+/// Whether loop `name` is stopped, refused when another run would wake it.
+/// The wake of a stopped loop is the person's, as it starts
 /// only on theirs, so the refusal names the call that proposes its start
 /// and what `once` they do themselves.
 fn stopped_for(
@@ -574,12 +574,6 @@ pub(crate) fn execute(
                     field: Some("/loop".to_owned()),
                 });
             }
-            stopped_for(
-                &loops,
-                &giver,
-                &name,
-                &format!("run its {method} with `runx run {name} {method}`"),
-            )?;
             let given = match serde_json::to_value(inputs).map_err(|error| error.to_string())? {
                 Value::Object(given) => given,
                 _ => Map::new(),
@@ -589,8 +583,10 @@ pub(crate) fn execute(
             let run = loops
                 .person_start(&name, method.as_str(), given, &giver.actor(), now)
                 .map_err(|error| ControlRefusal {
-                    field: matches!(error, runx_loops::LoopError::Unknown(_))
-                        .then(|| "/loop".to_owned()),
+                    field: error.field().map(str::to_owned).or_else(|| {
+                        matches!(error, runx_loops::LoopError::Unknown(_))
+                            .then(|| "/loop".to_owned())
+                    }),
                     why: error.to_string(),
                 })?;
             let (run, verb) = match run {

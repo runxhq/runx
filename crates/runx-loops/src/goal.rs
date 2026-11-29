@@ -391,7 +391,7 @@ impl Loops {
             let owner = (goal.evaluator.skill == file.calls.skill)
                 .then_some(evaluator.bound.owner.as_str());
             let authority = self
-                .authority(file, owner, 0, now)
+                .authority(file, owner, Some(0), now)
                 .map_err(LoopError::Refused)?
                 .map(|mut authority| {
                     authority.effects = Effects::None;

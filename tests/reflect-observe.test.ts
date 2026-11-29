@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { observationPlan, observe, patternsOf, signatureOf, stillObserved } from "../skills/reflect/reflect.mjs";
+import { groundedRecommendations, observationPlan, observe, patternsOf, reviewContext, signatureOf, stillObserved } from "../skills/reflect/reflect.mjs";
 
 /** A reflection's calls, answered as runx would: a digest of what it's
  * given, and memory's observe keeping each write under its subject, its
@@ -95,4 +95,35 @@ describe("reflection's observations", () => {
     // Neither is kept for the next window: one ended, the person stopped the other.
     expect(stillObserved(survey.mark.observed, observed)).toEqual({});
   });
+});
+
+it("reads the loop shape, memory and selected documents without exposing input values", async () => {
+  const loop = { name: "support", state: "running", calls: "./skills/support#triage" };
+  const memory = { handle: "memory:observed:workspace:ws#support@1", subject: "support/queue", text: "The queue grew." };
+  const rule = { change: "Measure oldest open request.", reason: "The queue grew.", measure: "Compare weekly median age." };
+  const ctx = {
+    async operation(name: string) {
+      const result = name === "runx/loop.list" ? { loops: { loops: [loop] } } : {
+        loop: {
+          file: { brief: "Triage support", inputs: { queue: "private input" }, wakes_on: [{ every: "5m" }] },
+          written: { revision: "r1" },
+        },
+      };
+      return { provider_operation: { result } };
+    },
+    async skill(name: string) {
+      return name === "runx/memory#index"
+        ? { entries: [{ data: { entries: [memory] } }] }
+        : { entries: [{ data: { subject: "docs/handbook.md", sources: ["handbook.md"], matching_lines: ["Escalate overdue cases."] } }] };
+    },
+    async read(value: unknown) { return value; },
+  };
+  const { context } = await reviewContext(ctx);
+  expect(context.coverage).toEqual({ loops_seen: 1, loop_definitions_read: 1, memory_entries_read: 1, documents_read: 1 });
+  expect(context.loops[0]).toMatchObject({ input_names: ["queue"], triggers: [{ every: "5m" }] });
+  expect(JSON.stringify(context)).not.toContain("private input");
+  expect(groundedRecommendations({ context, findings: [], recommendations: [
+    { ...rule, evidence: [memory.handle, "handbook.md"] },
+    { ...rule, evidence: ["another workspace"] },
+  ] }).recommendations).toEqual([{ ...rule, evidence: [memory.handle, "handbook.md"] }]);
 });

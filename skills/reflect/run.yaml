@@ -15,17 +15,25 @@ methods:
     inputs:
       reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, optional: true, description: "Who reflects. Marks are per reader. The loop's own name when a loop wakes it and none is given." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
-    result_from: [judge, propose, promote, observe, decide, decision, report, keep]
+    result_from: [context, judge, propose, promote, observe, decide, decision, report, keep]
     steps:
       - id: survey
         skill: .#survey
         inputs: { reader: $input.reader, until: $input.until }
+      - id: context
+        script: {module: reflect.mjs, export: reviewContext}
+        calls:
+          operations: [runx/loop.list, runx/loop.read]
+          skills: [runx/memory#index, runx/memory#search]
+        max_calls: 200
+        effects: none
+        outputs: {context: {type: object}}
       - id: judge
         # One diagnosis per resistance and one purpose-only question per
         # sampled success, each its own child run in a fresh context. A
         # finding is kept only when what it cites is in the run's record.
         script: { module: reflect.mjs, export: judge }
-        inputs: { survey: $steps.survey }
+        inputs: { survey: $steps.survey, context: $steps.context.context }
         calls:
           skills: [.#diagnose, .#diagnose-decision, .#challenge, .#challenge-record]
           tools: [run.read, call.read, artifact.store, artifact.open, artifact.read]
@@ -121,7 +129,7 @@ methods:
     effects: none
     inputs:
       run_id: {type: string, minLength: 1, maxLength: 200, description: "The Reflect run whose recorded survey to review."}
-    result_from: [recorded, review, preview]
+    result_from: [recorded, context, review, preview, recommendations]
     steps:
       - id: recorded
         script: {module: reflect.mjs, export: recordedWindow}
@@ -129,14 +137,44 @@ methods:
         max_calls: 24
         inputs: $input
         outputs: {survey: {type: object}}
+      - id: context
+        script: {module: reflect.mjs, export: reviewContext}
+        calls:
+          operations: [runx/loop.list, runx/loop.read]
+          skills: [runx/memory#index, runx/memory#search]
+        max_calls: 200
+        effects: none
+        outputs: {context: {type: object}}
       - id: review
         script: {module: reflect.mjs, export: judge}
-        inputs: {survey: $steps.recorded.survey}
+        inputs: {survey: $steps.recorded.survey, context: $steps.context.context}
         calls:
           skills: [.#diagnose, .#diagnose-decision, .#challenge, .#challenge-record]
           tools: [run.read, call.read, artifact.store, artifact.open, artifact.read]
         max_calls: 200
         outputs: {findings: {type: array, items: {type: object}}}
+      - id: system
+        agent: review-system
+        context: {inherit: false}
+        inputs: {context: $steps.context.context, findings: $steps.review.findings, runs: $steps.recorded.survey.runs, through: $steps.recorded.survey.mark.through}
+        calls: {script: false}
+        outputs:
+          recommendations:
+            type: array
+            maxItems: 3
+            items:
+              type: object
+              additionalProperties: false
+              required: [change, reason, measure, evidence]
+              properties:
+                change: {type: string, minLength: 1, maxLength: 400}
+                reason: {type: string, minLength: 1, maxLength: 600}
+                measure: {type: string, minLength: 1, maxLength: 300}
+                evidence: {type: array, minItems: 1, items: {type: string}}
+      - id: recommendations
+        tool: {module: reflect.mjs, export: groundedRecommendations}
+        inputs: {context: $steps.context.context, findings: $steps.review.findings, recommendations: $steps.system.recommendations}
+        outputs: {recommendations: {type: array, items: {type: object}}}
       - id: plan
         script: {module: reflect.mjs, export: observationPlan}
         inputs: {survey: $steps.recorded.survey, findings: $steps.review.findings}
@@ -352,6 +390,7 @@ methods:
       record: { type: object, description: "The event that holds the resistance's cited receipt or address." }
       invocation: { type: object, optional: true, description: "The operation's exact input and the state it claimed, when the native call record provides them." }
       decision: { type: object, optional: true, description: "The earlier skill call that supplied the decision, with its exact inputs, result, and receipt." }
+      workspace_context: {type: object, optional: true}
     steps:
       - id: diagnose
         agent: diagnose
@@ -400,6 +439,7 @@ methods:
     inputs:
       purpose: { type: string, description: The purpose the invoked method declares. }
       run: { type: object, description: "The method's run with its result, selected evidence and complete record page references when needed." }
+      workspace_context: {type: object, optional: true}
     result_from: [challenge]
     steps:
       - id: challenge
@@ -422,6 +462,7 @@ methods:
       purpose: {type: string}
       run: {type: object}
       gap: {type: string}
+      workspace_context: {type: object, optional: true}
     result_from: [challenge]
     steps:
       - id: evidence
@@ -437,7 +478,7 @@ methods:
         agent: challenge
         requires: [fresh_context]
         context: {inherit: false}
-        inputs: {purpose: $input.purpose, run: $steps.evidence.run, gap: $input.gap}
+        inputs: {purpose: $input.purpose, run: $steps.evidence.run, gap: $input.gap, workspace_context: $input.workspace_context}
         calls:
           tools: [artifact.read]
           script: false

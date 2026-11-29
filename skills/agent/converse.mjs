@@ -17,7 +17,7 @@ function said(ctx) {
 }
 
 /** The longest focus memory's index takes. */
-const FOCUS = 512;
+const FOCUS_BYTES = 512;
 
 /** The levels a turn reads: where its run works, `place`, and where each
  * loop a message is about works, as its view says, so what was kept for
@@ -48,19 +48,17 @@ const INDEX_LEVELS = 8;
 /** Their memory for this turn: the index of what the run may read, the
  * entries that match what they said now first. */
 export async function recall(ctx, { place } = {}) {
-  // Memory's description of the workspace's documents is current before the
-  // turn reads it: one pass, where one pass covers the workspace, which
-  // takes under a second for one that hasn't changed. A larger workspace is
-  // reflection's to keep current, and search reads its files where they are
-  // either way. A run with no workspace, or no memory to write, describes
-  // nothing, and the turn reads what memory holds.
-  try {
-    await ctx.skill("runx/memory#describe", { only_whole: true });
-  } catch (error) {
-    if (error?.code !== "failed" && error?.code !== "refused") throw error;
+  const message = said(ctx).map(({ text, about }) => about ? `${text} (about ${about})` : text).join(" / ").replace(/\s+/g, " ").trim();
+  let bytes = 0;
+  let focus = "";
+  for (const character of message) {
+    const point = character.codePointAt(0);
+    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    if (bytes > FOCUS_BYTES) break;
+    focus += character;
   }
-  // What they said, with the loop each thing was said about.
-  const focus = said(ctx).map((message) => (message.about ? `${message.text} (about ${message.about})` : message.text)).join(" / ").replace(/\s+/g, " ").trim().slice(0, FOCUS);
+  focus = focus.trimEnd();
+  if (!/[\p{L}\p{N}]/u.test(focus)) focus = "";
   const levels = levelsOf(ctx, place);
   const index = await ctx.skill("runx/memory#index", {
     ...(levels.length ? { levels } : {}),

@@ -470,22 +470,19 @@ pub enum Late {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spend {
-    /// In US dollars; zero when absent.
-    #[serde(default)]
-    pub per_day_usd: f64,
+    /// In US dollars. Absent leaves the loop without a daily limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_day_usd: Option<f64>,
 }
 
 impl Spend {
     /// The day's budget in millionths of a dollar.
     #[must_use]
-    pub fn per_day_micro_usd(&self) -> u64 {
-        // A budget is a count of millionths; a fraction of one is no budget.
-        let micros = (self.per_day_usd * 1_000_000.0).floor();
-        if micros.is_finite() && micros > 0.0 {
-            micros as u64
-        } else {
-            0
-        }
+    pub fn per_day_micro_usd(&self) -> Option<u64> {
+        self.per_day_usd.map(|usd| {
+            // A fraction of a millionth cannot be spent.
+            (usd * 1_000_000.0).floor() as u64
+        })
     }
 }
 

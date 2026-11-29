@@ -786,9 +786,87 @@ function approvalObservation(item, record, records) {
   return { action: "observe", summary: `${subject}.`, cause: item.reason, evidence };
 }
 
+/** Current workspace evidence, kept distinct from the recorded window. */
+export async function reviewContext(ctx) {
+  const gaps = [];
+  const readView = async (operation, input) => {
+    try {
+      const call = await ctx.operation(operation, input);
+      const evidence = await ctx.read(call.provider_operation);
+      return evidence.result;
+    } catch (error) {
+      if (!["failed", "refused"].includes(error?.code)) throw error;
+      gaps.push({ source: operation, ...(input.loop ? { loop: input.loop } : {}), reason: error.message });
+      return null;
+    }
+  };
+  const inventory = (await readView("runx/loop.list", {}))?.loops;
+  const listed = inventory?.loops ?? [];
+  const loops = [];
+  for (const { name, state, calls, last } of listed.slice(0, 40)) {
+    const view = (await readView("runx/loop.read", { loop: name }))?.loop;
+    const file = view?.file;
+    loops.push({
+      ref: `runx://loops/${name}`, name, state, calls,
+      ...(last?.run ? { last_run: last.run, last_outcome: last.ending?.outcome ?? last.ending?.as ?? null } : {}),
+      ...(file ? { brief: file.brief, triggers: file.wakes_on ?? [], input_names: Object.keys(file.inputs ?? {}),
+        memory_reads: file.reads_memory ?? [], memory_keeps: file.keeps_memory ?? [],
+        commands: file.gives_commands ?? [], revision: view.written?.revision ?? null } : {}),
+    });
+  }
+  if (listed.length > loops.length) gaps.push({ source: "loop inventory", reason: `${listed.length - loops.length} loops are beyond the 40-definition read limit` });
+
+  const indexed = await ctx.skill("runx/memory#index", {
+    levels: [{ level: "workspace" }], max_characters: 12000,
+    focus: "product status releases decisions customer support onboarding pipeline billing reliability digest",
+  });
+  const index = await ctx.read(indexed.entries);
+  const memory = (Array.isArray(index) ? index : []).flatMap((entry) => entry.data?.entries ?? []);
+  if (indexed.entries_omitted || indexed.over_budget) gaps.push({ source: "workspace memory", reason: "The index is bounded. Search and read can reach more entries." });
+  const observed = [];
+  for (const entry of memory.slice(0, 60)) {
+    observed.push({ ref: entry.handle, subject: entry.subject ?? null, summary: entry.summary, date: entry.date,
+      text: typeof entry.text === "string" ? entry.text.slice(0, 800) : null, sources: entry.sources ?? [] });
+  }
+  if (memory.length > observed.length) gaps.push({ source: "workspace memory", reason: `${memory.length - observed.length} indexed entries are beyond the review context limit` });
+  const documents = [];
+  for (const query of ["product status releases", "support onboarding", "daily digest metrics reliability"]) {
+    const matches = await ctx.skill("runx/memory#search", { levels: [{ level: "workspace" }], query, limit: 8 });
+    for (const { data } of await ctx.read(matches.entries)) {
+      if (!data?.subject?.startsWith("docs/") || !data.matching_lines?.length) continue;
+      const [path] = data.sources ?? [];
+      if (typeof path !== "string" || documents.some((entry) => entry.ref === path)) continue;
+      documents.push({ ref: path, evidence: data.matching_lines.slice(0, 4).map((line) => line.slice(0, 400)) });
+    }
+  }
+  if (!documents.length) gaps.push({ source: "workspace documents", reason: "No selected document matched the review's product and operations queries." });
+  return { context: { loops, memory: observed, documents, gaps, coverage: { loops_seen: listed.length,
+    loop_definitions_read: loops.filter((entry) => entry.revision !== undefined).length,
+    memory_entries_read: observed.length, documents_read: documents.length } } };
+}
+
+function relevantContext(context, skill) {
+  if (!context) return undefined;
+  const loops = context.loops.filter((loop) => loop.calls?.split("#")[0].split("/").at(-1) === skill);
+  const tokens = new Set([skill, ...loops.map(({ name }) => name)]);
+  const memory = context.memory.filter(({ subject, summary, text }) =>
+    [...tokens].some((token) => [subject, summary, text].some((value) => value?.includes(token)))).slice(0, 12);
+  return { loops, memory, documents: context.documents.filter(({ ref, evidence }) =>
+    [...tokens].some((token) => ref.includes(token) || evidence.some((line) => line.includes(token)))), gaps: context.gaps };
+}
+
+/** System recommendations carry evidence already admitted by this review. */
+export function groundedRecommendations({ context, findings, recommendations }) {
+  const refs = new Set([
+    ...[...context.loops, ...context.memory, ...context.documents].map(({ ref }) => ref),
+    ...findings.flatMap(({ finding }) => finding?.evidence ?? []),
+  ]);
+  return { recommendations: recommendations.filter(({ evidence }) => evidence.length && evidence.every((ref) => refs.has(ref))) };
+}
+
 /** Judge recorded failures, linked decisions and sampled successes.
  * Approval outcomes without a linked decision are already facts we can keep. */
-export async function judge(ctx, { survey }) {
+export async function judge(ctx, { survey, context }) {
   const findings = [];
   const recordOf = async (run_id) => {
     const records = [];
@@ -877,11 +955,15 @@ export async function judge(ctx, { survey }) {
       }
     }
     if (!finding) {
+      const related = relevantContext(context, resistance.skill);
       ({ finding } = await ctx.skill(".#diagnose", {
         resistance, record, ...(invocation ? { invocation } : {}), ...(decision ? { decision } : {}),
+        ...(related ? { workspace_context: related } : {}),
       }));
     }
-    const result = kept(criterion, finding, run, linked);
+    const related = relevantContext(context, resistance.skill);
+    const contextualRefs = [...(related?.loops ?? []), ...(related?.memory ?? []), ...(related?.documents ?? [])].map(({ ref }) => ref);
+    const result = kept(criterion, finding, run, [...linked, ...contextualRefs]);
     if (gap) result.gap = gap;
     if (result.observation) Object.assign(result.observation, {
       ...(invocation ? { invocation } : {}), ...(decision ?? {}),
@@ -904,11 +986,14 @@ export async function judge(ctx, { survey }) {
       run.record = retained;
     }
     const { record, ...inline } = run;
-    let { finding } = await ctx.skill(".#challenge", { purpose, run: inline });
+    const related = relevantContext(context, sampled.skill);
+    const input = related ? { workspace_context: related } : {};
+    let { finding } = await ctx.skill(".#challenge", { purpose, run: inline, ...input });
     if (finding.met === null && record?.length) {
-      ({ finding } = await ctx.skill(".#challenge-record", { purpose, run, gap: finding.summary }));
+      ({ finding } = await ctx.skill(".#challenge-record", { purpose, run, gap: finding.summary, ...input }));
     }
-    findings.push(kept(criterion, finding, trace));
+    const contextualRefs = [...(related?.loops ?? []), ...(related?.memory ?? []), ...(related?.documents ?? [])].map(({ ref }) => ref);
+    findings.push(kept(criterion, finding, trace, contextualRefs));
   }
   return { findings };
 }

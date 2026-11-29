@@ -4050,8 +4050,8 @@ where
 
     fn reserve_model_call(&mut self, most_micro_usd: Option<u64>) -> Result<(), RuntimeError> {
         self.model_spend = None;
-        // An unpriced model's call holds nothing: it runs only where a
-        // person is there to start it.
+        // An unpriced call holds nothing. The driver requires pricing
+        // when the run has a money limit.
         let Some(most) = most_micro_usd else {
             return Ok(());
         };

@@ -492,6 +492,11 @@ pub fn check_method_launch(
     read_method(skill_path, method)?.require_launch(launch)
 }
 
+/// Whether the method declares that neither it nor its children may write.
+pub fn method_is_read_only(skill_path: &std::path::Path, method: &str) -> Result<bool, String> {
+    Ok(read_method(skill_path, method)?.workflow.effects == Some(runx_contracts::Effects::None))
+}
+
 fn read_method(
     skill_path: &std::path::Path,
     method: &str,

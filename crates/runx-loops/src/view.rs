@@ -649,7 +649,7 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
             .collect(),
         inputs,
         authority: file.authority.clone(),
-        per_day_usd: Some(file.policy.spend.per_day_usd),
+        per_day_usd: file.policy.spend.per_day_usd,
         reads_memory: file.memory.read.iter().map(memory_level).collect(),
         keeps_memory: file
             .memory

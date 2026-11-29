@@ -757,10 +757,9 @@ it's sent (every byte it sends at the input price, and its whole output cap at
 the output price), and settles at what the provider counted; a call the limit
 can't cover isn't sent. Every call runx's driver makes is in the run's record,
 `runx history <run-id>`, with what the model wrote, its reasoning when the
-provider returns it, its tokens and what it cost. A loop's wake, which nobody
-watches, runs only on a model runx can bound: one that's priced or served on
-this machine, and, when it charges, within the loop's
-`policy.spend.per_day_usd`.
+provider returns it, its tokens and what it cost. A loop can set
+`policy.spend.per_day_usd` to limit each day's wakes. A loop with no daily
+limit uses its configured model and any spending limit in its authority.
 
 Prepared context never asks for performative approval: it binds the selected
 skill, inputs, closure, and drift guards into the receipt. A

@@ -6,3 +6,5 @@ on:
 memory:
   read: [workspace]
   keep: [said, observed]
+commands:
+  give: [loop.list, loop.read]
