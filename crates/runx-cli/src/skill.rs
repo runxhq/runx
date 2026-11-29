@@ -865,8 +865,7 @@ pub(crate) fn setup_line(
                 "Set up `{key}`. {guidance}\n  Fill in the configuration inputs in this command.\n  {command}\n"
             )
         }
-        runx_contracts::SetupRequirement::Model { guidance }
-        | runx_contracts::SetupRequirement::LoopBudget { guidance } => {
+        runx_contracts::SetupRequirement::Model { guidance } => {
             format!("Model setup needed. {guidance}\n")
         }
         runx_contracts::SetupRequirement::Environment { variables, .. } => format!(
