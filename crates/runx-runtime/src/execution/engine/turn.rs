@@ -3372,6 +3372,7 @@ where
                             .join(" "),
                     ),
                     gate_type: Some(super::step_handlers::QUESTIONS_GATE.to_owned()),
+                    presents: None,
                 })
             }
             CallTarget::Ask => {
@@ -3386,6 +3387,7 @@ where
                     gate: step_id.clone(),
                     reason: AskReason::Text(reason.to_owned()),
                     gate_type: None,
+                    presents: None,
                 })
             }
         };

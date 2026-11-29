@@ -1232,52 +1232,6 @@ export async function promote(ctx, { survey }) {
 /** How many causes a reader's mark keeps an observation of, the latest seen kept. */
 const OBSERVED = 100;
 
-/** The most passes of memory's describe one reflection makes, and the most
- * files its first pass looks at. */
-const DESCRIBE_PASSES = 64;
-const DESCRIBE_FILES = 1000;
-
-/**
- * Keep memory's description of the workspace's documents current: pass
- * after pass, each from the file the last finished, until one reaches the
- * end or this window's passes are spent. What's left is the next window's.
- *
- * A pass that fails is taken again at half the size, down to one file: a
- * script has a fixed allowance of processor time, and how many files fit
- * in it is the machine's to say, never a number written here. A stopped
- * pass loses nothing it finished, since each entry is its own append, so
- * the smaller pass goes on from there. One file that still fails, or a
- * reflection with no term to keep observations, is said in the result.
- */
-export async function documents(ctx) {
-  const kept = { passes: 0, documents: 0, written: 0, ended: 0, complete: false };
-  let most = DESCRIBE_FILES;
-  let after;
-  while (kept.passes < DESCRIBE_PASSES) {
-    kept.passes += 1;
-    let pass;
-    try {
-      pass = await ctx.skill("runx/memory#describe", { most, ...(after === undefined ? {} : { after }) });
-    } catch (rejection) {
-      if (rejection?.code !== "failed" && rejection?.code !== "refused") throw rejection;
-      if (rejection.code === "failed" && most > 1) {
-        most = Math.floor(most / 2);
-        continue;
-      }
-      return { documents: { ...kept, not_described: rejection.message ?? "memory's describe was refused" } };
-    }
-    kept.documents = pass.documents;
-    kept.written += pass.written;
-    kept.ended += pass.ended;
-    if (pass.complete) {
-      kept.complete = true;
-      break;
-    }
-    after = pass.after ?? after;
-  }
-  return { documents: kept };
-}
-
 /**
  * Keep each cause a repair met as one observation on the workspace's
  * observed stream, under a subject that is the cause's own (its signature's
@@ -1287,54 +1241,120 @@ export async function documents(ctx) {
  * longer sees is ended once, its last version good until it was last seen,
  * so the index leaves it out. A cause the person disabled stays disabled.
  */
-export async function observe(ctx, { survey, findings }) {
+export async function observationPlan(ctx, { survey, findings }) {
   const seen = remembered(survey.mark.seen ?? {}, survey.patterns ?? []);
   const kept = survey.mark.observed ?? {};
   const still = new Set((survey.patterns ?? []).map((pattern) => pattern.signature));
-  // A cause the person disabled keeps nothing more, as memory's result says.
-  const write = async (inputs) => {
-    const kept = await ctx.skill("runx/memory#observe", inputs);
-    return kept.disabled ? { disabled: true } : { handle: kept.handle };
-  };
-  const observed = [];
-  const written = new Map();
+  const changes = [];
+  const causes = new Map();
   for (const { criterion, item, finding } of repairsOf(survey, findings)) {
     const signature = signatureOf(item);
-    if (!written.has(signature)) {
+    if (!causes.has(signature)) {
       const subject = `reflect/cause/${(await ctx.tool("data.digest", { value: { cause: signature } })).digest_result.digest.slice(7, 23)}`;
       const times = seen[signature] ?? { count: 1, windows: 1, first: item.date, last: item.date };
       const summary = `${item.skill}: ${finding.summary}`.replace(/\s+/g, " ").slice(0, 120);
       const text = `${item.skill}: ${finding.summary}${finding.cause ? ` ${finding.cause}` : ""} Seen ${counted(times.count, "time")} in ${counted(times.windows, "window")}, from ${times.first} to ${times.last}.`.slice(0, 4000);
       const sources = finding.evidence.slice(0, 16);
-      const result = await write({ level: "workspace", subject, text, summary, date: times.last, sources });
-      written.set(signature, { result, kept: { subject, text, summary, last: times.last, sources } });
+      const change = { signature, criteria: [], reason: finding.cause ?? finding.summary,
+        inputs: { level: "workspace", subject, text, summary, date: times.last, sources } };
+      causes.set(signature, change);
+      changes.push(change);
     }
-    const { result, kept: as } = written.get(signature);
-    observed.push({ criterion, signature, ...result, ...(result.handle ? { kept: as } : {}) });
+    causes.get(signature).criteria.push(criterion);
   }
   for (const [signature, prior] of Object.entries(kept)) {
-    if (written.has(signature) || still.has(signature)) continue;
-    const result = await write({
-      level: "workspace",
-      subject: prior.subject,
-      text: `${prior.text} It hasn't been seen since.`.slice(0, 4000),
-      summary: prior.summary,
-      date: prior.last,
-      valid_until: prior.last,
-      sources: prior.sources,
-    });
-    observed.push({ signature, ended: true, ...result });
+    if (causes.has(signature) || still.has(signature)) continue;
+    changes.push({ signature, ended: true, reason: "This review window has no recurrence. End the entry at its last observed date.",
+      inputs: { level: "workspace", subject: prior.subject, text: `${prior.text} It hasn't been seen since.`.slice(0, 4000),
+        summary: prior.summary, date: prior.last, valid_until: prior.last, sources: prior.sources } });
   }
   // What each run sent a person, kept under them, so a turn asked about
   // them finds it by their address. Those past a window's room are
   // unwritten, and the next window writes them first.
   const { histories, touched } = historiesOf(survey.mark.histories ?? {}, survey.sent ?? [], survey.mark.unwritten ?? []);
-  const people = [];
   for (const to of touched.slice(0, HISTORIES_WRITTEN)) {
-    const result = await write(historyEntry(to, histories[to]));
-    people.push({ to, ...result });
+    changes.push({ to, reason: "Keep the recorded messages for later questions about this person.", inputs: historyEntry(to, histories[to]) });
   }
-  return { observed, histories, unwritten: touched.slice(HISTORIES_WRITTEN), people };
+  return { plan: { changes, histories, unwritten: touched.slice(HISTORIES_WRITTEN) } };
+}
+
+export async function observe(ctx, { plan }) {
+  const observed = [];
+  const people = [];
+  for (const change of plan.changes) {
+    const result = await ctx.skill("runx/memory#observe", { ...change.inputs, review: { mode: "approve", rationale: change.reason } });
+    const outcome = result.disabled ? { disabled: true } : result.handle ? { handle: result.handle } : { status: result.status };
+    if (change.to) people.push({ to: change.to, ...outcome });
+    else if (change.ended) observed.push({ signature: change.signature, ended: Boolean(outcome.handle), ...outcome });
+    else {
+      const { subject, text, summary, date: last, sources } = change.inputs;
+      for (const criterion of change.criteria) {
+        observed.push({ criterion, signature: change.signature, ...outcome,
+          ...(outcome.handle ? { kept: { subject, text, summary, last, sources } } : {}) });
+      }
+    }
+  }
+  return { observed, histories: plan.histories, unwritten: plan.unwritten, people };
+}
+
+export async function previewObservations(ctx, { plan }) {
+  const proposals = [];
+  for (const change of plan.changes) {
+    const read = await ctx.skill("runx/memory#observe", { ...change.inputs, review: { mode: "preview", rationale: change.reason } });
+    if (read.proposal) proposals.push({ subject: change.inputs.subject, input: change.inputs, proposal: read.proposal });
+  }
+  return { proposals };
+}
+
+// A pending Reflect run holds the exact survey it was about to process.
+export async function recordedWindow(ctx, { run_id }) {
+  const survey = await recordedOutput(ctx, run_id, "reflect", "survey");
+  if (!survey.subject?.ref?.startsWith("runx/reflect/window/")) throw new Error("The run has no Reflect survey.");
+  return { survey };
+}
+
+async function recordedOutput(ctx, run_id, method, step, sealed = false) {
+  let after;
+  for (let pageNo = 0; pageNo < 24; pageNo += 1) {
+    const { run_read } = await ctx.tool("run.read", { run_id, ...(after ? { after } : {}) });
+    const page = await ctx.read(run_read);
+    if (page.run.skill !== "reflect" || page.run.method !== method || (sealed && page.run.outcome !== "completed")) {
+      throw new Error(`Select a Reflect ${method} run${sealed ? " that completed" : ""}.`);
+    }
+    const recorded = page.events.find(({ stream, event }) => stream === run_id && event.kind === "step" &&
+      event.step_id === step && event.succeeded);
+    if (recorded) return recorded.event.output;
+    if (!page.more) break;
+    after = page.cursor;
+  }
+  throw new Error(`The Reflect run did not record ${step}.`);
+}
+
+export async function selectedObservation(ctx, { run_id, subject }) {
+  const { proposals } = await recordedOutput(ctx, run_id, "review-memory", "preview", true);
+  const change = proposals.find((candidate) => candidate.subject === subject);
+  if (!change) throw new Error("This subject has no change in that review.");
+  return { observation: await ctx.skill("runx/memory#observe", {
+    ...change.input,
+    review: { mode: "approve", rationale: change.proposal.rationale, expected_version: change.proposal.expected_version },
+  }) };
+}
+
+export function checkpointProposal({ reader, version, current, data }) {
+  if ((current?.version ?? 0) !== version) throw new Error("The checkpoint moved while this window was being reviewed.");
+  const before = current?.last_event ? JSON.stringify(current.last_event.data, null, 2).split("\n") : [];
+  const after = JSON.stringify(data, null, 2).split("\n");
+  const diff = [`@@ -${before.length ? 1 : 0},${before.length} +1,${after.length} @@`,
+    ...before.map((line) => `-${line}`), ...after.map((line) => `+${line}`)].join("\n");
+  return { preview: {
+    title: `Advance the ${reader} checkpoint`,
+    rationale: `Record the window reviewed through ${data.through}. ${counted(data.open.length, "run")} will still need review.`,
+    expected_version: version, files: [{ path: `marks/${reader}`, diff }],
+  }, key: `mark:${reader}@${version}` };
+}
+
+export function checkpointResult({ checkpoint }) {
+  return { checkpoint };
 }
 
 /**
@@ -1407,18 +1427,14 @@ export async function keep(ctx, { reader, survey, proposals = [], promotion = nu
   const reported = report?.headline ? { date, headline: report.headline } : survey.mark.reported;
   let mark;
   try {
-    const moved = await ctx.operation(
-      "store/events.append",
-      { stream: MARKS, key: reader, expected_version: version, type: "mark.moved", data: { through, at_through, open, seen, observed: causes, histories: histories ?? survey.mark.histories ?? {}, unwritten: unwritten ?? survey.mark.unwritten ?? [], ...(reported ? { reported } : {}) } },
-      { idempotency_key: `mark:${reader}@${version}` },
-    );
-    // The store answers a version that moved as a conflict, not a refusal.
-    const answer = (await ctx.read(moved?.provider_operation))?.result;
+    const data = { through, at_through, open, seen, observed: causes, histories: histories ?? survey.mark.histories ?? {}, unwritten: unwritten ?? survey.mark.unwritten ?? [], ...(reported ? { reported } : {}) };
+    const approved = await ctx.skill(".#checkpoint", { reader, version, data });
+    const answer = approved.checkpoint;
     mark = ["committed", "replayed"].includes(answer?.status)
       ? { moved: true, version: answer.version, through }
       : { moved: false, reason: `the mark's append answered ${answer?.status ?? "nothing"}` };
   } catch (rejection) {
-    if (rejection?.code !== "failed" && rejection?.code !== "refused") throw rejection;
+    if (!["failed", "refused", "declined"].includes(rejection?.code)) throw rejection;
     mark = { moved: false, reason: rejection.message ?? null };
   }
   // A rule whose handle the file holds under other words stays active, and

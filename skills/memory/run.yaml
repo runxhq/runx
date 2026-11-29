@@ -303,7 +303,16 @@ methods:
       subject: { type: string, minLength: 1, maxLength: 512, optional: true, description: "What the entry is about, as a path: people/<their email address>/<fact>, companies/<their domain>/<fact>, or a short path of your own such as harbor/billing-terms. One subject is one fact, kept current, and search finds a person's entries by their address." }
       quote: { type: string, minLength: 1, maxLength: 1000, optional: true, description: "When a source is a file in the workspace: the passage of it this rests on, copied exactly. The observation is kept only if the file holds it." }
       supersedes: { type: string, pattern: "^memory:observed:[^#]+#[^#]+@[0-9]+$", maxLength: 512, optional: true, description: "The observation this one replaces, by its handle at its current version, for one kept under no subject." }
-    result_from: [handle, kept-nothing]
+      review:
+        type: object
+        optional: true
+        additionalProperties: false
+        required: [mode, rationale]
+        properties:
+          mode: {type: string, enum: [preview, approve]}
+          rationale: {type: string, minLength: 1, maxLength: 4000}
+          expected_version: {type: integer, minimum: 0}
+    result_from: [handle, approved-handle, kept-nothing, reviewed, declined]
     steps:
       - id: grounded
         # What's kept about a file the run can read rests on a passage of it.
@@ -332,7 +341,7 @@ methods:
           version: { type: integer }
       - id: change
         script: { module: memory.mjs, export: observationChange }
-        inputs: { entry: $steps.entry, data: $steps.observed.data, valid_until: $input.valid_until }
+        inputs: { entry: $steps.entry, data: $steps.observed.data, valid_until: $input.valid_until, review: $input.review }
         calls:
           operations: [private/key.inspect]
         max_calls: 1
@@ -343,8 +352,33 @@ methods:
           reason: { type: string, optional: true }
           idempotency_key: { type: string, optional: true }
           expected_version: { type: integer, optional: true }
+          needs_approval: {type: boolean}
+          direct_write: {type: boolean}
+          show_review: {type: boolean}
+          proposal: {type: [object, "null"]}
+          unchanged: {type: [string, "null"], optional: true}
+      - id: confirm
+        when: {value: $steps.change.needs_approval, equals: true}
+        ask:
+          gate: memory.observation
+          type: memory_observation
+          reason: $steps.change.proposal.title
+          presents: {kind: change, fields: {files: /files}}
+        inputs: $steps.change.proposal
       - id: append
-        when: { value: $steps.change.disabled, equals: false }
+        when: {value: $steps.change.direct_write, equals: true}
+        operation: private/events.append
+        inputs:
+          stream: $steps.entry.stream
+          key: $steps.entry.key
+          expected_version: $steps.change.expected_version
+          type: memory.observed
+          data: $steps.observed.data
+          searchable: $steps.observed.searchable
+          valid_until: $input.valid_until
+        idempotency_key: $steps.change.idempotency_key
+      - id: approved-append
+        when: {value: $steps.confirm.approval_decision.approved, equals: true}
         operation: private/events.append
         inputs:
           stream: $steps.entry.stream
@@ -356,18 +390,32 @@ methods:
           valid_until: $input.valid_until
         idempotency_key: $steps.change.idempotency_key
       - id: handle
-        when: { value: $steps.change.disabled, equals: false }
-        tool: { module: memory.mjs, export: entryHandle }
-        inputs: { entry: $steps.entry, appended: $steps.append.provider_operation.result, expected_version: $steps.change.expected_version }
-        outputs:
-          handle: { type: string }
+        when: {value: $steps.change.direct_write, equals: true}
+        tool: {module: memory.mjs, export: entryHandle}
+        inputs: {entry: $steps.entry, appended: $steps.append.provider_operation.result, expected_version: $steps.change.expected_version}
+        outputs: {handle: {type: string}}
+      - id: approved-handle
+        when: {value: $steps.confirm.approval_decision.approved, equals: true}
+        tool: {module: memory.mjs, export: entryHandle}
+        inputs: {entry: $steps.entry, appended: $steps.approved-append.provider_operation.result, expected_version: $steps.change.expected_version}
+        outputs: {handle: {type: string}}
       - id: kept-nothing
-        when: { value: $steps.change.disabled, equals: true }
-        tool: { module: memory.mjs, export: keptNothing }
-        inputs: { entry: $steps.change.entry }
+        when: {value: $steps.change.disabled, equals: true}
+        tool: {module: memory.mjs, export: keptNothing}
+        inputs: {entry: $steps.change.entry}
         outputs:
-          handle: { type: "null" }
-          disabled: { type: string, description: "The entry the person disabled, which keeps nothing more." }
+          handle: {type: "null"}
+          disabled: {type: string}
+      - id: reviewed
+        when: {value: $steps.change.show_review, equals: true}
+        tool: {module: memory.mjs, export: observationReview}
+        inputs: {proposal: $steps.change.proposal, unchanged: $steps.change.unchanged}
+        outputs: {handle: {type: [string, "null"]}, proposal: {type: [object, "null"]}, status: {type: string}}
+      - id: declined
+        when: {value: $steps.confirm.approval_decision.approved, equals: false}
+        tool: {module: memory.mjs, export: observationReview}
+        inputs: {proposal: $steps.change.proposal, decision: $steps.confirm.approval_decision}
+        outputs: {handle: {type: "null"}, proposal: {type: object}, status: {type: string}}
   describe:
     description: "Describe the workspace's markdown documents in memory, so a turn knows what each covers and where it is: one entry a file under docs/<path>, from its title, headings and frontmatter, with its content left in the file; a pointer under a person or a company whose own page a file is; and the map, one entry that says what memory holds and where. Only what changed is written, and a file that's gone ends its entry."
     inputs:

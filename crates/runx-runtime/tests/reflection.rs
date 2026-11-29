@@ -148,17 +148,113 @@ fn reflection_waits_for_approval_before_moving_its_checkpoint() -> TestResult {
         None,
     )?;
     assert_eq!(waiting["status"], "needs_approval", "{waiting}");
-    assert_eq!(waiting["requests"][0]["gate"]["type"], "reflect_window");
+    assert_eq!(waiting["requests"][0]["gate"]["type"], "reflect_checkpoint");
     assert_eq!(survey(root)?["mark"]["version"], before["mark"]["version"]);
 
     let declined = answer(root, &waiting, serde_json::json!(false))?;
     assert_eq!(declined["status"], "sealed", "{declined}");
-    assert_ne!(declined["outcome"], "completed", "{declined}");
     assert_eq!(survey(root)?["mark"]["version"], before["mark"]["version"]);
     assert_eq!(
         std::fs::read_to_string(root.join("AGENTS.md"))?,
         "# AGENTS.md\n\nBe brief.\n"
     );
+    Ok(())
+}
+
+#[test]
+fn a_memory_diff_previews_and_requires_its_own_approval() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    brain(root)?;
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/memory");
+    let observe = |text, review: serde_json::Value| {
+        let mut inputs = serde_json::json!({"level": "workspace", "subject": "reflect/cause/example",
+            "summary": "Queue delay", "text": text, "date": "2026-11-29", "sources": ["sha256:example"]});
+        if !review.is_null() {
+            inputs["review"] = review;
+        }
+        run(
+            root,
+            skill.clone(),
+            "observe",
+            inputs,
+            Some(
+                serde_json::json!({"delegations": [{"connector": "private", "terms": [{
+                    "verbs": ["read", "write"], "bounds": {
+                        "operations": ["private/*"], "scopes": ["store.read", "store.append"],
+                        "targets": ["project:memory/observed:workspace:*"], "packages": ["project:memory"],
+                    },
+                }]}]}),
+            ),
+        )
+    };
+    let initial = observe("The queue was delayed.", serde_json::Value::Null)?;
+    assert_eq!(initial["outcome"], "completed", "{initial}");
+    let request = |mode| serde_json::json!({"mode": mode, "rationale": "The root cause was verified.", "expected_version": 1});
+    let preview = observe("The queue recovered after a retry.", request("preview"))?;
+    assert_eq!(preview["outcome"], "completed", "{preview}");
+    let proposal = &preview["result"]["proposal"];
+    let diff = proposal["files"][0]["diff"]
+        .as_str()
+        .ok_or("a proposed diff")?;
+    assert!(
+        diff.contains("-  \"text\": \"The queue was delayed.\""),
+        "{diff}"
+    );
+    assert!(
+        diff.contains("+  \"text\": \"The queue recovered after a retry.\""),
+        "{diff}"
+    );
+    let pending = observe("The queue recovered after a retry.", request("approve"))?;
+    let gate = &pending["requests"][0]["gate"];
+    assert_eq!(pending["status"], "needs_approval", "{pending}");
+    assert_eq!(gate["type"], "memory_observation");
+    assert_eq!(gate["payload"], *proposal);
+    assert_eq!(gate["presented"]["content"]["kind"], "change");
+    let decline = answer(root, &pending, serde_json::json!(false))?;
+    assert_eq!(decline["result"]["status"], "declined", "{decline}");
+    assert_eq!(
+        observe("The queue recovered after a retry.", request("preview"))?["result"]["proposal"],
+        *proposal
+    );
+    let accepted = answer(
+        root,
+        &observe("The queue recovered after a retry.", request("approve"))?,
+        serde_json::json!(true),
+    )?;
+    assert!(
+        accepted["result"]["handle"]
+            .as_str()
+            .is_some_and(|handle| handle.ends_with("@2")),
+        "{accepted}"
+    );
+    let stale = observe("The queue recovered after a retry.", request("approve"))?;
+    assert_eq!(stale["outcome"], "failed", "{stale}");
+
+    let at_version_two = serde_json::json!({
+        "mode": "approve", "rationale": "A new measurement prompted this edit.", "expected_version": 2
+    });
+    let pending = observe("The queue needs a second retry.", at_version_two)?;
+    assert_eq!(pending["status"], "needs_approval", "{pending}");
+    let concurrent = observe(
+        "The queue was cleared by the operator.",
+        serde_json::Value::Null,
+    )?;
+    let handle = &concurrent["result"]["handle"];
+    assert!(
+        handle.as_str().is_some_and(|handle| handle.ends_with("@3")),
+        "{concurrent}"
+    );
+    let outdated = answer(root, &pending, serde_json::json!(true))?;
+    assert_eq!(outdated["outcome"], "failed", "{outdated}");
+    let unchanged = observe(
+        "The queue was cleared by the operator.",
+        serde_json::json!({
+            "mode": "preview", "rationale": "Verify the latest version.", "expected_version": 3
+        }),
+    )?;
+    assert_eq!(unchanged["result"]["status"], "unchanged", "{unchanged}");
+    assert_eq!(&unchanged["result"]["handle"], handle, "{unchanged}");
     Ok(())
 }
 
@@ -527,10 +623,7 @@ fn reflect_as(root: &Path, endpoint: &str, reader: &str) -> TestResult<serde_jso
         None,
         None,
     )?;
-    let waiting = serde_json::to_value(&ran.output)?;
-    assert_eq!(waiting["status"], "needs_approval", "{waiting}");
-    assert_eq!(waiting["requests"][0]["gate"]["type"], "reflect_window");
-    decide_change(root, &waiting, endpoint, serde_json::json!(true))
+    Ok(serde_json::to_value(&ran.output)?)
 }
 
 /// The inputs a turn was given, from the context its request carries.
@@ -562,7 +655,12 @@ fn reflection_judges_the_window_repairs_a_wrong_result_and_drops_a_finding_the_r
     let first = drive(root, &endpoint, reflect(root, &endpoint)?, |_| {
         serde_json::json!(true)
     })?;
-    let second = reflect_as(root, &endpoint, "again")?;
+    let second = drive(
+        root,
+        &endpoint,
+        reflect_as(root, &endpoint, "again")?,
+        |_| serde_json::json!(true),
+    )?;
     assert_eq!(first["outcome"], "completed", "{first}");
     assert_eq!(second["outcome"], "completed", "{second}");
     let requests = model.finish()?;
@@ -995,8 +1093,8 @@ fn drive(
     let mut asked = 0;
     while output["status"] == "needs_approval" {
         asked += 1;
-        if asked > 8 {
-            return Err(format!("still waiting after eight answers: {output}").into());
+        if asked > 32 {
+            return Err(format!("still waiting after 32 answers: {output}").into());
         }
         let decision = decide(&output["requests"][0]);
         output = decide_change(root, &output, endpoint, decision)?;
@@ -1097,7 +1195,14 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
     // The one thing it asks is the close, at memory's own gate.
     let asked = asked.into_inner();
     assert!(
-        asked.len() == 1 && asked[0].contains("memory.disable"),
+        asked.iter().any(|ask| ask.contains("memory.disable"))
+            && asked.iter().all(|ask| [
+                "memory.disable",
+                "memory.observation",
+                "reflect.checkpoint"
+            ]
+            .iter()
+            .any(|name| ask.contains(name))),
         "{asked:?}"
     );
     let survey = &next["context"]["step_outputs"]["survey"];
@@ -1146,7 +1251,12 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
     assert!(!root.join("skills/greet/tests").exists());
     // Another reader over the same record asks nothing: the decline stands
     // for that evidence.
-    let weekly = reflect_as(root, &endpoint, "weekly")?;
+    let weekly = drive(
+        root,
+        &endpoint,
+        reflect_as(root, &endpoint, "weekly")?,
+        |_| serde_json::json!(true),
+    )?;
     assert_eq!(weekly["outcome"], "completed", "{weekly}");
     assert!(
         weekly["result"]["proposals"]
@@ -1160,17 +1270,20 @@ fn reflection_keeps_what_it_proves_once_the_person_approves_it() -> TestResult {
     // The person commits the rule and declines its close: the rule stays in
     // memory, and a later run doesn't ask again.
     git(root, &["commit", "-qam", "reflection's rule"])?;
-    let kept = drive(
-        root,
-        &endpoint,
-        reflect(root, &endpoint)?,
-        |_| serde_json::json!({"approved": false, "reason": "Keep it in memory too."}),
-    )?;
+    let kept = drive(root, &endpoint, reflect(root, &endpoint)?, |request| {
+        if request["gate"]["type"] == "reflect_checkpoint" {
+            serde_json::json!(true)
+        } else {
+            serde_json::json!({"approved": false, "reason": "Keep it in memory too."})
+        }
+    })?;
     assert_eq!(
         kept["result"]["kept"]["closed"][0]["declined"], "Keep it in memory too.",
         "{kept}"
     );
-    let again = reflect(root, &endpoint)?;
+    let again = drive(root, &endpoint, reflect(root, &endpoint)?, |_| {
+        serde_json::json!(true)
+    })?;
     assert_eq!(again["outcome"], "completed", "{again}");
     // The person's decline is theirs, not memory's resistance to judge.
     assert_eq!(
@@ -1453,9 +1566,14 @@ fn reflection_reads_no_personal_memory_and_never_keeps_or_corrects_a_persons_wor
     assert_eq!(next["outcome"], "completed", "{next}");
     let asked = asked.into_inner();
     assert!(
-        asked.len() == 2
-            && asked[0].contains("reflect.window")
-            && asked[1].contains("memory.disable"),
+        asked.iter().any(|ask| ask.contains("memory.disable"))
+            && asked.iter().all(|ask| [
+                "memory.disable",
+                "memory.observation",
+                "reflect.checkpoint"
+            ]
+            .iter()
+            .any(|name| ask.contains(name))),
         "{asked:?}"
     );
     assert_eq!(

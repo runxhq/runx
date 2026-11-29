@@ -302,6 +302,7 @@ mod tests {
                 gate: "step".to_owned(),
                 reason: runx_parser::AskReason::Text("narrow".to_owned()),
                 gate_type: None,
+                presents: None,
             }),
             artifacts: None,
             outputs: None,

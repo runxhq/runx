@@ -4,17 +4,19 @@ description: Evaluate the outcomes of deliberate changes, retain evidence for th
 ---
 # reflect
 
-Reflection reads what happened since it last read, judges it against checks it
-lays out before judging, and asks you before processing the window or keeping
-anything. Code decides what is checked,
-what passes and what is written; a model is used only to say why something went
-wrong, to write a fix with its test case, and to ask whether a successful run
-did what its skill is for.
+Reflect reviews a recorded window and explains its findings using the runs that
+support them. You approve changes after the review. Each memory change shows
+the existing and proposed entry, the reason for the change, and its sources.
+Proven file edits and the reader's checkpoint each have their own approval.
+
+Use `review-memory` with an existing Reflect run ID to see every proposed
+memory diff from its recorded survey. Run `apply-memory` with that review's run
+ID and one subject to bring that exact diff to approval. A changed memory
+version requires a fresh review.
 
 Use `repair` with a run and the event address of a declined operation to
-request an investigation of one case. It follows the recorded decision receipt and uses the
-same proof and approval as the reflection window. An operator can name the
-original decision receipt for records made before the link was recorded.
+review one case. It follows the recorded decision receipt and asks for approval
+only after proving the proposed file changes.
 
 ## Learn from an intervention
 
@@ -109,11 +111,8 @@ then can't be met, and the mark it returns moves only past what it read.
 
 ## reflect
 
-`reflect` runs `survey`, then waits for your approval of that window before it
-uses a model, refreshes document or observation memory, or moves its checkpoint.
-A declined window leaves those records untouched. After approval it judges the
-window and decides it:
-
+`reflect` runs `survey` and reviews its evidence before asking to change
+anything. Document indexing belongs to memory's own `describe` method.
 - **`judge`** reads each run's record first. For a declined action with a
   recorded prior decision it compares the decision with its method contract.
   An approval decline without such a decision is kept with its reason and
@@ -152,7 +151,8 @@ window and decides it:
   how many windows, and when it was last seen, its evidence as its sources.
   A cause an earlier window kept that this one no longer sees is ended once,
   good until it was last seen, so the index leaves it out; one the person
-  disabled stays disabled. The mark keeps which causes it observes.
+  disabled stays disabled. Each proposed update or expiry shows its own diff
+  and needs approval before the write. The mark keeps the approved observations.
 - **`report`** writes the reflection the person reads, in a fresh turn given
   only what code found: the causes with their counts and what earlier windows
   saw of them, what was done about each, what the person said and what came
@@ -177,7 +177,7 @@ window and decides it:
   memory stays active, and the person is shown both what they said and what
   the file says now. A close the person declines is kept in the
   `declines` stream by the rule's handle, so a later run doesn't ask again
-  until the rule changes. Then it moves the mark past the window the verdict
+  until the rule changes. It asks before moving the checkpoint past the window the verdict
   covers, at the version survey read, so a concurrent reflection's move wins
   and this one says it lost. The mark remembers each cause it has seen, how
   often and in how many windows, and the headline this report told. Its
@@ -187,9 +187,9 @@ window and decides it:
 
 ## As a loop
 
-`runx loop new runx/reflect <name>` makes a loop that surveys once a day as its
-own reader. Each window waits for your approval. Every proven fix and rule edit
-then waits for approval of its exact files.
+`runx loop new runx/reflect <name>` makes a loop that reviews once a day as its
+own reader. Every memory change, proven file edit and checkpoint update
+shows the proposed change before it asks for approval.
 
 These are reflection's own limits, never rules for the runs it reviews.
 Reflection's term reads the workspace's memory, writes its `observed:`

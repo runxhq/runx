@@ -369,6 +369,7 @@ fn an_ask_step_yields_the_approval_decision_packet() -> Result<(), String> {
             gate: "release.publish".to_owned(),
             reason: AskReason::Text("Approve this exact release.".to_owned()),
             gate_type: Some("release".to_owned()),
+            presents: None,
         })
     );
     let artifacts = step.artifacts.as_ref().ok_or("ask declares no packet")?;

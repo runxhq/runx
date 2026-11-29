@@ -532,7 +532,7 @@ export function change({ entry, current, type, data, valid_until }) {
 /// A new observation requires an empty key, proved by the append's compare
 /// and swap. Superseding an observation also requires inspecting its current
 /// status, under read authority; a write-only caller cannot supersede it.
-export async function observationChange(ctx, { entry, data, valid_until }) {
+export async function observationChange(ctx, { entry, data, valid_until, review }) {
   // Under a subject, the entry is the subject's: a write is its next
   // version, at the version the store holds now, guarded by the append.
   const subjected = entry.version === 0 && data.subject !== undefined;
@@ -540,11 +540,48 @@ export async function observationChange(ctx, { entry, data, valid_until }) {
     ? await resultOf(ctx, await ctx.operation("private/key.inspect", { stream: entry.stream, key: entry.key }))
     : undefined;
   const at = subjected ? { ...entry, version: current?.version ?? 0 } : entry;
+  if (review?.expected_version != null && review.expected_version !== (current?.version ?? 0)) {
+    throw new Error("This memory changed since it was reviewed. Review the current version again.");
+  }
   // What the person disabled stays disabled: a write under it keeps
   // nothing, and says which entry, as its result rather than a failure.
   if (current?.last_event?.type === "memory.disabled")
-    return { disabled: true, entry: handleOf(entry.stream, entry.key, current.version) };
-  return { disabled: false, ...change({ entry: at, current, type: "memory.observed", data, valid_until }) };
+    return { disabled: true, entry: handleOf(entry.stream, entry.key, current.version), needs_approval: false, direct_write: false, show_review: false, proposal: null };
+  const write = change({ entry: at, current, type: "memory.observed", data, valid_until });
+  const proposal = review ? observationDiff({ entry: at, current, data, valid_until, rationale: review.rationale }) : null;
+  const needs_approval = review?.mode === "approve" && proposal !== null;
+  const unchanged = review && !proposal && current?.version ? handleOf(entry.stream, entry.key, current.version) : null;
+  return { disabled: false, ...write, proposal, unchanged, needs_approval, direct_write: !review, show_review: Boolean(review) && !needs_approval };
+}
+
+function observationDiff({ entry, current, data, valid_until, rationale }) {
+  const snapshot = (value, end) => end == null ? value : { ...value, valid_until: end };
+  const before = current?.last_event ? snapshot(current.last_event.data, current.last_event.valid_until) : null;
+  const after = snapshot(data, valid_until);
+  if (valid_until && !before) return null;
+  const oldValues = Object.entries(before ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const newValues = Object.entries(after).sort(([a], [b]) => a.localeCompare(b));
+  if (JSON.stringify(oldValues) === JSON.stringify(newValues)) return null;
+  const oldLines = new Map(oldValues.map(([key, value]) => [key, `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`]));
+  const newLines = new Map(newValues.map(([key, value]) => [key, `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`]));
+  const lines = [];
+  for (const key of [...new Set([...oldLines.keys(), ...newLines.keys()])].sort((a, b) => a.localeCompare(b))) {
+    const oldLine = oldLines.get(key);
+    const newLine = newLines.get(key);
+    if (oldLine === newLine) lines.push(` ${oldLine}`);
+    else {
+      if (oldLine !== undefined) lines.push(`-${oldLine}`);
+      if (newLine !== undefined) lines.push(`+${newLine}`);
+    }
+  }
+  const subject = data.subject ?? entry.key;
+  const title = `${valid_until ? "End" : before ? "Update" : "Add"} memory entry “${data.summary}”`;
+  const diff = [`@@ -${oldLines.size ? 1 : 0},${oldLines.size} +1,${newLines.size} @@`, ...lines].join("\n");
+  return { title, rationale, expected_version: entry.version, files: [{ path: `${entry.stream}/${subject}`, diff }] };
+}
+
+export function observationReview({ proposal, unchanged = null, decision }) {
+  return { handle: unchanged, proposal, status: decision?.approved === false ? "declined" : proposal ? "preview" : "unchanged" };
 }
 
 /// An observation under an entry the person disabled: nothing kept.

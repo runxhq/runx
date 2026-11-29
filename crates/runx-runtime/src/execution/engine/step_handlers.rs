@@ -2474,14 +2474,20 @@ where
         }
     };
     let mut gate = approval_gate(ask, &reason, &inputs);
-    // What the person approves is the reason they are asked.
-    crate::approval::carry_payload(
-        &mut gate,
+    // A presented ask binds the exact inputs shown to the person. A plain
+    // yes-or-no question still carries its reason.
+    let payload = if ask.presents.is_some() {
+        JsonValue::Object(inputs)
+    } else {
         JsonValue::Object(JsonObject::from([(
             "reason".to_owned(),
             JsonValue::String(reason),
-        )])),
-        None,
+        )]))
+    };
+    crate::approval::carry_payload(
+        &mut gate,
+        payload,
+        ask.presents.as_ref(),
         &crate::paths::RunxPaths::resolve(&runtime.options.env, workflow_dir).artifacts(),
         runtime.options.run.run_id(),
     )

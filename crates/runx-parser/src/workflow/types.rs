@@ -248,6 +248,9 @@ pub struct AskGate {
     pub reason: AskReason,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub gate_type: Option<String>,
+    /// How to show the exact inputs this approval binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presents: Option<runx_contracts::Presents>,
 }
 
 /// What a person reads at an ask: its text, or a field of an earlier step's

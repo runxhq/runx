@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { observe, patternsOf, signatureOf, stillObserved } from "../skills/reflect/reflect.mjs";
+import { observationPlan, observe, patternsOf, signatureOf, stillObserved } from "../skills/reflect/reflect.mjs";
 
 /** A reflection's calls, answered as runx would: a digest of what it's
  * given, and memory's observe keeping each write under its subject, its
@@ -53,7 +53,7 @@ describe("reflection's observations", () => {
     const survey = window([blocked, { ...blocked, run: "run_greet_3" }], {
       seen: { [signature]: { count: 2, windows: 1, first: "2026-11-20", last: "2026-11-20" } },
     });
-    const { observed } = await observe(ctx, { survey, findings: [repair("resisted_1"), repair("resisted_2")] });
+    const { observed } = await observe(ctx, await observationPlan(ctx, { survey, findings: [repair("resisted_1"), repair("resisted_2")] }));
 
     // Two repairs that met one cause write it once, and share its handle.
     expect(writes).toHaveLength(1);
@@ -78,7 +78,7 @@ describe("reflection's observations", () => {
     const survey = window([], {
       observed: { "sealed_blocked|greet|stopped": prior, "declined_ask|greet|gone": { ...prior, subject: "reflect/cause/gone" } },
     });
-    const { observed } = await observe(ctx, { survey, findings: [] });
+    const { observed } = await observe(ctx, await observationPlan(ctx, { survey, findings: [] }));
 
     expect(writes).toEqual([
       expect.objectContaining({
@@ -90,7 +90,7 @@ describe("reflection's observations", () => {
     ]);
     expect(observed).toEqual([
       expect.objectContaining({ signature: "sealed_blocked|greet|stopped", ended: true, handle: "memory:observed:workspace:ws#reflect/cause/stopped@1" }),
-      expect.objectContaining({ signature: "declined_ask|greet|gone", ended: true, disabled: true }),
+      expect.objectContaining({ signature: "declined_ask|greet|gone", ended: false, disabled: true }),
     ]);
     // Neither is kept for the next window: one ended, the person stopped the other.
     expect(stillObserved(survey.mark.observed, observed)).toEqual({});

@@ -207,7 +207,7 @@ fn run(
         let read = runx_runtime::KernelStore::for_project(&paths)?
             .read(|read| runx_runtime::run_record::read_run(read, env, root, run_id, None))?;
         let request = read.waiting.first().ok_or("the window approval request")?;
-        if request.address.as_str() != "reflect.window" {
+        if !request.address.as_str().ends_with("#reflect.checkpoint") {
             return Err(format!("unexpected reflection approval: {output}").into());
         }
         let document = serde_json::from_value(serde_json::json!({"approvals": {

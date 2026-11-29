@@ -11,28 +11,15 @@ tags: [reflection, memory, verdict]
 default_method: reflect
 methods:
   reflect:
-    description: Survey the record since this reader's mark. Ask before reflecting on the window or updating its records. Proven repairs and proposed rule edits have their own approvals.
+    description: Review the window and show each proposed memory, file and checkpoint change at its own approval.
     inputs:
       reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, optional: true, description: "Who reflects. Marks are per reader. The loop's own name when a loop wakes it and none is given." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
-    result_from: [documents, judge, propose, promote, observe, decide, decision, report, keep]
+    result_from: [judge, propose, promote, observe, decide, decision, report, keep]
     steps:
       - id: survey
         skill: .#survey
         inputs: { reader: $input.reader, until: $input.until }
-      - id: confirm-window
-        ask: {gate: reflect.window, type: reflect_window, reason: "Reflect on this window, update workspace document and observation memory, and advance this reader's checkpoint?"}
-        inputs: {reader: $steps.survey.reader, subject: $steps.survey.subject, through: $steps.survey.mark.through, checkpoint_version: $steps.survey.mark.version, runs: $steps.survey.runs}
-      - id: documents
-        guard: [{value: $steps.confirm-window.approval_decision.approved, equals: true}]
-        # Once the person approves the window, refresh its document memory.
-        script: { module: reflect.mjs, export: documents }
-        calls:
-          skills: [runx/memory#describe]
-        max_calls: 64
-        effects: none
-        outputs:
-          documents: { type: object, description: "How many documents the workspace holds, how many entries memory wrote and ended for them, in how many passes, and whether the last reached the end; with not_described, why describing stopped." }
       - id: judge
         # One diagnosis per resistance and one purpose-only question per
         # sampled success, each its own child run in a fresh context. A
@@ -46,6 +33,27 @@ methods:
         effects: none
         outputs:
           findings: { type: array, items: { type: object }, description: "Each check's finding with its evidence, or why it was dropped." }
+      - id: plan
+        script: {module: reflect.mjs, export: observationPlan}
+        inputs: {survey: $steps.survey, findings: $steps.judge.findings}
+        calls: {tools: [data.digest]}
+        max_calls: 200
+        effects: none
+        outputs: {plan: {type: object}}
+      - id: observe
+        # One observation a cause, under the cause's own subject, kept
+        # current on the workspace's observed stream, and one ended that no
+        # longer happens.
+        script: { module: reflect.mjs, export: observe }
+        inputs: {plan: $steps.plan.plan}
+        calls:
+          skills: [runx/memory#observe]
+        max_calls: 200
+        outputs:
+          observed: { type: array, items: { type: object }, description: "Each repair's observation by its handle, under its cause's signature, and each cause no longer seen, ended." }
+          histories: { type: object, description: "Each person's latest acts, what runx sent them, by their address, as the mark keeps them." }
+          people: { type: array, items: { type: object }, description: "Each person whose history the window wrote, with its handle in memory." }
+          unwritten: { type: array, items: { type: string }, description: "Each person whose history this window had no room to write, by address, which the next window writes first." }
       - id: propose
         # A fix with its case for each repair, a kept diagnosis or a wrong
         # result the purpose-only reader found, through skill-lab#draft,
@@ -73,21 +81,6 @@ methods:
         effects: ask
         outputs:
           promotion: { type: object, description: "promoted, each rule written into AGENTS.md word for word with its date and handle; or refused, why none was, when the file would pass the bound a turn reads whole; or declined, the person's reason." }
-      - id: observe
-        # One observation a cause, under the cause's own subject, kept
-        # current on the workspace's observed stream, and one ended that no
-        # longer happens.
-        script: { module: reflect.mjs, export: observe }
-        inputs: { survey: $steps.survey, findings: $steps.judge.findings }
-        calls:
-          tools: [data.digest]
-          skills: [runx/memory#observe]
-        max_calls: 200
-        outputs:
-          observed: { type: array, items: { type: object }, description: "Each repair's observation by its handle, under its cause's signature, and each cause no longer seen, ended." }
-          histories: { type: object, description: "Each person's latest acts, what runx sent them, by their address, as the mark keeps them." }
-          people: { type: array, items: { type: object }, description: "Each person whose history the window wrote, with its handle in memory." }
-          unwritten: { type: array, items: { type: string }, description: "Each person whose history this window had no room to write, by address, which the next window writes first." }
       - id: decide
         tool: { module: reflect.mjs, export: assessments }
         inputs: { survey: $steps.survey, findings: $steps.judge.findings, proposals: $steps.propose.proposals, promoted: $steps.promote.promotion.promoted, observed: $steps.observe.observed }
@@ -115,13 +108,90 @@ methods:
         script: { module: reflect.mjs, export: keep }
         inputs: { reader: $steps.survey.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, histories: $steps.observe.histories, unwritten: $steps.observe.unwritten, verdict: $steps.decide.verdict, report: $steps.report.report }
         calls:
-          skills: [runx/memory#disable]
+          skills: [runx/memory#disable, .#checkpoint]
           tools: [data.digest]
           operations: [store/key.inspect, store/events.append]
         max_calls: 200
         outputs:
           kept: { type: object, description: "closed, each rule AGENTS.md holds, closed at memory's gate with its reason naming the commit that holds it, or declined with the person's reason; edited, each rule whose handle AGENTS.md holds under other words, its memory left active, with what the person said and what the file says; and the mark." }
           loop: { type: object, description: "runx/loop.result.v1, for a loop that reflects: whether the window changed anything, and notices of what it read, proved, applied, promoted and kept." }
+  review-memory:
+    description: Review the exact recorded window of a Reflect run and return proposed memory entries with rationale and source evidence. This method writes no workspace memory or checkpoint.
+    launches: [run, loop_action]
+    effects: none
+    inputs:
+      run_id: {type: string, minLength: 1, maxLength: 200, description: "The Reflect run whose recorded survey to review."}
+    result_from: [recorded, review, preview]
+    steps:
+      - id: recorded
+        script: {module: reflect.mjs, export: recordedWindow}
+        calls: {tools: [run.read]}
+        max_calls: 24
+        inputs: $input
+        outputs: {survey: {type: object}}
+      - id: review
+        script: {module: reflect.mjs, export: judge}
+        inputs: {survey: $steps.recorded.survey}
+        calls:
+          skills: [.#diagnose, .#diagnose-decision, .#challenge, .#challenge-record]
+          tools: [run.read, call.read, artifact.store, artifact.open, artifact.read]
+        max_calls: 200
+        outputs: {findings: {type: array, items: {type: object}}}
+      - id: plan
+        script: {module: reflect.mjs, export: observationPlan}
+        inputs: {survey: $steps.recorded.survey, findings: $steps.review.findings}
+        calls: {tools: [data.digest]}
+        max_calls: 200
+        outputs: {plan: {type: object}}
+      - id: preview
+        script: {module: reflect.mjs, export: previewObservations}
+        inputs: {plan: $steps.plan.plan}
+        calls: {skills: [runx/memory#observe]}
+        max_calls: 200
+        outputs: {proposals: {type: array, items: {type: object}}}
+  apply-memory:
+    description: Ask to apply one exact memory diff from a completed Reflect review. Refuse a stale review.
+    launches: [run, loop_action]
+    inputs:
+      run_id: {type: string, minLength: 1, maxLength: 200, description: "The completed Reflect memory review."}
+      subject: {type: string, minLength: 1, maxLength: 512, description: "The exact memory subject to bring to approval."}
+    steps:
+      - id: selected
+        script: {module: reflect.mjs, export: selectedObservation}
+        inputs: $input
+        calls: {tools: [run.read], skills: [runx/memory#observe]}
+        max_calls: 25
+        outputs: {observation: {type: object}}
+  checkpoint:
+    description: Ask to advance one Reflect checkpoint, binding its current version and the exact replacement.
+    inputs:
+      reader: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128}
+      version: {type: integer, minimum: 0}
+      data: {type: object}
+    steps:
+      - id: current
+        operation: store/key.inspect
+        inputs: {stream: marks, key: $input.reader}
+      - id: change
+        tool: {module: reflect.mjs, export: checkpointProposal}
+        inputs: {reader: $input.reader, version: $input.version, current: $steps.current.provider_operation.result, data: $input.data}
+        outputs: {preview: {type: object}, key: {type: string}}
+      - id: confirm
+        ask:
+          gate: reflect.checkpoint
+          type: reflect_checkpoint
+          reason: $steps.change.preview.title
+          presents: {kind: change, fields: {files: /files}}
+        inputs: $steps.change.preview
+      - id: append
+        guard: [{value: $steps.confirm.approval_decision.approved, equals: true}]
+        operation: store/events.append
+        inputs: {stream: marks, key: $input.reader, expected_version: $input.version, type: mark.moved, data: $input.data}
+        idempotency_key: $steps.change.key
+      - id: checkpoint
+        tool: {module: reflect.mjs, export: checkpointResult}
+        inputs: {checkpoint: $steps.append.provider_operation.result}
+        outputs: {checkpoint: {type: object}}
   track:
     description: Register a completed baseline and a material improvement threshold before applying an intervention.
     launches: [run, loop]
@@ -214,11 +284,7 @@ methods:
           receipt_id: {type: string}
     result_from: [judge, propose]
     steps:
-      - id: confirm-repair
-        ask: {gate: reflect.repair, type: reflect_repair, reason: "Investigate this recorded decline and prepare a repair? Applying a proven repair needs a separate approval."}
-        inputs: $input
       - id: survey
-        guard: [{value: $steps.confirm-repair.approval_decision.approved, equals: true}]
         script: {module: reflect.mjs, export: focus}
         inputs: $input
         calls: {tools: [run.read]}

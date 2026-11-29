@@ -409,12 +409,24 @@ fn validate_kind(
             let ask = required_object(value, &qualified)?;
             if let Some(key) = ask
                 .keys()
-                .find(|key| !matches!(key.as_str(), "gate" | "reason" | "type"))
+                .find(|key| !matches!(key.as_str(), "gate" | "reason" | "type" | "presents"))
             {
                 return Err(validation_error(format!(
                     "{qualified}.{key} is not a field of an ask."
                 )));
             }
+            let presents = ask
+                .get("presents")
+                .map(|value| {
+                    let invalid =
+                        |why: String| validation_error(format!("{qualified}.presents: {why}"));
+                    let layout: runx_contracts::Presents = serde_json::to_value(value)
+                        .and_then(serde_json::from_value)
+                        .map_err(|error| invalid(error.to_string()))?;
+                    layout.check().map_err(invalid)?;
+                    Ok(layout)
+                })
+                .transpose()?;
             Ok(StepKind::Ask(AskGate {
                 gate: gate_id(
                     non_empty(ask.get("gate"), &format!("{qualified}.gate"))?,
@@ -429,6 +441,7 @@ fn validate_kind(
                     ask.get("type"),
                     &format!("{qualified}.type"),
                 )?,
+                presents,
             }))
         }
         "script" => script_step(raw_step, value, field).map(StepKind::Script),
