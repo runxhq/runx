@@ -58,6 +58,9 @@ pub(crate) enum Judged {
         /// It failed after the person declined something in it: its retry
         /// would only ask them again for what they refused.
         refused_by_person: bool,
+        /// What the person decided in its turns, oldest first, which its
+        /// settlement records for the turns after it (control.md 5c).
+        decided: Vec<runx_runtime::run_record::Decision>,
     },
 }
 
@@ -66,6 +69,20 @@ pub(crate) struct Bound {
     pub(crate) skill_path: PathBuf,
     pub(crate) owner: String,
     pub(crate) method: String,
+}
+
+/// The person's decisions in `run`, recorded with its settlement at
+/// `ended`, when it holds any.
+fn decisions_of(
+    run: &str,
+    decisions: Vec<runx_runtime::run_record::Decision>,
+    ended: DateTime<Utc>,
+) -> Option<RecordEvent> {
+    (!decisions.is_empty()).then(|| RecordEvent::Decided {
+        run: run.to_owned(),
+        decisions,
+        at: stamp(ended),
+    })
 }
 
 /// A time as a loop's records write it.
@@ -624,14 +641,18 @@ impl Loops {
         // A method that answers the person reads each loop it's about, the
         // conversation so far and the workspace's loops, and closes on what
         // they said now: the last thing a model reads is what it answers.
-        let answering = if crate::conversation::method_answers(&bound.skill_path, &bound.method)
-            .map_err(LoopError::Runtime)?
-        {
+        let answers_person = crate::conversation::method_answers(&bound.skill_path, &bound.method)
+            .map_err(LoopError::Runtime)?;
+        let answering = if answers_person {
             let about = self.about(name, &said)?;
             self.answering_context(name, from, now, &about)?
         } else {
             Vec::new()
         };
+        // A method that answers the person holds what they decided in its
+        // runs as its conversation's turns; any other is told it with its
+        // wake.
+        let decided: &[crate::state::DecidedIn] = if answers_person { &[] } else { &state.decided };
         let now_text = stamp(now);
         let mut current_context = Vec::with_capacity(5 + answering.len());
         current_context.extend(answering);
@@ -643,6 +664,7 @@ impl Loops {
             (state.last_answered_at.as_deref(), late),
             (
                 &state.answers,
+                decided,
                 crate::goal::goal_words(file),
                 ends_words(file)?,
             ),
@@ -783,6 +805,7 @@ impl Loops {
                 result,
                 spent,
                 refused_by_person,
+                decided,
             } => {
                 let told = self.took_message(name, live.from, live.through)?;
                 let proposals = crate::proposals::checked(
@@ -818,6 +841,7 @@ impl Loops {
                     },
                     at: stamp(ended),
                 }];
+                record.extend(decisions_of(&live.run, decided, ended));
                 let pause = match &ending {
                     Ending::Refused { reason, .. } => {
                         Some(format!("admission refused its run: {reason}"))
@@ -932,6 +956,7 @@ impl Loops {
                 ending,
                 result,
                 spent,
+                decided,
                 ..
             } = judged
             {
@@ -956,6 +981,7 @@ impl Loops {
                     retry_at: None,
                     at: stamp(ended),
                 }];
+                record.extend(decisions_of(&person.run, decided, ended));
                 record.extend(asks_done(state, &proposals.events, &stamp(ended)));
                 record.extend(proposals.events);
                 self.commit(name, state, &record, None)?;
@@ -1130,26 +1156,24 @@ impl Loops {
             };
             let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
                 .map_err(LoopError::Runtime)?;
+            let glance = self.moment(|read| {
+                runx_runtime::run_record::glance(read, run)
+                    .map_err(|error| LoopError::Runtime(error.to_string()))
+            })?;
             // A run the person said no in that then failed has had their
             // answer: it moves past its batch, as one their no ended does.
             let refused_by_person =
                 matches!(ending, Ending::Failed { .. } | Ending::Unavailable { .. })
-                    && self
-                        .moment(|read| {
-                            runx_runtime::run_record::glance(read, run)
-                                .map_err(|error| LoopError::Runtime(error.to_string()))
-                        })?
-                        .answers
-                        .iter()
-                        .any(|answer| {
-                            answer.by.is_person()
-                                && answer.said == runx_runtime::run_record::Said::Declined
-                        });
+                    && glance.answers.iter().any(|answer| {
+                        answer.by.is_person()
+                            && answer.said == runx_runtime::run_record::Said::Declined
+                    });
             Ok(Judged::Ended {
                 ending,
                 result,
                 spent,
                 refused_by_person,
+                decided: glance.decisions(),
             })
         }
     }
@@ -2100,6 +2124,7 @@ impl Loops {
             (state.last_answered_at.as_deref(), None),
             (
                 &state.answers,
+                &state.decided,
                 crate::goal::goal_words(&file),
                 ends_words(&file)?,
             ),

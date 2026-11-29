@@ -37,6 +37,9 @@ pub(crate) struct History {
     pub(crate) proposed: Vec<Proposed>,
     /// Each answer to a proposal, in the record's order.
     pub(crate) answered: Vec<Answered>,
+    /// What the person decided in each run's turns, by the run, oldest
+    /// first (control.md 5c).
+    pub(crate) decided: BTreeMap<String, Vec<runx_runtime::run_record::Decision>>,
     /// Each message the person said to it, in the inbox's order.
     pub(crate) messages: Vec<Message>,
     /// What it let go to keep within its bound; none while it holds all.
@@ -170,6 +173,11 @@ impl History {
                 .map(|woke| woke.run.as_str())
                 .collect::<BTreeSet<_>>();
             self.told.retain(|run, _| held.contains(run.as_str()));
+            // A run let go takes what the person decided in it along: what
+            // the history holds of it is its whole.
+            let before = self.decided.values().map(Vec::len).sum::<usize>();
+            self.decided.retain(|run, _| held.contains(run.as_str()));
+            let_go.exchanges += before - self.decided.values().map(Vec::len).sum::<usize>();
         }
         if self.couldnt.len() > kept {
             for (at, _) in self.couldnt.drain(..self.couldnt.len() - kept) {
@@ -419,6 +427,13 @@ fn fold(
                 words,
                 changes,
             }),
+            RecordEvent::Decided {
+                run,
+                decisions,
+                at: when,
+            } if keeps(&when) => {
+                history.decided.entry(run).or_default().extend(decisions);
+            }
             _ => {}
         }
         Ok(())

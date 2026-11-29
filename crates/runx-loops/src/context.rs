@@ -53,7 +53,12 @@ pub(crate) fn wake(
     revision: &str,
     now: &str,
     (last_settled_at, late): (Option<&str>, Option<Value>),
-    (answers, goal, ends): (&[crate::state::Answer], Option<Value>, Option<Value>),
+    (answers, decided, goal, ends): (
+        &[crate::state::Answer],
+        &[crate::state::DecidedIn],
+        Option<Value>,
+        Option<Value>,
+    ),
     (date, start, end): (&str, &str, &str),
 ) -> Result<ContextEntry, LoopError> {
     let mut data = json!({
@@ -68,6 +73,9 @@ pub(crate) fn wake(
         "late": late,
         "answers": answers,
     });
+    if !decided.is_empty() {
+        data["decided"] = json!(decided);
+    }
     if let Some(goal) = goal {
         data["goal"] = goal;
     }
@@ -77,8 +85,17 @@ pub(crate) fn wake(
     }
     let mut summary =
         format!("Loop {name}: its brief, the time now, its day and when it last settled");
-    if !answers.is_empty() {
-        summary.push_str(", and how the person answered its latest proposals, in their words");
+    match (answers.is_empty(), decided.is_empty()) {
+        (false, false) => summary.push_str(
+            ", how the person answered its latest proposals, and what they decided in its latest runs, in their words",
+        ),
+        (false, true) => {
+            summary.push_str(", and how the person answered its latest proposals, in their words");
+        }
+        (true, false) => {
+            summary.push_str(", and what the person decided in its latest runs, in their words");
+        }
+        (true, true) => {}
     }
     entry(
         "runx.loop.wake",
@@ -397,4 +414,48 @@ pub(crate) fn batch(
         &format!("runx:loop:{name}/inbox@{from}..{through}"),
         now,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A loop's wake is told what the person decided in its latest runs, in
+    /// their words, so its next run doesn't ask or do again what they
+    /// already answered (control.md 5c).
+    #[test]
+    fn a_loops_wake_is_told_what_the_person_decided_in_its_latest_runs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let decided = [crate::state::DecidedIn {
+            run: "run_1".to_owned(),
+            decision: runx_runtime::run_record::Decision {
+                request: "approval".to_owned(),
+                asked: "Change notes/plan.md".to_owned(),
+                said: "declined".to_owned(),
+                words: Some("Leave the plan as it is.".to_owned()),
+            },
+            at: "2026-11-29T10:00:00Z".to_owned(),
+        }];
+        let woke = wake(
+            "harbor",
+            "Keep the plan current.",
+            "sha256:file",
+            "2026-11-30T10:00:00Z",
+            (None, None),
+            (&[], &decided, None, None),
+            ("2026-11-30", "2026-11-29T13:00:00Z", "2026-11-30T13:00:00Z"),
+        )?;
+        assert_eq!(
+            woke.summary.as_ref().map(|summary| summary.as_str()),
+            Some(
+                "Loop harbor: its brief, the time now, its day and when it last settled, and what the person decided in its latest runs, in their words"
+            )
+        );
+        assert_eq!(
+            serde_json::to_value(woke.data.get("decided"))?,
+            serde_json::json!([{"run": "run_1", "request": "approval", "asked": "Change notes/plan.md",
+                                "said": "declined", "words": "Leave the plan as it is.", "at": "2026-11-29T10:00:00Z"}])
+        );
+        Ok(())
+    }
 }

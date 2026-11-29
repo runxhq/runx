@@ -103,6 +103,16 @@ pub struct Pending {
     pub at: String,
 }
 
+/// What the person decided in one of the loop's runs: the run, and the
+/// decision as its record keeps it (control.md 5c).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DecidedIn {
+    pub run: String,
+    #[serde(flatten)]
+    pub decision: runx_runtime::run_record::Decision,
+    pub at: String,
+}
+
 /// A person's answer to a change or a new loop a run proposed.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Answer {
@@ -285,6 +295,10 @@ pub struct LoopState {
     pub proposals: BTreeMap<String, Pending>,
     /// How a person answered the loop's latest proposals, newest last.
     pub answers: Vec<Answer>,
+    /// What the person decided in the loop's latest runs, newest last: what
+    /// its next wake is told they decided, so it doesn't ask or do again
+    /// what they already answered (control.md 5c).
+    pub decided: Vec<DecidedIn>,
     pub reservations: BTreeMap<String, Reservation>,
     /// What settled runs spent, by day.
     pub spent: BTreeMap<String, u64>,
@@ -874,6 +888,16 @@ impl LoopState {
             RecordEvent::Unrevised { run, told, at, .. } => {
                 self.goal.revise_owed = None;
                 self.notice(&format!("{run}/unrevised"), Some(run), told, None, at);
+            }
+            RecordEvent::Decided { run, decisions, at } => {
+                self.decided
+                    .extend(decisions.iter().map(|decision| DecidedIn {
+                        run: run.clone(),
+                        decision: decision.clone(),
+                        at: at.clone(),
+                    }));
+                let excess = self.decided.len().saturating_sub(NOTICES);
+                self.decided.drain(..excess);
             }
         }
     }

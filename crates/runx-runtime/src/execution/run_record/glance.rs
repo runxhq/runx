@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use runx_contracts::{Actor, JsonValue, ModelCallUsage, ResolutionRequest};
+use runx_contracts::{Actor, JsonObject, JsonValue, ModelCallUsage, ResolutionRequest};
+use serde::{Deserialize, Serialize};
 
 use super::{HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id};
 use crate::kernel::store::{Read, Source, tree_of};
@@ -59,6 +60,136 @@ pub struct GivenAnswer {
     /// purchase pays with and what the person revised, or a question's
     /// answers.
     pub value: JsonValue,
+}
+
+/// A person's decision in a run, as a later turn of its conversation is
+/// told it: what they were asked, what they said, and their own words, so
+/// what they decided stays decided past the turn that asked (control.md
+/// 5c).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    /// What kind of request it answered: an `approval`, `questions` or a
+    /// `payment`.
+    pub request: String,
+    /// What they were asked, as the run asked them.
+    pub asked: String,
+    /// What their answer said ([`Said::label`]).
+    pub said: String,
+    /// Their words: why not, the changes they asked for, what they revised
+    /// or what they answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+}
+
+/// The most characters of what a person was asked that a decision keeps:
+/// enough to say which request it was, never the request's whole payload.
+const ASKED_MOST: usize = 240;
+
+impl GivenAnswer {
+    /// The person's decision this answer is, when it's one that a later turn
+    /// has to hold: a no, changes asked, an answer to questions, or a yes
+    /// that revised what ran. A plain yes, or a retry sent again, decided
+    /// nothing later turns read: what ran says so.
+    #[must_use]
+    pub fn decision(&self) -> Option<Decision> {
+        if !self.by.is_person() {
+            return None;
+        }
+        let value = self.value.as_object();
+        let field = |name: &str| {
+            value
+                .and_then(|value| value.get(name))
+                .and_then(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let words = match self.said {
+            Said::Declined => field("reason"),
+            Said::ChangesAsked => Some(field("changes")?),
+            Said::Answered => Some(answers_in(value?)?),
+            Said::Approved => Some(revised(value?.get("revise")?.as_object()?)?),
+            Said::Retry(_) => return None,
+        };
+        let (request, asked) = match self.request.as_ref() {
+            Some(ResolutionRequest::Approval { gate, .. }) => {
+                ("approval", gate.reason.as_str().to_owned())
+            }
+            Some(ResolutionRequest::Input { questions, .. }) => (
+                "questions",
+                questions
+                    .iter()
+                    .map(|question| question.prompt.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            Some(ResolutionRequest::Purchase { purchase, .. }) => (
+                "payment",
+                format!("{}#{}", purchase.skill.as_str(), purchase.method.as_str()),
+            ),
+            _ => return None,
+        };
+        Some(Decision {
+            request: request.to_owned(),
+            asked: within(asked.trim(), ASKED_MOST),
+            said: self.said.label().to_owned(),
+            words,
+        })
+    }
+}
+
+/// A question's answers in words: each by the id it was asked by.
+fn answers_in(answers: &JsonObject) -> Option<String> {
+    let lines = answers
+        .iter()
+        .filter_map(|(id, answer)| {
+            let answer = answer.as_object()?;
+            let said = [answer.get("option"), answer.get("text")]
+                .into_iter()
+                .flatten()
+                .filter_map(JsonValue::as_str)
+                .collect::<Vec<_>>()
+                .join(": ");
+            (!said.is_empty()).then(|| format!("{id}: {said}"))
+        })
+        .collect::<Vec<_>>();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// What a yes revised, field by field, as the person set it.
+fn revised(revise: &JsonObject) -> Option<String> {
+    let lines = revise
+        .iter()
+        .map(|(field, value)| match value {
+            JsonValue::String(text) => format!("{field}: {text}"),
+            value => format!(
+                "{field}: {}",
+                serde_json::to_string(value).unwrap_or_default()
+            ),
+        })
+        .collect::<Vec<_>>();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `text` within `most` characters, cut at a character with an ellipsis.
+fn within(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let cut = text.chars().take(most).collect::<String>();
+    format!("{}…", cut.trim_end())
+}
+
+impl RunGlance {
+    /// The person's decisions in the run's tree, oldest first.
+    #[must_use]
+    pub fn decisions(&self) -> Vec<Decision> {
+        self.answers
+            .iter()
+            .filter_map(GivenAnswer::decision)
+            .collect()
+    }
 }
 
 /// What an answer said, as a person reads it.

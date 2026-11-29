@@ -66,7 +66,7 @@ pub use crate::execution::skill_front::answered;
 pub(crate) use claim::retained_claim;
 pub(crate) use driver::driven;
 pub use driver::{DriverLock, drivers_held};
-pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
+pub use glance::{Decision, GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
     RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_summary,
     run_has_inputs, setup_choices, stopped,

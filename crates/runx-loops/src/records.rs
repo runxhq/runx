@@ -289,6 +289,15 @@ pub enum RecordEvent {
         retry_at: Option<String>,
         at: String,
     },
+    /// What the person decided in `run`'s turns, from its record, oldest
+    /// first, committed with its settlement: what later turns of its
+    /// conversation are told they decided, so a decision stays made past
+    /// the turn that asked it (control.md 5c).
+    Decided {
+        run: String,
+        decisions: Vec<runx_runtime::run_record::Decision>,
+        at: String,
+    },
     /// What `run` proposed, checked: `refused` says why it wasn't taken.
     /// `revision` is the revision of the loop's file the run ran under, the
     /// loop a change was proposed against.

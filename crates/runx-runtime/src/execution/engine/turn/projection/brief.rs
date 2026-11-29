@@ -21,8 +21,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use runx_contracts::{
-    AgentContextEnvelope, ContextEntry, ContextPurpose, ContextTrust, JsonObject, JsonValue,
-    TurnCallResult, TurnLocator,
+    AgentContextEnvelope, CallTarget, ContextEntry, ContextPurpose, ContextTrust, JsonObject,
+    JsonValue, TurnCallOutcome, TurnCallResult, TurnLocator,
 };
 
 use super::super::{TURN_COMPLETE_TOOL, TURN_READ_TOOL};
@@ -130,7 +130,7 @@ pub(crate) struct Shape<'a> {
 pub(crate) fn brief(
     task: &runx_contracts::schema::NonEmptyString,
     envelope: &AgentContextEnvelope,
-    calls: &[&TurnCallResult],
+    (calls, recorded): (&[&TurnCallResult], &[&TurnCallResult]),
     given: &mut BTreeSet<String>,
     shape: Shape<'_>,
 ) -> Result<Brief, String> {
@@ -196,6 +196,11 @@ pub(crate) fn brief(
         .map(|act| vec![act.purpose.as_str().to_owned()])
         .unwrap_or_default();
     asked.extend(said);
+    // What the person decided of the turn's calls is what it's asked from
+    // then on, after what they first said: in what it answers, never only in
+    // a call's result, where a model weighs it against what's above it and
+    // asks them which they meant (control.md 5c).
+    asked.extend(decided(recorded));
     let asked = asked.join("\n\n");
 
     // The system's: why, the job, what goes with it, and runx's rule.
@@ -568,7 +573,14 @@ fn conversation(entry: &ContextEntry) -> Vec<Said> {
     }
     for exchange in exchanges.iter().filter_map(JsonValue::as_object) {
         if field(exchange, "from").as_deref() == Some("person") {
-            if let Some(answered) = field(exchange, "answered") {
+            if let Some(said) = field(exchange, "decided") {
+                take(Said::Person(decision_words(
+                    field(exchange, "request").as_deref(),
+                    &field(exchange, "asked").unwrap_or_default(),
+                    &said,
+                    field(exchange, "words").as_deref(),
+                )));
+            } else if let Some(answered) = field(exchange, "answered") {
                 let accepted = exchange.get("accepted").and_then(JsonValue::as_bool) == Some(true);
                 // What was proposed, without why: why is runx's, said on its
                 // own turn, and in the person's words it reads as theirs.
@@ -576,11 +588,19 @@ fn conversation(entry: &ContextEntry) -> Vec<Said> {
                     || "your proposal".to_owned(),
                     |proposal| format!("your proposal of {}", proposal.words().0),
                 );
-                let words = field(exchange, "words")
-                    .map(|words| format!(", saying: {words}"))
-                    .unwrap_or_else(|| ".".to_owned());
-                let did = if accepted { "I accepted" } else { "I declined" };
-                take(Said::Person(format!("{did} {what}{words}")));
+                let words = field(exchange, "words");
+                // A no that asked for changes is the changes, never a
+                // refusal: the words are what to change.
+                let asked = exchange.get("changes").and_then(JsonValue::as_bool) == Some(true);
+                take(Said::Person(match (accepted, asked, words) {
+                    (false, true, Some(words)) => format!("I asked for changes to {what}: {words}"),
+                    (accepted, _, words) => {
+                        let did = if accepted { "I accepted" } else { "I declined" };
+                        let words = words
+                            .map_or_else(|| ".".to_owned(), |words| format!(", saying: {words}"));
+                        format!("{did} {what}{words}")
+                    }
+                }));
             } else if let Some(text) = field(exchange, "text") {
                 take(Said::Person(match field(exchange, "about") {
                     Some(about) => format!("On {about}'s page: {text}"),
@@ -631,6 +651,110 @@ fn messages(entry: &ContextEntry) -> Vec<String> {
             Some(format!("The person said{about}{identity}:\n{text}"))
         })
         .collect()
+}
+
+/// A decision the person made in an earlier turn, in their words: what they
+/// were asked, by the kind of request it was, and what they said.
+fn decision_words(request: Option<&str>, asked: &str, said: &str, words: Option<&str>) -> String {
+    let asked = match request {
+        Some("questions") => format!("Asked \"{asked}\""),
+        Some("payment") => format!("Asked to pay for {asked}"),
+        _ => format!("Asked to approve \"{asked}\""),
+    };
+    match (said, words) {
+        ("changes asked", Some(words)) => format!("{asked}, I asked for changes: {words}"),
+        ("declined", Some(words)) => format!("{asked}, I declined, saying: {words}"),
+        ("declined", None) => format!("{asked}, I declined."),
+        ("answered", Some(words)) => format!("{asked}, I answered:\n{words}"),
+        ("approved", Some(words)) => format!("{asked}, I approved it, changed so:\n{words}"),
+        (said, words) => match words {
+            Some(words) => format!("{asked}, I {said}: {words}"),
+            None => format!("{asked}, I {said}."),
+        },
+    }
+}
+
+/// What the person decided of a turn's calls, in the order the turn made
+/// them, each in their words: the changes they asked for, a no, and their
+/// answers to its questions.
+fn decided(calls: &[&TurnCallResult]) -> Vec<String> {
+    calls
+        .iter()
+        .filter_map(|call| {
+            let which = format!("call {} ({})", call.index, named(&call.target));
+            match &call.outcome {
+                TurnCallOutcome::ChangesAsked { changes } => Some(format!(
+                    "Then, asked to approve {which}, the person asked for changes to it:\n{changes}"
+                )),
+                TurnCallOutcome::Declined { said: Some(said) } => {
+                    Some(format!("Then the person declined {which}:\n{said}"))
+                }
+                TurnCallOutcome::Declined { said: None } => {
+                    Some(format!("Then the person declined {which}."))
+                }
+                TurnCallOutcome::Completed { output, .. } if call.target == CallTarget::Ask => {
+                    answered(output).map(|answer| {
+                        format!("Then, asked by {which}, the person answered:\n{answer}")
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// A call's target as its agent's results name it.
+fn named(target: &CallTarget) -> String {
+    match target {
+        CallTarget::Tool { tool } => tool.as_str().to_owned(),
+        CallTarget::Operation { operation, .. } => operation.as_str().to_owned(),
+        CallTarget::Skill {
+            skill,
+            method: Some(method),
+            ..
+        } => format!("{skill}#{method}"),
+        CallTarget::Skill { skill, .. } => skill.as_str().to_owned(),
+        CallTarget::Ask => "ask".to_owned(),
+        CallTarget::Load => "load".to_owned(),
+        CallTarget::Script => "script".to_owned(),
+        CallTarget::Wait { .. } => "wait".to_owned(),
+        CallTarget::Read { .. } => "read".to_owned(),
+    }
+}
+
+/// The person's answer to an ask, in words: each question's answer, by the
+/// id the turn gave it, or their yes or no and what they said with it.
+fn answered(output: &JsonObject) -> Option<String> {
+    if let Some(JsonValue::Object(answers)) = output.get("answers") {
+        let lines = answers
+            .iter()
+            .filter_map(|(id, answer)| {
+                let answer = answer.as_object()?;
+                let said = [answer.get("option"), answer.get("text")]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(JsonValue::as_str)
+                    .collect::<Vec<_>>()
+                    .join(": ");
+                (!said.is_empty()).then(|| format!("{id}: {said}"))
+            })
+            .collect::<Vec<_>>();
+        return (!lines.is_empty()).then(|| lines.join("\n"));
+    }
+    let decision = output.get("approval_decision")?.as_object()?;
+    let decision = match decision.get("data") {
+        Some(JsonValue::Object(data)) => data,
+        _ => decision,
+    };
+    let yes = match decision.get("approved")? {
+        JsonValue::Bool(approved) => *approved,
+        _ => return None,
+    };
+    let word = if yes { "yes" } else { "no" };
+    Some(match decision.get("reason").and_then(JsonValue::as_str) {
+        Some(reason) => format!("{word}: {reason}"),
+        None => word.to_owned(),
+    })
 }
 
 /// The two kinds of entry memory makes, the person's words and what was
@@ -753,7 +877,7 @@ mod tests {
         brief(
             &task.into(),
             envelope,
-            &[],
+            (&[], &[]),
             &mut BTreeSet::new(),
             Shape {
                 can_read: true,
@@ -930,7 +1054,7 @@ mod tests {
                 serde_json::json!({"source_id": "in_1"}),
                 vec![],
             )?,
-            &[],
+            (&[], &[]),
             &mut BTreeSet::new(),
             Shape {
                 can_read: false,
@@ -974,6 +1098,170 @@ mod tests {
             built.opening,
             format!(
                 "<asked>\nThe person said (about shipwright), in message/run_message_1:\n{said}\n</asked>\n\n\
+                 Answer what was asked in <asked>, working as <task> says."
+            )
+        );
+        Ok(())
+    }
+
+    /// What the person decided in an earlier turn is theirs in the
+    /// conversation, in their words, between what they said and what runx
+    /// said back; changes asked of a proposal are the changes, never a no.
+    #[test]
+    fn what_the_person_decided_in_an_earlier_turn_is_theirs_in_the_conversation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut exchanges = entry(
+            EXCHANGES_TYPE,
+            serde_json::json!({"loop": "runx", "earlier": 0, "exchanges": [
+                {"from": "person", "text": "Remember that I prefer British English."},
+                {"from": "person", "run": "run_1", "decided": "changes asked", "request": "approval",
+                 "asked": "Keep these exact words", "words": "Say Australian English, not British."},
+                {"from": "person", "run": "run_1", "decided": "answered", "request": "questions",
+                 "asked": "Which spelling?", "words": "spelling: Australian"},
+                {"from": "person", "run": "run_1", "decided": "declined", "request": "approval",
+                 "asked": "Change notes/plan.md"},
+                {"from": "runx", "run": "run_1", "text": "I'll remember Australian English."},
+                {"from": "runx", "run": "run_2", "proposed": "run_2/change/rates-eu",
+                 "proposal": {"kind": "change", "loop": "rates-eu", "inputs": {"feed": "feeds/europe.csv"}, "why": "its feed is missing"}},
+                {"from": "person", "answered": "run_2/change/rates-eu", "accepted": false, "changes": true, "words": "Use feeds/eu-2.csv."},
+            ]}),
+        )?;
+        exchanges.labels.purpose = ContextPurpose::Observation;
+        exchanges.labels.trust = ContextTrust::UntrustedEvidence;
+        let built = brief_of(
+            &envelope(
+                "## Agent task: converse\n\nAnswer them.\n",
+                serde_json::json!({}),
+                vec![exchanges],
+            )?,
+            "converse",
+        )?;
+        assert_eq!(
+            built.earlier,
+            vec![
+                Said::Person(
+                    "Remember that I prefer British English.\n\n\
+                     Asked to approve \"Keep these exact words\", I asked for changes: Say Australian English, not British.\n\n\
+                     Asked \"Which spelling?\", I answered:\nspelling: Australian\n\n\
+                     Asked to approve \"Change notes/plan.md\", I declined."
+                        .into()
+                ),
+                Said::Runx(
+                    "I'll remember Australian English.\n\nI proposed a change to rates-eu, its inputs to {\"feed\":\"feeds/europe.csv\"}, because its feed is missing."
+                        .into()
+                ),
+            ]
+        );
+        assert!(
+            built.opening.starts_with(
+                "I asked for changes to your proposal of a change to rates-eu, its inputs to {\"feed\":\"feeds/europe.csv\"}: Use feeds/eu-2.csv.\n\n"
+            ),
+            "{}",
+            built.opening
+        );
+        Ok(())
+    }
+
+    /// What the person decided of the turn's calls is part of what it's
+    /// asked from then on, after what they first said, in their words and
+    /// in the order the turn made the calls: a model that read them only in
+    /// a call's result weighed them against what was above it and asked the
+    /// person which they meant (control.md 5c).
+    #[test]
+    fn what_the_person_decided_of_the_turns_calls_is_what_it_is_asked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let said = "Write notes/plan.md: five steps, each a paragraph.";
+        let message = entry(
+            MESSAGE_TYPE,
+            serde_json::json!({"messages": [{"text": said, "identity": "message/run_message_1"}]}),
+        )?;
+        let call = |index: u32, target: CallTarget, outcome: TurnCallOutcome| TurnCallResult {
+            index,
+            target,
+            input_digest: "sha256:input".into(),
+            call_id: None,
+            outcome,
+        };
+        let write = || CallTarget::Tool {
+            tool: "fs.write".into(),
+        };
+        let answers = match serde_json::from_value(serde_json::json!({
+            "answers": {"english": {"option": "Australian English"}, "note": {"text": "for every reply"}}
+        }))? {
+            JsonValue::Object(answers) => answers,
+            other => return Err(format!("{other:?}").into()),
+        };
+        let recorded = [
+            call(
+                0,
+                write(),
+                TurnCallOutcome::Declined {
+                    said: Some("Not yet.".into()),
+                },
+            ),
+            call(
+                1,
+                write(),
+                TurnCallOutcome::ChangesAsked {
+                    changes: "Three steps, one sentence each.".into(),
+                },
+            ),
+            call(
+                2,
+                CallTarget::Ask,
+                TurnCallOutcome::Completed {
+                    output: answers,
+                    receipt_id: "sha256:receipt".into(),
+                    artifacts: Default::default(),
+                    person: Vec::new(),
+                },
+            ),
+            call(
+                3,
+                CallTarget::Skill {
+                    skill: "runx/memory".into(),
+                    method: Some("remember".into()),
+                    bound: None,
+                },
+                TurnCallOutcome::ChangesAsked {
+                    changes: "Say Australian English.".into(),
+                },
+            ),
+            call(
+                4,
+                CallTarget::Tool {
+                    tool: "fs.edit".into(),
+                },
+                TurnCallOutcome::Declined { said: None },
+            ),
+        ];
+        let recorded = recorded.iter().collect::<Vec<_>>();
+        let built = brief(
+            &"converse".into(),
+            &envelope(
+                "## Agent task: converse\n\nAnswer the person.\n",
+                serde_json::json!({}),
+                vec![message],
+            )?,
+            (&[], &recorded),
+            &mut BTreeSet::new(),
+            Shape {
+                can_read: true,
+                rounds: None,
+                by_tool: true,
+                reaches_memory: true,
+                now: None,
+            },
+        )?;
+        assert_eq!(
+            built.opening,
+            format!(
+                "<asked>\nThe person said, in message/run_message_1:\n{said}\n\n\
+                 Then the person declined call 0 (fs.write):\nNot yet.\n\n\
+                 Then, asked to approve call 1 (fs.write), the person asked for changes to it:\nThree steps, one sentence each.\n\n\
+                 Then, asked by call 2 (ask), the person answered:\nenglish: Australian English\nnote: for every reply\n\n\
+                 Then, asked to approve call 3 (runx/memory#remember), the person asked for changes to it:\nSay Australian English.\n\n\
+                 Then the person declined call 4 (fs.edit).\n</asked>\n\n\
                  Answer what was asked in <asked>, working as <task> says."
             )
         );

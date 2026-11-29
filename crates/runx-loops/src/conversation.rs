@@ -345,120 +345,145 @@ impl Loops {
         before: u64,
         room: &runx_runtime::ConversationRoom,
     ) -> Result<(Vec<Value>, usize), LoopError> {
-        // Each exchange's place: the inbox event it goes with, then a
-        // person's answer before that event's message, the message, and
-        // what the run that took it said, each kept in its record's order
-        // by a stable sort.
-        const ANSWER: u8 = 0;
-        const MESSAGE: u8 = 1;
-        const RUN: u8 = 2;
         let history = self.history(read, name)?;
-        let mut all = Vec::new();
-        // Each message by its inbox version and its place in the store's
-        // commit order, which places an answer among them whatever their
-        // times say.
-        let mut sent = Vec::new();
-        for message in &history.messages {
-            if let InboxEvent::Message { text, about, .. } = &message.event
-                && message.version < before
-            {
-                sent.push((message.version, message.sequence));
-                all.push((
-                    (message.version, MESSAGE),
-                    json!({ "at": message.at, "from": "person", "text": text, "about": about }),
-                ));
-            }
-        }
-        // The last inbox event each wake took.
-        let took = history
-            .runs
-            .iter()
-            .filter_map(|woke| Some((woke.run.as_str(), woke.batch?.1)))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        for proposed in &history.proposed {
-            // A reply is given only by a wake that took a message.
-            let place = (
-                took.get(proposed.run.as_str()).copied().unwrap_or(u64::MAX),
-                RUN,
-            );
-            let (at, run, id, proposal) = (
-                &proposed.at,
-                &proposed.run,
-                &proposed.id,
-                &proposed.proposal,
-            );
-            let exchange = match proposal {
-                Proposal::Reply { text } => {
-                    json!({ "at": at, "from": name.as_str(), "run": run, "text": text })
-                }
-                Proposal::Change { .. }
-                | Proposal::Start { .. }
-                | Proposal::Remove { .. }
-                | Proposal::NewLoop { .. }
-                | Proposal::Done { .. } => {
-                    json!({ "at": at, "from": name.as_str(), "run": run, "proposed": id, "proposal": proposal })
-                }
-                Proposal::Wake { .. } | Proposal::Notice { .. } => continue,
-            };
-            all.push((place, exchange));
-        }
-        let mut answered = std::collections::BTreeSet::new();
-        for answer in &history.answered {
-            // An answer comes before the first message committed after it.
-            let place = sent
-                .iter()
-                .find(|(_, sequence)| *sequence > answer.sequence)
-                .map_or(u64::MAX, |(version, _)| *version);
-            let mut said = json!({ "at": answer.at, "from": "person", "answered": answer.id, "accepted": answer.accepted, "words": answer.words });
-            // A no that asked for changes says so: their words are what to
-            // change, never why not (control.md 5b).
-            if answer.changes {
-                said["changes"] = json!(true);
-            }
-            all.push(((place, ANSWER), said));
-            answered.insert(answer.id.clone());
-        }
-        for (_, exchange) in &mut all {
-            if let Some(id) = exchange["proposed"].as_str()
-                && !answered.contains(id)
-            {
-                exchange["waits"] = Value::String(format!(
-                    "on the person: `runx loop accept {name} {id}` takes it"
-                ));
-            }
-        }
-        all.sort_by_key(|(place, _)| *place);
-        let mut all: Vec<Value> = all.into_iter().map(|(_, exchange)| exchange).collect();
-        for exchange in &mut all {
-            if let Some(object) = exchange.as_object_mut() {
-                object.retain(|_, value| !value.is_null());
-            }
-        }
-        let mut kept = Vec::new();
-        let mut bytes = 0;
-        for exchange in all.iter().rev() {
-            let mut exchange = exchange.clone();
-            if let Some(text) = exchange["text"].as_str()
-                && text.len() > room.exchange_text
-            {
-                exchange["text"] = Value::String(format!(
-                    "{}… (cut: its run's record holds it whole)",
-                    cut(text, room.exchange_text)
-                ));
-            }
-            let size = exchange.to_string().len();
-            if kept.len() == EXCHANGES || bytes + size > room.exchanges {
-                break;
-            }
-            bytes += size;
-            kept.push(exchange);
-        }
-        // Those the history let go came earlier still.
-        let earlier =
-            all.len() - kept.len() + history.let_go.as_ref().map_or(0, |let_go| let_go.exchanges);
-        kept.reverse();
-        Ok((kept, earlier))
+        Ok(exchanges_of(name, &history, before, room))
     }
+}
+
+/// Loop `name`'s exchanges in `history` before its inbox's version `before`,
+/// within `room`, as [`Loops::exchanges`] gives them.
+fn exchanges_of(
+    name: &LoopName,
+    history: &crate::history::History,
+    before: u64,
+    room: &runx_runtime::ConversationRoom,
+) -> (Vec<Value>, usize) {
+    // Each exchange's place: the inbox event it goes with, then a
+    // person's answer before that event's message, the message, what
+    // the person decided in the run that took it, and what that run
+    // said, each kept in its record's order by a stable sort.
+    const ANSWER: u8 = 0;
+    const MESSAGE: u8 = 1;
+    const DECIDED: u8 = 2;
+    const RUN: u8 = 3;
+    let mut all = Vec::new();
+    // Each message by its inbox version and its place in the store's
+    // commit order, which places an answer among them whatever their
+    // times say.
+    let mut sent = Vec::new();
+    for message in &history.messages {
+        if let InboxEvent::Message { text, about, .. } = &message.event
+            && message.version < before
+        {
+            sent.push((message.version, message.sequence));
+            all.push((
+                (message.version, MESSAGE),
+                json!({ "at": message.at, "from": "person", "text": text, "about": about }),
+            ));
+        }
+    }
+    // The last inbox event each wake took.
+    let took = history
+        .runs
+        .iter()
+        .filter_map(|woke| Some((woke.run.as_str(), woke.batch?.1)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for proposed in &history.proposed {
+        // A reply is given only by a wake that took a message.
+        let place = (
+            took.get(proposed.run.as_str()).copied().unwrap_or(u64::MAX),
+            RUN,
+        );
+        let (at, run, id, proposal) = (
+            &proposed.at,
+            &proposed.run,
+            &proposed.id,
+            &proposed.proposal,
+        );
+        let exchange = match proposal {
+            Proposal::Reply { text } => {
+                json!({ "at": at, "from": name.as_str(), "run": run, "text": text })
+            }
+            Proposal::Change { .. }
+            | Proposal::Start { .. }
+            | Proposal::Remove { .. }
+            | Proposal::NewLoop { .. }
+            | Proposal::Done { .. } => {
+                json!({ "at": at, "from": name.as_str(), "run": run, "proposed": id, "proposal": proposal })
+            }
+            Proposal::Wake { .. } | Proposal::Notice { .. } => continue,
+        };
+        all.push((place, exchange));
+    }
+    // What the person decided in a run's turns comes before what the
+    // run said after it, so a later turn holds it as theirs: a decision
+    // only the run that asked it held was lost to every turn after it
+    // (control.md 5c).
+    for (run, decisions) in &history.decided {
+        let place = (took.get(run.as_str()).copied().unwrap_or(u64::MAX), DECIDED);
+        for decision in decisions {
+            all.push((
+                place,
+                json!({ "from": "person", "run": run, "decided": decision.said, "request": decision.request, "asked": decision.asked, "words": decision.words }),
+            ));
+        }
+    }
+    let mut answered = std::collections::BTreeSet::new();
+    for answer in &history.answered {
+        // An answer comes before the first message committed after it.
+        let place = sent
+            .iter()
+            .find(|(_, sequence)| *sequence > answer.sequence)
+            .map_or(u64::MAX, |(version, _)| *version);
+        let mut said = json!({ "at": answer.at, "from": "person", "answered": answer.id, "accepted": answer.accepted, "words": answer.words });
+        // A no that asked for changes says so: their words are what to
+        // change, never why not (control.md 5b).
+        if answer.changes {
+            said["changes"] = json!(true);
+        }
+        all.push(((place, ANSWER), said));
+        answered.insert(answer.id.clone());
+    }
+    for (_, exchange) in &mut all {
+        if let Some(id) = exchange["proposed"].as_str()
+            && !answered.contains(id)
+        {
+            exchange["waits"] = Value::String(format!(
+                "on the person: `runx loop accept {name} {id}` takes it"
+            ));
+        }
+    }
+    all.sort_by_key(|(place, _)| *place);
+    let mut all: Vec<Value> = all.into_iter().map(|(_, exchange)| exchange).collect();
+    for exchange in &mut all {
+        if let Some(object) = exchange.as_object_mut() {
+            object.retain(|_, value| !value.is_null());
+        }
+    }
+    let mut kept = Vec::new();
+    let mut bytes = 0;
+    for exchange in all.iter().rev() {
+        let mut exchange = exchange.clone();
+        if let Some(text) = exchange["text"].as_str()
+            && text.len() > room.exchange_text
+        {
+            exchange["text"] = Value::String(format!(
+                "{}… (cut: its run's record holds it whole)",
+                cut(text, room.exchange_text)
+            ));
+        }
+        let size = exchange.to_string().len();
+        if kept.len() == EXCHANGES || bytes + size > room.exchanges {
+            break;
+        }
+        bytes += size;
+        kept.push(exchange);
+    }
+    // Those the history let go came earlier still.
+    let earlier =
+        all.len() - kept.len() + history.let_go.as_ref().map_or(0, |let_go| let_go.exchanges);
+    kept.reverse();
+    (kept, earlier)
 }
 
 /// How each message of loop `name`'s `history` is answered, by its
@@ -729,6 +754,99 @@ fn counted(counts: &RunCounts, now: DateTime<Utc>) -> String {
 mod tests {
     use super::*;
     use crate::records::RecordEvent;
+
+    /// What the person decided in a run's turns is one of the conversation's
+    /// exchanges, after the message the run took and before what it said:
+    /// a turn after it holds the decision as the person's, never only the
+    /// run that asked it (control.md 5c).
+    #[test]
+    fn what_the_person_decided_in_a_run_comes_between_their_message_and_its_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::history::{History, Message, Proposed, Woke};
+        let at = |minute: u32| format!("2026-11-29T10:{minute:02}:00Z");
+        let decision = |said: &str, words: &str| runx_runtime::run_record::Decision {
+            request: "approval".to_owned(),
+            asked: "Keep these words".to_owned(),
+            said: said.to_owned(),
+            words: Some(words.to_owned()),
+        };
+        let mut history = History::default();
+        history.messages = vec![Message {
+            version: 1,
+            sequence: 1,
+            at: at(0),
+            event: InboxEvent::Message {
+                identity: "message/run_message_1".to_owned(),
+                by: runx_contracts::Actor::person_at_terminal("kam".into()),
+                text: "Remember that I prefer British English.".to_owned(),
+                about: None,
+                changes_to: None,
+            },
+        }];
+        history.runs = vec![Woke {
+            run: "run_1".to_owned(),
+            started: at(1),
+            batch: Some((1, 1)),
+            woken_by: runx_contracts::views::WokenBy {
+                kind: runx_contracts::views::WakeKind::Person,
+                name: None,
+                by: None,
+                events: 1,
+                retried_by: None,
+            },
+            late: None,
+            ended: None,
+        }];
+        history.proposed = vec![Proposed {
+            at: at(3),
+            run: "run_1".to_owned(),
+            id: "run_1/reply".to_owned(),
+            revision: "sha256:file".to_owned(),
+            proposal: Proposal::Reply {
+                text: "I'll remember Australian English.".to_owned(),
+            },
+        }];
+        history.decided = std::collections::BTreeMap::from([(
+            "run_1".to_owned(),
+            vec![
+                decision("changes asked", "Say Australian English, not British."),
+                decision("approved", "text: I prefer Australian English."),
+            ],
+        )]);
+        let room = runx_runtime::ConversationRoom {
+            exchanges: 1 << 20,
+            exchange_text: 1 << 12,
+            workspace: 1 << 12,
+            returned: 1 << 12,
+            about: 1 << 12,
+        };
+        let (exchanges, earlier) = exchanges_of(&LoopName::new("runx")?, &history, 2, &room);
+        assert_eq!(earlier, 0);
+        let said = exchanges
+            .iter()
+            .map(|exchange| {
+                exchange["decided"]
+                    .as_str()
+                    .or_else(|| exchange["text"].as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            said,
+            [
+                "Remember that I prefer British English.",
+                "changes asked",
+                "approved",
+                "I'll remember Australian English.",
+            ]
+        );
+        assert_eq!(
+            exchanges[1],
+            json!({"from": "person", "run": "run_1", "decided": "changes asked", "request": "approval", "asked": "Keep these words", "words": "Say Australian English, not British."})
+        );
+        Ok(())
+    }
 
     /// A loop is named by its whole name, whatever its case, and never by a
     /// longer word that holds it.

@@ -292,10 +292,13 @@ impl Drive {
             let mut given = BTreeSet::new();
             let invocation = calls.turn.invocation();
             let now = crate::time::now_in_words();
+            // Every call the turn recorded, its earlier passes' too: what the
+            // person decided of each is what the turn is asked from then on.
+            let recorded = recorded_calls.iter().collect::<Vec<_>>();
             let prompt = build_prompt(
                 &invocation.task,
                 &invocation.envelope,
-                &earlier,
+                (&earlier, &recorded),
                 &mut given,
                 brief::Shape {
                     can_read: !single_round,
@@ -1078,7 +1081,7 @@ fn calls_memory(tool: &runx_contracts::TurnTool) -> bool {
 fn build_prompt(
     task: &runx_contracts::schema::NonEmptyString,
     envelope: &runx_contracts::AgentContextEnvelope,
-    calls: &[&TurnCallResult],
+    calls: (&[&TurnCallResult], &[&TurnCallResult]),
     given: &mut BTreeSet<String>,
     shape: brief::Shape<'_>,
 ) -> Result<Prompt, DriveError> {
@@ -1178,7 +1181,7 @@ mod tests {
         let prompt = build_prompt(
             &non_empty("review"),
             &envelope,
-            &[],
+            (&[], &[]),
             &mut BTreeSet::new(),
             brief::Shape {
                 can_read: true,
@@ -1209,7 +1212,7 @@ mod tests {
             let prompt = build_prompt(
                 &non_empty("review"),
                 &envelope,
-                &[],
+                (&[], &[]),
                 &mut BTreeSet::new(),
                 brief::Shape {
                     can_read,
@@ -1299,7 +1302,7 @@ mod tests {
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("classify"),
             &envelope,
-            &[],
+            (&[], &[]),
             &mut BTreeSet::new(),
             brief::Shape {
                 can_read: true,
@@ -1387,7 +1390,7 @@ mod tests {
         } = build_prompt(
             &non_empty("review"),
             &envelope,
-            &[],
+            (&[], &[]),
             &mut BTreeSet::new(),
             brief::Shape {
                 can_read: true,
@@ -1463,7 +1466,7 @@ mod tests {
         let Prompt { turns: bare, .. } = build_prompt(
             &non_empty("review"),
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
-            &[],
+            (&[], &[]),
             &mut BTreeSet::new(),
             brief::Shape {
                 can_read: true,
@@ -1514,7 +1517,7 @@ mod tests {
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
-            &[&call, &long],
+            (&[&call, &long], &[]),
             &mut BTreeSet::new(),
             brief::Shape {
                 can_read: true,
@@ -1581,7 +1584,7 @@ mod tests {
         let Prompt { turns: prompt, .. } = build_prompt(
             &non_empty("review"),
             &prompt_envelope("Review", JsonObject::new(), Vec::new()),
-            &[&load(0)?, &load(1)?],
+            (&[&load(0)?, &load(1)?], &[]),
             &mut given,
             brief::Shape {
                 can_read: true,
