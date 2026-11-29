@@ -48,10 +48,11 @@ mod postgres;
 #[cfg(feature = "store")]
 mod redis;
 mod request;
+mod series;
 mod sqlite;
 
 use model::{Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer};
-use request::{Append, Batch, Input, Key, ListKeys, ReadEvents, Request, SearchKeys};
+use request::{Append, Batch, Input, Key, ListKeys, ReadEvents, Request, SearchKeys, Selection};
 pub(crate) use sqlite::Watched;
 
 /// What confirms a store append: the store holds the reported event under
@@ -828,6 +829,102 @@ pub(crate) fn lay_down_private_history(
     store.append_history(&appends)
 }
 
+/// A series read (`series.rs`): every day the stream keeps, by its newest
+/// event, gives where spans end, when it was last measured and its first
+/// day; then each day the read measures, and each day it was asked how
+/// it's kept, is read whole and folded.
+fn read_series(
+    backend: &mut dyn Backend,
+    name: &str,
+    read: &request::Series<'_>,
+) -> Result<JsonValue, StoreError> {
+    let version = read.asked.version;
+    let (mut edge, mut as_of, mut first_day) = (None::<i64>, None::<i64>, None::<i64>);
+    let mut cursor = None::<String>;
+    loop {
+        let (page, more) = backend.keys(&ListKeys {
+            stream: read.stream,
+            types: Vec::new(),
+            selection: Selection::default(),
+            prefix: None,
+            limit: 100,
+            cursor: cursor.as_deref(),
+        })?;
+        for listed in &page {
+            let Some(start) = series::day_of(&listed.key) else {
+                continue;
+            };
+            if listed.last.data.get("version").and_then(JsonValue::as_u64) != Some(version) {
+                continue;
+            }
+            let committed = crate::time::millis_of(&listed.last.committed_at).unwrap_or(start);
+            let closed = listed.last.data.get("final").and_then(JsonValue::as_bool) == Some(true);
+            let through = if closed {
+                start + series::DAY
+            } else {
+                (committed.div_euclid(series::HOUR) * series::HOUR).min(start + series::DAY)
+            };
+            edge = Some(edge.map_or(through, |held: i64| held.max(through)));
+            as_of = Some(as_of.map_or(committed, |held: i64| held.max(committed)));
+            first_day = Some(first_day.map_or(start, |held: i64| held.min(start)));
+        }
+        match (more, page.last()) {
+            (true, Some(last)) => cursor = Some(model::list_cursor(last)?),
+            _ => break,
+        }
+    }
+    let (fold_from, fold_to, plan_from, plan_to) =
+        series::needed(&read.asked, edge, crate::time::now_millis())?;
+    let mut days = std::collections::BTreeMap::new();
+    let mut kept = Vec::new();
+    let mut day = fold_from.min(plan_from);
+    while day < fold_to.max(plan_to) {
+        let key = series::key_of(day);
+        let at = Key {
+            stream: read.stream,
+            key: &key,
+        };
+        let state = backend.state(at)?;
+        let mut folded = None;
+        if state.version > 0 {
+            let (mut events, mut after) = (Vec::new(), 0);
+            loop {
+                let (page, more) = backend.events(&ReadEvents {
+                    at,
+                    limit: 500,
+                    after_version: Some(after),
+                })?;
+                after = page.last().map_or(after, |event| event.version);
+                let read_none = page.is_empty();
+                events.extend(page);
+                if !more || read_none {
+                    break;
+                }
+            }
+            folded = series::fold(day, &events, version);
+        }
+        if (plan_from..plan_to).contains(&day) {
+            let state_name = match (&folded, state.version) {
+                (_, 0) => "not_kept",
+                (None, _) => "other_version",
+                (Some(held), _) if held.closed => "final",
+                _ => "open",
+            };
+            kept.push(series::Kept {
+                start: day,
+                version: state.version,
+                state: state_name,
+            });
+        }
+        if let Some(held) = folded {
+            days.insert(day, held);
+        }
+        day += series::DAY;
+    }
+    let fields = series::answer(&read.asked, &days, edge, as_of, first_day, &kept)?;
+    model::series_result(name, read.stream, fields)
+}
+
 /// The store, as the kernel drives it.
 pub(crate) struct Store<'a> {
     pub call: &'a AdmittedCall<'a>,
@@ -888,6 +985,7 @@ impl Store<'_> {
                 let (keys, has_more) = backend.keys(&list)?;
                 model::listed_result(name, list.stream, &keys, has_more)
             }
+            Request::Series(read) => read_series(&mut *backend, name, &read),
             Request::Search(search) => {
                 if Kind::of(self.call.connector) != Kind::Private {
                     return Err(StoreError::invalid(

@@ -2,6 +2,8 @@
 //! (`store.md`): one shape per operation, each naming the stream and key it
 //! covers, the backend that served it, and the digests a receipt binds.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::json::MAX_PORTABLE_INTEGER;
@@ -39,6 +41,7 @@ pub enum StoreResult {
     Inspected(StoreInspected),
     Listed(StoreListed),
     Searched(StoreSearched),
+    Series(StoreSeriesRead),
 }
 
 /// Every answer's schema.
@@ -85,6 +88,12 @@ pub enum StoreListOperation {
 pub enum StoreSearchOperation {
     #[serde(rename = "keys.search")]
     KeysSearch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum StoreSeriesOperation {
+    #[serde(rename = "series.read")]
+    SeriesRead,
 }
 
 /// An append that landed: `committed`, or `replayed`, the same idempotency
@@ -354,6 +363,146 @@ pub struct StoreSearched {
     /// At most 100, a search's largest page.
     pub matches: BoundedVec<StoreMatch, 0, 100>,
     pub next_cursor: Option<String>,
+}
+
+/// A series read over a span (`store.md`, a series): each measure over the
+/// span asked against the span of the same length just before, its points,
+/// the items in it, and how each of its days is kept. Its fields are null and
+/// its lists empty when the stream keeps nothing yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesRead {
+    pub schema: StoreResultSchema,
+    pub operation: StoreSeriesOperation,
+    pub stream: StoreStream,
+    pub backend: StoreBackend,
+    pub result_digest: Digest,
+    /// The end of the last whole hour measured, where every span ends.
+    pub measured_through: Option<IsoDateTime>,
+    /// When the newest measure was kept.
+    pub as_of: Option<IsoDateTime>,
+    /// The first day the stream keeps under the version asked.
+    pub first_day: Option<IsoDate>,
+    pub span: Option<StoreSeriesSpan>,
+    pub measures: Vec<StoreSeriesMeasure>,
+    /// Each measure's points over the span, by its key.
+    pub points: BTreeMap<String, Vec<StoreSeriesPoint>>,
+    /// Each list of items asked for, the items within the span, by its name.
+    pub items: BTreeMap<String, Vec<JsonObject>>,
+    /// Each day of the span, how it's kept, so a refresh fetches only what isn't.
+    pub days: Vec<StoreSeriesDay>,
+}
+
+/// The span measured, in whole hours, and the span before it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesSpan {
+    pub from: IsoDateTime,
+    pub to: IsoDateTime,
+    /// As a person reads it, in the offset it was asked in: "22 to 28 Nov".
+    pub words: String,
+    pub grain: StoreSeriesGrain,
+    pub previous: StoreSeriesBounds,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesBounds {
+    pub from: IsoDateTime,
+    pub to: IsoDateTime,
+    pub words: String,
+}
+
+/// What a span is charted in: each hour, or each UTC day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreSeriesGrain {
+    Hour,
+    Day,
+}
+
+/// How a measure adds up over a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreSeriesKind {
+    /// Its parts added.
+    Sum,
+    /// Lists of ids, each counted once.
+    Distinct,
+    /// A day's value averaged over the whole closed days.
+    Average,
+    /// A state, read at the span's end against its start.
+    Standing,
+    /// One sum of another, in percent; its change in points.
+    Share,
+}
+
+/// One measure over the span. `change` is in percent, or for a share in
+/// points, and given only when both spans are kept whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesMeasure {
+    pub key: String,
+    pub kind: StoreSeriesKind,
+    pub value: Option<f64>,
+    pub previous: Option<f64>,
+    pub change: Option<f64>,
+    /// Both spans kept whole.
+    pub whole: bool,
+    /// What it covered against what, and what isn't kept and why.
+    pub words: String,
+    pub gaps: Vec<StoreSeriesGap>,
+}
+
+/// Part of a span a measure has nothing for, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesGap {
+    pub from: IsoDateTime,
+    pub to: IsoDateTime,
+    pub why: StoreSeriesGapReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreSeriesGapReason {
+    /// No day is kept there under the version asked.
+    NotKept,
+    /// The measure is kept by whole UTC days, and the span covers part of one.
+    ByDayOnly,
+    /// Its hours there weren't measured.
+    NotByTheHour,
+}
+
+/// One point: `at` an hour ("2026-11-29T21") or a UTC date, `value` null
+/// where it isn't kept whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesPoint {
+    pub at: String,
+    pub value: Option<f64>,
+}
+
+/// How one day of the span is kept, with its key's version, which an append
+/// to it expects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreSeriesDay {
+    pub day: IsoDate,
+    pub state: StoreSeriesDayState,
+    pub version: StoreVersion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreSeriesDayState {
+    /// Closed and measured whole: never fetched again.
+    Final,
+    /// Measured, and measured again until it's final.
+    Open,
+    /// Kept under another version of the view's measures only.
+    OtherVersion,
+    NotKept,
 }
 
 #[cfg(test)]

@@ -327,6 +327,50 @@ operations:
     result_fields: [schema, operation, stream, backend, result_digest, keys, next_cursor]
     implementation:
       store: {}
+  series.read:
+    description: "Read a series, a stream whose keys are UTC days each holding the day's measures as events of {version, final, values, hours, items}, over any span: from and to as UTC dates or ISO 8601 instants, or the last hours or days measured. Each measure is taken from whole closed days and the hours of part days, against the span of the same length before, with its points, the items within the span, words naming what it covered and what isn't kept, and how each day asked is kept, with its key's version. It calls no source."
+    verb: read
+    scopes: [store.read]
+    # Runs in runx itself, so nothing charges for it.
+    cost: {usd_micro: 0, per: request, source: observed}
+    credentials: [password]
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [stream, version]
+      properties:
+        stream: {type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", description: "What the author writes, such as days, stored under the calling package. No / and no #."}
+        version: {type: integer, minimum: 0, maximum: 9007199254740991, description: "The version of the measures' definitions: only events of it are read."}
+        from: {type: string, minLength: 10, maxLength: 40, description: "The span's start: a UTC date, YYYY-MM-DD, or an ISO 8601 instant, UTC when it names no offset."}
+        to: {type: string, minLength: 10, maxLength: 40, description: "The span's end: a UTC date, its day included, or an ISO 8601 instant. Left out, the last hour measured."}
+        last:
+          type: object
+          additionalProperties: false
+          description: "Instead of from and to: the whole hours to the last one measured, or the whole UTC days to the last one closed."
+          properties:
+            hours: {type: integer, minimum: 1, maximum: 9600}
+            days: {type: integer, minimum: 1, maximum: 400}
+        measures:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, kind]
+            properties:
+              key: {type: string, minLength: 1, maxLength: 128}
+              kind: {enum: [sum, distinct, average, standing, share], description: "sum adds; distinct counts lists of ids once each; average is a day's value over whole closed days; standing is a state at the span's end against its start; share is of among, in percent."}
+              of: {type: string, minLength: 1, maxLength: 128}
+              among: {type: string, minLength: 1, maxLength: 128}
+        items:
+          type: array
+          maxItems: 16
+          items: {type: string, minLength: 1, maxLength: 128}
+        grain: {enum: [hour, day], description: "The points' grain. Left out, each hour up to two days, else each UTC day."}
+        package: {type: string, minLength: 1, maxLength: 214, pattern: "^([a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*|project:[A-Za-z0-9][A-Za-z0-9._-]*)$", description: "Another package's stream to read, under a term that names it. Never on a write."}
+    result_fields: [schema, operation, stream, backend, result_digest, measured_through, as_of, first_day, span, measures, points, items, days]
+    implementation:
+      store: {}
 "###,
     ),
     (

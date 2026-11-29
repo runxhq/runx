@@ -1917,3 +1917,108 @@ fn forgetting_a_workspace_removes_the_streams_that_name_it_and_no_others() {
             .is_empty()
     );
 }
+
+/// A series is plain appends, a key a UTC day, read over any span: the
+/// newest measure of each value and hour wins, only the version asked is
+/// read, and each day says how it's kept, with the version an append to it
+/// expects.
+#[test]
+fn a_series_is_plain_appends_read_over_any_span() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Test::workspace(root.path());
+    let measure = |key: &str, expected: u64, data: serde_json::Value| {
+        store
+            .call(
+                "events.append",
+                serde_json::json!({
+                    "stream": "days", "key": key, "expected_version": expected,
+                    "idempotency_key": format!("{key}@{expected}"), "type": "view.day_measured", "data": data,
+                }),
+            )
+            .unwrap();
+    };
+    let hours = |each: u64| serde_json::Value::Array(vec![serde_json::json!(each); 24]);
+    measure(
+        "2026-01-10",
+        0,
+        serde_json::json!({"version": 1, "final": true, "values": {"events": 24, "open": 3}, "hours": {"events": hours(1)}}),
+    );
+    measure(
+        "2026-01-11",
+        0,
+        serde_json::json!({"version": 1, "values": {"open": 4}, "hours": {"events": hours(2)}}),
+    );
+    measure(
+        "2026-01-11",
+        1,
+        serde_json::json!({"version": 1, "final": true, "values": {"events": 48}}),
+    );
+    measure(
+        "2026-01-12",
+        0,
+        serde_json::json!({"version": 2, "final": true, "values": {"events": 99}}),
+    );
+    let read = store
+        .call(
+            "series.read",
+            serde_json::json!({
+                "stream": "days", "version": 1, "from": "2026-01-11", "to": "2026-01-12",
+                "measures": [{"key": "events", "kind": "sum"}, {"key": "open", "kind": "standing"}],
+            }),
+        )
+        .unwrap();
+    let answer = read.result.as_object().unwrap();
+    assert_eq!(
+        answer["measured_through"],
+        JsonValue::String("2026-01-12T00:00:00.000Z".into())
+    );
+    assert_eq!(answer["first_day"], JsonValue::String("2026-01-10".into()));
+    let measures = answer["measures"].as_array().unwrap();
+    let events = measures[0].as_object().unwrap();
+    assert_eq!(
+        (
+            events["value"].as_u64(),
+            events["previous"].as_u64(),
+            events["change"].as_u64()
+        ),
+        (Some(48), Some(24), Some(100))
+    );
+    assert_eq!(
+        events["words"],
+        JsonValue::String("11 Jan, against 10 Jan".into())
+    );
+    let open = measures[1].as_object().unwrap();
+    assert_eq!(
+        open["value"].as_u64(),
+        Some(4),
+        "the open measure of 11 Jan still stands once its day is final"
+    );
+    let states = answer["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|day| {
+            let day = day.as_object().unwrap();
+            (
+                day["day"].as_str().unwrap().to_owned(),
+                day["state"].as_str().unwrap().to_owned(),
+                day["version"].as_u64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [
+            ("2026-01-11".to_owned(), "final".to_owned(), 2),
+            ("2026-01-12".to_owned(), "other_version".to_owned(), 1),
+        ]
+    );
+    let ahead = store
+        .call("series.read", serde_json::json!({"stream": "days", "version": 1, "from": "2026-01-13", "to": "2026-01-13"}));
+    assert!(ahead.is_err_and(|error| error.contains("nothing is kept in that span yet")));
+    let refused = store.call(
+        "series.read",
+        serde_json::json!({"stream": "days", "version": 1, "from": "next week"}),
+    );
+    assert!(refused.is_err_and(|error| error.contains("neither a UTC date")));
+}

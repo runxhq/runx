@@ -30,6 +30,13 @@ pub(super) enum Request<'a> {
     Inspect(Key<'a>),
     List(ListKeys<'a>),
     Search(SearchKeys<'a>),
+    Series(Series<'a>),
+}
+
+/// A series read (`series.rs`): the stream, and what it asks of it.
+pub(super) struct Series<'a> {
+    pub stream: &'a str,
+    pub asked: super::series::Asked<'a>,
 }
 
 pub(super) struct Append<'a> {
@@ -117,7 +124,7 @@ impl Request<'_> {
             Self::AppendBatch(_) => true,
             Self::List(list) => list.selection.valid_at.is_some() || list.prefix.is_some(),
             Self::Search(search) => search.selection.valid_at.is_some(),
-            Self::Read(_) | Self::Inspect(_) => false,
+            Self::Read(_) | Self::Inspect(_) | Self::Series(_) => false,
         }
     }
 }
@@ -223,6 +230,47 @@ pub(super) struct SearchInput {
     limit: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SeriesInput {
+    stream: String,
+    version: u64,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    last: Option<LastInput>,
+    #[serde(default)]
+    measures: Vec<MeasureInput>,
+    #[serde(default)]
+    items: Vec<String>,
+    #[serde(default)]
+    grain: Option<super::series::Grain>,
+    #[serde(default)]
+    package: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LastInput {
+    #[serde(default)]
+    hours: Option<u32>,
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MeasureInput {
+    key: String,
+    kind: super::series::Kind,
+    #[serde(default)]
+    of: Option<String>,
+    #[serde(default)]
+    among: Option<String>,
+}
+
 fn read_limit() -> u64 {
     100
 }
@@ -243,6 +291,7 @@ pub(super) enum Input {
     Inspect(InspectInput),
     List(ListInput),
     Search(SearchInput),
+    Series(SeriesInput),
 }
 
 impl Input {
@@ -266,6 +315,7 @@ impl Input {
             "key.inspect" => Self::Inspect(decode(arguments)?),
             "keys.list" => Self::List(decode(arguments)?),
             "keys.search" => Self::Search(decode(arguments)?),
+            "series.read" => Self::Series(decode(arguments)?),
             other => {
                 return Err(StoreError::invalid(format!(
                     "the store has no operation {other}"
@@ -373,6 +423,67 @@ impl Input {
                 limit: bounded_limit(input.limit, 100)?,
                 cursor: input.cursor.as_deref(),
             }),
+            Self::Series(input) => {
+                use super::series::{Kind, Last, Measure};
+                let last = match &input.last {
+                    None => None,
+                    Some(LastInput {
+                        hours: Some(hours),
+                        days: None,
+                    }) if (1..=24 * 400).contains(hours) => Some(Last::Hours(i64::from(*hours))),
+                    Some(LastInput {
+                        hours: None,
+                        days: Some(days),
+                    }) if (1..=400).contains(days) => Some(Last::Days(i64::from(*days))),
+                    Some(_) => {
+                        return Err(StoreError::invalid(
+                            "last is {hours: 1 to 9600} or {days: 1 to 400}, one of them",
+                        ));
+                    }
+                };
+                if input.measures.len() > 64 || input.items.len() > 16 {
+                    return Err(StoreError::invalid(
+                        "a series read takes at most 64 measures and 16 lists of items",
+                    ));
+                }
+                let mut keys = BTreeSet::new();
+                let mut measures = Vec::with_capacity(input.measures.len());
+                for measure in &input.measures {
+                    token("a measure's key", &measure.key, 128)?;
+                    if !keys.insert(measure.key.as_str()) {
+                        return Err(StoreError::invalid(format!(
+                            "measures names {} twice",
+                            measure.key
+                        )));
+                    }
+                    if (measure.kind == Kind::Share)
+                        != (measure.of.is_some() && measure.among.is_some())
+                    {
+                        return Err(StoreError::invalid(format!(
+                            "{}: a share, and only a share, names the sums it is, of and among",
+                            measure.key
+                        )));
+                    }
+                    measures.push(Measure {
+                        key: &measure.key,
+                        kind: measure.kind,
+                        of: measure.of.as_deref(),
+                        among: measure.among.as_deref(),
+                    });
+                }
+                Request::Series(Series {
+                    stream: full_stream(stream, &input.stream, input.package.as_deref())?,
+                    asked: super::series::Asked {
+                        version: input.version,
+                        from: input.from.as_deref(),
+                        to: input.to.as_deref(),
+                        last,
+                        measures,
+                        items: input.items.iter().map(String::as_str).collect(),
+                        grain: input.grain,
+                    },
+                })
+            }
             Self::Search(input) => {
                 if input.query.trim().is_empty() || input.query.len() > 512 {
                     return Err(StoreError::invalid("a query is 1 to 512 bytes of words"));

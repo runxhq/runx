@@ -330,6 +330,25 @@ fn answer(backend: &str, operation: &str, stream: &str) -> JsonObject {
     ])
 }
 
+/// The answer to a series read: its common fields and `fields`, sealed.
+pub(super) fn series_result(
+    backend: &str,
+    stream: &str,
+    fields: JsonObject,
+) -> Result<JsonValue, StoreError> {
+    let mut result = answer(backend, "series.read", stream);
+    result.extend(fields);
+    sealed(result)
+}
+
+/// Where the listing after `last` resumes.
+pub(super) fn list_cursor(last: &Listed) -> Result<String, StoreError> {
+    encode_cursor(&ListCursor {
+        committed_at: last.last.committed_at.clone(),
+        key: last.key.clone(),
+    })
+}
+
 /// The answer, with the digest of everything it says.
 fn sealed(mut answer: JsonObject) -> Result<JsonValue, StoreError> {
     let result_digest = digest(&JsonValue::Object(answer.clone()))?;

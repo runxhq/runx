@@ -5161,7 +5161,7 @@ export type StoreReadContract = {
 export type StoreReadOperationContract = "events.read";
 
 /** One shape per operation, so an answer says only what its operation does. */
-export type StoreResultContract = StoreAppendedContract | StoreConflictedContract | StoreBatchAppliedContract | StoreBatchConflictedContract | StoreReadContract | StoreInspectedContract | StoreListedContract | StoreSearchedContract;
+export type StoreResultContract = StoreAppendedContract | StoreConflictedContract | StoreBatchAppliedContract | StoreBatchConflictedContract | StoreReadContract | StoreInspectedContract | StoreListedContract | StoreSearchedContract | StoreSeriesReadContract;
 
 /** Every answer's schema. */
 export type StoreResultSchemaContract = "runx.store.result.v1";
@@ -5179,6 +5179,95 @@ export type StoreSearchedContract = {
 };
 
 export type StoreSearchOperationContract = "keys.search";
+
+export type StoreSeriesBoundsContract = {
+  readonly from: string;
+  readonly to: string;
+  readonly words: string;
+};
+
+/** How one day of the span is kept, with its key's version, which an append to it expects. */
+export type StoreSeriesDayContract = {
+  readonly day: string;
+  readonly state: StoreSeriesDayStateContract;
+  readonly version: number;
+};
+
+export type StoreSeriesDayStateContract = "final" | "open" | "other_version" | "not_kept";
+
+/** Part of a span a measure has nothing for, and why. */
+export type StoreSeriesGapContract = {
+  readonly from: string;
+  readonly to: string;
+  readonly why: StoreSeriesGapReasonContract;
+};
+
+export type StoreSeriesGapReasonContract = "not_kept" | "by_day_only" | "not_by_the_hour";
+
+/** What a span is charted in: each hour, or each UTC day. */
+export type StoreSeriesGrainContract = "hour" | "day";
+
+/** How a measure adds up over a span. */
+export type StoreSeriesKindContract = "sum" | "distinct" | "average" | "standing" | "share";
+
+/** One measure over the span. `change` is in percent, or for a share in points, and given only when both spans are kept whole. */
+export type StoreSeriesMeasureContract = {
+  readonly change: number | null;
+  readonly gaps: readonly StoreSeriesGapContract[];
+  readonly key: string;
+  readonly kind: StoreSeriesKindContract;
+  readonly previous: number | null;
+  readonly value: number | null;
+  /** Both spans kept whole. */
+  readonly whole: boolean;
+  /** What it covered against what, and what isn't kept and why. */
+  readonly words: string;
+};
+
+export type StoreSeriesOperationContract = "series.read";
+
+/** One point: `at` an hour ("2026-11-29T21") or a UTC date, `value` null where it isn't kept whole. */
+export type StoreSeriesPointContract = {
+  readonly at: string;
+  readonly value: number | null;
+};
+
+/** A series read over a span (`store.md`, a series): each measure over the span asked against the span of the same length just before, its points, the items in it, and how each of its days is kept. Its fields are null and its lists empty when the stream keeps nothing yet. */
+export type StoreSeriesReadContract = {
+  /** When the newest measure was kept. */
+  readonly as_of: string | null;
+  readonly backend: StoreBackendContract;
+  /** Each day of the span, how it's kept, so a refresh fetches only what isn't. */
+  readonly days: readonly StoreSeriesDayContract[];
+  /** The first day the stream keeps under the version asked. */
+  readonly first_day: string | null;
+  /** Each list of items asked for, the items within the span, by its name. */
+  readonly items: {
+    readonly [key: string]: readonly JsonObject[];
+  };
+  /** The end of the last whole hour measured, where every span ends. */
+  readonly measured_through: string | null;
+  readonly measures: readonly StoreSeriesMeasureContract[];
+  readonly operation: StoreSeriesOperationContract;
+  /** Each measure's points over the span, by its key. */
+  readonly points: {
+    readonly [key: string]: readonly StoreSeriesPointContract[];
+  };
+  readonly result_digest: string;
+  readonly schema: StoreResultSchemaContract;
+  readonly span: StoreSeriesSpanContract | null;
+  readonly stream: string;
+};
+
+/** The span measured, in whole hours, and the span before it. */
+export type StoreSeriesSpanContract = {
+  readonly from: string;
+  readonly grain: StoreSeriesGrainContract;
+  readonly previous: StoreSeriesBoundsContract;
+  readonly to: string;
+  /** As a person reads it, in the offset it was asked in: "22 to 28 Nov". */
+  readonly words: string;
+};
 
 /** Who wrote an event: the package and the digest of the exact bytes it ran from, set by the runtime, never by a caller. */
 export type StoreWriterContract = {

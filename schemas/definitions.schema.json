@@ -14336,6 +14336,383 @@
       "title": "StoreSearched",
       "type": "object"
     },
+    "StoreSeriesBounds": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "minLength": 1,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "type": "string"
+        },
+        "to": {
+          "minLength": 1,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "type": "string"
+        },
+        "words": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "words"
+      ],
+      "title": "StoreSeriesBounds",
+      "type": "object"
+    },
+    "StoreSeriesDay": {
+      "additionalProperties": false,
+      "description": "How one day of the span is kept, with its key's version, which an append to it expects.",
+      "properties": {
+        "day": {
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesDayState"
+        },
+        "version": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "day",
+        "state",
+        "version"
+      ],
+      "title": "StoreSeriesDay",
+      "type": "object"
+    },
+    "StoreSeriesDayState": {
+      "enum": [
+        "final",
+        "open",
+        "other_version",
+        "not_kept"
+      ],
+      "title": "StoreSeriesDayState",
+      "type": "string"
+    },
+    "StoreSeriesGap": {
+      "additionalProperties": false,
+      "description": "Part of a span a measure has nothing for, and why.",
+      "properties": {
+        "from": {
+          "minLength": 1,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "type": "string"
+        },
+        "to": {
+          "minLength": 1,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "type": "string"
+        },
+        "why": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesGapReason"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "why"
+      ],
+      "title": "StoreSeriesGap",
+      "type": "object"
+    },
+    "StoreSeriesGapReason": {
+      "enum": [
+        "not_kept",
+        "by_day_only",
+        "not_by_the_hour"
+      ],
+      "title": "StoreSeriesGapReason",
+      "type": "string"
+    },
+    "StoreSeriesGrain": {
+      "description": "What a span is charted in: each hour, or each UTC day.",
+      "enum": [
+        "hour",
+        "day"
+      ],
+      "title": "StoreSeriesGrain",
+      "type": "string"
+    },
+    "StoreSeriesKind": {
+      "description": "How a measure adds up over a span.",
+      "enum": [
+        "sum",
+        "distinct",
+        "average",
+        "standing",
+        "share"
+      ],
+      "title": "StoreSeriesKind",
+      "type": "string"
+    },
+    "StoreSeriesMeasure": {
+      "additionalProperties": false,
+      "description": "One measure over the span. `change` is in percent, or for a share in points, and given only when both spans are kept whole.",
+      "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gaps": {
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesGap"
+          },
+          "type": "array"
+        },
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesKind"
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "whole": {
+          "description": "Both spans kept whole.",
+          "type": "boolean"
+        },
+        "words": {
+          "description": "What it covered against what, and what isn't kept and why.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "value",
+        "previous",
+        "change",
+        "whole",
+        "words",
+        "gaps"
+      ],
+      "title": "StoreSeriesMeasure",
+      "type": "object"
+    },
+    "StoreSeriesOperation": {
+      "enum": [
+        "series.read"
+      ],
+      "title": "StoreSeriesOperation",
+      "type": "string"
+    },
+    "StoreSeriesPoint": {
+      "additionalProperties": false,
+      "description": "One point: `at` an hour (\"2026-11-29T21\") or a UTC date, `value` null where it isn't kept whole.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "value"
+      ],
+      "title": "StoreSeriesPoint",
+      "type": "object"
+    },
+    "StoreSeriesRead": {
+      "additionalProperties": false,
+      "description": "A series read over a span (`store.md`, a series): each measure over the span asked against the span of the same length just before, its points, the items in it, and how each of its days is kept. Its fields are null and its lists empty when the stream keeps nothing yet.",
+      "properties": {
+        "as_of": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the newest measure was kept."
+        },
+        "backend": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreBackend"
+        },
+        "days": {
+          "description": "Each day of the span, how it's kept, so a refresh fetches only what isn't.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesDay"
+          },
+          "type": "array"
+        },
+        "first_day": {
+          "anyOf": [
+            {
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first day the stream keeps under the version asked."
+        },
+        "items": {
+          "additionalProperties": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "description": "Each list of items asked for, the items within the span, by its name.",
+          "type": "object"
+        },
+        "measured_through": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The end of the last whole hour measured, where every span ends."
+        },
+        "measures": {
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesMeasure"
+          },
+          "type": "array"
+        },
+        "operation": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesOperation"
+        },
+        "points": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesPoint"
+            },
+            "type": "array"
+          },
+          "description": "Each measure's points over the span, by its key.",
+          "type": "object"
+        },
+        "result_digest": {
+          "maxLength": 71,
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "schema": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreResultSchema"
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesSpan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "operation",
+        "stream",
+        "backend",
+        "result_digest",
+        "measured_through",
+        "as_of",
+        "first_day",
+        "span",
+        "measures",
+        "points",
+        "items",
+        "days"
+      ],
+      "title": "StoreSeriesRead",
+      "type": "object"
+    },
+    "StoreSeriesSpan": {
+      "additionalProperties": false,
+      "description": "The span measured, in whole hours, and the span before it.",
+      "properties": {
+        "from": {
+          "minLength": 1,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "type": "string"
+        },
+        "grain": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesGrain"
+        },
+        "previous": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesBounds"
+        },
+        "to": {
+          "minLength": 1,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "type": "string"
+        },
+        "words": {
+          "description": "As a person reads it, in the offset it was asked in: \"22 to 28 Nov\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "words",
+        "grain",
+        "previous"
+      ],
+      "title": "StoreSeriesSpan",
+      "type": "object"
+    },
     "StoreWriter": {
       "additionalProperties": false,
       "description": "Who wrote an event: the package and the digest of the exact bytes it ran from, set by the runtime, never by a caller.",

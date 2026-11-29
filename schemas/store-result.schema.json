@@ -25,6 +25,9 @@
     },
     {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSearched"
+    },
+    {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/StoreSeriesRead"
     }
   ],
   "description": "One shape per operation, so an answer says only what its operation does.",
