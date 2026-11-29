@@ -627,113 +627,133 @@ fn instant_text(at: i64) -> JsonValue {
 fn measured(days: &BTreeMap<i64, Day>, span: &Span, edge: i64, measure: &Measure<'_>) -> JsonValue {
     let words = describe(span.from, span.to, span.offset, span.year);
     let before = describe(span.previous.0, span.previous.1, span.offset, span.year);
-    let (value, previous, change, whole, said, gaps) = match measure.kind {
-        Kind::Standing => {
-            let (now, now_words, _) = standing(days, edge, span.to, measure.key, span.year);
-            let (then, _, then_words) = standing(days, edge, span.from, measure.key, span.year);
-            let change = now
-                .zip(then)
-                .filter(|(_, then)| *then != 0.0)
-                .map(|(now, then)| rounded((now - then) / then * 100.0));
-            let said = if then.is_some() {
-                format!("{now_words}, against {then_words}")
-            } else {
-                now_words
-            };
-            (
-                now,
-                then,
-                change,
-                now.is_some() && then.is_some(),
-                said,
-                Vec::new(),
-            )
-        }
-        Kind::Share => {
-            let (of, among) = (
-                measure.of.unwrap_or(measure.key),
-                measure.among.unwrap_or(measure.key),
-            );
-            let current = (
-                over(days, span.from, span.to, of, Kind::Sum),
-                over(days, span.from, span.to, among, Kind::Sum),
-            );
-            let prior = (
-                over(days, span.previous.0, span.previous.1, of, Kind::Sum),
-                over(days, span.previous.0, span.previous.1, among, Kind::Sum),
-            );
-            let share = |(of, among): &(Over, Over)| {
-                of.value(Kind::Sum)
-                    .zip(among.value(Kind::Sum))
-                    .filter(|(_, among)| *among > 0.0)
-                    .map(|(of, among)| rounded(of / among * 100.0))
-            };
-            let mut gaps = current.0.gaps.clone();
-            gaps.extend(
-                current
-                    .1
-                    .gaps
-                    .iter()
-                    .filter(|gap| !current.0.gaps.contains(gap)),
-            );
-            let whole = gaps.is_empty() && prior.0.gaps.is_empty() && prior.1.gaps.is_empty();
-            let (value, previous) = (share(&current), if whole { share(&prior) } else { None });
-            let said = if value.is_none() {
-                format!("nothing kept for {words}")
-            } else {
-                format!(
-                    "{words}{}{}",
-                    if whole {
-                        format!(", against {before}")
-                    } else {
-                        String::new()
-                    },
-                    gap_words(&gaps, span)
+    let (value, previous, change, whole, said, gaps, (value_words, previous_words)) =
+        match measure.kind {
+            Kind::Standing => {
+                let (now, now_words, _) = standing(days, edge, span.to, measure.key, span.year);
+                let (then, then_lead, then_words) =
+                    standing(days, edge, span.from, measure.key, span.year);
+                let change = now
+                    .zip(then)
+                    .filter(|(_, then)| *then != 0.0)
+                    .map(|(now, then)| rounded((now - then) / then * 100.0));
+                let said = if then.is_some() {
+                    format!("{now_words}, against {then_words}")
+                } else {
+                    now_words.clone()
+                };
+                (
+                    now,
+                    then,
+                    change,
+                    now.is_some() && then.is_some(),
+                    said,
+                    Vec::new(),
+                    (now_words, then.map(|_| then_lead)),
                 )
-            };
-            (
-                value,
-                previous,
-                value.zip(previous).map(|(now, then)| rounded(now - then)),
-                whole,
-                said,
-                gaps,
-            )
-        }
-        kind => {
-            let current = over(days, span.from, span.to, measure.key, kind);
-            let prior = over(days, span.previous.0, span.previous.1, measure.key, kind);
-            let whole = current.gaps.is_empty() && prior.gaps.is_empty();
-            let value = current.value(kind);
-            let previous = if whole { prior.value(kind) } else { None };
-            let change = value
-                .zip(previous)
-                .filter(|(_, then)| *then != 0.0)
-                .map(|(now, then)| rounded((now - then) / then * 100.0));
-            let said = if value.is_none() {
-                format!(
-                    "nothing kept for {words}{}",
-                    gap_words(&current.gaps, span).replacen("; ", ": ", 1)
+            }
+            Kind::Share => {
+                let (of, among) = (
+                    measure.of.unwrap_or(measure.key),
+                    measure.among.unwrap_or(measure.key),
+                );
+                let current = (
+                    over(days, span.from, span.to, of, Kind::Sum),
+                    over(days, span.from, span.to, among, Kind::Sum),
+                );
+                let prior = (
+                    over(days, span.previous.0, span.previous.1, of, Kind::Sum),
+                    over(days, span.previous.0, span.previous.1, among, Kind::Sum),
+                );
+                let share = |(of, among): &(Over, Over)| {
+                    of.value(Kind::Sum)
+                        .zip(among.value(Kind::Sum))
+                        .filter(|(_, among)| *among > 0.0)
+                        .map(|(of, among)| rounded(of / among * 100.0))
+                };
+                let mut gaps = current.0.gaps.clone();
+                gaps.extend(
+                    current
+                        .1
+                        .gaps
+                        .iter()
+                        .filter(|gap| !current.0.gaps.contains(gap)),
+                );
+                let whole = gaps.is_empty() && prior.0.gaps.is_empty() && prior.1.gaps.is_empty();
+                let (value, previous) = (share(&current), if whole { share(&prior) } else { None });
+                let said = if value.is_none() {
+                    format!("nothing kept for {words}")
+                } else {
+                    format!(
+                        "{words}{}{}",
+                        if whole {
+                            format!(", against {before}")
+                        } else {
+                            String::new()
+                        },
+                        gap_words(&gaps, span)
+                    )
+                };
+                (
+                    value,
+                    previous,
+                    value.zip(previous).map(|(now, then)| rounded(now - then)),
+                    whole,
+                    said,
+                    gaps,
+                    (words.clone(), previous.map(|_| before.clone())),
                 )
-            } else {
-                format!(
-                    "{}{words}{}{}",
-                    if kind == Kind::Average {
-                        "on average, "
-                    } else {
-                        ""
-                    },
-                    if whole {
-                        format!(", against {before}")
-                    } else {
-                        String::new()
-                    },
-                    gap_words(&current.gaps, span)
+            }
+            kind => {
+                let current = over(days, span.from, span.to, measure.key, kind);
+                let prior = over(days, span.previous.0, span.previous.1, measure.key, kind);
+                let whole = current.gaps.is_empty() && prior.gaps.is_empty();
+                let value = current.value(kind);
+                let previous = if whole { prior.value(kind) } else { None };
+                let change = value
+                    .zip(previous)
+                    .filter(|(_, then)| *then != 0.0)
+                    .map(|(now, then)| rounded((now - then) / then * 100.0));
+                let said = if value.is_none() {
+                    format!(
+                        "nothing kept for {words}{}",
+                        gap_words(&current.gaps, span).replacen("; ", ": ", 1)
+                    )
+                } else {
+                    format!(
+                        "{}{words}{}{}",
+                        if kind == Kind::Average {
+                            "on average, "
+                        } else {
+                            ""
+                        },
+                        if whole {
+                            format!(", against {before}")
+                        } else {
+                            String::new()
+                        },
+                        gap_words(&current.gaps, span)
+                    )
+                };
+                let lead = if kind == Kind::Average {
+                    "on average, "
+                } else {
+                    ""
+                };
+                (
+                    value,
+                    previous,
+                    change,
+                    whole,
+                    said,
+                    current.gaps,
+                    (
+                        format!("{lead}{words}"),
+                        previous.map(|_| format!("{lead}{before}")),
+                    ),
                 )
-            };
-            (value, previous, change, whole, said, current.gaps)
-        }
-    };
+            }
+        };
     JsonValue::Object(JsonObject::from([
         ("key".to_owned(), text(measure.key)),
         ("kind".to_owned(), text(measure.kind.name())),
@@ -742,6 +762,11 @@ fn measured(days: &BTreeMap<i64, Day>, span: &Span, edge: i64, measure: &Measure
         ("change".to_owned(), float(change)),
         ("whole".to_owned(), JsonValue::Bool(whole)),
         ("words".to_owned(), text(&said)),
+        ("value_words".to_owned(), text(&value_words)),
+        (
+            "previous_words".to_owned(),
+            previous_words.as_deref().map_or(JsonValue::Null, text),
+        ),
         (
             "gaps".to_owned(),
             JsonValue::Array(

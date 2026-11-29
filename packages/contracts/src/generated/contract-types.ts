@@ -5219,7 +5219,11 @@ export type StoreSeriesMeasureContract = {
   readonly key: string;
   readonly kind: StoreSeriesKindContract;
   readonly previous: number | null;
+  /** What `previous` covers, beside it; none without a previous. */
+  readonly previous_words: string | null;
   readonly value: number | null;
+  /** What `value` covers, as a person reads it beside the value: "30 Oct to 28 Nov", "at the close of 28 Nov". */
+  readonly value_words: string;
   /** Both spans kept whole. */
   readonly whole: boolean;
   /** What it covered against what, and what isn't kept and why. */

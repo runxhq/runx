@@ -451,6 +451,11 @@ pub struct StoreSeriesMeasure {
     pub whole: bool,
     /// What it covered against what, and what isn't kept and why.
     pub words: String,
+    /// What `value` covers, as a person reads it beside the value: "30 Oct
+    /// to 28 Nov", "at the close of 28 Nov".
+    pub value_words: String,
+    /// What `previous` covers, beside it; none without a previous.
+    pub previous_words: Option<String>,
     pub gaps: Vec<StoreSeriesGap>,
 }
 

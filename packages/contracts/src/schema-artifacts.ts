@@ -15886,6 +15886,17 @@ export const runxSchemaArtifacts = {
               }
             ]
           },
+          "previous_words": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What `previous` covers, beside it; none without a previous."
+          },
           "value": {
             "anyOf": [
               {
@@ -15895,6 +15906,10 @@ export const runxSchemaArtifacts = {
                 "type": "null"
               }
             ]
+          },
+          "value_words": {
+            "description": "What `value` covers, as a person reads it beside the value: \"30 Oct to 28 Nov\", \"at the close of 28 Nov\".",
+            "type": "string"
           },
           "whole": {
             "description": "Both spans kept whole.",
@@ -15913,6 +15928,8 @@ export const runxSchemaArtifacts = {
           "change",
           "whole",
           "words",
+          "value_words",
+          "previous_words",
           "gaps"
         ],
         "title": "StoreSeriesMeasure",

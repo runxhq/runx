@@ -205,6 +205,16 @@ fn a_change_only_when_both_spans_are_kept_whole() {
         measure["words"],
         JsonValue::String("27 to 28 Nov, against 25 to 26 Nov".into())
     );
+    assert_eq!(
+        (
+            measure["value_words"].clone(),
+            measure["previous_words"].clone()
+        ),
+        (
+            JsonValue::String("27 to 28 Nov".into()),
+            JsonValue::String("25 to 26 Nov".into())
+        )
+    );
     let early = answer(
         &asked(
             Some("2026-11-20"),
@@ -289,6 +299,17 @@ fn a_standing_measure_is_read_at_the_spans_ends() {
     assert_eq!(
         first(&closed)["words"],
         JsonValue::String("at the close of 27 Nov, against the close of 24 Nov".into())
+    );
+    // Each side worded to stand beside its own value.
+    assert_eq!(
+        (
+            first(&closed)["value_words"].clone(),
+            first(&closed)["previous_words"].clone()
+        ),
+        (
+            JsonValue::String("at the close of 27 Nov".into()),
+            JsonValue::String("at the close of 24 Nov".into())
+        )
     );
     let open = Measure {
         key: "open",
