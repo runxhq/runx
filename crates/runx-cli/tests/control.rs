@@ -278,22 +278,16 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
         let dir = root.join("home/always-on");
         let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
         let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
-        let mut client = PortClient::connect(port.parse()?, &token)?;
-        let changed = client.watch()?;
-        client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
-        while runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
-            &env, &root,
-        ))?
-        .read(|read| runx_runtime::run_record::read_run(read, &env, &root, &run, None))?
-        .run
-        .state
-            != runx_runtime::RunState::Sealed
-        {
-            changed
-                .recv()
-                .map_err(|_| "the server stopped telling what changed")?;
-        }
-        Ok(())
+        // The run's store is the day's: each commit to it moves the day.
+        PortClient::connect(port.parse()?, &token)?.until("runx://today", |_| {
+            let state = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+                &env, &root,
+            ))?
+            .read(|read| runx_runtime::run_record::read_run(read, &env, &root, &run, None))?
+            .run
+            .state;
+            Ok((state == runx_runtime::RunState::Sealed).then_some(()))
+        })
     })();
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
@@ -466,21 +460,13 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
     let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
     let mut client = PortClient::connect(port.parse()?, &token)?;
-    let changed = client.watch()?;
-    // The server speaks 2025-06-18, whose subscription is resources/subscribe.
-    client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
 
     // The person's day, read again each time a store moves, until the
     // loop's wake waits on them.
-    let today = loop {
-        let today = client.read("runx://today")?.remove(0);
-        if today["tally"]["waiting"] == 1 {
-            break today;
-        }
-        changed
-            .recv()
-            .map_err(|_| "the server stopped telling what changed")?;
-    };
+    let today = client.until("runx://today", |mut today| {
+        let today = today.remove(0);
+        Ok((today["tally"]["waiting"] == 1).then_some(today))
+    })?;
     let waiting = &today["waiting"][0];
     assert_eq!(waiting["loop"], "asking", "{today}");
     assert_eq!(
@@ -783,28 +769,14 @@ fn watch_sim_until<T>(
     root: &Path,
     mut observed: impl FnMut(&Value) -> TestResult<Option<T>>,
 ) -> TestResult<T> {
-    use std::time::{Duration, Instant};
-
-    let deadline = Instant::now() + Duration::from_secs(15);
     let dir = root.join("home/always-on");
     let port = fs::read_to_string(dir.join("port"))?.trim().to_owned();
     let token = fs::read_to_string(dir.join("token"))?.trim().to_owned();
-    let mut client = PortClient::connect(port.parse()?, &token)?;
-    let changed = client.watch()?;
-    client.request("resources/subscribe", json!({"uri": "runx://today"}))?;
-    loop {
-        if let Some(said) = sim_said(root)?
-            && let Some(result) = observed(&said)?
-        {
-            return Ok(result);
-        }
-        changed
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|error| format!("waiting for simulated time: {error}"))?;
-        if Instant::now() >= deadline {
-            return Err("simulated time did not reach the expected state".into());
-        }
-    }
+    // Each due time a loop passes commits to its store, and moves the day.
+    PortClient::connect(port.parse()?, &token)?.until("runx://today", |_| match sim_said(root)? {
+        Some(said) => observed(&said),
+        None => Ok(None),
+    })
 }
 
 /// In sim mode nothing waits on the clock: each due time runs at once, in

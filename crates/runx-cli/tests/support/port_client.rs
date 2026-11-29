@@ -76,9 +76,31 @@ impl PortClient {
         self.request("tools/call", json!({"name": name, "arguments": arguments}))
     }
 
+    /// What `found` finds in view `uri`, watched from now: it's asked of the
+    /// view as read now, and again each time the server says it moved. The
+    /// server tells a view once until its client reads it, so the view is
+    /// read before each ask, and whatever moves it after that read is told.
+    pub fn until<T>(
+        &mut self,
+        uri: &str,
+        mut found: impl FnMut(Vec<Value>) -> Tested<Option<T>>,
+    ) -> Tested<T> {
+        let moved = self.watch()?;
+        // The server speaks 2025-06-18, whose subscription is resources/subscribe.
+        self.request("resources/subscribe", json!({"uri": uri}))?;
+        loop {
+            if let Some(found) = found(self.read(uri)?)? {
+                return Ok(found);
+            }
+            moved
+                .recv()
+                .map_err(|_| format!("the server stopped telling that {uri} moved"))?;
+        }
+    }
+
     /// Each view the server says changed, as it says so; the channel ends
     /// when the server does.
-    pub fn watch(&self) -> Tested<mpsc::Receiver<String>> {
+    fn watch(&self) -> Tested<mpsc::Receiver<String>> {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))?;
         write!(
             stream,
