@@ -1125,10 +1125,12 @@ pub enum TurnCallViewOutcome {
         reason: NonEmptyString,
     },
     /// The person asked for changes before it ran, in their words; nothing
-    /// ran. `reason` tells its model what it does now.
+    /// ran. `reason` tells its model what it does now, and comes before
+    /// their words: read after them, Flash-Lite asked the person to confirm
+    /// what they'd asked (control.md 5c).
     ChangesAsked {
-        changes: NonEmptyString,
         reason: NonEmptyString,
+        changes: NonEmptyString,
     },
     /// The call has not settled; `waiting` is what it waits on, and `turns`
     /// the turns of a child another driver works, which only that driver
@@ -1207,8 +1209,8 @@ impl From<&TurnCallResult> for TurnCallView {
                 reason: DECLINED.into(),
             },
             TurnCallOutcome::ChangesAsked { changes } => TurnCallViewOutcome::ChangesAsked {
-                changes: changes.clone(),
                 reason: CHANGES_ASKED.into(),
+                changes: changes.clone(),
             },
             TurnCallOutcome::Pending { waiting, turns } => TurnCallViewOutcome::Pending {
                 waiting: waiting
@@ -1548,6 +1550,41 @@ pub struct ResolutionResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_no_reaches_its_model_with_what_it_means_before_the_persons_words() -> Result<(), String> {
+        // Read after the person's words, Flash-Lite asked them to confirm
+        // what they had asked, 10 of 10; read before, it made the call again
+        // (control.md 5c).
+        let keys = |outcome: TurnCallOutcome| -> Result<Vec<String>, String> {
+            let view = TurnCallView::from(&TurnCallResult {
+                index: 0,
+                target: CallTarget::Tool {
+                    tool: "fs.write".into(),
+                },
+                input_digest: "sha256:input".into(),
+                call_id: None,
+                outcome,
+            });
+            match JsonValue::from_serialize(&view.outcome).map_err(|error| error.to_string())? {
+                JsonValue::Object(fields) => Ok(fields.keys().cloned().collect()),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        assert_eq!(
+            keys(TurnCallOutcome::ChangesAsked {
+                changes: "shorter".into()
+            })?,
+            ["status", "reason", "changes"]
+        );
+        assert_eq!(
+            keys(TurnCallOutcome::Declined {
+                said: Some("Not yet.".into())
+            })?,
+            ["status", "said", "reason"]
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_locator_reads_back_as_it_was_written_and_nothing_else_is_one() {

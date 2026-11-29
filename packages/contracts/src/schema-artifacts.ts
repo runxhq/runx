@@ -17043,7 +17043,7 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "The person asked for changes before it ran, in their words; nothing ran. `reason` tells its model what it does now.",
+            "description": "The person asked for changes before it ran, in their words; nothing ran. `reason` tells its model what it does now, and comes before their words: read after them, Flash-Lite asked the person to confirm what they'd asked (control.md 5c).",
             "properties": {
               "changes": {
                 "minLength": 1,
@@ -17060,8 +17060,8 @@ export const runxSchemaArtifacts = {
             },
             "required": [
               "status",
-              "changes",
-              "reason"
+              "reason",
+              "changes"
             ],
             "type": "object"
           },
