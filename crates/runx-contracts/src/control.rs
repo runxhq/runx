@@ -721,8 +721,9 @@ impl Kind {
 pub const PERSON_SETS: [&str; 4] = ["authority", "per_day_usd", "goal", "ends"];
 
 /// Why an agent is refused `field` of loop `name`, one of what only the
-/// person sets, saying where the person sets it: its file, which a start
-/// takes, and runx's app for what its editor sets.
+/// person sets, saying where the person sets it: its file, where a change
+/// that widens the loop waits for a start, and runx's app for what its
+/// editor sets.
 #[must_use]
 pub fn person_sets_why(field: &str, name: &str) -> String {
     let (what, key, in_app) = match field {
@@ -731,7 +732,9 @@ pub fn person_sets_why(field: &str, name: &str) -> String {
         "goal" => ("goal", "goal", false),
         _ => ("end", "ends", false),
     };
-    let file = format!("loops/{name}.yaml as `{key}`, which `runx start {name}` then takes");
+    let file = format!(
+        "loops/{name}.yaml as `{key}`, where a change that widens what the loop may do waits for `runx start {name}`"
+    );
     let place = if in_app {
         format!("in runx's app, or in {file}")
     } else {

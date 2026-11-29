@@ -484,6 +484,18 @@ impl Spend {
         self.per_day_usd.map(micro_usd).filter(|&micro| micro > 0)
     }
 
+    /// Whether `next` lets the loop spend more: a higher limit, or none, which
+    /// turns metering off. A lower limit, or one where there was none, narrows
+    /// what it may spend.
+    #[must_use]
+    pub fn widened_by(&self, next: &Self) -> bool {
+        match (self.per_day_micro_usd(), next.per_day_micro_usd()) {
+            (Some(limit), Some(next)) => next > limit,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
     /// Refuses an amount no day's limit is: below zero, not a finite number,
     /// above zero by less than a millionth of a dollar, which would meter
     /// nothing, or more millionths of a dollar than a count of them holds.
@@ -686,6 +698,17 @@ impl Policy {
             .get(step)
             .or_else(|| self.retry.last())
             .map_or_else(|| Duration::minutes(60), |span| span.0)
+    }
+
+    /// Whether `next` widens these policies: changes any but the spending
+    /// limit, or lets the loop spend more.
+    #[must_use]
+    pub fn widened_by(&self, next: &Self) -> bool {
+        let others = Self {
+            spend: next.spend.clone(),
+            ..self.clone()
+        };
+        others != *next || self.spend.widened_by(&next.spend)
     }
 }
 
@@ -1215,9 +1238,10 @@ impl LoopFile {
     }
 
     /// Whether `next` would widen what this file lets the loop do: another
-    /// method, authority, memory, commands or policy, another method its
-    /// goal runs under the loop's authority, or a later end or none, which
-    /// waits for a start by someone whose authority covers it.
+    /// method, authority, memory, commands or policy, a spending limit that
+    /// lets it spend more, another method its goal runs under the loop's
+    /// authority, or a later end or none, which waits for a start by someone
+    /// whose authority covers it.
     #[must_use]
     pub fn widened_by(&self, next: &Self) -> bool {
         let runs = |file: &Self| {
@@ -1236,7 +1260,7 @@ impl LoopFile {
             || self.authority != next.authority
             || self.memory != next.memory
             || self.commands != next.commands
-            || self.policy != next.policy
+            || self.policy.widened_by(&next.policy)
             || runs(self) != runs(next)
             || later
     }
@@ -1358,6 +1382,32 @@ mod tests {
         for refused in ["-1", ".inf", ".nan", "1e300", "0.0000001"] {
             assert!(named(refused).is_err(), "{refused} is no day's limit");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_lower_spending_limit_or_a_new_one_narrows_and_a_higher_one_or_none_widens()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file = |policy: &str| {
+            LoopFile::parse(
+                format!("calls: acme/outreach#cycle\nbrief: Win.\npolicy: {policy}\n").as_bytes(),
+            )
+        };
+        let limit = |usd: &str| file(&format!("{{spend: {{per_day_usd: {usd}}}}}"));
+        let none = LoopFile::parse(b"calls: acme/outreach#cycle\nbrief: Win.\n")?;
+        let (zero, one, three) = (limit("0")?, limit("1")?, limit("3")?);
+
+        // Lowered, or turned on, it's the limit the loop runs from now.
+        assert!(!three.widened_by(&one));
+        assert!(!none.widened_by(&three));
+        assert!(!zero.widened_by(&one));
+        // Zero and none both meter nothing.
+        assert!(!none.widened_by(&zero) && !zero.widened_by(&none));
+        // Raised, or turned off, it waits for a start.
+        assert!(one.widened_by(&three));
+        assert!(three.widened_by(&zero) && three.widened_by(&none));
+        // Any other policy still waits, whatever the limit does.
+        assert!(three.widened_by(&file("{spend: {per_day_usd: 1}, batch: 1}")?));
         Ok(())
     }
 

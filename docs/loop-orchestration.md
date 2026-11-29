@@ -251,7 +251,9 @@ runx's loops meet them in code:
 
 - A loop's runs act under the authority its file names, or the workspace's
   standing one. A revision that would widen what it calls, its authority or
-  its policy waits for a start.
+  its policy waits for a start. A lower day limit, or one where there was
+  none, takes effect at once; a higher one, or none where there was one,
+  lets the loop spend more and waits.
 - A loop's day limit, `policy.spend.per_day_usd`, is its switch. Above zero,
   it meters the loop's runs: each wake, check and person's run is held to
   what's left of it, and each of their model calls is held against that before

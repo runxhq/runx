@@ -227,7 +227,7 @@ test("a notice opens its named action with the loop and notice inputs", async ({
   await expect(sheet).toHaveCount(0);
 });
 
-test("a loop keeps the active authority and daily limit until the person starts the saved revision", async ({ page, open }) => {
+test("a loop waits for a start to take another authority or spend more, and runs under a lower limit at once", async ({ page, open }) => {
   await open("mixed", "#loops");
   await openLoop(page, "outreach");
   const buttons = page.locator(".lacts");
@@ -247,6 +247,18 @@ test("a loop keeps the active authority and daily limit until the person starts 
   await expect(page.getByText("Start to apply changes")).toHaveCount(0);
   await expect(page.locator(".lside")).toContainText("outreach-fixture");
   await expect(page.locator(".lside")).toContainText("$2.50");
+  // A lower limit is what it runs under now.
+  await buttons.getByRole("button", { name: "Edit", exact: true }).click();
+  await sheet.getByRole("spinbutton", { name: "Its daily limit in US dollars" }).fill("1");
+  await sheet.getByRole("button", { name: /^Save\b/ }).click();
+  await expect(page.locator(".lside")).toContainText("$1.00");
+  await expect(page.getByText("Start to apply changes")).toHaveCount(0);
+  // Metering turned off lets it spend without a limit, so that waits for a start.
+  await buttons.getByRole("button", { name: "Edit", exact: true }).click();
+  await meter.click();
+  await sheet.getByRole("button", { name: /^Save\b/ }).click();
+  await expect(page.getByText("Start to apply changes")).toBeVisible();
+  await expect(page.locator(".lside")).toContainText("$1.00");
 });
 
 test("Talk to runx finds a loop by its name and opens it", async ({ page, open }) => {

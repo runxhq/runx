@@ -2897,6 +2897,32 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     let active = loops.file(&acme, &state)?.ok_or("funded file")?;
     assert_eq!(active.authority.as_deref(), Some("fixture"));
     assert_eq!(active.policy.spend.per_day_micro_usd(), Some(2_500_000));
+    // A lower limit is the one it runs under from its next pass; turning
+    // metering off lets it spend without one, so that waits for a start.
+    let limit = |usd: f64| -> Result<String, Box<dyn std::error::Error>> {
+        let read = loops.written_file(&acme)?.ok_or("acme's file")?;
+        let revision = loops.edit(
+            &acme,
+            &read.revision,
+            runx_loops::Edit {
+                per_day_usd: Some(usd),
+                ..Default::default()
+            },
+        )?;
+        loops.pass(&acme, now)?;
+        Ok(revision)
+    };
+    let lowered = limit(1.0)?;
+    let state = loops.state_now(&acme)?;
+    assert_eq!(
+        (state.active.as_deref(), state.pending.as_deref()),
+        (Some(lowered.as_str()), None)
+    );
+    let unmetered = limit(0.0)?;
+    let state = loops.state_now(&acme)?;
+    assert_eq!(state.pending.as_deref(), Some(unmetered.as_str()));
+    let active = loops.file(&acme, &state)?.ok_or("lowered file")?;
+    assert_eq!(active.policy.spend.per_day_micro_usd(), Some(1_000_000));
     // Written while runx was off, so no pass has kept it: removed, its record
     // keeps it as it went.
     let last = format!(

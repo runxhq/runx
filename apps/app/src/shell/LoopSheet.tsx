@@ -263,7 +263,6 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
       <Field form={form} pointer="/on" />
       {canSetAuthority ? <Field form={form} pointer="/authority" /> : null}
       {canSetSpend ? <Field form={form} pointer="/per_day_usd" /> : null}
-      {canSetAuthority || canSetSpend ? <p class="sh2">Start the saved revision to apply authority and spending changes.</p> : null}
       {removing && edit ? <Confirm name={edit.loop} remove={() => void remove()} keep={() => setRemoving(false)} /> : null}
     </div>,
     <footer class="shfoot">

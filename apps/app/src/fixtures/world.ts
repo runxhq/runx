@@ -482,7 +482,9 @@ export class World {
     return { authority, ...(per_day_usd ? { per_day_usd } : {}) };
   }
   /** An edit written into a loop's file as the person's own edit writes it: theirs, or a run's change they accept.
-      Authority and daily spend wait for its next start. */
+      As runx holds it, one that widens what the loop runs under waits for its next start: another authority, or a
+      daily limit that lets it spend more, a higher one or none where there was one. Any other, a lower limit or one
+      where there was none included, is what it runs under now. */
   private edit(loop: RawLoop, a: { readonly brief?: string; readonly inputs?: JsonObject; readonly on?: readonly FileTrigger[]; readonly authority?: string; readonly per_day_usd?: number }) {
     const now = this.written(loop);
     if (typeof a.brief === "string") loop.brief = a.brief;
@@ -491,9 +493,14 @@ export class World {
       ...Object.entries(a.inputs).filter(([, value]) => value !== null)]);
     if (a.on) { loop.file = a.on; loop.on = this.onOf(a.on); this.plan(loop); }
     if (a.authority !== undefined || a.per_day_usd !== undefined) {
-      this.pendingControls.set(loop.name, { authority: now.authority ?? `${loop.name}.authority`, per_day_usd: now.per_day_usd ?? 0,
+      const next = { authority: now.authority ?? `${loop.name}.authority`, per_day_usd: now.per_day_usd ?? 0,
         ...(a.authority !== undefined ? { authority: a.authority || undefined } : {}),
-        ...(a.per_day_usd !== undefined ? { per_day_usd: a.per_day_usd } : {}) });
+        ...(a.per_day_usd !== undefined ? { per_day_usd: a.per_day_usd } : {}) };
+      const active = this.controls.get(loop.name) ?? { authority: `${loop.name}.authority`, per_day_usd: 0 };
+      // A limit meters only above zero: zero, or none, is no limit.
+      const limit = (usd?: number) => (usd && usd > 0 ? usd : undefined), [was, will] = [limit(active.per_day_usd), limit(next.per_day_usd)];
+      if (next.authority !== active.authority || (was !== undefined && (will === undefined || will > was))) this.pendingControls.set(loop.name, next);
+      else { this.controls.set(loop.name, next); this.pendingControls.delete(loop.name); }
     }
   }
   private written(loop: RawLoop) {
