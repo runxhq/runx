@@ -138,7 +138,7 @@ operations:
     target:
       template: {"$argument": "/loop"}
     guarantees: {readback: unavailable}
-    input_schema: {"additionalProperties":false,"type":"object","required":["loop","text"],"properties":{"loop":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,63}$","maxLength":64,"errorMessage":"A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.","description":"The loop's name."},"text":{"minLength":1,"type":"string","description":"What the person tells it; it wakes on it."}}}
+    input_schema: {"additionalProperties":false,"type":"object","required":["loop","text"],"properties":{"loop":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,63}$","maxLength":64,"errorMessage":"A loop's name is lowercase letters, digits and hyphens, starting with a letter, at most 64 characters.","description":"The loop's name."},"text":{"minLength":1,"type":"string","description":"What the person tells it; it wakes on it."},"run":{"minLength":1,"type":"string","description":"The run the person is looking at as they say it, which is what \"this run\" means in their words: one of this workspace's runs, given whole to the run that answers."}}}
     implementation:
       control: {command: loop_message}
   loop.retry:

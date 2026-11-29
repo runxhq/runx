@@ -77,6 +77,10 @@ pub enum InboxEvent {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
+        /// The run the person was looking at as they said it, which is what
+        /// "this run" means in their words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
         /// The proposal the person asks to be changed, as it stood: their
         /// words are what to change in it (control.md 5b).
         #[serde(default, skip_serializing_if = "Option::is_none")]

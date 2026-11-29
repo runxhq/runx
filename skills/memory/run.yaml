@@ -419,7 +419,6 @@ methods:
   describe:
     description: "Describe the workspace's markdown documents in memory, so a turn knows what each covers and where it is: one entry a file under docs/<path>, from its title, headings and frontmatter, with its content left in the file; a pointer under a person or a company whose own page a file is; and the map, one entry that says what memory holds and where. Only what changed is written, and a file that's gone ends its entry."
     inputs:
-      path: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The folder to describe, from the workspace root. Left out, the whole workspace." }
       after: { type: string, minLength: 1, maxLength: 1024, optional: true, description: "The file an earlier run finished last, as it returned it, so a large workspace is described over several runs. Left out, from the start. Null, as a run returns it when the next starts at the first file, is the same as left out." }
       most: { type: integer, minimum: 1, maximum: 1000, optional: true, description: "The most files this run looks at, and the most document entries it writes beside the map: up to 1,000, and 1,000 when none is given. A caller whose run was stopped for its processor time takes fewer." }
       only_whole: { type: boolean, optional: true, description: "Describe only a workspace one run covers. A larger one is left as it is, for the runs that go on from where each stopped." }
@@ -428,7 +427,7 @@ methods:
     steps:
       - id: describe
         script: { module: memory.mjs, export: describe }
-        inputs: { path: $input.path, after: $input.after, most: $input.most, only_whole: $input.only_whole, workspace_id: $run.workspace_id }
+        inputs: { after: $input.after, most: $input.most, only_whole: $input.only_whole, workspace_id: $run.workspace_id }
         calls:
           tools: [fs.list, fs.read, fs.search]
           operations: [private/keys.search, private/key.inspect, private/events.append]
@@ -445,7 +444,6 @@ methods:
           after: { type: [string, "null"], description: "The last file this run finished, for the next run to start after: null when this one reached the end, or when the next starts again at the first file." }
           complete: { type: boolean, description: "This run reached the last file." }
           described_by_name: { type: integer, description: "Files described by their names alone, their folder past what one search reads." }
-          folders_past_a_listing: { type: integer, description: "Folders that hold more files than one listing reads, the rest of each not described." }
   index:
     description: A bounded index of the entries the run may read, at the levels named or, named none, where the run works ($run.memory), for a turn's context, as one entry per stream and purpose, its lines under a header, memory:<stream>. Each line is <key>@<version> <date> <summary>, its key the shortest start of the entry's key, at least 8 characters, that no other line of its stream shares, which read takes with the header as a short handle. The person's standing rules first, every one, oldest first, then facts, the person's words before observations, newest first or the ones that match the focus first. Every line shows its summary, facts fill the room the rules leave whole and the first that doesn't fit ends them, and a rule's line never goes, only its summary, when the rules alone pass the limit. An entry whose end date has passed is left out.
     inputs:

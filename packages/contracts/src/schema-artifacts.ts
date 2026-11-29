@@ -7167,6 +7167,11 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "run": {
+            "description": "The run the person was looking at as they said it.",
+            "minLength": 1,
+            "type": "string"
+          },
           "text": {
             "type": "string"
           }

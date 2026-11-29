@@ -87,6 +87,39 @@ fn ignores_quotes_and_import_words_inside_regular_expressions() {
 }
 
 #[test]
+fn reads_a_template_literals_substitutions_as_code() {
+    let source = r#"
+        const glob = (names) => `{${[...names, `**/${MANUAL}`].join(",")}}`;
+        const half = `${total}` / 2;
+        import actual from "./actual.mjs";
+    "#;
+    assert_eq!(
+        module_imports("domain/main.mjs", source),
+        Ok(vec!["./actual.mjs".to_owned()])
+    );
+    let error = module_imports(
+        "domain/main.mjs",
+        "export default (url) => `${fetch(url)}`;",
+    )
+    .err()
+    .map(|error| error.to_string());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|message| message.contains("fetch")),
+        "code in a substitution is code: {error:?}"
+    );
+    assert!(
+        module_imports(
+            "domain/main.mjs",
+            "export default () => `fetch() ${'process.env'}`;"
+        )
+        .is_ok(),
+        "a template's own text is data"
+    );
+}
+
+#[test]
 fn rejects_effect_and_process_plumbing_outside_literals() {
     for (source, boundary) in [
         ("export default () => fetch('/data');", "fetch"),

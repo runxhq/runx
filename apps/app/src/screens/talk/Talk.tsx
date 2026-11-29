@@ -11,7 +11,7 @@ import { Btn, Seg, Unread } from "../../ui/kit.js";
 import { TALK } from "../../ui/labels.js";
 import { laneOf, useMonth } from "../../ui/schedule.js";
 import { LoopTile } from "../../ui/tiles.js";
-import { uri, type LoopView } from "../../runx/views.js";
+import { uri, type LoopView, type RunView } from "../../runx/views.js";
 import { SetupConnections } from "../../forms/SetupConnections.js";
 import { Composer } from "./Composer.js";
 import { useFollow } from "./follow.js";
@@ -27,7 +27,11 @@ export function Talk() {
   const messages = (conversation ? laneOf(month, workspace, conversation)?.messages : undefined) ?? [];
   // A loop's name after @ says the words about that loop: runx answers about it, or the loop itself where it answers.
   const here = loops.filter((loop) => loop.workspace === workspace);
-  const about = here.find((loop) => loop.name === ui.talk.about.value)?.name;
+  // The run they were looking at goes with what they say next, and so does its loop, unless they say it's about
+  // another.
+  const run = ui.talk.run.value ?? undefined;
+  const { data: ran } = useView<RunView>(run ? uri.run(workspace, run) : null);
+  const about = here.find((loop) => loop.name === (ui.talk.about.value ?? ran?.wake?.loop))?.name;
   const entries: Entry[] = [...here.map((loop): Entry => ({ label: `@${loop.name}`, tool: `about ${loop.name}`, hint: "say it about this loop", go: () => { ui.talk.about.value = loop.name; } })), ...commands];
   const answering = [...messages].reverse().find((message) => message.answer?.as === "answering")?.answer?.run;
   const sending = ui.talk.sending.value?.workspace === workspace ? ui.talk.sending.value : null;
@@ -41,16 +45,19 @@ export function Talk() {
   return <section class={`page talk${drawn ? "" : " none"}`} onKeyDown={follow.onKeyDown}>
     <header class="ph">
       <h1>{TALK}</h1>
-      {docs.length > 1 ? <div class="scope"><Seg<string> options={docs.map((served) => [served.workspace, wsName(served.workspace)] as const)} value={workspace} pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; }} /></div> : null}
+      {docs.length > 1 ? <div class="scope"><Seg<string> options={docs.map((served) => [served.workspace, wsName(served.workspace)] as const)} value={workspace} pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; ui.talk.run.value = null; }} /></div> : null}
     </header>
     <div class="t-scroll" ref={follow.scroll} onScroll={follow.onScroll} onClickCapture={follow.onClickCapture}>{drawn ? <Thread workspace={workspace} lanes={month?.lanes ?? []} messages={messages} sending={sending}
       asks={conversation && plan ? <SetupConnections workspace={workspace} requirements={plan.requirements} subject={{ kind: "loop", loop: conversation, revision: plan.revision }} who={TALK} /> : null} /> : null}</div>
     <footer class="t-foot">
       {follow.below && drawn ? <button type="button" class={`t-latest${replied > seen.current ? " new" : ""}`} onClick={follow.toEnd}><Icon name="up" />{replied > seen.current ? "New reply" : "Latest"}</button> : null}
       {conversation ? <>
-        <Composer key={workspace} workspace={workspace} loop={about ?? conversation} placeholder={TALK} entries={entries} answering={answering} focus
-          over={about ? <button type="button" class="t-about" title="Say it to runx itself" onClick={() => { ui.talk.about.value = null; }}><LoopTile workspace={workspace} name={about} />{about}<Icon name="cross" /></button> : null}
-          leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; }}
+        <Composer key={workspace} workspace={workspace} loop={about ?? conversation} run={run} placeholder={TALK} entries={entries} answering={answering} focus
+          over={about || run ? <>
+            {run ? <button type="button" class="t-about" title={`Say it without run ${run}`} onClick={() => { ui.talk.run.value = null; }}><Icon name="run" />{ran ? `${ran.run.skill}#${ran.run.method}` : run}<Icon name="cross" /></button> : null}
+            {about ? <button type="button" class="t-about" title="Say it to runx itself" onClick={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}><LoopTile workspace={workspace} name={about} />{about}<Icon name="cross" /></button> : null}
+          </> : null}
+          leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}
           saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}), at: moves.peek() ? Date.now() : now.peek() }; }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
       </> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}

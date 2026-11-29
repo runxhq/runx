@@ -976,7 +976,11 @@ directory and skip secret paths and nested Git worktrees. To inspect a
 worktree, name a path inside it. When the filesystem denies access to a
 file or directory, the result includes its path in `skipped` alongside the
 entries or matches the tool could read. `fs.search` also searches the one
-file its path names. `git.log`,
+file its path names. Both take a `glob` a path must match; a listing with one
+still walks every directory and lists only what matches. A listing past its
+`max_entries` is `truncated`, and one given `after`, the last entry an earlier
+listing returned, goes on from there in the same order, so a directory of any
+size is listed whole, page by page. `git.log`,
 `git.show` and `git.diff` read commits with their changed files, one commit or
 one file at a revision, and patches between revisions or against the working
 tree, all bounded.

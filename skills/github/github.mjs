@@ -201,7 +201,10 @@ function writeOperation(repository, mutations) {
 // updated one moves to the end and everything after it shifts back; a keyset
 // read only ever finds an updated item later, where it gets read. When a
 // whole page shares the mark's timestamp, the read goes on by page within it,
-// and the mark stays there with the ids read at it.
+// and the mark stays there with the ids read at it. Those pages are numbered,
+// so one of them read after an item before it moved has shifted back, and
+// the tie is read again from its first page until a pass over it finds
+// nothing new.
 
 /** Items a page asks for: GitHub's largest page. */
 const PAGE = 100;
@@ -227,10 +230,19 @@ const BEGINNING = "1970-01-01T00:00:00Z";
 /** The characters of a body an item keeps; it says how many it left out. */
 const BODY_CHARS = 600;
 
-/** A read of one repository, before its first page. */
+/**
+ * A read of one repository, before its first page. Its items are its own,
+ * each kept once by number in the order it was last read, and each page adds
+ * to them.
+ */
 export function begun({ repository, since, position }) {
   const mark = position ?? { updated_at: since ?? BEGINNING, ids_at_mark: [] };
-  return { repository, mark, page: 1, since: mark.updated_at, items: [], done: false };
+  return { repository, mark, page: 1, since: mark.updated_at, items: new Map(), done: false, tie: null };
+}
+
+/** A mark at `updated_at` with the ids read there, in number order. */
+function markAt(updated_at, ids) {
+  return { updated_at, ids_at_mark: [...ids].sort((a, b) => a - b) };
 }
 
 /** The `issues.list` input for a read's next page. */
@@ -248,19 +260,25 @@ export function pageInput(reading) {
  * updated again during the read kept once at its newest, and the mark at the
  * newest change read, with the ids read at it. A page shorter than a page is
  * the end, which is a fact of GitHub's answer. A page that never moved the
- * mark asks for the next page at the same mark.
+ * mark asks for the next page at the same mark: a tie, read by page number.
+ * A tie read past its first page is read again from its first page, with
+ * every id read at it, whenever a pass over it found something new there, so
+ * an item a shifted page passed over is found; the read goes on past the tie,
+ * or ends, only after a pass that finds nothing new.
  */
 export function turned(reading, issues) {
   const asked = reading.mark.updated_at;
   let mark = asked;
   let atMark = new Set(reading.mark.ids_at_mark);
-  const items = [...reading.items];
+  // Every id read at the asked timestamp, wherever the mark goes.
+  const atAsked = new Set(reading.mark.ids_at_mark);
+  const { items } = reading;
   for (const issue of issues) {
     const at = issue.updated_at;
     if (at === mark && atMark.has(issue.number)) continue;
-    const earlier = items.findIndex((item) => item.number === issue.number);
-    if (earlier >= 0) items.splice(earlier, 1);
-    items.push(activityItem(issue, Date.parse(reading.since)));
+    items.delete(issue.number);
+    items.set(issue.number, activityItem(issue, Date.parse(reading.since)));
+    if (at === asked) atAsked.add(issue.number);
     if (at === mark) atMark.add(issue.number);
     else if (Date.parse(at) > Date.parse(mark)) {
       mark = at;
@@ -268,13 +286,16 @@ export function turned(reading, issues) {
     }
   }
   const full = issues.length === PAGE;
-  return {
-    ...reading,
-    mark: { updated_at: mark, ids_at_mark: [...atMark].sort((a, b) => a - b) },
-    page: full && mark === asked ? reading.page + 1 : 1,
-    items,
-    done: !full,
-  };
+  // The pass over a tie at the asked timestamp this page belongs to, and how
+  // many of its ids were read before the pass began.
+  const tie = reading.tie?.updated_at === asked ? reading.tie : null;
+  if (full && mark === asked) {
+    return { ...reading, mark: markAt(asked, atMark), page: reading.page + 1, done: false, tie: tie ?? { updated_at: asked, known: reading.mark.ids_at_mark.length } };
+  }
+  if (tie !== null && atAsked.size > tie.known) {
+    return { ...reading, mark: markAt(asked, atAsked), page: 1, done: false, tie: { updated_at: asked, known: atAsked.size } };
+  }
+  return { ...reading, mark: markAt(mark, atMark), page: 1, done: !full, tie: null };
 }
 
 /**
@@ -298,7 +319,7 @@ export async function activity(ctx, { repositories }) {
     }
     let reading = begun(entry);
     let error;
-    while (!reading.done && calls + 2 <= ctx.max_calls && reading.items.length < room) {
+    while (!reading.done && calls + 2 <= ctx.max_calls && reading.items.size < room) {
       calls += 2;
       let read;
       try {
@@ -317,13 +338,13 @@ export async function activity(ctx, { repositories }) {
       }
       reading = turned(reading, read.result.issues);
     }
-    room -= reading.items.length;
+    room -= reading.items.size;
     coverage.push({
       repository: reading.repository,
       started: true,
       complete: reading.done && error === undefined,
       ...(error === undefined ? {} : { error }),
-      items: reading.items,
+      items: [...reading.items.values()],
       position: reading.mark,
     });
   }

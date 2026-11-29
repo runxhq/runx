@@ -319,6 +319,67 @@ struct AboutLoop<'a> {
     memory_packages: &'a [String],
 }
 
+/// What run `run` returned, as a turn is given it: the result whole where it
+/// fits, else where `run_read` reads it, and one labelled `local_only` never.
+fn returned_value(run: &str, returned: runx_runtime::run_record::Returned) -> Value {
+    match returned {
+        runx_runtime::run_record::Returned::Whole(result) => json!(result),
+        runx_runtime::run_record::Returned::TooLarge => {
+            json!(format!("larger than fits here: run_read reads {run} whole"))
+        }
+        runx_runtime::run_record::Returned::LocalOnly => {
+            json!("labelled local_only: runx shows it to the person, and gives it to no model")
+        }
+    }
+}
+
+/// The run the person was looking at as they said a message: how it stands,
+/// why it stopped when it did, what it told them or waits on, and what it
+/// returned, from `view` and `returned`. A run its workspace's record doesn't
+/// hold is said so.
+pub(crate) fn about_run(
+    run: &str,
+    workspace: &str,
+    held: Option<(
+        runx_contracts::views::RunView,
+        Option<runx_runtime::run_record::Returned>,
+    )>,
+    now: &str,
+) -> Result<ContextEntry, LoopError> {
+    let source = format!("runx://runs/{workspace}/{run}");
+    let Some((view, returned)) = held else {
+        return entry(
+            "runx.run.about",
+            &format!(
+                "Run {run}, which the person was looking at as they said this: this workspace's record holds no such run"
+            ),
+            json!({ "run": run, "found": false }),
+            ("observation", "untrusted_evidence"),
+            &source,
+            now,
+        );
+    };
+    let mut data = json!({
+        "run": view.run,
+        "line": view.line,
+        "waiting": view.waiting,
+        "findings": view.findings,
+    });
+    if let Some(returned) = returned {
+        data["result"] = returned_value(run, returned);
+    }
+    entry(
+        "runx.run.about",
+        &format!(
+            "Run {run}, which the person was looking at as they said this: how it stands, what it said and what it returned"
+        ),
+        data,
+        ("observation", "untrusted_evidence"),
+        &source,
+        now,
+    )
+}
+
 /// The entry of `about_loop`'s `data`, with what the loop's last run
 /// returned, which a run's read holds whole when it's past what fits.
 pub(crate) fn about(
@@ -332,19 +393,7 @@ pub(crate) fn about(
         "Loop {name}, which the person's message is about: its file as written, how it stands and its last run"
     );
     if let Some((run, returned)) = returned {
-        data["returned"] = match returned {
-            runx_runtime::run_record::Returned::Whole(result) => {
-                json!({ "run": run, "result": result })
-            }
-            runx_runtime::run_record::Returned::TooLarge => json!({
-                "run": run,
-                "result": format!("larger than fits here: run_read reads {run} whole"),
-            }),
-            runx_runtime::run_record::Returned::LocalOnly => json!({
-                "run": run,
-                "result": "labelled local_only: runx shows it to the person, and gives it to no model",
-            }),
-        };
+        data["returned"] = json!({ "run": run, "result": returned_value(run, returned) });
         summary.push_str(", and what its last run returned");
     }
     entry(

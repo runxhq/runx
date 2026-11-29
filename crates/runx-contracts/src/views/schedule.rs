@@ -72,6 +72,9 @@ pub struct LoopMessage {
     /// lane, and in the conversation's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<NonEmptyString>,
+    /// The run the person was looking at as they said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<NonEmptyString>,
     /// The run that took it and what it said back; absent while no run has
     /// taken it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

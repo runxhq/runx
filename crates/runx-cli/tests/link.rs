@@ -761,6 +761,13 @@ fn a_linked_person_sets_the_conversations_budget_and_hears_its_turn_at_work() ->
         let workspace = session.read("runx://loops")?["workspace"].clone();
         let workspace = workspace.as_str().ok_or("a workspace")?.to_owned();
 
+        // A message said looking at a run is about one of this workspace's
+        // runs: another's is refused, never answered here as though it were
+        // this one's.
+        let elsewhere = session.call("loop_message", json!({"workspace": workspace, "loop": "runx", "text": "Why did this run stop?", "run": "run_of_another_workspace"}))?;
+        assert_eq!(elsewhere["isError"], true, "{elsewhere}");
+        assert!(elsewhere.to_string().contains("run_of_another_workspace isn't one of this workspace's runs"), "{elsewhere}");
+
         // What's said first waits: its model charges and the conversation
         // has no day budget yet, which runx asks for.
         let told = session.call("loop_message", json!({"workspace": workspace, "loop": "runx", "text": "when is the Harbor report due?"}))?;

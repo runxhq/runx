@@ -159,6 +159,10 @@ pub(super) struct FileListInput {
     pub(super) path: String,
     pub(super) depth: u64,
     pub(super) max_entries: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) after: Option<String>,
 }
 
 impl CapabilityInput for FileListInput {
@@ -216,7 +220,15 @@ const LIST_FIELDS: &[CapabilityField] = &[
     },
     CapabilityField {
         name: "max_entries",
-        description: "The most entries to return, 1-5000; more marks the listing truncated.",
+        description: "The most entries to return, 1-5000; more marks the listing truncated, and a listing after its last entry returns the rest.",
+    },
+    CapabilityField {
+        name: "glob",
+        description: "Optional glob an entry's path must match to be listed, such as **/*.md, from the directory its path is read under: the workspace root, the package's, or an absolute path's parent. Every directory is still walked.",
+    },
+    CapabilityField {
+        name: "after",
+        description: "Optional path of the last entry an earlier listing returned, as it returned it: this listing starts after it.",
     },
 ];
 

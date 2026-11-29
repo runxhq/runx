@@ -45,19 +45,38 @@ impl Loops {
     /// Returns why there's no loop `name`, no loop to answer it, or the
     /// message couldn't be kept.
     pub fn message(&self, name: &LoopName, by: &Actor, text: &str) -> Result<Told, LoopError> {
-        self.message_with(name, by, text, None)
+        self.message_with(name, by, text, None, None)
     }
 
     /// A message from `by` to loop `name`, as [`Loops::message`] sends one,
-    /// carrying the proposal it asks to be changed when it asks for changes.
+    /// said while they looked at run `run`: the run that answers it is given
+    /// that run, which is what "this run" means in their words.
+    ///
+    /// # Errors
+    ///
+    /// As [`Loops::message`].
+    pub fn message_about_run(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        text: &str,
+        run: &str,
+    ) -> Result<Told, LoopError> {
+        self.message_with(name, by, text, None, Some(run))
+    }
+
+    /// A message from `by` to loop `name`, as [`Loops::message`] sends one,
+    /// carrying the proposal it asks to be changed when it asks for changes,
+    /// and the run they were looking at.
     fn message_with(
         &self,
         name: &LoopName,
         by: &Actor,
         text: &str,
         changes_to: Option<Box<crate::records::ChangesTo>>,
+        run: Option<&str>,
     ) -> Result<Told, LoopError> {
-        let (told, message) = self.routed(name, by, text, changes_to)?;
+        let (told, message) = self.routed(name, by, text, changes_to, run)?;
         self.put(&told.to, &message)?;
         Ok(told)
     }
@@ -70,6 +89,7 @@ impl Loops {
         by: &Actor,
         text: &str,
         changes_to: Option<Box<crate::records::ChangesTo>>,
+        run: Option<&str>,
     ) -> Result<(Told, InboxEvent), LoopError> {
         if text.trim().is_empty() {
             return Err(LoopError::at(
@@ -95,6 +115,7 @@ impl Loops {
             by: by.clone(),
             text: text.to_owned(),
             about: told.about.as_ref().map(|about| about.as_str().to_owned()),
+            run: run.map(str::to_owned),
             changes_to,
         };
         Ok((told, message))
@@ -211,6 +232,18 @@ impl Loops {
         Ok(about)
     }
 
+    /// The runs what the person said now was said looking at, each once, in
+    /// the order they said it.
+    pub(crate) fn runs_about(said: &[Value]) -> Vec<String> {
+        let mut runs: Vec<String> = Vec::new();
+        for run in said.iter().filter_map(|message| message["run"].as_str()) {
+            if !runs.iter().any(|held| held == run) {
+                runs.push(run.to_owned());
+            }
+        }
+        runs
+    }
+
     /// What a wake of loop `name` that answers the person reads besides what
     /// they said now: each loop it's `about`, whole, as its view; the
     /// conversation before inbox event `from`; and the workspace's loops, a
@@ -221,10 +254,10 @@ impl Loops {
         name: &LoopName,
         from: u64,
         now: DateTime<Utc>,
-        about: &[LoopName],
+        (about, runs): (&[LoopName], &[String]),
     ) -> Result<Vec<ContextEntry>, LoopError> {
         // What a turn is given is read at one moment.
-        self.moment(|read| self.answering_context_at(read, name, from, now, about))
+        self.moment(|read| self.answering_context_at(read, name, from, now, (about, runs)))
     }
 
     /// The context [`Self::answering_context`] gives, at the moment `read`
@@ -235,7 +268,7 @@ impl Loops {
         name: &LoopName,
         from: u64,
         now: DateTime<Utc>,
-        about: &[LoopName],
+        (about, runs): (&[LoopName], &[String]),
     ) -> Result<Vec<ContextEntry>, LoopError> {
         let now_text = stamp(now);
         let host = crate::Host {
@@ -277,6 +310,25 @@ impl Loops {
                     returned,
                     &now_text,
                 )?);
+            }
+            // Each run they were looking at as they said it, after the loops,
+            // what it returned in the room a loop's last run is given.
+            for run in runs {
+                let view = match runx_runtime::run_record::run_view(read, &self.env, &self.cwd, run)
+                {
+                    Ok(view) => Some(view),
+                    Err(runx_runtime::run_record::RunRecordError::UnknownRun { .. }) => None,
+                    Err(error) => return Err(LoopError::Runtime(error.to_string())),
+                };
+                let held = match view {
+                    Some(view) => {
+                        let returned = runx_runtime::run_record::returned(read, run, room.returned)
+                            .map_err(|error| LoopError::Runtime(error.to_string()))?;
+                        Some((view, returned))
+                    }
+                    None => None,
+                };
+                entries.push(context::about_run(run, workspace, held, &now_text)?);
             }
         }
         let (exchanges, earlier) = self.exchanges(read, name, from, &room)?;
@@ -780,6 +832,7 @@ mod tests {
                 by: runx_contracts::Actor::person_at_terminal("kam".into()),
                 text: "Remember that I prefer British English.".to_owned(),
                 about: None,
+                run: None,
                 changes_to: None,
             },
         }];

@@ -52,21 +52,35 @@ pub(super) fn list(
         inputs.max_entries,
         MAX_LIST_ENTRIES,
     )?;
+    let glob = matcher(LIST_TOOL, inputs.glob.as_deref())?;
     let start = walk_start(LIST_TOOL, &root.directory, path)?;
     if !start.is_dir() {
         return Err(invalid_input(LIST_TOOL, "path must be a directory"));
     }
+    let after = inputs
+        .after
+        .as_deref()
+        .map(|after| resumed_after(&root.directory, &named, after))
+        .transpose()?;
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut skipped = Skipped::default();
     let depth = usize::try_from(depth).unwrap_or(usize::MAX);
-    for entry in walker(&start, Some(depth), root.secrets) {
+    for entry in walker(&start, Some(depth), root.secrets, after.clone()) {
         let Some(entry) =
             skipped.entry(entry, LIST_TOOL, &root.directory, &named, &mut truncated)?
         else {
             continue;
         };
-        if entry.depth() == 0 {
+        // What holds `after` is walked to reach what follows it, and isn't
+        // listed again.
+        if entry.depth() == 0 || after.as_deref().is_some_and(|after| entry.path() <= after) {
+            continue;
+        }
+        if glob
+            .as_ref()
+            .is_some_and(|glob| !glob.is_match(relative(&root.directory, entry.path())))
+        {
             continue;
         }
         if entries.len() as u64 == limit {
@@ -135,21 +149,13 @@ pub(super) fn search(
             )
         })?;
     let pattern = pattern(inputs)?;
-    let glob = inputs
-        .glob
-        .as_deref()
-        .map(|glob| {
-            globset::Glob::new(glob)
-                .map(|glob| glob.compile_matcher())
-                .map_err(|error| invalid_input(SEARCH_TOOL, format!("glob is invalid: {error}")))
-        })
-        .transpose()?;
+    let glob = matcher(SEARCH_TOOL, inputs.glob.as_deref())?;
     let start = walk_start(SEARCH_TOOL, &root.directory, path)?;
     let mut matches = Vec::new();
     let mut files_searched = 0_u64;
     let mut truncated = false;
     let mut skipped = Skipped::default();
-    'files: for entry in walker(&start, None, root.secrets) {
+    'files: for entry in walker(&start, None, root.secrets, None) {
         let Some(entry) =
             skipped.entry(entry, SEARCH_TOOL, &root.directory, &named, &mut truncated)?
         else {
@@ -226,6 +232,41 @@ fn pattern(inputs: &FileSearchInput) -> Result<Regex, RuntimeError> {
         .map_err(|error| invalid_input(SEARCH_TOOL, format!("pattern is invalid: {error}")))
 }
 
+/// The matcher a `glob` input compiles to, matched against a path under the
+/// root it's read under.
+fn matcher(tool: &str, glob: Option<&str>) -> Result<Option<globset::GlobMatcher>, RuntimeError> {
+    glob.map(|glob| {
+        globset::Glob::new(glob)
+            .map(|glob| glob.compile_matcher())
+            .map_err(|error| invalid_input(tool, format!("glob is invalid: {error}")))
+    })
+    .transpose()
+}
+
+/// Where a listing named `after`, as an earlier listing returned it, is
+/// under `root`: a walk goes on after it.
+fn resumed_after(
+    root: &Path,
+    named: &super::Named<'_>,
+    after: &str,
+) -> Result<PathBuf, RuntimeError> {
+    let below = match named.prefix {
+        None => after,
+        Some(prefix) => {
+            let prefix = prefix.trim_end_matches('/');
+            after
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .ok_or_else(|| {
+                    invalid_input(LIST_TOOL, "after must be a path this listing returns")
+                })?
+        }
+    };
+    crate::services::admit_relative(Path::new(below))
+        .map_err(|error| invalid_input(LIST_TOOL, format!("after {error}")))?;
+    Ok(root.join(below))
+}
+
 /// What `requested` names under `root`, through any symlink.
 fn walk_start(tool: &str, root: &Path, requested: &str) -> Result<PathBuf, RuntimeError> {
     let requested = Path::new(requested);
@@ -293,11 +334,16 @@ fn walker_error_path(error: &ignore::Error) -> Option<&Path> {
     }
 }
 
-/// A walk under `start` that honours ignore rules there and skips protected paths.
+/// A walk under `start` that honours ignore rules there and skips protected
+/// paths, and, given `after`, walks only what comes after it. A walk visits a
+/// directory's entries by name, each directory before what it holds, which is
+/// the order of paths compared part by part: what's before `after` and
+/// doesn't hold it is never walked.
 fn walker(
     start: &Path,
     depth: Option<usize>,
     secrets: crate::services::FileSecrets,
+    after: Option<PathBuf>,
 ) -> ignore::Walk {
     let start_owned = start.to_path_buf();
     let mut builder = WalkBuilder::new(start);
@@ -319,6 +365,12 @@ fn walker(
         }
         let inside = path.strip_prefix(&start_owned).unwrap_or(path);
         if is_secret_path(inside) || secrets.contains(path) {
+            return false;
+        }
+        if after
+            .as_deref()
+            .is_some_and(|after| path < after && !after.starts_with(path))
+        {
             return false;
         }
         !(entry.file_type().is_some_and(|kind| kind.is_dir()) && path.join(".git").is_file())

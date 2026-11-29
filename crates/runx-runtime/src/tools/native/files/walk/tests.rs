@@ -157,6 +157,58 @@ fn a_listing_is_bounded_by_depth_and_count() -> TestResult {
 }
 
 #[test]
+fn a_listing_taken_page_by_page_after_its_last_entry_lists_everything_once_in_order() -> TestResult
+{
+    let workspace = project()?;
+    let root = workspace.path();
+    // `a-z` sorts before `a/…` as text, and after it as a path.
+    fs::create_dir_all(root.join("a/b"))?;
+    for file in ["a/b/one.md", "a/two.md", "a-z.md", "a/b/three.txt", "zz.md"] {
+        fs::write(root.join(file), "x\n")?;
+    }
+    let listing = |max: u64, glob: Option<&str>, after: Option<&str>| {
+        let mut inputs = JsonObject::from([
+            ("depth".to_owned(), number(16)),
+            ("max_entries".to_owned(), number(max)),
+        ]);
+        if let Some(glob) = glob {
+            inputs.insert("glob".to_owned(), JsonValue::String(glob.to_owned()));
+        }
+        if let Some(after) = after {
+            inputs.insert("after".to_owned(), JsonValue::String(after.to_owned()));
+        }
+        invoke::<FileListInput, _>(root, inputs, Reach::Inputs, list)
+    };
+    for glob in [None, Some("**/*.md")] {
+        let whole = paths(&listing(5000, glob, None)?, "entries", "path");
+        let mut paged = Vec::new();
+        loop {
+            let page = listing(2, glob, paged.last().map(String::as_str))?;
+            paged.extend(paths(&page, "entries", "path"));
+            if page.get("truncated") != Some(&JsonValue::Bool(true)) {
+                break;
+            }
+        }
+        assert_eq!(
+            paged, whole,
+            "pages of {glob:?} list the whole once, in order"
+        );
+    }
+    assert_eq!(
+        paths(&listing(5000, Some("**/*.md"), None)?, "entries", "path"),
+        [
+            "a/b/one.md",
+            "a/two.md",
+            "a-z.md",
+            "src/deep/deeper/notes.md",
+            "zz.md"
+        ],
+        "a glob lists only what matches, and the walk is still whole"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_listing_inside_a_worktree_lists_it() -> TestResult {
     let workspace = project()?;
     let output = invoke::<FileListInput, _>(

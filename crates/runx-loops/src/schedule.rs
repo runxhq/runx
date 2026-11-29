@@ -213,6 +213,7 @@ pub(crate) fn lane(
                 by,
                 text,
                 about,
+                run,
                 ..
             } = &message.event
                 && (!about_only || about.as_deref() == Some(name.as_str()))
@@ -224,6 +225,7 @@ pub(crate) fn lane(
                     by: by.clone(),
                     text: text.clone(),
                     about: about.clone().map(Into::into),
+                    run: run.clone().map(Into::into),
                     answer: answers.remove(&message.version),
                 });
             }

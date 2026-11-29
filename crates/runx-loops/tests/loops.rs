@@ -577,6 +577,7 @@ methods:
           changes_to: {type: array}
           heading: {type: [string, "null"]}
           given: {type: array}
+          runs: {type: array}
           order: {type: array, items: {type: string}}
 "#,
     )?;
@@ -596,6 +597,10 @@ methods:
   const given = entries
     .filter((entry) => entry.type === "runx.loop.about")
     .map((entry) => ({ loop: entry.data.loop, calls: entry.data.written?.calls ?? null, ran: Boolean(entry.data.last), counted: entry.data.returned?.result?.count ?? null }));
+  // Each run what they said was said looking at.
+  const runs = entries
+    .filter((entry) => entry.type === "runx.run.about")
+    .map((entry) => ({ run: entry.data.run?.run_id ?? entry.data.run, found: entry.data.found ?? true, state: entry.data.run?.state ?? null }));
   const said_before = (exchange) => {
     if (exchange.proposed) return `${exchange.from} proposed a ${exchange.proposal.kind} to ${exchange.proposal.loop}${exchange.waits ? ", waiting" : ""}`;
     if (exchange.answered) return `${exchange.from} ${exchange.accepted ? "accepted" : exchange.changes ? "asked for changes to" : "declined"} it: ${exchange.words}`;
@@ -609,6 +614,7 @@ methods:
     changes_to: said.map((message) => message.changes_to ?? null),
     heading: entries.find((entry) => entry.type === "runx.loop.message").summary ?? null,
     given,
+    runs,
     order,
   };
 }
@@ -629,11 +635,15 @@ fn messages_of(loops: &Loops, name: &str, range: Range) -> TestResult<Vec<serde_
         .messages
         .iter()
         .map(|message| {
-            serde_json::json!({
+            let mut held = serde_json::json!({
                 "text": message.text,
                 "about": message.about,
                 "answer": message.answer,
-            })
+            });
+            if let Some(run) = &message.run {
+                held["run"] = serde_json::json!(run);
+            }
+            held
         })
         .collect())
 }
@@ -1046,7 +1056,10 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
     // So is a loop they only name, in their own words, by its whole name:
     // "acmes" names none. It holds its last run.
     loops.run_now(&acme, &kam())?;
-    loops.pass(&acme, start + Duration::seconds(3))?;
+    let ticked = loops
+        .pass(&acme, start + Duration::seconds(3))?
+        .woke
+        .ok_or("acme didn't wake")?;
     loops.message(&runx, &kam(), "And how is Acme doing? Not the acmes.")?;
     let third = loops
         .pass(&runx, start + Duration::seconds(4))?
@@ -1152,6 +1165,30 @@ fn the_conversation_answers_from_what_was_said_before() -> TestResult {
             ("runx", "Replied to “hello”"),
             ("runx", "Replied to “why so quiet?”")
         ])
+    );
+
+    // A message said looking at a run is given that run: "this run" is the
+    // one on their screen. A run the workspace's record doesn't hold is
+    // said to be none.
+    loops.message_about_run(&runx, &kam(), "Why did this run count 1?", &ticked)?;
+    loops.message_about_run(&runx, &kam(), "And this one?", "run_unknown")?;
+    let looked = loops
+        .pass(&runx, start + Duration::seconds(9))?
+        .woke
+        .ok_or("the conversation didn't wake on a message about a run")?;
+    let said = sealed(root, &looked, "skills/talker", "converse")?;
+    assert_eq!(
+        said["runs"],
+        serde_json::json!([
+            {"run": ticked, "found": true, "state": "sealed"},
+            {"run": "run_unknown", "found": false, "state": null},
+        ]),
+        "{said}"
+    );
+    let lane = messages_of(&loops, "runx", range)?;
+    assert_eq!(
+        lane.last().map(|message| &message["run"]),
+        Some(&serde_json::json!("run_unknown"))
     );
     Ok(())
 }

@@ -419,6 +419,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         LoopAction::Message { name, text } => Some(Command::LoopMessage(MessageArgs {
             name: LoopNameText(name.clone()),
             text: NonEmptyString::new(text.clone()).ok_or("a message says something")?,
+            run: None,
         })),
         LoopAction::Accept {
             name,

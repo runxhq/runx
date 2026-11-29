@@ -596,8 +596,16 @@ pub(crate) fn execute(
             started = Some(run);
             format!("{verb} {name}'s {method}")
         }
-        Command::LoopMessage(MessageArgs { name, text }) => {
+        Command::LoopMessage(MessageArgs { name, text, run }) => {
             let name = loop_name(name)?;
+            // The run they were looking at is one of this workspace's: a run
+            // of another isn't answered here as though it were.
+            if let Some(run) = run {
+                method_of(workspace, run.as_str()).map_err(|why| ControlRefusal {
+                    why: format!("run {run} isn't one of this workspace's runs, so this workspace can't answer about it: {why}"),
+                    field: Some("/run".to_owned()),
+                })?;
+            }
             let to = loops.messages_to(&name).map_err(fail)?;
             match &giver {
                 // What the person says to a loop that answers none goes to
@@ -633,9 +641,13 @@ pub(crate) fn execute(
                     }
                 }
             }
-            loops
-                .message(&name, &giver.actor(), text.as_str())
-                .map_err(fail)?;
+            match run {
+                Some(run) => {
+                    loops.message_about_run(&name, &giver.actor(), text.as_str(), run.as_str())
+                }
+                None => loops.message(&name, &giver.actor(), text.as_str()),
+            }
+            .map_err(fail)?;
             format!("told {name}")
         }
         Command::LoopRetry(LoopArgs { name }) => {

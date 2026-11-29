@@ -16,6 +16,8 @@ type Props = {
   readonly workspace: string;
   /** The loop the words go to: the workspace's conversation, or a loop of its own. */
   readonly loop: string;
+  /** The run the person is looking at as they say the words, which goes with them. */
+  readonly run?: string;
   readonly placeholder: string;
   /** What's over the words: the loop they're about. */
   readonly over?: ComponentChildren;
@@ -42,11 +44,11 @@ export function Composer(props: Props) {
   return tool ? <Box {...props} tool={tool} /> : null;
 }
 
-function Box({ workspace, loop, placeholder, over, who, entries = [], answering, focus, leave, sent, saying, tool }: Props & { readonly tool: Schema }) {
+function Box({ workspace, loop, run, placeholder, over, who, entries = [], answering, focus, leave, sent, saying, tool }: Props & { readonly tool: Schema }) {
   const { commands, now } = useApp(), { settings } = useCore(), box = useRef<HTMLTextAreaElement>(null), [at, setAt] = useState<number | null>(null);
-  const blank = { workspace, loop, text: "" };
+  const blank = { workspace, loop, ...(run ? { run } : {}), text: "" };
   // The box is the form's own text field, drawn as this form draws it.
-  const form = useForm(tool, blank, { "/workspace": { hidden: true }, "/loop": { hidden: true }, "/text": { render: (field) => words(field) } });
+  const form = useForm(tool, blank, { "/workspace": { hidden: true }, "/loop": { hidden: true }, "/run": { hidden: true }, "/text": { render: (field) => words(field) } });
   const text = String(form.value.text ?? ""), typed = text.trim(), offers = found(entries, typed);
   const pick = Math.min(at ?? (typed.startsWith("@") ? 0 : offers.length), offers.length);
   const clear = () => { form.reset(blank); setAt(null); };
@@ -55,7 +57,7 @@ function Box({ workspace, loop, placeholder, over, who, entries = [], answering,
     if (typed) void form.submit(async () => {
       saying?.(typed);
       // A screen that draws the words says they were sent by drawing them: elsewhere the toast says so.
-      try { const done = await commands.attempt("loop_message", { workspace, loop, text: typed }, true); if (!saying) commands.toast([done.said]); clear(); sent?.(); }
+      try { const done = await commands.attempt("loop_message", { workspace, loop, ...(run ? { run } : {}), text: typed }, true); if (!saying) commands.toast([done.said]); clear(); sent?.(); }
       finally { saying?.(null); }
     });
   };

@@ -740,7 +740,8 @@ impl Loops {
             .map_err(LoopError::Runtime)?;
         let answering = if answers_person {
             let about = self.about(name, &said)?;
-            self.answering_context(name, from, now, &about)?
+            let runs = Self::runs_about(&said);
+            self.answering_context(name, from, now, (&about, &runs))?
         } else {
             Vec::new()
         };

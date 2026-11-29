@@ -2082,6 +2082,8 @@ export type LoopMessageContract = {
   readonly by: ActorContract;
   /** The message's identity in the inbox that took it, stable for its life. */
   readonly id: string;
+  /** The run the person was looking at as they said it. */
+  readonly run?: string;
   readonly text: string;
 };
 

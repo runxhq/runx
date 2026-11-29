@@ -215,6 +215,11 @@ pub struct MessageArgs {
     pub name: LoopNameText,
     /// What the person tells it; it wakes on it.
     pub text: NonEmptyString,
+    /// The run the person is looking at as they say it, which is what "this
+    /// run" means in their words: one of this workspace's runs, given whole
+    /// to the run that answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<NonEmptyString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, RunxSchema)]

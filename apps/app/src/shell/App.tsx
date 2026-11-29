@@ -6,7 +6,7 @@ import { useEffect, useErrorBoundary, useRef } from "preact/hooks";
 
 import { AppContext, RunxContext, useApp, useCore, useRunx, useView, type App } from "../store/app.js";
 import { uri, type RunView } from "../runx/views.js";
-import { parseRoute, pickToday, toggleTheme } from "../store/ui.js";
+import { parseRoute, pickToday, toggleTheme, type Ui } from "../store/ui.js";
 import { Loop } from "../screens/Loop.js";
 import { Loops } from "../screens/Loops.js";
 import { Memory } from "../screens/Memory.js";
@@ -128,6 +128,16 @@ function rescroll(kept: readonly [string, number][]) {
   requestAnimationFrame(apply);
 }
 
+/** Talk to runx opened from a page speaks where that page is: in its workspace, and about the run or the loop it shows,
+    which go with the next words until the person takes them off. A page of no one workspace leaves Talk as it was. */
+function talkFrom(ui: Ui, from: ReturnType<typeof parseRoute>) {
+  const placed = from.name === "run" || from.name === "loop" || from.name === "setup" || from.name === "views";
+  if (!placed || !from.workspace) return;
+  ui.talk.workspace.value = from.workspace;
+  ui.talk.run.value = from.name === "run" ? from.id : null;
+  ui.talk.about.value = from.name === "loop" || from.name === "setup" ? from.id : null;
+}
+
 /** The address bar and the screen in step; the theme and a phone's open detail on the page itself. Each place in the
     person's history keeps where they were in it: Back and Forward return them there, scrolled as they left it, with a
     phone's item still open, and a place newly opened starts at its top. On a phone an open item is a place of its own,
@@ -154,8 +164,8 @@ function useAddress() {
       // The screen drawn is still the one left: what the new address draws comes after this.
       places.set(at, scrolled());
       at = name();
-      const next = parseRoute(location.hash);
-      if (next.name === "talk" && parseRoute(last).name !== "talk") ui.talk.from.value = last;
+      const next = parseRoute(location.hash), from = parseRoute(last);
+      if (next.name === "talk" && from.name !== "talk") { ui.talk.from.value = last; talkFrom(ui, from); }
       last = location.hash;
       ui.route.value = next; ui.run.round.value = 0; reopen();
       const kept = places.get(at);

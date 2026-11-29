@@ -73,12 +73,9 @@ const MAP = "memory/map";
 // selection cannot accidentally admit the whole repository.
 const SOURCES = "memory.sources";
 async function documentSources(ctx) {
-  const root = await ctx.read((await ctx.tool("fs.list", { path: ".", depth: 1, max_entries: 5000 })).file_list);
+  const root = await ctx.read((await ctx.tool("fs.list", { path: ".", depth: 1, max_entries: 1, glob: SOURCES })).file_list);
   const selection = root.entries.find((entry) => entry.path === SOURCES);
-  if (!selection) {
-    if (root.truncated) throw new Error("Cannot determine whether the workspace has a memory.sources file.");
-    return null;
-  }
+  if (!selection) return null;
   if (selection.kind !== "file") throw new Error("memory.sources must be a regular file.");
   const read = await ctx.read((await ctx.tool("fs.read", { path: SOURCES, max_bytes: 16384 })).file_read);
   if (read.truncated) throw new Error("memory.sources exceeds 16 KiB.");
@@ -105,6 +102,12 @@ function documentGlob(sources) {
   if (sources === null) return "**/*.{md,markdown}";
   if (sources.size === 1) return [...sources][0];
   return `{${[...sources].join(",")}}`;
+}
+
+/// What describe lists: the documents memory may describe, and every skill
+/// manual, since a skill package's files are never the person's documents.
+function listedGlob(sources) {
+  return sources === null ? documentGlob(null) : `{${[...sources, `**/${SKILL_MANUAL}`].join(",")}}`;
 }
 
 /// A markdown file's lines that say what it is: where its frontmatter opens
@@ -1433,9 +1436,12 @@ async function allKept(ctx, stream, subject) {
 /// entry a file under `docs/<path>`, derived from its title, headings and
 /// frontmatter, never from a model; a pointer under a person or a company
 /// whose own page a file is; and one entry, the map, that says what memory
-/// holds and where. An entry is written only when what it says changed, a
-/// file that's gone ends its entry, and one the person disabled stays so.
-export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_FILES, only_whole = false, workspace_id }) {
+/// holds and where. What it describes is what the workspace includes: its
+/// ignore files and memory's selection say which, and the whole of it is
+/// listed before anything ends, so a file it didn't see is never called gone.
+/// An entry is written only when what it says changed, a file that's gone
+/// ends its entry, and one the person disabled stays so.
+export async function describe(ctx, { after: given, most = DESCRIBE_FILES, only_whole = false, workspace_id }) {
   // `after` as a run returned it: a file, or null when there was no file
   // before, which admission reads as left out.
   const after = given ?? undefined;
@@ -1449,28 +1455,26 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
   // runs that go on from where each stopped: nothing is listed or written.
   const left_whole = (documents) => ({
     documents, looked_at: 0, written: 0, ended: 0, unchanged: 0, disabled: 0, left: 0,
-    described_by_name: 0, folders_past_a_listing: 0, after: null, complete: false,
+    described_by_name: 0, after: null, complete: false,
   });
   const selection = await documentSources(ctx);
   if (selection === null && only_whole && (kept_map?.event.data?.documents ?? 0) > most) return left_whole(kept_map.event.data.documents);
-  // Every markdown file under `path`: one listing where it holds the whole,
-  // else a folder at a time, so a large workspace is walked complete.
-  const list = async (under, depth) =>
-    ctx.read((await ctx.tool("fs.list", { path: under, depth, max_entries: 5000 })).file_list);
+  // Every file the workspace includes that describe reads, listing after
+  // listing until the last: a listing's bound is never where the workspace
+  // ends. A path the filesystem wouldn't open is unseen, and nothing memory
+  // holds under it ends.
   const entries = [];
-  let unlisted = 0;
-  const whole = await list(path, 16);
-  if (!whole?.truncated) entries.push(...(whole?.entries ?? []));
-  else {
-    for (const queue = [path]; queue.length > 0; ) {
-      const listed = await list(queue.shift(), 1);
-      if (listed?.truncated) unlisted += 1;
-      for (const entry of listed?.entries ?? []) {
-        entries.push(entry);
-        if (entry.kind === "directory") queue.push(entry.path);
-      }
-    }
+  const unseen = [];
+  for (let from; ; ) {
+    const page = await ctx.read((await ctx.tool("fs.list", { path: ".", depth: 16, max_entries: 5000, glob: listedGlob(selection), ...(from ? { after: from } : {}) })).file_list);
+    entries.push(...(page?.entries ?? []));
+    unseen.push(...(page?.skipped ?? []));
+    if (!page?.truncated) break;
+    const last = page.entries.at(-1)?.path;
+    if (last === undefined || last === from) throw new Error("The workspace's listing stopped where it couldn't go on, so describe can't say what's gone.");
+    from = last;
   }
+  const seen = (file) => !unseen.some((path) => file === path || file.startsWith(`${path}/`));
   const parent = (file) => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".");
   // The files in path order, which is the order runs take them in, and
   // each folder's own files: the person's documents, not a skill package's.
@@ -1663,7 +1667,7 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
     // is no file any more is ended.
     if (own.at(-1) === folders.get(folder).at(-1)) {
       const holds = new Set(folders.get(folder).map((file) => `${DOCS}/${file}`));
-      const gone = [...current].filter(([subject, held]) => !holds.has(subject) && !held.event.valid_until);
+      const gone = [...current].filter(([subject, held]) => !holds.has(subject) && !held.event.valid_until && seen(held.event.data.sources?.[0] ?? subject));
       const room = Math.min(DESCRIBE_WRITES, most) - (counts.written + counts.ended + pending.length);
       for (const [subject, held] of gone.slice(0, Math.max(0, room))) {
         const path = held.event.data.sources?.[0] ?? subject;
@@ -1687,8 +1691,9 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
     await flush(current);
   }
   // A folder memory described that holds no document now, emptied or gone:
-  // each entry it left is ended, and the map forgets the folder.
-  for (const folder of [...described_folders].filter((folder) => !folders.has(folder))) {
+  // each entry it left is ended, and the map forgets the folder. One under a
+  // path the listing couldn't open is kept as it is.
+  for (const folder of [...described_folders].filter((folder) => !folders.has(folder) && seen(folder))) {
     const left = await allKept(ctx, stream, directly(folder));
     const unended = counts.left;
     for (const [subject, held] of left) {
@@ -1740,9 +1745,9 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
       facts.length > 0 ? `It holds facts about ${facts.join(" and ")}, under people/<email address> and companies/<domain>, found by that address or domain exactly.` : "It holds no facts about a person or a company yet.",
       ...(stopped ? ["Not every document is described yet: describe goes on from where it stopped."] : []),
       ...(by_name > 0 ? [`${by_name} documents are described by their names alone: their folder holds more than one run reads file by file.`] : []),
-      ...(unlisted > 0 ? [`${unlisted} ${unlisted === 1 ? "folder holds" : "folders hold"} more files than one listing reads, and the rest of each isn't described.`] : []),
+      ...(unseen.length > 0 ? [`${unseen.length === 1 ? "One path" : `${unseen.length} paths`} in the workspace couldn't be opened (${unseen.slice(0, 8).join(", ")}${unseen.length > 8 ? ", and more" : ""}), and what memory holds under ${unseen.length === 1 ? "it" : "them"} is kept as it was.`] : []),
     ].join("\n"),
-    sources: [path],
+    sources: ["."],
     // The skill packages it left out, so a search leaves them out as well.
     holds: { folders: [...described_folders].sort(), documents: files.length, packages: [...packages].sort() },
   };
@@ -1759,7 +1764,6 @@ export async function describe(ctx, { path = ".", after: given, most = DESCRIBE_
     looked_at: looked,
     ...counts,
     described_by_name: by_name,
-    folders_past_a_listing: unlisted,
     // The last file this run finished, where the next starts, when this
     // one didn't reach the end.
     after: stopped ? (reached ?? null) : null,

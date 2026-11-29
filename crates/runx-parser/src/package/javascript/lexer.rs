@@ -3,13 +3,23 @@ use super::SkillPackageError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Token {
     Ident(String),
-    String { value: String, escaped: bool },
+    String {
+        value: String,
+        escaped: bool,
+    },
+    /// A template literal, which names nothing literally: its text may hold
+    /// substitutions, read as code in their own tokens before it.
+    Template,
     Punct(char),
 }
 
 pub(super) fn tokenize(path: &str, source: &str) -> Result<Vec<Token>, SkillPackageError> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
+    // Each brace open now, innermost last: for a template literal's
+    // substitution, where the literal began, since its closing brace goes
+    // back to the literal's text.
+    let mut braces: Vec<Option<usize>> = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
         match bytes[index] {
@@ -49,7 +59,19 @@ pub(super) fn tokenize(path: &str, source: &str) -> Result<Vec<Token>, SkillPack
                 tokens.push(token);
                 index = next;
             }
-            b'`' => index = skip_template(path, bytes, index)?,
+            b'`' => index = template_text(path, bytes, index + 1, index, &mut tokens, &mut braces)?,
+            b'{' => {
+                braces.push(None);
+                tokens.push(Token::Punct('{'));
+                index += 1;
+            }
+            b'}' => {
+                tokens.push(Token::Punct('}'));
+                index += 1;
+                if let Some(Some(start)) = braces.pop() {
+                    index = template_text(path, bytes, index, start, &mut tokens, &mut braces)?;
+                }
+            }
             byte if is_ident_start(byte) => {
                 let start = index;
                 index += 1;
@@ -75,7 +97,7 @@ fn regex_can_start_after(previous: Option<&Token>) -> bool {
         None => true,
         Some(Token::Punct(character)) => REGEX_PREFIX_PUNCTUATION.contains(character),
         Some(Token::Ident(keyword)) => REGEX_PREFIX_KEYWORDS.contains(&keyword.as_str()),
-        Some(Token::String { .. }) => false,
+        Some(Token::String { .. } | Token::Template) => false,
     }
 }
 
@@ -177,12 +199,30 @@ fn string_token(
     ))
 }
 
-fn skip_template(path: &str, bytes: &[u8], start: usize) -> Result<usize, SkillPackageError> {
-    let mut index = start + 1;
+/// A template literal's text from `index`, up to its end or its next
+/// substitution, whose code the tokenizer reads next: a substitution opens as
+/// `{`, and its `}` brings the tokenizer back here. The literal is a
+/// `Template` token once its end is read.
+fn template_text(
+    path: &str,
+    bytes: &[u8],
+    mut index: usize,
+    start: usize,
+    tokens: &mut Vec<Token>,
+    braces: &mut Vec<Option<usize>>,
+) -> Result<usize, SkillPackageError> {
     while index < bytes.len() {
         match bytes[index] {
             b'\\' => index = index.saturating_add(2),
-            b'`' => return Ok(index + 1),
+            b'`' => {
+                tokens.push(Token::Template);
+                return Ok(index + 1);
+            }
+            b'$' if bytes.get(index + 1) == Some(&b'{') => {
+                braces.push(Some(start));
+                tokens.push(Token::Punct('{'));
+                return Ok(index + 2);
+            }
             _ => index += 1,
         }
     }

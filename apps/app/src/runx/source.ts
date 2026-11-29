@@ -77,7 +77,7 @@ export type Args = {
   loop_run_now: LoopRef;
   /** Starts or opens one named action under the loop's authority. */
   loop_run: LoopRef & { readonly method: string; readonly inputs: Readonly<Record<string, unknown>> };
-  loop_message: LoopRef & { readonly text: string };
+  loop_message: LoopRef & { readonly text: string; readonly run?: string };
   loop_retry: LoopRef;
   loop_skip: LoopRef;
   proposal_accept: LoopRef & { readonly proposal: string; readonly authority?: string };

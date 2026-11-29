@@ -39,6 +39,8 @@ function issues(first, count, at, apart = false) {
 }
 
 const read = (entry, ...pages) => pages.reduce(turned, begun(entry));
+/** A reading's items, in the order they were last read. */
+const listed = (reading) => [...reading.items.values()];
 
 test("a read asks for everything updated since its mark, oldest first, from a position, a time or the beginning", () => {
   const query = { repository: "runxhq/runx", state: "all", sort: "updated", direction: "asc", per_page: 100, page: 1 };
@@ -61,9 +63,9 @@ test("an item updated mid-read is read at its newest, once, and nothing shifts o
     issue(5, { updated_at: "2026-10-21T00:00:00Z" }),
   ]);
   assert.equal(reading.done, true);
-  assert.equal(reading.items.length, 100);
-  assert.deepEqual(reading.items.at(-1).number, 5);
-  assert.equal(reading.items.at(-1).updated_at, "2026-10-21T00:00:00Z");
+  assert.equal(reading.items.size, 100);
+  assert.deepEqual(listed(reading).at(-1).number, 5);
+  assert.equal(listed(reading).at(-1).updated_at, "2026-10-21T00:00:00Z");
   assert.deepEqual(reading.mark, { updated_at: "2026-10-21T00:00:00Z", ids_at_mark: [5] });
   assert.ok(Date.parse(mark) < Date.parse(reading.mark.updated_at));
 });
@@ -73,19 +75,42 @@ test("a full page sharing one timestamp reads on by page there, and a read from 
   const first = read({ repository: "runxhq/runx", since: at }, issues(1, 100, at));
   assert.equal(first.done, false);
   assert.deepEqual(pageInput(first), { ...pageInput(begun({ repository: "runxhq/runx", since: at })), page: 2 });
+  // A tie read past its first page is read again from its first page, and
+  // a pass that finds nothing new there ends it.
   const second = turned(first, issues(101, 30, at));
-  assert.equal(second.done, true);
-  assert.equal(second.items.length, 130);
-  assert.deepEqual(second.mark, { updated_at: at, ids_at_mark: Array.from({ length: 130 }, (_, index) => index + 1) });
-  const next = read({ repository: "runxhq/runx", position: second.mark }, [
+  assert.equal(second.done, false);
+  assert.equal(pageInput(second).page, 1);
+  const checked = [issues(1, 100, at), issues(101, 30, at)].reduce(turned, second);
+  assert.equal(checked.done, true);
+  assert.equal(checked.items.size, 130);
+  assert.deepEqual(checked.mark, { updated_at: at, ids_at_mark: Array.from({ length: 130 }, (_, index) => index + 1) });
+  const next = read({ repository: "runxhq/runx", position: checked.mark }, [
     ...issues(1, 130, at).slice(0, 99),
     issue(131, { updated_at: "2026-10-20T00:00:01Z" }),
   ]);
-  assert.deepEqual(next.items.map(({ number }) => number), [131]);
+  assert.deepEqual(listed(next).map(({ number }) => number), [131]);
+});
+
+test("an item that moves out of a tie read by page number never costs the read the item its pages shifted past", () => {
+  // 201 issues share one timestamp. After the first page, issue 5 is
+  // updated: it moves to the end, and every issue after it shifts back one
+  // place, so the second page starts at 102 and passes 101 over.
+  const at = "2026-10-20T00:00:00Z";
+  let list = issues(1, 201, at);
+  const serve = ({ since, page }) => list.filter(({ updated_at }) => updated_at >= since).slice((page - 1) * 100, page * 100);
+  let reading = begun({ repository: "runxhq/runx", since: at });
+  for (let pages = 0; !reading.done; pages += 1) {
+    assert.ok(pages < 20, "the read ends");
+    reading = turned(reading, serve(pageInput(reading)));
+    if (pages === 0) list = [...list.filter(({ number }) => number !== 5), issue(5, { updated_at: "2026-10-20T00:00:01Z" })];
+  }
+  assert.deepEqual([...reading.items.keys()].sort((a, b) => a - b), Array.from({ length: 201 }, (_, index) => index + 1));
+  assert.equal(reading.items.get(5).updated_at, "2026-10-20T00:00:01Z");
+  assert.deepEqual(reading.mark, { updated_at: "2026-10-20T00:00:01Z", ids_at_mark: [5] });
 });
 
 test("keeps what a reader needs, a body's first 600 characters, and leaves GitHub's whole record behind", () => {
-  const { items } = read({ repository: "runxhq/runx", since: SINCE }, [
+  const items = listed(read({ repository: "runxhq/runx", since: SINCE }, [
     issue(7, { created_at: "2026-10-18T09:00:00Z", updated_at: "2026-10-19T23:00:00Z", comments: 2, body: "x".repeat(650) }),
     issue(9, {
       pull_request: { merged_at: "2026-10-20T01:00:00Z" },
@@ -95,7 +120,7 @@ test("keeps what a reader needs, a body's first 600 characters, and leaves GitHu
       user: { login: "dependabot[bot]", type: "Bot" },
       body: null,
     }),
-  ]);
+  ]));
   assert.deepEqual(
     items.map(({ number, kind, state, new: opened, author, bot, body_left_out }) => ({ number, kind, state, opened, author, bot, body_left_out })),
     [

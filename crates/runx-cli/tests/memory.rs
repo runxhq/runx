@@ -1097,6 +1097,37 @@ fn a_gone_file_past_a_runs_writes_is_ended_by_the_next() -> TestResult {
     Ok(())
 }
 
+/// What describe sees is what the workspace includes, whole: thousands of
+/// other files beside a document don't hide it, and what the ignore file
+/// leaves out is never described.
+#[test]
+fn describe_finds_a_document_among_more_files_than_one_listing_holds() -> TestResult {
+    let memory = Memory::new("runx-memory-describe-crowded")?;
+    fs::create_dir_all(memory.root.join("data"))?;
+    fs::create_dir_all(memory.root.join("build"))?;
+    fs::write(memory.root.join(".gitignore"), "build/\n")?;
+    fs::write(memory.root.join("build/out.md"), "# Built\n")?;
+    fs::write(
+        memory.root.join("data/zz-plan.md"),
+        "# The plan\n\nGate code 4471.\n",
+    )?;
+    memory.completed("describe", json!({}))?;
+    for at in 0..5010 {
+        fs::write(memory.root.join(format!("data/row-{at:05}.csv")), "x\n")?;
+    }
+    let crowded = memory.completed("describe", json!({}))?;
+    assert_eq!(
+        (
+            &crowded["documents"],
+            &crowded["ended"],
+            &crowded["complete"]
+        ),
+        (&json!(1), &json!(0), &json!(true)),
+        "{crowded}"
+    );
+    Ok(())
+}
+
 #[test]
 fn describe_a_few_files_at_a_time_ends_where_one_run_ends() -> TestResult {
     let vault = |memory: &Memory| -> TestResult {

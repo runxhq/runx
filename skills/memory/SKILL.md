@@ -49,8 +49,10 @@ words are what a search matches, and its subject is what it is about.
 
 ## Documents
 
-`describe` keeps one entry for each markdown file the run can read in the
-workspace, under `docs/<path>`: where it is, what it is called, what it says
+`describe` keeps one entry for each markdown file the workspace includes,
+under `docs/<path>`: its ignore files and `memory.sources` say which, and the
+whole of it is listed before anything ends, so a file describe didn't see is
+never called gone. Each entry says where the file is, what it is called, what it says
 of itself first and what it covers, taken from the file's title, headings and
 frontmatter by code, never written by a model. The content stays in the file,
 and a turn reads it there. A file whose frontmatter states an `email` or a

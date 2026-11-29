@@ -113,7 +113,10 @@ person accepts, or from their own `loop.edit`.
   changes skills through `runx/skill-lab`, each change waiting on them.
 - **A message** said to a loop wakes it only when its method declares
   `answers: messages`, and its run replies. A message to any other loop goes
-  to the conversation, about that loop, so nothing said is dropped.
+  to the conversation, about that loop, so nothing said is dropped. A message
+  said looking at a run carries it as `run`, one of the workspace's runs, and
+  the turn that answers is given that run: how it stands, what it said or why
+  it stopped, what it waits on, and what it returned where that fits.
 
 - **What wakes it** goes into its **inbox**, each event once under its
   identity: a clock time (`every`, `at`, `cron`), a page of a connector's
