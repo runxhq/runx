@@ -160,35 +160,45 @@ impl Drive {
                 "runx has no model set up to work this turn: set agent.provider and agent.model with `runx config set`, and the calls made after it are worked with it".to_owned()
             }));
         };
-        // An explicitly bounded hosted session still needs a money limit.
-        // Any supplied limit needs pricing to enforce it, including on a
-        // loop. Without a limit, a loop uses the configured model directly.
-        let bounded_session = self.session.is_some()
-            && self.bounded().map_err(|error| {
-                fail(DriveError::sanitized(format!(
-                    "the person's driver.spend can't be read: {error}"
-                )))
-            })?;
-        let limit = turn.money_limit();
-        if config.pricing.is_none() && (bounded_session || limit.is_some()) {
-            let why = format!(
-                "{} on {} has no price: set agent.input_price and agent.output_price in US dollars per million tokens, or use a model served on this machine",
-                config.model,
-                config.provider.as_str()
-            );
-            if limit.is_some() {
-                return Err(fail(DriveError::sanitized(why)));
+        // A run nobody watches calls only a model whose spend runx can bound,
+        // read now, at this turn, and one that charges only within a money
+        // limit the run states: on any other the turn is the host's.
+        let bounded = self.bounded().map_err(|error| {
+            fail(DriveError::sanitized(format!(
+                "the person's driver.spend can't be read: {error}"
+            )))
+        })?;
+        if bounded {
+            // A session's child is the person's to let spend unbounded.
+            let unbounded = if self.ends_unworkable {
+                ", or `runx config set driver.spend unbounded` lets runx's model work a session's children with no limit"
+            } else {
+                ""
+            };
+            match config.pricing {
+                None => {
+                    return Ok(self.unworkable(|| {
+                        format!(
+                            "runx works a turn nobody watches only on a model whose spend it can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or serve a model on this machine{unbounded}, and the calls made after it are worked",
+                            config.model,
+                            config.provider.as_str()
+                        )
+                    }));
+                }
+                Some(pricing)
+                    if pricing != crate::config::Pricing::default()
+                        && turn.money_limit().is_none() =>
+                {
+                    return Ok(self.unworkable(|| {
+                        format!(
+                            "{} on {} charges, and this session states no money limit to bound it: save an authority with max_spend_micro_usd (`runx authority save <name> <file>`), then start the session with `runx mcp --authority <name>`{unbounded}",
+                            config.model,
+                            config.provider.as_str()
+                        )
+                    }));
+                }
+                Some(_) => {}
             }
-            return Ok(self.unworkable(|| why));
-        }
-        if bounded_session
-            && limit.is_none()
-            && config.pricing != Some(crate::config::Pricing::default())
-        {
-            return Ok(self.unworkable(|| format!(
-                "{} on {} charges, and this session states no money limit to bound it: save an authority with max_spend_micro_usd (`runx authority save <name> <file>`), then start the session with `runx mcp --authority <name>`, or set driver.spend to unbounded",
-                config.model, config.provider.as_str()
-            )));
         }
         // This agent harness starts each turn from its act alone, and has no tools
         // of its own and no second reviewer, so it meets only a fresh context.

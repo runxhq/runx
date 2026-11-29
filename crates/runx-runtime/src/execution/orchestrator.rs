@@ -34,8 +34,11 @@ pub enum DrivePolicy {
         /// `agent.rounds` (contracts/driver.md). No limit but the operator's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_rounds: Option<u32>,
-        /// Use the runtime's bounded session mode where the turn belongs to
-        /// a session. A loop's money limit, if any, is set by its authority.
+        /// Each turn is driven only on a model whose spend runx can bound,
+        /// read at that turn: priced by the operator, or served on this
+        /// machine. On any other it's handed back to the host. How a run
+        /// nobody watches is driven: its money limit bounds what it spends,
+        /// so a model changed while it runs is bounded too.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bounded_only: bool,
     },
@@ -52,8 +55,8 @@ impl DrivePolicy {
         })
     }
 
-    /// How a loop drives a run: inline on the configured model, within
-    /// the limits already held by that run.
+    /// How a run nobody watches is driven: inline, each turn only on a
+    /// model whose spend runx can bound, read at that turn.
     #[must_use]
     pub const fn unattended() -> Self {
         Self::Inline {
@@ -62,7 +65,8 @@ impl DrivePolicy {
         }
     }
 
-    /// Whether this drive selects the bounded session mode.
+    /// Whether each turn is driven only on a model whose spend runx can
+    /// bound.
     #[must_use]
     pub const fn bounded_only(&self) -> bool {
         matches!(

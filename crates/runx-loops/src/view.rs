@@ -649,6 +649,7 @@ fn file_view(file: &LoopFile, state: &LoopState) -> Result<LoopFileView, LoopErr
             .collect(),
         inputs,
         authority: file.authority.clone(),
+        // A budget the file names; one it doesn't is shown as none.
         per_day_usd: file.policy.spend.per_day_usd,
         reads_memory: file.memory.read.iter().map(memory_level).collect(),
         keeps_memory: file

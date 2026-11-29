@@ -470,19 +470,36 @@ pub enum Late {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spend {
-    /// In US dollars. Absent leaves the loop without a daily limit.
+    /// In US dollars, as its file says it: none when it says none, which is
+    /// a budget of nothing, never one without a limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_day_usd: Option<f64>,
 }
 
 impl Spend {
-    /// The day's budget in millionths of a dollar.
+    /// The day's budget in millionths of a dollar: nothing when the file
+    /// names no budget, so a loop that names none spends nothing a price
+    /// charges. A fraction of a millionth can't be spent.
     #[must_use]
-    pub fn per_day_micro_usd(&self) -> Option<u64> {
-        self.per_day_usd.map(|usd| {
-            // A fraction of a millionth cannot be spent.
-            (usd * 1_000_000.0).floor() as u64
-        })
+    pub fn per_day_micro_usd(&self) -> u64 {
+        self.per_day_usd
+            .map_or(0, |usd| (usd * 1_000_000.0).floor() as u64)
+    }
+
+    /// Refuses an amount no day's budget is: below zero, not a finite
+    /// number, or more millionths of a dollar than a count of them holds.
+    fn check(&self) -> Result<(), LoopFileError> {
+        match self.per_day_usd {
+            Some(usd) if !usd.is_finite() || usd < 0.0 || usd * 1_000_000.0 >= u64::MAX as f64 => {
+                Err(LoopFileError::at(
+                    "/policy/spend/per_day_usd",
+                    format!(
+                        "policy.spend.per_day_usd is a day's budget in US dollars, zero or more, and {usd} isn't one"
+                    ),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1123,6 +1140,7 @@ impl LoopFile {
         };
         file.commands.check()?;
         file.memory.check()?;
+        file.policy.spend.check()?;
         for (index, trigger) in file.on.iter().enumerate() {
             if let Trigger::Every(span) = trigger
                 && *span < file.policy.min_interval
@@ -1302,6 +1320,31 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::{LoopFile, LoopName, Span, Trigger};
+
+    /// A day's budget is zero or more US dollars. One its file names none
+    /// of is nothing to spend, and is shown as none.
+    #[test]
+    fn a_days_budget_is_dollars_from_zero_and_none_spends_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file = |policy: &str| {
+            LoopFile::parse(format!("calls: acme/outreach#cycle\nbrief: Win.\n{policy}").as_bytes())
+        };
+        let unset = file("")?;
+        assert_eq!(unset.policy.spend.per_day_usd, None);
+        assert_eq!(unset.policy.spend.per_day_micro_usd(), 0);
+        assert!(
+            serde_json::to_value(&unset.policy.spend)?
+                .get("per_day_usd")
+                .is_none()
+        );
+        let named = |amount: &str| file(&format!("policy: {{spend: {{per_day_usd: {amount}}}}}\n"));
+        assert_eq!(named("2.5")?.policy.spend.per_day_micro_usd(), 2_500_000);
+        assert_eq!(named("0")?.policy.spend.per_day_micro_usd(), 0);
+        for refused in ["-1", ".inf", ".nan", "1e300"] {
+            assert!(named(refused).is_err(), "{refused} is no day's budget");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_loops_end_is_a_day_it_runs_through_or_a_time_and_a_later_one_widens_it()
