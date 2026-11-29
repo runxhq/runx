@@ -20,7 +20,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -329,8 +328,10 @@ pub struct KernelStore {
     path: PathBuf,
     readers: Readers,
     writer: Mutex<Connection>,
-    /// How many events this process has committed to the store.
-    committed: AtomicU64,
+    /// The sequences this process committed to the store, in order, as
+    /// runs of one after another, kept once something asks whether another
+    /// process committed ([`KernelStore::moved_elsewhere`]), and none before.
+    committed: Mutex<Option<Vec<(u64, u64)>>>,
     /// What this opening keeps of its history for its readers, once a
     /// process that sweeps them has it keep them.
     pub(super) models: OnceLock<super::models::Models>,
@@ -518,7 +519,7 @@ impl KernelStore {
             path: path.clone(),
             readers: Readers::new(),
             writer: Mutex::new(connection),
-            committed: AtomicU64::new(0),
+            committed: Mutex::new(None),
             models: OnceLock::new(),
         });
         stores.insert(path, Arc::downgrade(&store));
@@ -749,10 +750,9 @@ impl KernelStore {
         transaction
             .commit()
             .map_err(|source| self.database("committing a batch", source))?;
-        // Counted once it's committed, so a count read before the position
-        // never counts a commit the position doesn't hold.
-        self.committed
-            .fetch_add(batch.len() as u64, Ordering::Release);
+        // Kept once it's committed: the sequences of a batch that didn't
+        // commit are the next commit's, whichever process makes it.
+        self.committed_through(committed + 1, committed + batch.len() as u64);
         crate::work_counts::count(crate::work_counts::Work::StoreWrite);
         if durability == Durability::Durable {
             crate::work_counts::count(crate::work_counts::Work::DurableWrite);
@@ -762,14 +762,54 @@ impl KernelStore {
         Ok(versions)
     }
 
-    /// How many events this process has committed to the store since it
-    /// opened it. Read before the position, a store that moved further than
-    /// this count did since it was last looked at holds another process's
-    /// commit, which nothing here told of, wherever it fell among this
-    /// process's own.
+    /// Whether another process committed to the store after sequence
+    /// `after` and through `through`: whether any sequence between them is
+    /// one this process didn't commit, wherever it fell among this
+    /// process's own, or the store went back, to another history. A
+    /// sequence is a commit's for good, so a commit here landing while it's
+    /// asked is never taken for another's; one not yet kept is, which only
+    /// tells again. What this process committed through `after` is
+    /// forgotten, so an asker asks on from where it last asked through; one
+    /// asking from further back takes what was forgotten for another's
+    /// commit, and is told again, never missing one.
     #[must_use]
-    pub fn committed_here(&self) -> u64 {
-        self.committed.load(Ordering::Acquire)
+    pub fn moved_elsewhere(&self, after: u64, through: u64) -> bool {
+        let mut committed = self
+            .committed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ranges = committed.get_or_insert_with(Vec::new);
+        if through < after {
+            // Another history, the file replaced: what this process
+            // committed to the one before says nothing of it.
+            ranges.clear();
+            return true;
+        }
+        ranges.retain(|&(_, last)| last > after);
+        let here: u64 = ranges
+            .iter()
+            .map(|&(first, last)| {
+                let (first, last) = (first.max(after + 1), last.min(through));
+                (last + 1).saturating_sub(first)
+            })
+            .sum();
+        through.saturating_sub(after) > here
+    }
+
+    /// The sequences `first` through `last`, just committed here, kept for
+    /// [`KernelStore::moved_elsewhere`] once something asks it.
+    fn committed_through(&self, first: u64, last: u64) {
+        let mut committed = self
+            .committed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(ranges) = committed.as_mut() else {
+            return;
+        };
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == first => *end = last,
+            _ => ranges.push((first, last)),
+        }
     }
 
     /// The store's position: the sequence of its latest commit, which every

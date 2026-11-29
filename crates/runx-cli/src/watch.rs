@@ -133,10 +133,8 @@ struct Workspace {
     /// memory view names it, and where it really is.
     memory: Option<(PathBuf, PathBuf)>,
     /// The store's position and the drivers in other processes holding
-    /// their locks, as last observed, and how many events this process had
-    /// committed to it then.
+    /// their locks, as last observed.
     position: u64,
-    here: u64,
     driven: BTreeSet<String>,
     /// The driver locks waited on, and those that couldn't be.
     waited: BTreeSet<String>,
@@ -682,7 +680,6 @@ impl Workspace {
             store,
             memory: None,
             position: 0,
-            here: 0,
             driven: BTreeSet::new(),
             waited: BTreeSet::new(),
             unwaited: BTreeSet::new(),
@@ -806,8 +803,8 @@ impl Workspace {
     }
 
     /// Observe its store: its position and the drivers in other processes
-    /// holding their locks. A store that moved further than this process
-    /// committed to it holds another process's commit, which nothing here
+    /// holding their locks. A store that moved by a sequence this process
+    /// didn't commit holds another process's commit, which nothing here
     /// told of; and each lock newly held is waited on.
     fn observe(
         &mut self,
@@ -815,9 +812,6 @@ impl Workspace {
         sender: &Sender<Message>,
         heard: &mut Vec<Heard>,
     ) -> Observed {
-        // Counted before the position is read, so it counts no commit the
-        // position doesn't hold.
-        let here = self.store.committed_here();
         let read = self
             .store
             .position()
@@ -852,7 +846,7 @@ impl Workspace {
         };
         let mut observed = Observed::default();
         if position != self.position {
-            if position < self.position || position - self.position > here - self.here {
+            if self.store.moved_elsewhere(self.position, position) {
                 observed.moved = true;
                 // Another process may have chosen another file for memory.
                 let memory = self.memory_file();
@@ -861,7 +855,6 @@ impl Workspace {
             }
             self.position = position;
         }
-        self.here = here;
         if driven != self.driven {
             observed.moved = true;
             for name in &self.unwaited {

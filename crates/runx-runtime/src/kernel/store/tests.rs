@@ -28,28 +28,51 @@ fn store() -> (tempfile::TempDir, Arc<KernelStore>) {
     (root, store)
 }
 
-/// How many events this process committed: a store that moved further
-/// holds another process's commit.
+/// Another process's commit is told wherever it falls among this
+/// process's own, by its sequence, however this process's commits land
+/// around a look; this process's own never are. A store that went back is
+/// another history.
 #[test]
-fn a_store_counts_the_events_it_committed_itself() {
+fn another_processs_commit_is_told_wherever_it_falls_among_ours() {
     let (_root, store) = store();
-    assert_eq!(store.committed_here(), 0);
     let opened = Ledger::Opened {
         owner: "kam".to_owned(),
     };
-    store
-        .append(vec![
-            Append::kernel("a", Expected::Absent, &opened).unwrap(),
-            Append::kernel("b", Expected::Absent, &opened).unwrap(),
-        ])
-        .unwrap();
-    store
-        .append(vec![
-            Append::kernel("c", Expected::Absent, &opened).unwrap(),
-        ])
-        .unwrap();
-    assert_eq!(store.committed_here(), 3);
-    assert_eq!(store.position().unwrap(), 3);
+    let ours = |keys: &[&str]| {
+        store
+            .append(
+                keys.iter()
+                    .map(|&key| Append::kernel(key, Expected::Absent, &opened).unwrap())
+                    .collect(),
+            )
+            .unwrap();
+    };
+    // Another process's commit, as another writer makes it.
+    let theirs = || {
+        rusqlite::Connection::open(store.path())
+            .unwrap()
+            .execute(
+                "INSERT INTO kernel_events
+                   (stream, key, version, event_type, data, chain, committed_at, sequence, tree)
+                 SELECT stream, key || '-elsewhere', version, event_type, data, chain, committed_at,
+                        (SELECT MAX(sequence) + 1 FROM kernel_events), tree
+                   FROM kernel_events LIMIT 1",
+                [],
+            )
+            .unwrap();
+    };
+    assert!(!store.moved_elsewhere(0, 0));
+    ours(&["a", "b"]);
+    ours(&["c"]);
+    assert!(!store.moved_elsewhere(0, 3), "three of ours");
+    // Ours, then theirs, then ours, all between two looks.
+    ours(&["d"]);
+    theirs();
+    ours(&["e"]);
+    assert_eq!(store.position().unwrap(), 6);
+    assert!(store.moved_elsewhere(3, 6), "the fifth is theirs");
+    assert!(!store.moved_elsewhere(5, 6), "the sixth is ours");
+    assert!(store.moved_elsewhere(6, 2), "a store that went back");
 }
 
 #[test]
