@@ -988,6 +988,32 @@ fn keep_at(
     assert!(matches!(appended, super::model::Appended::Committed { .. }));
 }
 
+/// The file memory is kept in, held, says it moved only as something
+/// commits to it or another file is put at its path: a reader opening and
+/// closing it says nothing.
+#[test]
+fn memorys_file_moves_only_as_something_commits_to_it() {
+    let root = tempfile::tempdir().unwrap();
+    let env = Test::private(root.path()).env;
+    let path = crate::paths::RunxPaths::resolve(&env, root.path()).private_store();
+    let mut memory = crate::MemoryFile::at(path.clone());
+    assert!(!memory.moved().unwrap(), "no file yet");
+    keep_at(root.path(), "a", 0, "first", false, None, 1);
+    assert!(memory.moved().unwrap(), "a file came");
+    drop(super::sqlite::Sqlite::open(&path, super::Kind::Private).unwrap());
+    assert!(!memory.moved().unwrap(), "a reader commits nothing");
+    keep_at(root.path(), "b", 0, "second", false, None, 2);
+    assert!(memory.moved().unwrap());
+    assert!(!memory.moved().unwrap(), "each commit is said once");
+    for journal in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{journal}", path.display()));
+    }
+    assert!(memory.moved().unwrap(), "its file went");
+    assert!(!memory.moved().unwrap());
+    keep_at(root.path(), "a", 0, "again", false, None, 3);
+    assert!(memory.moved().unwrap(), "another file at its path");
+}
+
 /// A `private` event can be standing and can say the date it stops being
 /// valid. Both are the event's own, beside its type: an event that names
 /// either holds it, its digest covers it, and an event that names neither

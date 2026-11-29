@@ -5,13 +5,14 @@
 //! store a call there would reach.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use runx_contracts::JsonObject;
 use runx_contracts::views::{
     MemoryAnswer, MemoryDisabled, MemoryEntry, MemoryKind, MemoryLevel, MemoryVersion,
 };
 
-use crate::drivers::store::{OwnedEvent, private_events};
+use crate::drivers::store::{OwnedEvent, Watched, private_events};
 use crate::kernel::connectors::ConnectorScope;
 use crate::{Instances, KernelStore, RunxPaths};
 
@@ -30,15 +31,8 @@ pub fn workspace_memory(
     read: &crate::kernel::store::Read<'_>,
     env: &BTreeMap<String, String>,
 ) -> Result<(String, u64, Vec<MemoryEntry>), String> {
-    // Where a call would read it is read at the moment `read` reads; the
-    // private store holds no revision yet, so the memory view is polled.
-    let parameters = private_connector()
-        .and_then(|private| {
-            Instances::resolve_at(read, &private, env).map_err(|error| error.to_string())
-        })
-        .map(|instance| instance.parameters)?;
-    let (path, position, events) =
-        private_events(env, &parameters, MEMORY).map_err(|error| error.to_string())?;
+    let (path, position, events) = private_events(env, &memory_parameters(read, env)?, MEMORY)
+        .map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
     let mut events = events.into_iter().peekable();
     while let Some(first) = events.next() {
@@ -52,6 +46,82 @@ pub fn workspace_memory(
     }
     entries.sort_by(|left, right| right.kept.cmp(&left.kept));
     Ok((KernelStore::key_of(&path), position, entries))
+}
+
+/// The file the runs of the workspace `read` reads keep memory in, at the
+/// moment it reads: what the always-on hears written for whoever watches
+/// memory.
+///
+/// # Errors
+///
+/// Returns why its instance couldn't be resolved, or that it isn't a file.
+pub fn memory_store(
+    read: &crate::kernel::store::Read<'_>,
+    env: &BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
+    crate::drivers::store::private_file(env, &memory_parameters(read, env)?)
+        .map_err(|error| error.to_string())
+}
+
+/// The file memory is kept in, held to hear it move: anything committed to
+/// it by any connection, here or in another process, or another file put at
+/// its path. While it's held the file's log stays, so a view opening and
+/// closing the file to read it moves none of its files.
+pub struct MemoryFile {
+    path: PathBuf,
+    /// The file held, none while there's none at its path.
+    held: Option<Watched>,
+}
+
+impl MemoryFile {
+    /// The file memory is kept in at `path`, held from its first look.
+    #[must_use]
+    pub fn at(path: PathBuf) -> Self {
+        Self { path, held: None }
+    }
+
+    /// Whether it moved since it last looked; on its first look, whether
+    /// there's a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the file at its path couldn't be held or read.
+    pub fn moved(&mut self) -> Result<bool, String> {
+        match &mut self.held {
+            Some(held) if held.holds(&self.path) => {
+                held.committed().map_err(|error| error.to_string())
+            }
+            // Another file is at its path now, or none.
+            Some(_) => {
+                self.held = None;
+                self.hold().map(|_| true)
+            }
+            None => self.hold(),
+        }
+    }
+
+    /// Hold the file at its path, if there's one now: whether there is.
+    fn hold(&mut self) -> Result<bool, String> {
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        self.held = Some(Watched::open(&self.path).map_err(|error| error.to_string())?);
+        Ok(true)
+    }
+}
+
+/// The parameters of the `private` instance the runs of the workspace `read`
+/// reads keep memory in, at its moment: where a call there would read it,
+/// so a view of it names that store beside the private one.
+fn memory_parameters(
+    read: &crate::kernel::store::Read<'_>,
+    env: &BTreeMap<String, String>,
+) -> Result<JsonObject, String> {
+    private_connector()
+        .and_then(|private| {
+            Instances::resolve_at(read, &private, env).map_err(|error| error.to_string())
+        })
+        .map(|instance| instance.parameters)
 }
 
 /// The parameters of the `private` instance the runs of the workspace at

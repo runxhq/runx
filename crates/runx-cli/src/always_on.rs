@@ -556,6 +556,7 @@ fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
                     loop_name: Some(name.to_string()),
                     feed: Some(feed),
                     run: None,
+                    unheard: None,
                     why: failure.why,
                     since: failure.since,
                 };
@@ -684,6 +685,9 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
 struct Bell {
     /// A command here changed something: every loop not in a pass is passed.
     rung: bool,
+    /// The OS told of something a view, what waits on the person or a loop
+    /// reads: a turn, which passes no loop for it.
+    heard: bool,
     /// A slot opened or a standalone run was queued.
     dispatch_changed: bool,
     /// Loops a feed put events in the inbox of: each is passed.
@@ -714,6 +718,13 @@ fn trouble_line(trouble: &Trouble) -> String {
     let since = &trouble.since;
     if trouble.run.is_some() {
         return format!("in {workspace} (since {since}): {}", trouble.why);
+    }
+    if let Some(path) = &trouble.unheard {
+        return format!(
+            "runx can't hear {} change in {workspace} (since {since}): {}",
+            path.display(),
+            trouble.why
+        );
     }
     match (&trouble.loop_name, &trouble.feed) {
         (Some(name), Some(feed)) => format!(
@@ -747,6 +758,7 @@ fn troubled(
             loop_name: name.map(ToString::to_string),
             feed: feed.map(ToString::to_string),
             run: None,
+            unheard: None,
             why: String::new(),
             since: String::new(),
         },
@@ -764,6 +776,25 @@ fn run_troubled(bell: &Ringer, workspace: &Path, run: &str, why: Option<String>)
             loop_name: None,
             feed: None,
             run: Some(run.to_owned()),
+            unheard: None,
+            why: String::new(),
+            since: String::new(),
+        },
+        why,
+    );
+}
+
+/// Say that the host can't hear `path` of `workspace` change, or, with no
+/// `why`, that it can again.
+fn unheard(bell: &Ringer, workspace: &Path, path: &Path, why: Option<String>) {
+    trouble(
+        bell,
+        Trouble {
+            workspace: workspace.to_path_buf(),
+            loop_name: None,
+            feed: None,
+            run: None,
+            unheard: Some(path.to_path_buf()),
             why: String::new(),
             since: String::new(),
         },
@@ -781,6 +812,7 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>) {
         what.loop_name.clone(),
         what.feed.clone(),
         what.run.clone(),
+        what.unheard.clone(),
     );
     let changed = match why {
         Some(why) => {
@@ -801,8 +833,14 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>) {
     }
 }
 
-/// A trouble by its workspace, loop, feed and run.
-type TroubleKey = (String, Option<String>, Option<String>, Option<String>);
+/// A trouble by its workspace, loop, feed, run and the path it can't hear.
+type TroubleKey = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<PathBuf>,
+);
 
 const TROUBLES: &str = "troubles.json";
 
@@ -895,12 +933,15 @@ pub(crate) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
 /// each longest wait, so every read of it in this process works out only
 /// what moved.
 /// A workspace held anew has the window its model reads asked of its
-/// provider now, once a process, never on a turn's path.
+/// provider now, once a process, never on a turn's path. Whether what's held
+/// changed.
 fn hold_stores(
     stores: &mut BTreeMap<WorkspaceLocation, Arc<runx_runtime::KernelStore>>,
     locations: &[WorkspaceLocation],
-) {
+) -> bool {
+    let held = stores.len();
     stores.retain(|location, _| locations.contains(location));
+    let mut changed = stores.len() != held;
     for location in locations {
         if !stores.contains_key(location)
             && let Ok(workspace) = WorkspaceEnv::load_located(location)
@@ -910,12 +951,14 @@ fn hold_stores(
         {
             store.keep_models();
             stores.insert(location.clone(), store);
+            changed = true;
             std::thread::spawn(move || {
                 let _room =
                     runx_runtime::ConversationRoom::for_model(workspace.env(), workspace.cwd());
             });
         }
     }
+    changed
 }
 
 /// What waits on the person, worked out on a thread of its own so no pass
@@ -1000,7 +1043,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // before anything can read it: a view, a command, a pass or what waits
     // on the person never opens it again.
     let mut stores: BTreeMap<WorkspaceLocation, Arc<runx_runtime::KernelStore>> = BTreeMap::new();
-    hold_stores(&mut stores, &workspaces(&dir).unwrap_or_default());
+    let _ = hold_stores(&mut stores, &workspaces(&dir).unwrap_or_default());
     let listener = listen(&dir)?;
     let port_number = listener
         .local_addr()
@@ -1028,20 +1071,33 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         }),
         Condvar::new(),
     ));
-    let port = serve_port(workspace, listener, &bell, &dir)?;
+    // What another process commits, a person edits and a driver's end are
+    // heard from the OS: what every served workspace's views read that
+    // nothing in this process tells of.
+    let watch = crate::watch::Watch::new(
+        workspace.paths().config_file(),
+        workspace.paths().home().to_path_buf(),
+    );
+    let port = serve_port(workspace, listener, &bell, &dir, Arc::new(watch.answerer()))?;
     // Whoever watches a view hears it moved as each run records what it does,
-    // in any store this process writes, not only as the pass driving it ends:
-    // the views that read that store, and those that name none.
+    // in any store this process writes, and as each driver here begins and
+    // ends, not only as the pass driving it ends: the views that read that
+    // store, and those that name none.
     // What waits on the person is read again on the turn after.
     let stores_moved = Arc::new(AtomicBool::new(true));
-    let committed = port.teller();
+    let moved_here = port.teller();
     let heard = Arc::clone(&stores_moved);
-    runx_runtime::KernelStore::on_commit(move |path| {
+    runx_runtime::KernelStore::on_moved(move |path| {
         heard.store(true, Ordering::Relaxed);
-        committed(runx_runtime::adapters::mcp::Moved::Store(
+        moved_here(runx_runtime::adapters::mcp::Moved::Store(
             runx_runtime::KernelStore::key_of(path),
         ));
     });
+    // What the OS tells of, as a commit here does, and a turn after it.
+    {
+        let (told, moved, ringer) = (port.teller(), Arc::clone(&stores_moved), Arc::clone(&bell));
+        watch.hear(move |heard| heard_from_os(heard, &told, &moved, &ringer));
+    }
     let serving = Serving {
         pid: std::process::id(),
         port: port_number,
@@ -1053,6 +1109,9 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         &serde_json::to_vec_pretty(&serving).map_err(|error| error.to_string())?,
     )?;
     log(&format!("on, process {}, port {port_number}", serving.pid));
+    // Heard from once it's on: watching what it serves waits on nothing of
+    // its coming on.
+    watch.serve(&stores);
     recover_runs(workspace, &bell);
     // The link: the relay's connection, held while runx is on, and a session
     // of the port's control server for each linked client's.
@@ -1079,12 +1138,8 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // views it moved.
     let mut told: Option<Told> = None;
     let tell = port.teller();
-    // When views that read what only reading again tells of were last told.
-    let mut polled_at: Option<DateTime<Utc>> = None;
-    // Each held store's position and the runs driven in its workspace, as
-    // the last turn observed them.
-    type Seen = (Option<u64>, Option<BTreeSet<String>>);
-    let mut observed: BTreeMap<WorkspaceLocation, Seen> = BTreeMap::new();
+    // When what no read asked for was last let go.
+    let mut swept_at: Option<DateTime<Utc>> = None;
     // Each feed being read, by its loop, and the word that stops it.
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
@@ -1140,27 +1195,13 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             sessions_at = Some(now);
         }
         take_ended(&mut served);
-        // A store this process commits to tells its views as it commits.
-        // What else moves a store's views is observed here, each turn, of
-        // the store and never of a view: what another process committed,
-        // by the store's position, and a driver that began or ended, by
-        // the drivers' locks, tell as a commit does. Every view is told it
+        // A store this process commits to tells its views as it commits, and
+        // the OS tells of the rest: what another process committed, a driver
+        // that began or ended, a file a person edits. Every view is told it
         // all moved when what runx keeps of itself moved (what it serves,
         // its troubles, the link, sim mode's clock), the day turned or a
-        // loop's time came; a view whose deadline came is told as a turn
-        // passes; and each longest wait reads every view again for what
-        // nothing says moved.
-        observed.retain(|location, _| stores.contains_key(location));
-        for (location, store) in &stores {
-            let seen = (
-                store.position().ok(),
-                runx_runtime::run_record::drivers_held(store).ok(),
-            );
-            if observed.insert(location.clone(), seen.clone()) != Some(seen) {
-                stores_moved.store(true, Ordering::Relaxed);
-                tell(runx_runtime::adapters::mcp::Moved::Store(store.key()));
-            }
-        }
+        // loop's time came; and a view whose deadline came is told as a turn
+        // passes.
         let state = own_state(&dir);
         let day = runx_loops::home::day_of(now);
         let at = runx_loops::now();
@@ -1178,27 +1219,23 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 served: served.keys().cloned().collect(),
             });
         }
-        if polled_at.is_none_or(|polled_at| {
-            (now - polled_at)
+        tell(runx_runtime::adapters::mcp::Moved::Observed);
+        // What no read of a served store asked for in this longest wait or
+        // the one before is let go, so a model nothing reads holds no memory.
+        // It frees memory, and changes nothing anyone sees.
+        if swept_at.is_none_or(|swept_at| {
+            (now - swept_at)
                 .to_std()
                 .is_ok_and(|since| since >= MOST_WAIT)
         }) {
-            polled_at = Some(now);
-            attend = true;
-            tell(runx_runtime::adapters::mcp::Moved::Polled);
-            // What no read of a served store asked for in this longest wait
-            // or the one before is let go: every view watched and what waits
-            // on the person are read again each longest wait, however fast
-            // turns come between.
+            swept_at = Some(now);
             for store in stores.values() {
                 store.sweep_models();
             }
-        } else {
-            tell(runx_runtime::adapters::mcp::Moved::Observed);
         }
         link.kick();
         // What waits on the person is worked out again, apart, when a store
-        // moved, anything did, its deadline came or a longest wait passed.
+        // moved, anything did, or its deadline came.
         attend |= attention
             .deadline
             .lock()
@@ -1258,7 +1295,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 .keys()
                 .map(|(location, _)| location.clone())
                 .collect::<Vec<_>>();
-            hold_stores(&mut stores, &locations);
+            // Heard as what it serves changes: a turn never waits on hearing.
+            if hold_stores(&mut stores, &locations) {
+                watch.serve(&stores);
+            }
             // Each feed a served loop takes events from is read on its own;
             // a feed no loop takes any longer stops after its read.
             let feeding = listed
@@ -1425,11 +1465,16 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         };
         let mut held = signal
             .wait_timeout_while(held, wait, |bell| {
-                !bell.rung && !bell.dispatch_changed && !bell.off && bell.due.is_empty()
+                !bell.rung
+                    && !bell.heard
+                    && !bell.dispatch_changed
+                    && !bell.off
+                    && bell.due.is_empty()
             })
             .map_err(|_| "its bell broke".to_owned())?
             .0;
         rung = std::mem::take(&mut held.rung);
+        held.heard = false;
         held.dispatch_changed = false;
         let now = runx_loops::now();
         for key in std::mem::take(&mut held.due) {
@@ -1979,6 +2024,58 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
     }
 }
 
+/// Tell what the OS heard: whoever watches a view it moves, and a turn
+/// after, so what waits on the person is read again on it. A loop whose own
+/// file moved is passed; anything moving passes every loop. A path that
+/// can't be heard is a trouble until it can.
+fn heard_from_os(
+    heard: crate::watch::Heard,
+    tell: &impl Fn(runx_runtime::adapters::mcp::Moved),
+    moved: &AtomicBool,
+    bell: &Ringer,
+) {
+    use crate::watch::Heard;
+    use runx_runtime::adapters::mcp::Moved;
+    let (state, signal) = &**bell;
+    match heard {
+        Heard::Store(key) => tell(Moved::Store(key)),
+        Heard::Files {
+            key,
+            location,
+            loops,
+        } => {
+            tell(Moved::Files(key));
+            if let Ok(mut state) = state.lock() {
+                state
+                    .due
+                    .extend(loops.into_iter().map(|name| (location.clone(), name)));
+            }
+        }
+        Heard::Anything => {
+            tell(Moved::Anything);
+            if let Ok(mut state) = state.lock() {
+                state.rung = true;
+            }
+        }
+        Heard::Watched {
+            workspace,
+            path,
+            refused,
+        } => {
+            if let Some(why) = &refused {
+                log(&format!("can't hear {} change: {why}", path.display()));
+            }
+            unheard(bell, &workspace, &path, refused);
+            return;
+        }
+    }
+    moved.store(true, Ordering::Relaxed);
+    if let Ok(mut state) = state.lock() {
+        state.heard = true;
+    }
+    signal.notify_all();
+}
+
 impl Bell {
     fn can_start(&self) -> bool {
         !self.draining && !self.off && self.active < self.max_active
@@ -2338,6 +2435,7 @@ fn serve_port(
     listener: TcpListener,
     bell: &Ringer,
     dir: &Path,
+    answered: crate::control::Answered,
 ) -> Result<runx_runtime::adapters::mcp::ControlPort, String> {
     let token = token(dir)?;
     let drives = Arc::clone(bell);
@@ -2348,7 +2446,11 @@ fn serve_port(
     });
     let control = runx_runtime::adapters::mcp::Control::new(
         crate::control::listing(),
-        Arc::new(crate::control::Host::new(workspace.clone(), drive)),
+        Arc::new(crate::control::Host::new(
+            workspace.clone(),
+            drive,
+            answered,
+        )),
     );
     let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
     let token_digest = runx_loops::digest(token.as_bytes());
@@ -2719,7 +2821,7 @@ mod tests {
         })?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
-        super::serve_port(&workspace, listener, bell, dir)?;
+        super::serve_port(&workspace, listener, bell, dir, Arc::new(|| {}))?;
         Ok(port)
     }
 

@@ -73,9 +73,9 @@ impl Control {
     }
 
     /// Tell whoever watches a view that `moved` may have moved it, on
-    /// `runtime`: each view a commit moves, or anything, is told without
-    /// reading it, once until its client reads it; each view only reading it
-    /// again would tell of is read again. A view is read again on its own for
+    /// `runtime`: each view a commit, an edit or anything moves is told
+    /// without reading it, once until its client reads it; each view whose
+    /// read isn't known is read again as a turn passes. A view is read again on its own for
     /// whom it's read as, however many sessions watch it, one read under way
     /// at a time: what moves it while one is has it read once more as soon
     /// as that ends. So a view slow to read holds back no other.
@@ -133,19 +133,19 @@ pub struct ControlPort {
 /// What moved, as whoever watches a view is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Moved {
-    /// A store, by its key ([`crate::KernelStore::key`]): the views whose
-    /// documents name it, and those that name none, are told, once until
-    /// their client reads them.
+    /// A store, by its key ([`crate::KernelStore::key`]): a commit to it, in
+    /// this process or another, or a driver of its runs that began or ended.
+    /// The views the stores move whose documents name it, and those that
+    /// name none, are told, once until their client reads them.
     Store(String),
+    /// A file a person edits in the workspace whose store has this key: a
+    /// loop's file, a skill or connector package, what a registry added.
+    /// Every view whose documents name that store, and every view only files
+    /// move that names none, is told, once until its client reads it.
+    Files(String),
     /// A turn: the clock moved. Each view the stores move whose deadline
-    /// came is told, and each whose read isn't known is read again. What
-    /// else a turn observes moved, another process's commits or a driver
-    /// that began or ended, tells as its store.
+    /// came is told, and each whose read isn't known is read again.
     Observed,
-    /// A longest wait passed: every view the stores move, and every view
-    /// only reading again tells of, is read again, and told when what it
-    /// shows changed, for what nothing says moved.
-    Polled,
     /// Anything at all, runx's own state and its clock with it, which no
     /// view's documents compare: every view is told, without reading it.
     Anything,
@@ -205,12 +205,11 @@ pub fn serve_control_port(
 }
 
 /// Who watches which view, across every session, and each view being read
-/// again. A commit to what a view a session watches reads tells its client
-/// at once, and once until the client reads it, so how often it's read is
-/// its client's; so does a turn that observed its store moved another way,
-/// or its deadline come. Each longest wait reads it again for what nothing
-/// says, and tells its client when what it reads now isn't what it last
-/// showed, whatever the client did.
+/// again. A commit to what a view a session watches reads, or a file it
+/// reads that a person edits, tells its client at once, and once until the
+/// client reads it, so how often it's read is its client's; so does its
+/// deadline coming. A view whose read isn't known is read again as turns
+/// pass, and its client told when what it reads isn't what it showed.
 #[derive(Clone, Default)]
 struct Subscribers(Arc<Mutex<Watched>>);
 
@@ -282,11 +281,11 @@ impl Watch {
         let telling = match moved {
             // Told and not read since: its client reads what it shows when
             // it reads.
-            Moved::Store(_) if self.told => Telling::Nothing,
-            // A commit says when what it read moved, as often as a run
-            // commits: its client is told, and reads it as often as it
+            Moved::Store(_) | Moved::Files(_) if self.told => Telling::Nothing,
+            // A commit or an edit says when what it read moved, as often as
+            // a run commits: its client is told, and reads it as often as it
             // reads, never the port at the rate commits come.
-            Moved::Anything | Moved::Store(_) => {
+            Moved::Anything | Moved::Store(_) | Moved::Files(_) => {
                 self.told = true;
                 Telling::Tell
             }
@@ -299,30 +298,26 @@ impl Watch {
                 self.told = true;
                 Telling::Tell
             }
-            // Anything else a turn observes moved tells as its store.
             Moved::Observed => return Telling::Nothing,
-            // What nothing says moved, a file a person edits that no pass
-            // records among it, each longest wait finds by reading again.
-            Moved::Polled => Telling::ReadAgain,
         };
         self.moved += 1;
         telling
     }
 
     /// Whether `moved` may move this view: for one the stores move, a commit
-    /// to a store it names, or to any when it names none, and what runx
-    /// observes; for one only reading again tells of, a longest wait; for a
-    /// live one, only anything at all; and for one not read yet, or whose
-    /// last read failed, whatever moved.
+    /// to a store it names, or to any when it names none, a file of that
+    /// store's workspace, and a turn; for one only files move, a file of a
+    /// store it names, or of any when it names none; for a live one, only
+    /// anything at all; and for one not read yet, or whose last read failed,
+    /// whatever moved.
     fn moved_by(&self, moved: &Moved) -> bool {
+        let names = |key: &String| self.stores.is_empty() || self.stores.contains(key);
         match (moved, self.moves) {
             (Moved::Anything, _) | (_, None) => true,
-            (_, Some(ViewMoves::Live)) => false,
-            (Moved::Polled, Some(_)) | (Moved::Observed, Some(ViewMoves::Stores)) => true,
-            (Moved::Store(key), Some(ViewMoves::Stores)) => {
-                self.stores.is_empty() || self.stores.contains(key)
-            }
-            (Moved::Store(_) | Moved::Observed, Some(ViewMoves::Polled)) => false,
+            (_, Some(ViewMoves::Live)) | (Moved::Store(_), Some(ViewMoves::Files)) => false,
+            (Moved::Observed, Some(_)) => true,
+            (Moved::Store(key) | Moved::Files(key), Some(ViewMoves::Stores))
+            | (Moved::Files(key), Some(ViewMoves::Files)) => names(key),
         }
     }
 
@@ -881,44 +876,45 @@ mod tests {
         assert_eq!(watch.moved(&Moved::Observed), Telling::Nothing);
     }
 
-    /// What nothing says moved, each longest wait reads again: it's told
-    /// only when what it reads now isn't what it showed, whether or not its
-    /// client read it since it was told.
+    /// A file a person edits tells a view whose documents name its store,
+    /// and one only files move that names none, once until its client reads
+    /// it; a commit never tells a view only files move.
     #[test]
-    fn a_longest_wait_tells_a_view_only_when_what_it_reads_now_isnt_what_it_showed() {
+    fn an_edit_tells_the_views_it_moves() {
+        let edit = |key: &str| Moved::Files(key.to_owned());
+        let mut stores = Watch::default();
+        assert!(!stores.read(Ok(&viewed(1, 3, ViewMoves::Stores)), 0));
+        assert_eq!(stores.moved(&edit("store_b")), Telling::Nothing);
+        assert_eq!(stores.moved(&edit("store_a")), Telling::Tell);
+        assert_eq!(stores.moved(&edit("store_a")), Telling::Nothing);
+        let files = Viewed {
+            documents: vec![json!({"n": 1})],
+            until: None,
+            moves: ViewMoves::Files,
+        };
         let mut watch = Watch::default();
-        assert!(!watch.read(Ok(&viewed(1, 3, ViewMoves::Stores)), 0));
-        // The same, at a later position, isn't told.
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(!watch.read_again(1, Ok(&viewed(1, 4, ViewMoves::Stores))));
-        // What changed is told once: the next read again compares with what
-        // told it.
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(watch.read_again(1, Ok(&viewed(2, 4, ViewMoves::Stores))));
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(!watch.read_again(1, Ok(&viewed(2, 5, ViewMoves::Stores))));
-        // Told by a commit once its client read it, and not read since, a
-        // longest wait still reads it again.
-        assert!(!watch.read(Ok(&viewed(2, 5, ViewMoves::Stores)), watch.moved));
-        assert_eq!(watch.moved(&store("store_a")), Telling::Tell);
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(watch.read_again(2, Ok(&viewed(3, 6, ViewMoves::Stores))));
+        assert!(!watch.read(Ok(&files), 0));
+        assert_eq!(watch.moved(&store("store_a")), Telling::Nothing);
+        assert_eq!(watch.moved(&Moved::Observed), Telling::Nothing);
+        assert_eq!(watch.moved(&edit("store_b")), Telling::Tell);
+        assert_eq!(watch.moved(&edit("store_b")), Telling::Nothing);
     }
 
-    /// A client may watch a view and never read it: it's told as commits
-    /// move it, read again on the turn after, as its read isn't known, then
-    /// each longest wait as what it shows changes.
+    /// A client may watch a view and never read it: it's told as anything
+    /// moves it, and read again on the turn after, as its read isn't known.
+    /// Once known, it's told as what it reads moves.
     #[test]
-    fn a_view_never_read_is_told_as_what_it_shows_changes() {
+    fn a_view_never_read_is_read_again_until_its_read_is_known() {
         let mut watch = Watch::default();
         assert_eq!(watch.moved(&store("store_b")), Telling::Tell);
         assert_eq!(watch.moved(&Moved::Observed), Telling::ReadAgain);
         assert!(watch.read_again(0, Ok(&viewed(1, 3, ViewMoves::Stores))));
         assert_eq!(watch.moved(&Moved::Observed), Telling::Nothing);
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(!watch.read_again(0, Ok(&viewed(1, 3, ViewMoves::Stores))));
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(watch.read_again(0, Ok(&viewed(2, 4, ViewMoves::Stores))));
+        assert_eq!(
+            watch.moved(&store("store_a")),
+            Telling::Nothing,
+            "told, and its client hasn't read it since"
+        );
     }
 
     #[test]
@@ -935,8 +931,8 @@ mod tests {
     #[test]
     fn a_read_again_that_a_read_overtook_tells_nothing() {
         let mut watch = Watch::default();
-        assert!(!watch.read(Ok(&viewed(1, 3, ViewMoves::Stores)), 0));
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
+        assert!(!watch.read(Err("locked"), 0));
+        assert_eq!(watch.moved(&Moved::Observed), Telling::ReadAgain);
         // The client read it while it was read again.
         assert!(!watch.read(Ok(&viewed(2, 4, ViewMoves::Stores)), watch.moved));
         assert!(!watch.read_again(1, Ok(&viewed(2, 4, ViewMoves::Stores))));
@@ -947,32 +943,33 @@ mod tests {
     }
 
     #[test]
-    fn a_polled_view_is_read_again_each_longest_wait_and_a_live_one_never_held() {
-        let mut polled = Watch::default();
-        assert!(!polled.read(Ok(&viewed(1, 3, ViewMoves::Polled)), 0));
-        assert_eq!(polled.moved(&Moved::Observed), Telling::Nothing);
-        assert_eq!(polled.moved(&Moved::Polled), Telling::ReadAgain);
-        // A longest wait reads every view the stores move again too.
-        let mut stores = Watch::default();
-        assert!(!stores.read(Ok(&viewed(1, 3, ViewMoves::Stores)), 0));
-        assert_eq!(stores.moved(&Moved::Polled), Telling::ReadAgain);
+    fn a_view_only_files_move_is_never_read_again_and_a_live_one_never_held() {
+        let mut files = Watch::default();
+        assert!(!files.read(Ok(&viewed(1, 3, ViewMoves::Files)), 0));
+        assert_eq!(files.moved(&Moved::Observed), Telling::Nothing);
+        assert_eq!(files.moved(&store("store_a")), Telling::Nothing);
         let mut live = Watch::default();
         assert!(!live.read(Ok(&viewed(1, 3, ViewMoves::Live)), 0));
         assert!(live.shown.is_none(), "a live view is never held");
         assert_eq!(live.moved(&store("store_a")), Telling::Nothing);
+        assert_eq!(
+            live.moved(&Moved::Files("store_a".to_owned())),
+            Telling::Nothing
+        );
         assert_eq!(live.moved(&Moved::Anything), Telling::Tell);
     }
 
     #[test]
     fn a_view_whose_read_fails_is_told_as_why_changes() {
         let mut watch = Watch::default();
-        assert!(!watch.read(Ok(&viewed(1, 3, ViewMoves::Stores)), 0));
-        assert_eq!(watch.moved(&Moved::Polled), Telling::ReadAgain);
-        assert!(watch.read_again(1, Err("locked")));
+        assert!(!watch.read(Err("locked"), 0));
         // Read again each turn until it reads: the same failure isn't told
         // again.
         assert_eq!(watch.moved(&Moved::Observed), Telling::ReadAgain);
         assert!(!watch.read_again(1, Err("locked")));
+        assert_eq!(watch.moved(&Moved::Observed), Telling::ReadAgain);
+        assert!(watch.read_again(1, Err("gone")));
+        assert_eq!(watch.moved(&Moved::Observed), Telling::ReadAgain);
         assert!(watch.read_again(1, Ok(&viewed(1, 4, ViewMoves::Stores))));
     }
 }

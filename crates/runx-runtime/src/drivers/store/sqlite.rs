@@ -360,6 +360,60 @@ impl Sqlite {
     }
 }
 
+/// A store file held open only to say whether anything committed to it:
+/// read only, so it writes nothing, and held, so while it's held the file's
+/// log and shared memory stay, and a reader opening and closing the file
+/// changes none of its files.
+pub(crate) struct Watched {
+    connection: Connection,
+    /// The file it holds, as it was when it was opened.
+    file: same_file::Handle,
+    /// The file's data version as this connection last saw it, which a
+    /// commit by any other connection, here or in another process, moves.
+    version: i64,
+}
+
+impl Watched {
+    /// Hold the store file at `path`.
+    pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
+        let unavailable = |error: &dyn std::fmt::Display| {
+            StoreError::unavailable(format!("opening {}: {error}", path.display()))
+        };
+        let file = same_file::Handle::from_path(path).map_err(|error| unavailable(&error))?;
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| unavailable(&error))?;
+        connection
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(|error| database("setting the busy timeout", &error))?;
+        let version = data_version(&connection)?;
+        Ok(Self {
+            connection,
+            file,
+            version,
+        })
+    }
+
+    /// Whether `path` names the file it holds.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        same_file::Handle::from_path(path).is_ok_and(|named| named == self.file)
+    }
+
+    /// Whether anything committed to the file it holds since it last said.
+    pub(crate) fn committed(&mut self) -> Result<bool, StoreError> {
+        let version = data_version(&self.connection)?;
+        Ok(std::mem::replace(&mut self.version, version) != version)
+    }
+}
+
+fn data_version(connection: &Connection) -> Result<i64, StoreError> {
+    connection
+        .query_row("PRAGMA data_version", [], |row| row.get(0))
+        .map_err(|error| database("reading the data version", &error))
+}
+
 fn create(transaction: &Transaction<'_>, kind: Kind) -> Result<(), StoreError> {
     transaction
         .execute_batch(SCHEMA)

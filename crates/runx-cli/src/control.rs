@@ -29,7 +29,12 @@ pub(crate) type Drive = Arc<dyn Fn(&WorkspaceEnv, Executed) + Send + Sync>;
 pub(crate) struct Host {
     home: WorkspaceEnv,
     drive: Drive,
+    /// What hears that a command was answered here.
+    answered: Answered,
 }
+
+/// What hears, after each command a host answers, that it was answered.
+pub(crate) type Answered = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 impl ControlHost for Host {
     fn read(&self, by: &Answerers, uri: &str) -> Result<Viewed, String> {
@@ -42,13 +47,19 @@ impl ControlHost for Host {
         tool: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, ControlRefusal> {
-        self.command(by, tool, arguments)
+        let answer = self.command(by, tool, arguments);
+        (self.answered)();
+        answer
     }
 }
 
 impl Host {
-    pub(crate) fn new(home: WorkspaceEnv, drive: Drive) -> Self {
-        Self { home, drive }
+    pub(crate) fn new(home: WorkspaceEnv, drive: Drive, answered: Answered) -> Self {
+        Self {
+            home,
+            drive,
+            answered,
+        }
     }
 
     /// The view at `uri`, one JSON document for each workspace it spans:
@@ -67,7 +78,7 @@ impl Host {
             // Settings read the home's config, which no commit moves.
             return one(
                 serde_json::to_value(crate::settings::settings_view(&self.home)?),
-                ViewMoves::Polled,
+                ViewMoves::Files,
             );
         }
         let home = Served(&self.home);

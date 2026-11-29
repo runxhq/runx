@@ -5,19 +5,24 @@
 //! OS releases however the process ends: a run's binding takes it, and so
 //! does a close. A second driver is refused before it runs a step, in this
 //! process or another. A reader looking whether a driver holds it holds it
-//! shared for as long as it looks, and a driver that finds only that tries
-//! again, so a look never refuses a driver. A driver that ends normally
+//! shared for as long as it looks, and so does one waiting for a driver to
+//! end, the moment it ends; a driver that finds only that tries again, so a
+//! look never refuses a driver. A driver that ends normally
 //! removes the file while it still holds the lock; one that is killed or
 //! interrupted leaves it unlocked, and the run's next driver takes it. A
 //! driver that locked a file another driver had just removed holds nothing,
 //! so after locking it checks that the path still names the file it locked,
 //! and takes the path again if not: two drivers can never hold one run
 //! across a handoff. The lock is also the liveness signal a host waits on
-//! after a restart.
+//! after a restart. A driver in this process tells whoever hears the
+//! store's moves as it begins and ends; only another process's is looked
+//! for ([`drivers_elsewhere`]) and waited on ([`released`]).
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::RunRecordError;
 use crate::paths::RunxPaths;
@@ -27,6 +32,24 @@ pub struct DriverLock {
     file: File,
     path: PathBuf,
     run_id: String,
+    /// Where its file really is, while it's among those this process holds.
+    held: Option<PathBuf>,
+}
+
+/// The driver locks this process holds, each by where its file really is.
+fn held_here() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    static HELD: OnceLock<Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
+    HELD.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Tell whoever hears this process's moves that the store whose driver's
+/// lock is at `path` moved.
+fn told(path: &Path) {
+    if let Some(project) = path.parent().and_then(Path::parent) {
+        crate::kernel::store::driver_moved(project);
+    }
 }
 
 impl DriverLock {
@@ -46,10 +69,19 @@ impl DriverLock {
                 .map_err(&failed)?;
             match file.try_lock() {
                 Ok(()) if names(&path, &file).map_err(&failed)? => {
+                    // Counted as held here once it's held, so one looking for
+                    // another process's drivers may take it for one, and
+                    // never takes another's for this process's.
+                    let held = fs::canonicalize(&path).ok();
+                    if let Some(held) = &held {
+                        held_here().insert(held.clone());
+                    }
+                    told(&path);
                     return Ok(Self {
                         file,
                         path,
                         run_id: run_id.to_owned(),
+                        held,
                     });
                 }
                 // The file was removed after this open: lock what the path
@@ -100,6 +132,10 @@ impl Drop for DriverLock {
     fn drop(&mut self) {
         let _removed = fs::remove_file(&self.path);
         let _released = self.file.unlock();
+        if let Some(held) = self.held.take() {
+            held_here().remove(&held);
+        }
+        told(&self.path);
     }
 }
 
@@ -124,26 +160,28 @@ fn lock_held(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// The runs a process drives now in the project `store` is kept in, each by
-/// the name of its driver's lock file: what every run shows of whether it's
-/// driven, observed at once. A driver that ends with no commit, killed or
-/// interrupted, says so only here.
+/// The runs another process drives now in the project `store` is kept in,
+/// each by the name of its driver's lock file, observed at once: a driver
+/// here tells of itself as it begins and ends, and another process's that
+/// ends with no commit, killed or interrupted, says so only here.
 ///
 /// # Errors
 ///
 /// Returns why the drivers' directory, or a lock in it, couldn't be read.
-pub fn drivers_held(store: &crate::KernelStore) -> io::Result<std::collections::BTreeSet<String>> {
+pub fn drivers_elsewhere(store: &crate::KernelStore) -> io::Result<BTreeSet<String>> {
     let entries = match fs::read_dir(drivers(&store.project_dir())) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => return Err(error),
     };
-    let mut held = std::collections::BTreeSet::new();
+    let here = held_here().clone();
+    let mut held = BTreeSet::new();
     for entry in entries {
         let path = entry?.path();
         if path
             .extension()
             .is_some_and(|extension| extension == "lock")
+            && !here.contains(&path)
             && lock_held(&path)?
             && let Some(name) = path.file_stem().and_then(|name| name.to_str())
         {
@@ -151,6 +189,25 @@ pub fn drivers_held(store: &crate::KernelStore) -> io::Result<std::collections::
         }
     }
     Ok(held)
+}
+
+/// Wait until no process drives the run whose driver's lock file in the
+/// project `store` is kept in is named `name`: what returns as its driver
+/// lets go, however the driver ended, killed among them, which says so
+/// nowhere else. A file that isn't there is held by none.
+///
+/// # Errors
+///
+/// Returns why the lock couldn't be opened or waited on.
+pub fn released(store: &crate::KernelStore, name: &str) -> io::Result<()> {
+    let path = drivers(&store.project_dir()).join(format!("{name}.lock"));
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.lock_shared()?;
+    file.unlock()
 }
 
 /// The directory a project's driver locks are in.
@@ -215,25 +272,55 @@ mod tests {
         Ok(())
     }
 
-    /// Every run a process drives now is observed at once, and a driver
-    /// killed with no commit leaves its file unlocked: driven by none.
+    /// Every run another process drives now is observed at once: a driver
+    /// here tells of itself, and one killed with no commit leaves its file
+    /// unlocked, driven by none.
     #[test]
-    fn the_drivers_held_are_observed_at_once() -> Result<(), Box<dyn std::error::Error>> {
+    fn another_processs_drivers_are_observed_at_once() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let paths = RunxPaths::resolve(&Default::default(), root.path());
         let store = crate::KernelStore::for_project(&paths)?;
-        assert!(drivers_held(&store)?.is_empty(), "no driver yet");
-        let lock = DriverLock::acquire(&paths, "run_a")?;
-        let killed = lock_path(&paths, "run_b");
-        File::create(&killed)?;
-        let held = drivers_held(&store)?;
+        assert!(drivers_elsewhere(&store)?.is_empty(), "no driver yet");
+        let here = DriverLock::acquire(&paths, "run_a")?;
+        assert!(drivers_elsewhere(&store)?.is_empty(), "a driver here");
+        // Held as another process holds it, with nothing of this one's.
+        let path = lock_path(&paths, "run_b");
+        let elsewhere = File::create(&path)?;
+        elsewhere.lock()?;
+        File::create(lock_path(&paths, "run_c"))?;
+        let held = drivers_elsewhere(&store)?;
         assert_eq!(held.len(), 1);
-        assert!(
-            held.iter()
-                .all(|name| lock_path(&paths, "run_a").ends_with(format!("{name}.lock")))
-        );
-        drop(lock);
-        assert!(drivers_held(&store)?.is_empty());
+        assert!(held.iter().all(|name| path.ends_with(format!("{name}.lock"))));
+        drop(elsewhere);
+        drop(here);
+        assert!(drivers_elsewhere(&store)?.is_empty());
+        Ok(())
+    }
+
+    /// A driver's end is waited on however it ends: one killed mid-run
+    /// leaves its file, and the wait returns as the OS lets its lock go.
+    #[test]
+    fn a_drivers_end_is_waited_on_however_it_ends() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let paths = RunxPaths::resolve(&Default::default(), root.path());
+        let store = crate::KernelStore::for_project(&paths)?;
+        let path = lock_path(&paths, "run_a");
+        fs::create_dir_all(path.parent().ok_or("a parent")?)?;
+        // Held as a killed driver held it: nothing removes its file.
+        let killed = File::create(&path)?;
+        killed.lock()?;
+        let name = drivers_elsewhere(&store)?
+            .into_iter()
+            .next()
+            .ok_or("held by the driver")?;
+        let waiting = std::thread::spawn({
+            let store = std::sync::Arc::clone(&store);
+            move || released(&store, &name)
+        });
+        drop(killed);
+        waiting.join().map_err(|_| "the wait panicked")??;
+        assert!(path.exists(), "a killed driver's file stays");
+        assert!(drivers_elsewhere(&store)?.is_empty());
         Ok(())
     }
 

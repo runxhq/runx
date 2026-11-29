@@ -188,9 +188,10 @@ pub fn read(
         .strip_prefix("runx://")
         .map(|rest| rest.split(['?', '/']).next().unwrap_or(rest))
     {
-        // Skills and connectors read packages on disk, memory reads the
-        // private store and the registry the network: nothing records them.
-        Some("skills" | "connectors" | "memory" | "registry") => ViewMoves::Polled,
+        // Connectors read packages on disk and the registry what it added:
+        // only files move them. Skills and memory name the stores they read
+        // too, the private store memory lives in among them.
+        Some("connectors" | "registry") => ViewMoves::Files,
         _ => ViewMoves::Stores,
     };
     Ok(documents.map(|documents| Viewed {
@@ -582,15 +583,18 @@ fn memory(home: &dyn Home) -> Result<MemoryView, String> {
     for (id, workspace) in home.served()? {
         let store = runx_runtime::KernelStore::for_project(workspace.paths())
             .map_err(|error| error.to_string())?;
-        match store
+        let (at, memory) = store
             .read(|read| {
-                Ok::<_, runx_runtime::KernelStoreError>(runx_runtime::workspace_memory(
-                    read,
-                    workspace.env(),
+                Ok::<_, runx_runtime::KernelStoreError>((
+                    read.at(),
+                    runx_runtime::workspace_memory(read, workspace.env()),
                 ))
             })
-            .map_err(|error| error.to_string())?
-        {
+            .map_err(|error| error.to_string())?;
+        // Which private store its runs keep memory in is the workspace's
+        // store's to say: a commit there moves the view as the memory does.
+        view.at.insert(store.key(), at);
+        match memory {
             Ok((store, position, entries)) => {
                 if view.at.insert(store, position).is_none() {
                     view.entries.extend(entries);

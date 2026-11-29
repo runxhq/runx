@@ -65,12 +65,14 @@ impl Viewed {
 /// else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMoves {
-    /// A commit to a store its documents name, and what runx observes as it
-    /// turns: a driver's lock, a file a person edits, the clock.
+    /// A commit to a store its documents name, a driver of its runs that
+    /// began or ended, a file a person edits in that store's workspace, and
+    /// the clock.
     Stores,
-    /// Only reading it again tells, which is done each longest wait: what
-    /// packages, connectors, the registry or the home's config say.
-    Polled,
+    /// Only a file a person edits: what connectors, the skills a registry
+    /// added, or the home's config say. A registry's own listing has nothing
+    /// to tell of it, and shows what the registry answered when it was read.
+    Files,
     /// It moves as it's read and nothing tells of it: it's read again each
     /// time it's shown, and never held.
     Live,

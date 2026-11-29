@@ -28,6 +28,30 @@ fn store() -> (tempfile::TempDir, Arc<KernelStore>) {
     (root, store)
 }
 
+/// How many events this process committed: a store that moved further
+/// holds another process's commit.
+#[test]
+fn a_store_counts_the_events_it_committed_itself() {
+    let (_root, store) = store();
+    assert_eq!(store.committed_here(), 0);
+    let opened = Ledger::Opened {
+        owner: "kam".to_owned(),
+    };
+    store
+        .append(vec![
+            Append::kernel("a", Expected::Absent, &opened).unwrap(),
+            Append::kernel("b", Expected::Absent, &opened).unwrap(),
+        ])
+        .unwrap();
+    store
+        .append(vec![
+            Append::kernel("c", Expected::Absent, &opened).unwrap(),
+        ])
+        .unwrap();
+    assert_eq!(store.committed_here(), 3);
+    assert_eq!(store.position().unwrap(), 3);
+}
+
 #[test]
 fn appends_read_back_in_order_with_versions() {
     let (_root, store) = store();
@@ -136,8 +160,10 @@ fn a_conflicting_stream_refuses_the_whole_batch() {
 }
 
 #[test]
-fn each_commit_is_told_with_its_store_once_its_writer_lets_go_and_a_refused_batch_is_not() {
-    let (_root, store) = store();
+fn each_commit_and_each_driver_here_is_told_with_its_store_and_a_refused_batch_is_not() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let paths = crate::paths::RunxPaths::resolve(&Default::default(), root.path());
+    let store = KernelStore::for_project(&paths).expect("open");
     // Every store in the process tells one hook: this one hears its own.
     let heard = Arc::new(Mutex::new(Vec::new()));
     {
@@ -146,7 +172,7 @@ fn each_commit_is_told_with_its_store_once_its_writer_lets_go_and_a_refused_batc
             store.path().to_path_buf(),
             Arc::clone(&store),
         );
-        KernelStore::on_commit(move |path| {
+        KernelStore::on_moved(move |path| {
             if path == mine {
                 // Told once the commit is made and its writer let go, so
                 // whatever it tells may write at once.
@@ -166,10 +192,12 @@ fn each_commit_is_told_with_its_store_once_its_writer_lets_go_and_a_refused_batc
             moved("b", Expected::Absent, 4),
         ])
         .unwrap();
+    let driver = crate::execution::run_record::DriverLock::acquire(&paths, "run_a").unwrap();
+    drop(driver);
     assert_eq!(
         *heard.lock().unwrap(),
-        [true, true],
-        "one telling a commit, none for the refused batch"
+        [true, true, true, true],
+        "one telling each commit and each driver's beginning and end, none for the refused batch"
     );
 }
 

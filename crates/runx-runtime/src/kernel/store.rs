@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -328,6 +329,8 @@ pub struct KernelStore {
     path: PathBuf,
     readers: Readers,
     writer: Mutex<Connection>,
+    /// How many events this process has committed to the store.
+    committed: AtomicU64,
     /// What this opening keeps of its history for its readers, once a
     /// process that sweeps them has it keep them.
     pub(super) models: OnceLock<super::models::Models>,
@@ -426,13 +429,34 @@ impl std::fmt::Debug for KernelStore {
     }
 }
 
-/// What's told, with its store's path, each time a kernel store in this
-/// process commits a batch.
-type Committed = Arc<dyn Fn(&Path) + Send + Sync>;
+/// What's told, with its store's path, each time what a kernel store's
+/// views show moves in this process.
+type Hearer = Arc<dyn Fn(&Path) + Send + Sync>;
 
-fn committed() -> &'static RwLock<Option<Committed>> {
-    static COMMITTED: OnceLock<RwLock<Option<Committed>>> = OnceLock::new();
-    COMMITTED.get_or_init(|| RwLock::new(None))
+fn hearer() -> &'static RwLock<Option<Hearer>> {
+    static HEARER: OnceLock<RwLock<Option<Hearer>>> = OnceLock::new();
+    HEARER.get_or_init(|| RwLock::new(None))
+}
+
+/// Tell whoever hears this process's moves that the store at `path` moved.
+fn tell(path: &Path) {
+    let hearer = hearer()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(hearer) = hearer {
+        hearer(path);
+    }
+}
+
+/// Tell whoever hears this process's moves that the store of the project
+/// directory `project` moved with nothing committed: a driver of one of its
+/// runs began or ended here, which every view showing whether a run is
+/// driven reads.
+pub(crate) fn driver_moved(project: &Path) {
+    if let Ok(root) = project.canonicalize() {
+        tell(&root.join(KERNEL_STORE_FILE));
+    }
 }
 
 fn open_stores() -> &'static Mutex<HashMap<PathBuf, Weak<KernelStore>>> {
@@ -447,13 +471,14 @@ impl KernelStore {
         Self::open(paths.project())
     }
 
-    /// Tell `heard` each time any kernel store in this process commits a
-    /// batch, with that store's path, once the commit is made and its writer
-    /// let go. A host that serves views of these stores tells whoever watches
-    /// them that they moved as each run records what it does, not only as
-    /// the pass that drives it ends. The last one set is told.
-    pub fn on_commit(heard: impl Fn(&Path) + Send + Sync + 'static) {
-        *committed()
+    /// Tell `heard` each time what a kernel store's views show moves in this
+    /// process, with that store's path: a batch committed, once the commit is
+    /// made and its writer let go, or a driver of one of its runs began or
+    /// ended here. A host that serves views of these stores tells whoever
+    /// watches them that they moved as each run records what it does, not
+    /// only as the pass that drives it ends. The last one set is told.
+    pub fn on_moved(heard: impl Fn(&Path) + Send + Sync + 'static) {
+        *hearer()
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(heard));
     }
@@ -493,6 +518,7 @@ impl KernelStore {
             path: path.clone(),
             readers: Readers::new(),
             writer: Mutex::new(connection),
+            committed: AtomicU64::new(0),
             models: OnceLock::new(),
         });
         stores.insert(path, Arc::downgrade(&store));
@@ -574,13 +600,7 @@ impl KernelStore {
         standing: Option<(&str, &str, u64)>,
     ) -> Result<Vec<u64>, KernelStoreError> {
         let versions = self.write(batch, durability, standing)?;
-        let heard = committed()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(heard) = heard {
-            heard(&self.path);
-        }
+        tell(&self.path);
         Ok(versions)
     }
 
@@ -729,6 +749,10 @@ impl KernelStore {
         transaction
             .commit()
             .map_err(|source| self.database("committing a batch", source))?;
+        // Counted once it's committed, so a count read before the position
+        // never counts a commit the position doesn't hold.
+        self.committed
+            .fetch_add(batch.len() as u64, Ordering::Release);
         crate::work_counts::count(crate::work_counts::Work::StoreWrite);
         if durability == Durability::Durable {
             crate::work_counts::count(crate::work_counts::Work::DurableWrite);
@@ -736,6 +760,16 @@ impl KernelStore {
             crate::crash::store_synced(&self.path);
         }
         Ok(versions)
+    }
+
+    /// How many events this process has committed to the store since it
+    /// opened it. Read before the position, a store that moved further than
+    /// this count did since it was last looked at holds another process's
+    /// commit, which nothing here told of, wherever it fell among this
+    /// process's own.
+    #[must_use]
+    pub fn committed_here(&self) -> u64 {
+        self.committed.load(Ordering::Acquire)
     }
 
     /// The store's position: the sequence of its latest commit, which every

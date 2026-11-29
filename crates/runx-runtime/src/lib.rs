@@ -194,7 +194,9 @@ pub use install::{InstallStateError, installation_id};
 pub use kernel::authority::{
     Delegation, DelegationTerm, MaxConcurrency, RunAuthority, run_concurrency, step_concurrency,
 };
-pub use kernel::connectors::view::{carried_connectors, workspace_connectors};
+pub use kernel::connectors::view::{
+    carried_connectors, workspace_connectors, workspace_connectors_dir,
+};
 pub use kernel::connectors::{
     ConnectorOrigin, ConnectorRegistryError, ConnectorScope, LoadedConnector, OperationDigests,
 };
@@ -208,7 +210,7 @@ pub use list::{
     RunxListItem, RunxListItemKind, RunxListOptions, RunxListRequestedKind, RunxListStatus,
     list_authoring_primitives, list_authoring_primitives_with_effects,
 };
-pub use memory_view::workspace_memory;
+pub use memory_view::{MemoryFile, memory_store, workspace_memory};
 pub use observations::Observations;
 pub use orchestrator::{
     Answers, DrivePolicy, LocalOrchestrator, OrchestratorError, PackageTestRequest, ResumeRequest,

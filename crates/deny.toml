@@ -57,8 +57,13 @@ exceptions = [
   # with rust-lang's port of LLVM's archive writer. The LLVM exception only
   # adds permissions to Apache-2.0, and none of the crate ships in a binary.
   { name = "ar_archive_writer", version = "=0.5.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
+  # The always-on hears files change through the OS's events: notify, dedicated
+  # to the public domain, and on Linux its inotify bindings, under ISC.
+  { name = "inotify", version = "=0.11.5", allow = ["ISC"] },
+  { name = "inotify-sys", version = "=0.1.8", allow = ["ISC"] },
   # Darwin libproc builds its SDK bindings with clang-sys, which loads libclang through libloading.
   { name = "libloading", version = "=0.8.9", allow = ["ISC"] },
+  { name = "notify", version = "=9.0.0", allow = ["CC0-1.0"] },
   { name = "ring", version = "=0.17.14", allow = ["ISC"] },
   { name = "rustls-webpki", version = "=0.103.16", allow = ["ISC"] },
   { name = "untrusted", version = "=0.9.0", allow = ["ISC"] },

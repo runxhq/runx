@@ -29,6 +29,9 @@ base64 = "0.23.1"
 chrono.workspace = true
 ctrlc = "3.5.2"
 fs2.workspace = true
+# What a person edits, another process commits and a driver's end are told
+# by the OS's file events.
+notify = "9.0.0"
 ring = "0.17.14"
 # A credential typed at a terminal is read without echo.
 rpassword = "7.5.4"

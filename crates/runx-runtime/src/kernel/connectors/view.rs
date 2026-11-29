@@ -85,6 +85,17 @@ pub fn carried_connectors() -> Result<Vec<ConnectorEntry>, String> {
     Ok(entries)
 }
 
+/// The `connectors/` a workspace's own connectors are in, the nearest of
+/// `cwd` and its ancestors holding one, as a run there reaches them: what the
+/// always-on hears a person edit.
+#[must_use]
+pub fn workspace_connectors_dir(cwd: &Path) -> Option<std::path::PathBuf> {
+    super::plugin_root(cwd)
+        .ok()
+        .flatten()
+        .map(|root| root.join("connectors"))
+}
+
 /// The connectors a workspace holds of its own: in its project's
 /// `connectors/`, or added to it from a registry, with each one's mark.
 pub fn workspace_connectors(

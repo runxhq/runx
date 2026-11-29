@@ -52,6 +52,7 @@ mod sqlite;
 
 use model::{Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer};
 use request::{Append, Batch, Input, Key, ListKeys, ReadEvents, Request, SearchKeys};
+pub(crate) use sqlite::Watched;
 
 /// What confirms a store append: the store holds the reported event under
 /// the call's key, or nothing after a conflict.
@@ -656,6 +657,25 @@ pub(crate) struct OwnedEvent {
     pub(crate) valid_until: Option<String>,
 }
 
+/// The file the `private` instance `parameters` names keeps its streams in,
+/// for `env`: what a view of the person's own data reads, and what the
+/// always-on hears written. Only a SQLite store is a file.
+pub(crate) fn private_file(
+    env: &std::collections::BTreeMap<String, String>,
+    parameters: &JsonObject,
+) -> Result<PathBuf, StoreError> {
+    let location = Location::of(Kind::Private, parameters, env)?;
+    #[cfg(feature = "store")]
+    let Location::Sqlite(path) = location else {
+        return Err(StoreError::unavailable(
+            "a view reads memory from a SQLite store, and this one is on a server, which only a run's call reaches with its password",
+        ));
+    };
+    #[cfg(not(feature = "store"))]
+    let Location::Sqlite(path) = location;
+    Ok(path)
+}
+
 /// Every event of the `private` streams `owner` keeps, in the store
 /// `parameters` names for `env`, by stream, key and version, with the store's
 /// path and position: what a view of the person's own data reads, through no
@@ -666,15 +686,7 @@ pub(crate) fn private_events(
     parameters: &JsonObject,
     owner: &str,
 ) -> Result<(PathBuf, u64, Vec<OwnedEvent>), StoreError> {
-    let location = Location::of(Kind::Private, parameters, env)?;
-    #[cfg(feature = "store")]
-    let Location::Sqlite(path) = location else {
-        return Err(StoreError::unavailable(
-            "a view reads memory from a SQLite store, and this one is on a server, which only a run's call reaches with its password",
-        ));
-    };
-    #[cfg(not(feature = "store"))]
-    let Location::Sqlite(path) = location;
+    let path = private_file(env, parameters)?;
     if !path.exists() {
         return Ok((path, 0, Vec::new()));
     }

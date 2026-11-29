@@ -36,6 +36,7 @@ pub mod skill;
 pub mod tool;
 pub mod trust;
 pub mod verify;
+mod watch;
 pub mod workspace;
 
 #[cfg(test)]

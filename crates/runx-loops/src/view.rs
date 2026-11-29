@@ -33,6 +33,10 @@ pub struct Trouble {
     /// A run the host can't take on, after a person answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// A path the host can't hear change, so what it holds is shown only as
+    /// something else moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unheard: Option<PathBuf>,
     pub why: String,
     pub since: String,
 }
