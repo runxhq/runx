@@ -290,7 +290,10 @@ mod tests {
         File::create(lock_path(&paths, "run_c"))?;
         let held = drivers_elsewhere(&store)?;
         assert_eq!(held.len(), 1);
-        assert!(held.iter().all(|name| path.ends_with(format!("{name}.lock"))));
+        assert!(
+            held.iter()
+                .all(|name| path.ends_with(format!("{name}.lock")))
+        );
         drop(elsewhere);
         drop(here);
         assert!(drivers_elsewhere(&store)?.is_empty());
