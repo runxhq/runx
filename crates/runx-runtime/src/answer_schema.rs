@@ -104,12 +104,12 @@ pub(crate) fn fill(answer: &mut runx_contracts::JsonValue, full: &runx_contracts
             .unwrap_or(runx_contracts::JsonValue::Null)
     };
     for (field, value) in fills.root {
-        answer.entry(field).or_insert_with(|| own(value));
+        answer.get_or_insert_with(field, || own(value));
     }
     for (output, fields) in fills.outputs {
         if let Some(runx_contracts::JsonValue::Object(output)) = answer.get_mut(&output) {
             for (field, value) in fields {
-                output.entry(field).or_insert_with(|| own(value));
+                output.get_or_insert_with(field, || own(value));
             }
         }
     }

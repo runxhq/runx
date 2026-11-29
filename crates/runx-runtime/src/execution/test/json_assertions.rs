@@ -13,7 +13,7 @@ pub(crate) fn assert_json_expectation(
             let (path, found) = match at {
                 Some(pointer) => (
                     format!("{field}.exact at {pointer}"),
-                    at_pointer(actual, pointer),
+                    actual.pointer(pointer),
                 ),
                 None => (format!("{field}.exact"), Some(actual)),
             };
@@ -34,7 +34,7 @@ pub(crate) fn assert_json_expectation(
                 &format!("{field}.subset"),
             )?;
             for pointer in absent {
-                if let Some(found) = at_pointer(actual, pointer) {
+                if let Some(found) = actual.pointer(pointer) {
                     return Err(TestReplayError::Mismatch {
                         field: format!("{field}.absent {pointer}"),
                         expected: "<absent>".to_owned(),
@@ -45,22 +45,6 @@ pub(crate) fn assert_json_expectation(
             Ok(())
         }
     }
-}
-
-/// The value at the JSON pointer `pointer` in `value` (RFC 6901), if any.
-fn at_pointer<'a>(value: &'a JsonValue, pointer: &str) -> Option<&'a JsonValue> {
-    let tokens = pointer.strip_prefix('/')?;
-    tokens.split('/').try_fold(value, |at, token| {
-        let token = token.replace("~1", "/").replace("~0", "~");
-        match at {
-            JsonValue::Object(object) => object.get(&token),
-            JsonValue::Array(items) => token
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| items.get(index)),
-            _ => None,
-        }
-    })
 }
 
 fn assert_json_subset(

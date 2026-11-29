@@ -3155,9 +3155,9 @@ fn a_run_its_driver_let_go_is_shown_driven_by_nobody() {
 /// and holds it until it's killed. Run alone, it does nothing.
 #[test]
 fn another_process_drives_a_run() {
-    let (Some(at), Some(run)) = (
+    let (Some(at), Ok(run)) = (
         std::env::var_os("RUNX_HOLD_LOCK_AT"),
-        std::env::var_os("RUNX_HOLD_LOCK_RUN").and_then(|run| run.into_string().ok()),
+        std::env::var("RUNX_HOLD_LOCK_RUN"),
     ) else {
         return;
     };

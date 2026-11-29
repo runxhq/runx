@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
   countMatches,
+  productionRustFiles,
   productionRustSource,
   relative,
   rustFiles,
@@ -18,10 +19,12 @@ export function checkServiceBoundary(findings) {
     /\bRuntimeReceiptSignatureConfig::from_env\b/u,
     /\bLocalReceiptStore::new\b/u,
     /\bresolve_receipt_path\s*\(/u,
-    /\bstd::env::(?:var|vars)\s*\(/u,
+    // A read of the environment, however it is spelled or imported.
+    /\benv::(?:var|vars|var_os|vars_os)\s*\(/u,
+    /\buse\s+std::env::(?:\{[^}]*\b)?(?:var|vars|var_os|vars_os)\b/u,
   ];
   for (const root of roots) {
-    for (const filePath of rustFiles(root)) {
+    for (const filePath of productionRustFiles(root)) {
       const source = productionRustSource(readFileSync(filePath, "utf8"));
       for (const pattern of forbidden) {
         if (pattern.test(source)) {

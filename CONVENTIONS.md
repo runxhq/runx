@@ -171,7 +171,8 @@ is what a model reads (`AGENTS.md`, "Order Is What a Model Reads"). Use
 writes or a model reads, never a sorted map; take a field out with
 `shift_remove`; and take a digest or an identity from
 `runx_contracts::canonical_json`, never from `serde_json::to_vec`.
-`crates/clippy.toml` refuses the removals and sorts that would lose the order.
+`JsonObject` has no call that moves a field, and `crates/clippy.toml` refuses
+each one serde_json's `Map` and a bare `IndexMap` have.
 
 ## Tests
 

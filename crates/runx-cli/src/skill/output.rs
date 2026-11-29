@@ -348,9 +348,7 @@ fn result_schema(result: &JsonValue) -> &str {
 }
 
 fn append_artifacts(object: &mut JsonObject, refs: Vec<JsonValue>) {
-    let entry = object
-        .entry("artifacts".to_owned())
-        .or_insert_with(|| JsonValue::Array(Vec::new()));
+    let entry = object.get_or_insert_with("artifacts".to_owned(), || JsonValue::Array(Vec::new()));
     if let JsonValue::Array(existing) = entry {
         existing.extend(refs);
     }

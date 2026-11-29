@@ -243,10 +243,7 @@ fn insert_path(object: &mut JsonObject, path: &[String], value: JsonValue) -> Re
         object.insert(field.clone(), value);
         return Ok(());
     }
-    match object
-        .entry(field.clone())
-        .or_insert_with(|| JsonValue::Object(JsonObject::new()))
-    {
+    match object.get_or_insert_with(field.clone(), || JsonValue::Object(JsonObject::new())) {
         JsonValue::Object(child) => insert_path(child, tail, value),
         _ => Err("an ephemeral path crosses a non-object value".to_owned()),
     }

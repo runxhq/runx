@@ -19,6 +19,7 @@ await runParallelGroup("source checks", [
   step("license manifest", "node", ["scripts/check-license-edges.mjs", "--check", "manifest-complete"]),
   step("license identifiers", "node", ["scripts/check-license-edges.mjs", "--check", "identifiers"]),
   step("runtime architecture", "pnpm", ["runtime:architecture-check"]),
+  step("runtime architecture's reading of tests", "node", ["--test", "scripts/runtime-architecture/context.test.mjs"]),
   step("test:boundary", "pnpm", ["test:boundary"]),
   step("typecheck", "pnpm", ["typecheck"]),
   step("public domain URLs", "pnpm", ["domains:check", "--core-only"]),

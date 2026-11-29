@@ -182,8 +182,9 @@ digest, receipt, signature and identity over a JSON value is taken from; a
 document stored to be checked against its digest, such as a published schema,
 a contract fixture and a pending request's file; and an HTTP form body, whose
 fields go in name order. Never hash `serde_json::to_vec` of a value. Take a field
-out with `shift_remove`; `crates/clippy.toml` refuses the calls that would
-lose the order. A turn is given only what is its business: its task's own
+out with `shift_remove`. `JsonObject` has no call that moves a field, and
+`crates/clippy.toml` refuses each one serde_json's `Map` and a bare `IndexMap`
+have. A turn is given only what is its business: its task's own
 section and the sections its `Uses:` line names, and the workspace's voice
 only when its step says it writes in it (`context.voice: true`). A change to
 what a model is given is read whole in a real request before it lands

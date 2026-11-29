@@ -155,7 +155,7 @@ fn remove(value: &mut JsonValue, path: &[&str]) {
     };
     for parent in matching(value, parents) {
         if let JsonValue::Object(object) = parent {
-            object.shift_remove(*last);
+            object.shift_remove(last);
         }
     }
 }
@@ -170,7 +170,7 @@ fn without_artifact_identity(value: &mut JsonValue) {
             {
                 for path in ARTIFACT_EXCLUDED {
                     if let Some(key) = segments(path).first() {
-                        object.shift_remove(*key);
+                        object.shift_remove(key);
                     }
                 }
             }

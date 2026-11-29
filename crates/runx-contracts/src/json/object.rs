@@ -1,10 +1,10 @@
 //! The JSON object: named fields in the order they were written.
 
 use std::fmt;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 
 use indexmap::IndexMap;
-use indexmap::map::{IntoIter, IntoKeys, IntoValues, Iter, IterMut};
+use indexmap::map::{IntoIter, IntoKeys, IntoValues, Iter, IterMut, ValuesMut};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,9 +20,12 @@ type Fields = IndexMap<String, JsonValue>;
 ///
 /// Two objects are equal when they hold the same fields, in any order, and
 /// [`crate::canonical_json`] writes keys sorted whatever order they are held
-/// in, so a digest, a receipt and a signature never depend on it. Take a
-/// field out with `shift_remove`, which keeps the others in place; the
-/// removals and sorts that would lose the order are refused by `clippy.toml`.
+/// in, so a digest, a receipt and a signature never depend on it.
+///
+/// It has no call that moves a field. One set again keeps its place, a new
+/// one goes last, and one taken out leaves the others where they were. Its
+/// fields are read through the map they are kept in, and changed only by its
+/// own calls.
 ///
 /// The fields sit behind one pointer, so a [`JsonValue`] is no larger for
 /// holding an object.
@@ -56,6 +59,42 @@ impl JsonObject {
         self.0.insert(name, value)
     }
 
+    /// The field `name`, set first to what `value` gives where it isn't
+    /// there, which puts it last.
+    pub fn get_or_insert_with(
+        &mut self,
+        name: String,
+        value: impl FnOnce() -> JsonValue,
+    ) -> &mut JsonValue {
+        self.0.entry(name).or_insert_with(value)
+    }
+
+    /// Take a field out. The others keep their places.
+    pub fn shift_remove(&mut self, name: &str) -> Option<JsonValue> {
+        self.0.shift_remove(name)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Keep the fields `keep` holds to, in their places.
+    pub fn retain(&mut self, keep: impl FnMut(&String, &mut JsonValue) -> bool) {
+        self.0.retain(keep);
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut JsonValue> {
+        self.0.get_mut(name)
+    }
+
+    pub fn iter_mut(&mut self) -> IterMut<'_, String, JsonValue> {
+        self.0.iter_mut()
+    }
+
+    pub fn values_mut(&mut self) -> ValuesMut<'_, String, JsonValue> {
+        self.0.values_mut()
+    }
+
     pub fn into_keys(self) -> IntoKeys<String, JsonValue> {
         (*self.0).into_keys()
     }
@@ -70,12 +109,6 @@ impl Deref for JsonObject {
 
     fn deref(&self) -> &Fields {
         &self.0
-    }
-}
-
-impl DerefMut for JsonObject {
-    fn deref_mut(&mut self) -> &mut Fields {
-        &mut self.0
     }
 }
 
@@ -94,6 +127,13 @@ impl<const N: usize> From<[(String, JsonValue); N]> for JsonObject {
 impl FromIterator<(String, JsonValue)> for JsonObject {
     fn from_iter<I: IntoIterator<Item = (String, JsonValue)>>(fields: I) -> Self {
         Self(Box::new(Fields::from_iter(fields)))
+    }
+}
+
+/// Each field set as [`JsonObject::insert`] sets it.
+impl Extend<(String, JsonValue)> for JsonObject {
+    fn extend<I: IntoIterator<Item = (String, JsonValue)>>(&mut self, fields: I) {
+        self.0.extend(fields);
     }
 }
 

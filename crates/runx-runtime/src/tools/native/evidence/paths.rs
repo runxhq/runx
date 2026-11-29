@@ -73,9 +73,8 @@ fn set_at_path(
             current.insert(segment.to_owned(), replacement);
             return Ok(());
         }
-        let child = current
-            .entry(segment.to_owned())
-            .or_insert_with(|| JsonValue::Object(JsonObject::new()));
+        let child =
+            current.get_or_insert_with(segment.to_owned(), || JsonValue::Object(JsonObject::new()));
         if !matches!(child, JsonValue::Object(_)) {
             *child = JsonValue::Object(JsonObject::new());
         }

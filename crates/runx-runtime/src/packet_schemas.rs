@@ -124,10 +124,7 @@ fn merge_wrapped_packet_schema(
     }
     // Keep the complete packet in its own schema scope. Flattening selected
     // keywords loses constraints and can rebase local references incorrectly.
-    match root
-        .entry("allOf".to_owned())
-        .or_insert_with(|| JsonValue::Array(Vec::new()))
-    {
+    match root.get_or_insert_with("allOf".to_owned(), || JsonValue::Array(Vec::new())) {
         JsonValue::Array(constraints) => constraints.push(JsonValue::Object(packet)),
         _ => return Err(agent_packet_shape_error()),
     }

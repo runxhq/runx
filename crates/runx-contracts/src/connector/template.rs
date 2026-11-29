@@ -465,7 +465,7 @@ fn render_binding(
     match key {
         ARGUMENT => inputs
             .arguments
-            .and_then(|arguments| pointer(arguments, reference))
+            .and_then(|arguments| arguments.pointer(reference))
             .cloned()
             .ok_or_else(unavailable),
         PARAMETER => inputs
@@ -480,12 +480,12 @@ fn render_binding(
             .ok_or_else(unavailable),
         ITEM => inputs
             .item
-            .and_then(|item| pointer(item, reference))
+            .and_then(|item| item.pointer(reference))
             .cloned()
             .ok_or_else(unavailable),
         RESULT => inputs
             .result
-            .and_then(|result| pointer(result, reference))
+            .and_then(|result| result.pointer(reference))
             .cloned()
             .ok_or_else(unavailable),
         RUNX => match reference {
@@ -530,23 +530,6 @@ fn render_binding(
     }
 }
 
-/// RFC 6901 pointer lookup.
-fn pointer<'a>(value: &'a JsonValue, pointer: &str) -> Option<&'a JsonValue> {
-    if pointer.is_empty() {
-        return Some(value);
-    }
-    let mut current = value;
-    for token in pointer.strip_prefix('/')?.split('/') {
-        let token = token.replace("~1", "/").replace("~0", "~");
-        current = match current {
-            JsonValue::Object(object) => object.get(&token)?,
-            JsonValue::Array(values) => values.get(token.parse::<usize>().ok()?)?,
-            _ => return None,
-        };
-    }
-    Some(current)
-}
-
 fn object_pointer<'a>(object: &'a JsonObject, reference: &str) -> Option<&'a JsonValue> {
     let (first, rest) = match reference.strip_prefix('/')?.split_once('/') {
         Some((first, rest)) => (first, Some(rest)),
@@ -554,7 +537,7 @@ fn object_pointer<'a>(object: &'a JsonObject, reference: &str) -> Option<&'a Jso
     };
     let value = object.get(&first.replace("~1", "/").replace("~0", "~"))?;
     match rest {
-        Some(rest) => pointer(value, &format!("/{rest}")),
+        Some(rest) => value.pointer(&format!("/{rest}")),
         None => Some(value),
     }
 }

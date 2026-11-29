@@ -109,7 +109,7 @@ fn project_inputs<I: CapabilityInput>(
         )));
     }
     for (name, value) in I::defaults() {
-        inputs.entry(name).or_insert(value);
+        inputs.get_or_insert_with(name, || value);
     }
     Ok(inputs)
 }

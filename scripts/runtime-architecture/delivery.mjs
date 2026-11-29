@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
   escapeRegExp,
+  productionRustFiles,
   productionRustSource,
   relative,
   rustFiles,
@@ -90,10 +91,8 @@ export function checkRegistryOwnership(findings) {
 
 export function checkHttpTransportOwnership(findings) {
   const runtimeHttpRoot = path.join(workspaceRoot, "crates/runx-runtime/src/http");
-  for (const filePath of rustFiles("crates/runx-cli/src")) {
-    if (filePath.endsWith("_tests.rs")) continue;
-    const source = readFileSync(filePath, "utf8");
-    const production = source.split(/\n#\[cfg\(test\)\]\nmod\s+tests\b/u, 1)[0] ?? source;
+  for (const filePath of productionRustFiles("crates/runx-cli/src")) {
+    const production = productionRustSource(readFileSync(filePath, "utf8"));
     if (/\bRuntimeHttp(?:Request|Header)\b|\.send\(\s*(?:HttpRequest|RuntimeHttpRequest)\b/u.test(production)) {
       findings.push(`${relative(filePath)} constructs hosted HTTP requests instead of calling a runtime service`);
     }
@@ -126,9 +125,8 @@ export function checkHttpTransportOwnership(findings) {
     "crates/runx-runtime/src/drivers/",
     "crates/runx-runtime/src/tools/native/http/",
   ];
-  for (const filePath of rustFiles("crates")) {
+  for (const filePath of productionRustFiles("crates")) {
     const rel = relative(filePath);
-    if (rel.includes("/tests/") || rel.endsWith("_tests.rs")) continue;
     const source = productionRustSource(readFileSync(filePath, "utf8"));
     const alias = source.match(/RuntimeHttpRequest\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/u)?.[1];
     const constructsRequest = /\bRuntimeHttpRequest\s*\{/u.test(source)

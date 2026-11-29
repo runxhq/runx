@@ -1353,9 +1353,7 @@ fn request_for_public_loop(request_id: &str, request: JsonValue) -> JsonValue {
         _ => JsonObject::new(),
     };
     object.insert("id".to_owned(), JsonValue::String(request_id.to_owned()));
-    object
-        .entry("kind".to_owned())
-        .or_insert_with(|| JsonValue::String("turn".to_owned()));
+    object.get_or_insert_with("kind".to_owned(), || JsonValue::String("turn".to_owned()));
     JsonValue::Object(object)
 }
 

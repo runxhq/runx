@@ -113,6 +113,29 @@ impl JsonValue {
             _ => None,
         }
     }
+
+    /// The value at the JSON pointer `pointer` (RFC 6901): `""` is this value,
+    /// and `/a/0` the first item of its field `a`.
+    #[must_use]
+    pub fn pointer(&self, pointer: &str) -> Option<&JsonValue> {
+        if pointer.is_empty() {
+            return Some(self);
+        }
+        pointer
+            .strip_prefix('/')?
+            .split('/')
+            .try_fold(self, |at, token| {
+                let token = token.replace("~1", "/").replace("~0", "~");
+                match at {
+                    Self::Object(object) => object.get(&token),
+                    Self::Array(items) => token
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|index| items.get(index)),
+                    _ => None,
+                }
+            })
+    }
 }
 
 #[must_use]
