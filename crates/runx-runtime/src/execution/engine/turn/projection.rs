@@ -859,7 +859,17 @@ fn read_schema() -> JsonValue {
 fn skill_call_schema() -> JsonValue {
     object_schema(
         JsonObject::from([
-            ("skill".to_owned(), text_schema()),
+            (
+                "skill".to_owned(),
+                JsonValue::Object(JsonObject::from([
+                    ("type".to_owned(), JsonValue::String("string".to_owned())),
+                    ("minLength".to_owned(), JsonValue::Number(1_u64.into())),
+                    (
+                        "description".to_owned(),
+                        JsonValue::String("Its package, as the hit names it.".to_owned()),
+                    ),
+                ])),
+            ),
             ("method".to_owned(), text_schema()),
             (
                 "inputs".to_owned(),

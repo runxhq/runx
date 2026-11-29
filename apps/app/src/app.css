@@ -1765,8 +1765,3 @@ img.tile.cmark.xl { padding: 7.5px; }
 .view-card b { font-weight: 600; }
 .view-card em { color: var(--sec); font-style: normal; font-size: 13px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .view-card i { color: var(--mut); font-style: normal; font-size: 12px; }
-.t-view { width: min(920px, calc(100vw - 48px)); margin-top: 12px; border-radius: 14px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow), 0 0 0 1px var(--hair); }
-.t-view .view-frame { min-height: 0; height: 560px; }
-.t-view-open { display: flex; align-items: center; justify-content: space-between; padding: 9px 14px; border-bottom: 1px solid var(--hair); background: var(--panel); color: var(--text); font-weight: 600; font-size: 13px; text-decoration: none; }
-.t-view-open span { color: var(--mut); font-weight: 500; }
-.t-view-open:hover span { color: var(--text); }

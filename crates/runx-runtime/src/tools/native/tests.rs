@@ -514,7 +514,7 @@ fn skill_calls_words_name_what_the_workspace_holds_within_their_bound()
     assert_eq!(
         super::holds(&env, &workspace).as_deref(),
         Some(
-            "The workspace's own skills, each run by this call as its skill: notify (run: Emails one person a short note); tally (run: Gives the digest of one text)."
+            "The workspace's own skills, each run by this call as its skill: skills/notify (run: Emails one person a short note); skills/tally (run: Gives the digest of one text)."
         )
     );
     // A method its skill offers only to a loop is never named: the call

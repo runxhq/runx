@@ -233,16 +233,7 @@ fn held_skills(
         let Some(score) = query.score(&texts) else {
             continue;
         };
-        let calls = skill.calls.as_str();
-        let (package, source) = if let Some(registry) = calls.strip_prefix("registry:") {
-            (registry.to_owned(), SkillSource::Registry)
-        } else if let Some(path) = calls.strip_prefix("./") {
-            // The project package's path in the workspace, as a load and
-            // an inspect take it.
-            (path.to_owned(), SkillSource::Project)
-        } else {
-            (calls.to_owned(), SkillSource::Bundled)
-        };
+        let (package, source) = package(skill.calls.as_str());
         hits.push((
             score,
             SkillHit {
@@ -272,6 +263,19 @@ fn held_skills(
     Ok(hits)
 }
 
+/// The package a skill that loops call as `calls` is loaded, inspected and
+/// called by, and where it's from: a project's own by its path in the
+/// workspace, a registry's by its name and version, runx's by its name.
+fn package(calls: &str) -> (String, SkillSource) {
+    if let Some(registry) = calls.strip_prefix("registry:") {
+        (registry.to_owned(), SkillSource::Registry)
+    } else if let Some(path) = calls.strip_prefix("./") {
+        (path.to_owned(), SkillSource::Project)
+    } else {
+        (calls.to_owned(), SkillSource::Bundled)
+    }
+}
+
 /// The most a turn is told of what its workspace holds, beside
 /// `skill_call`'s own words: about 150 tokens.
 const HOLDS_CHARS: usize = 600;
@@ -286,9 +290,11 @@ const MORE: &str = "which skill_search finds";
 
 /// What the workspace holds, as `skill_call`'s words tell a model whose
 /// host shows it no other words of runx's: each skill a person is offered,
-/// by name, its methods and its summary, so a model that looks for what it
-/// needs by the words of its tools finds the skill that does it, and the
-/// method a call names. None when it holds none.
+/// by the package a call takes, as a search hit gives it, its methods and
+/// its summary, so a model that looks for what it needs by the words of its
+/// tools finds the skill that does it, and calls it as it's named here: a
+/// skill's own name reaches no package kept deeper in the workspace than
+/// `skills/<name>`. None when it holds none.
 /// At most [`HOLDS_CHARS`]; the skills past it are counted, and search finds
 /// them.
 pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String> {
@@ -315,13 +321,13 @@ pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String
             if methods.is_empty() {
                 return None;
             }
+            let (package, _) = package(weighed.skill.calls.as_str());
             Some(match weighed.skill.description.as_deref() {
                 Some(summary) => format!(
-                    "{} ({methods}: {})",
-                    weighed.skill.name.as_str(),
+                    "{package} ({methods}: {})",
                     summary.trim().trim_end_matches('.')
                 ),
-                None => format!("{} ({methods})", weighed.skill.name.as_str()),
+                None => format!("{package} ({methods})"),
             })
         })
         .collect::<Vec<_>>();

@@ -22,7 +22,6 @@ import { CallRow, Nested } from "../today/Exhibit.js";
 import { useHistory } from "../today/history.js";
 import { Asked, AskedProposal } from "../today/Inspector.js";
 import { decidedText, saidNo, wentWrong, type DecidedItem } from "../today/requests.js";
-import { ViewCards } from "../../ui/ViewFrame.js";
 import { inline, Said } from "../../ui/inline.js";
 
 type Of = { readonly workspace: string; readonly lanes: readonly ScheduleLane[] };
@@ -206,7 +205,6 @@ export function Answer({ workspace, lanes, message, decided }: Of & { readonly m
     <Woke workspace={workspace} lanes={lanes} run={a.run} />
     {/* A run the person stopped ended as they meant it to: only one that failed reads as trouble. */}
     {a.as === "replied" ? <Said text={a.text} /> : a.as === "unanswered" ? <p class={`t-none${wake && wakeClass(wake) === "done" ? "" : " bad"}`}>{inline(a.why)}</p> : null}
-    {a.as === "replied" ? <ViewCards workspace={workspace} run={a.run} /> : null}
     <Decisions items={decided} />
     <Asks workspace={workspace} run={a.run} />
   </div>;
