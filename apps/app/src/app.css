@@ -221,6 +221,9 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .side nav a i { margin-left: auto; font: 500 11px var(--mono); color: var(--mut); }
 .side nav a i.you, .lw i.you, .levels button > i.you { background: var(--orange); color: var(--on-orange); padding: 1px 6px; border-radius: 5px; font: 600 11px var(--mono); }
 .sloops i.you { font: 600 11px var(--mono); color: var(--orange-ink); }
+.sws { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px 8px 4px; border: 0; background: none; color: var(--mut); font: 500 11px var(--sans); cursor: pointer; }
+.sws:hover { color: var(--text); }
+.sws em { font: 500 11px var(--mono); font-style: normal; }
 .sl { display: flex; align-items: center; justify-content: space-between; padding: 18px 8px 6px; color: var(--mut); font-size: 11.5px; font-weight: 500; }
 /* The side's icons end on the line its counts and times end on: each sits past its row's padding by its own inset. */
 .sl button, .shead button { color: var(--mut); padding: 3px; margin-right: -6px; border-radius: 6px; display: grid; }
