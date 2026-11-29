@@ -354,7 +354,7 @@ fn a_project_connector_waits_on_trust_and_runs_once_trusted() -> TestResult {
     assert!(
         gate.reason
             .as_str()
-            .contains("the turn does not already reach"),
+            .contains("beyond what this turn reaches"),
         "{gate:?}"
     );
     let [closure] = closures(&gate)?.try_into().map_err(|closures| {

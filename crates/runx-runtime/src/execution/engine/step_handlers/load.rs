@@ -669,12 +669,13 @@ fn ruling(
         None if beyond.is_empty() => Ruling::Admitted,
         None => Ruling::AsksTrust {
             reason: format!(
-                "Trust {what}, the project's own, which reaches connector {} the turn does not already reach.",
-                beyond
-                    .iter()
-                    .map(|binding| binding.connector.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "Trust {what}, the project's own: it reaches {}, beyond what this turn reaches.",
+                in_words(
+                    &beyond
+                        .iter()
+                        .map(|binding| binding.connector.as_str())
+                        .collect::<Vec<_>>()
+                )
             ),
         },
         Some(tier) => {
@@ -708,6 +709,15 @@ fn ruling(
                 ),
             }
         }
+    }
+}
+
+/// Names as a person lists them: "a", "a and b", "a, b and c".
+fn in_words(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -1068,7 +1078,7 @@ mod tests {
         assert_eq!(
             ruling(&project(), None, &reached, &rules, "skill x"),
             Ruling::AsksTrust {
-                reason: "Trust skill x, the project's own, which reaches connector marker the turn does not already reach.".to_owned()
+                reason: "Trust skill x, the project's own: it reaches marker, beyond what this turn reaches.".to_owned()
             }
         );
         assert_eq!(

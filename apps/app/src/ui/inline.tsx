@@ -5,9 +5,9 @@ import type { ComponentChildren } from "preact";
 
 const MARKS = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/;
 
-/** A line of runx's words, its `code` and **bold** drawn. */
+/** A line of runx's words, its `code` and **bold** drawn, and `code` within **bold** too. */
 export const inline = (text: string): ComponentChildren[] => text.split(MARKS).map((part) => (part.length > 2 && part.startsWith("`") && part.endsWith("`") ? <code>{part.slice(1, -1)}</code>
-  : part.length > 4 && part.startsWith("**") && part.endsWith("**") ? <b>{part.slice(2, -2)}</b> : part));
+  : part.length > 4 && part.startsWith("**") && part.endsWith("**") ? <b>{inline(part.slice(2, -2))}</b> : part));
 
 /** What runx said at length, a reply or what its model wrote: paragraphs, lists, **bold** and `code`, which is all it
     carries, and a command set apart between ``` fences. Never markup of its own. A fence closes at a line of backticks
@@ -32,4 +32,4 @@ export function Said({ text }: { readonly text: string }) {
 }
 
 /** The same words where only text goes, such as a title: the marks left out. */
-export const plain = (text: string) => text.replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code: string | undefined, bold: string | undefined) => code ?? bold ?? "");
+export const plain = (text: string): string => text.replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code: string | undefined, bold: string | undefined) => code ?? (bold === undefined ? "" : plain(bold)));

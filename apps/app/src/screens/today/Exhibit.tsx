@@ -50,9 +50,23 @@ export function EditedBit({ keys }: { readonly keys: readonly string[] }) {
 
 /** Every value of what executes that no content field reaches, by its JSON pointer. */
 function Unmapped({ u, shown = [] }: { readonly u: Record<string, unknown>; readonly shown?: readonly string[] }) {
-  const rows = Object.entries(u).filter(([pointer]) => !shown.includes(pointer));
+  return <Given rows={Object.entries(u).filter(([pointer]) => !shown.includes(pointer)).map(([pointer, value]) => [pointer.replace(/^\//, ""), value] as const)} />;
+}
+
+/** A value a person reads at a glance: words, a number, a yes or no, or a short list of words; never a digest. */
+const glanced = (value: unknown): boolean =>
+  typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && !value.startsWith("sha256:")) ||
+  (Array.isArray(value) && value.length <= 8 && value.every((one) => typeof one === "string" && !one.startsWith("sha256:")));
+
+/** Values beside what a request presents: each read at a glance as a fact, and anything else, such as the package it
+    names and its digests, as it is, folded: there to check, never in the way. */
+function Given({ rows }: { readonly rows: readonly (readonly [string, unknown])[] }) {
   if (!rows.length) return null;
-  return <div class="um"><Facts rows={rows.map(([pointer, value]) => [pointer.replace(/^\//, ""), Array.isArray(value) && value.every((v) => typeof v === "string") ? value.join(", ") : typeof value === "string" ? value : JSON.stringify(value)] as const)} /></div>;
+  const facts = rows.filter(([, value]) => glanced(value)), exact = rows.filter(([, value]) => !glanced(value));
+  return <div class="um">
+    {facts.length ? <Facts rows={facts.map(([name, value]) => [name, Array.isArray(value) ? value.join(", ") : String(value)] as const)} /> : null}
+    {exact.length ? <Folded label="Exactly what you approve"><pre class="res">{JSON.stringify(Object.fromEntries(exact), null, 2)}</pre></Folded> : null}
+  </div>;
 }
 
 /** A request as its exhibit. One the person has answered is given `revised`, what they changed before approving: it
@@ -94,17 +108,24 @@ export function Exhibit({ r, rkey, run, revised }: { readonly r: Request; readon
   if (r.kind === "retry") return <div class="failure"><div class="what">{r.reason}</div><Facts rows={[["Reason", r.reason, "bad"], r.resend && ["Sent again", r.resend], ["Tried again in", took(r.retry_after_seconds)]]} /></div>;
   if (r.kind === "purchase") return <div class="money"><div class="amt"><span>{r.purchase.currency}</span>{money(r.purchase.amount_minor, "").trim()}</div><div class="payee">{r.purchase.seller_ref.label ?? r.purchase.seller_ref.uri}</div><div class="memo">{r.purchase.skill}</div><Facts rows={[["Quote expires", when(instant(r.purchase.quote.expires_at), now.value)]]} /></div>;
   // An approval runx presents no content for, such as one of its own commands: what it does, and what it's given. An
-  // ask is given its own reason, which binds the person's yes to that sentence: it's said once, as what it does.
+  // ask is given its own reason, which binds the person's yes to that sentence: it's said once, as what it does. What
+  // it binds exactly, the packages and digests it names, is one click away, never in the way of the sentence.
   if (r.kind === "approval") {
     const given = r.gate.payload, all = given && typeof given === "object" && !Array.isArray(given) ? Object.entries(given).filter(([, value]) => value !== r.gate.reason) : null;
     // A connector it names is drawn as every screen draws one, with what it takes, costs and reaches.
     const connector = all?.find(([name, value]) => name === "connector" && typeof value === "string")?.[1] as string | undefined;
     const operation = all?.find(([name, value]) => name === "operation" && typeof value === "string")?.[1] as string | undefined;
     const fields = connector ? all!.filter(([name]) => name !== "connector" && name !== "operation") : all;
-    return many(<div class="gate"><div class="what">{r.gate.reason}</div>
+    // What it's given and what no content reaches are one list, each value once.
+    const named = new Map<string, unknown>(fields ?? (given != null ? [["given", given]] : []));
+    for (const [pointer, value] of Object.entries(u)) {
+      const name = pointer.replace(/^\//, "");
+      if (!named.has(name) && value !== r.gate.reason && !(connector && (name === "connector" || name === "operation"))) named.set(name, value);
+    }
+    return <div class="gate"><div class="what">{r.gate.reason}</div>
       {connector ? <ConnectorRow name={connector} operation={operation} cls="framed" /> : null}
-      {fields ? (fields.length ? <Facts rows={fields.map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value)] as const)} /> : null) : given != null ? <pre class="res">{JSON.stringify(given, null, 2)}</pre> : null}
-    </div>, <Unmapped u={u} />);
+      <Given rows={[...named]} />
+    </div>;
   }
   return <div class="paper">{(r as Request).kind}</div>;
 }
