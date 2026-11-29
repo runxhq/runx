@@ -5,13 +5,14 @@ description: Evaluate the outcomes of deliberate changes, retain evidence for th
 # reflect
 
 Reflection reads what happened since it last read, judges it against checks it
-lays out before judging, and keeps what holds up. Code decides what is checked,
+lays out before judging, and asks you before processing the window or keeping
+anything. Code decides what is checked,
 what passes and what is written; a model is used only to say why something went
 wrong, to write a fix with its test case, and to ask whether a successful run
 did what its skill is for.
 
 Use `repair` with a run and the event address of a declined operation to
-investigate one case. It follows the recorded decision receipt and uses the
+request an investigation of one case. It follows the recorded decision receipt and uses the
 same proof and approval as the reflection window. An operator can name the
 original decision receipt for records made before the link was recorded.
 
@@ -26,20 +27,23 @@ These methods require no model and perform no intervention themselves.
    ID, a stable intervention key, what will change, the desired direction,
    the minimum material change, and the minimum sample count. Register
    before applying. Choose the same key for retries and a new key for a
-   deliberately different experiment.
+   deliberately different experiment. Approve recording the plan before Reflect
+   writes it.
 2. Apply the change through its normal authority and approval path. Its readback
    run returns an `intervention` object in one successful top-level step, with
    `key`, `status: applied`, and `applied_at` from the system that applied it.
 3. After the full follow-up period, run the same measurement method and call
    `runx/reflect#learn` with the intervention and follow-up run IDs. This is
    the point to call it from the owning loop, when its measurement arrives
-   or its evaluation window is due. Only a new measured decision sends a
-   loop notice. Too few samples leave the experiment open and quiet.
+   or its evaluation window is due. Review and approve the exact recommendation
+   before it is recorded for reuse. Only a newly approved lesson sends a loop
+   notice. Too few samples leave the experiment open and quiet.
 4. Call `runx/reflect#lesson` in the next decision that could repeat the
-   intervention. A measured result carries `reuse_in_cohort` or
+   intervention. A result with `status: approved` carries `reuse_in_cohort` or
    `avoid_repeating`, the values and time ranges, and the exact run and step
-   receipts. The project decides where that lesson applies. Retries of a
-   completed experiment read the same result.
+   receipts. Apply it only to the approved cohort. Earlier measured records
+   await approval and expose the recommendation as evidence. Call `learn` with
+   their recorded run IDs to request approval. Retries read the same approved lesson.
 
 The independent measurement method returns a `measurement` object from one
 successful top-level step. Give it a stable `metric` and `cohort` (a cohort
@@ -105,7 +109,10 @@ then can't be met, and the mark it returns moves only past what it read.
 
 ## reflect
 
-`reflect` runs `survey`, then judges the window and decides it:
+`reflect` runs `survey`, then waits for your approval of that window before it
+uses a model, refreshes document or observation memory, or moves its checkpoint.
+A declined window leaves those records untouched. After approval it judges the
+window and decides it:
 
 - **`judge`** reads each run's record first. For a declined action with a
   recorded prior decision it compares the decision with its method contract.
@@ -180,9 +187,9 @@ then can't be met, and the mark it returns moves only past what it read.
 
 ## As a loop
 
-`runx loop new runx/reflect <name>` makes a loop that reflects once a day as
-its own reader. Each fix it proves and each rule it promotes waits in its run
-for you, and its notice says what the window held.
+`runx loop new runx/reflect <name>` makes a loop that surveys once a day as its
+own reader. Each window waits for your approval. Every proven fix and rule edit
+then waits for approval of its exact files.
 
 These are reflection's own limits, never rules for the runs it reviews.
 Reflection's term reads the workspace's memory, writes its `observed:`

@@ -134,6 +134,126 @@ fn answer(
     Ok(serde_json::to_value(&sealed.output)?)
 }
 
+#[test]
+fn reflection_waits_for_approval_before_moving_its_checkpoint() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    brain(root)?;
+    let before = survey(root)?;
+    let waiting = run(
+        root,
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/reflect"),
+        "reflect",
+        serde_json::json!({"reader": "nightly"}),
+        None,
+    )?;
+    assert_eq!(waiting["status"], "needs_approval", "{waiting}");
+    assert_eq!(waiting["requests"][0]["gate"]["type"], "reflect_window");
+    assert_eq!(survey(root)?["mark"]["version"], before["mark"]["version"]);
+
+    let declined = answer(root, &waiting, serde_json::json!(false))?;
+    assert_eq!(declined["status"], "sealed", "{declined}");
+    assert_ne!(declined["outcome"], "completed", "{declined}");
+    assert_eq!(survey(root)?["mark"]["version"], before["mark"]["version"]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("AGENTS.md"))?,
+        "# AGENTS.md\n\nBe brief.\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn reflection_lesson_is_only_adopted_after_human_approval() -> TestResult {
+    use chrono::{SecondsFormat, TimeDelta, Utc};
+
+    let temp = tempdir()?;
+    let root = temp.path();
+    brain(root)?;
+    let reflect = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/reflect");
+    let source = root.join("skills/measurement");
+    crate::support::write_test_skill_package(
+        &source,
+        "---\nname: measurement\ndescription: Record a test measurement.\n---\n# measurement\n",
+        "minimum_runx: 0.12.0\nmethods:\n  measure:\n    inputs: {measurement: {type: object}}\n    steps:\n      - id: measure\n        tool: {module: source.mjs, export: identity}\n        inputs: $input\n        outputs: {measurement: {type: object}}\n  apply:\n    inputs: {intervention: {type: object}}\n    steps:\n      - id: apply\n        tool: {module: source.mjs, export: identity}\n        inputs: $input\n        outputs: {intervention: {type: object}}\n",
+    )?;
+    std::fs::write(
+        source.join("source.mjs"),
+        "export function identity(input) { return input; }\n",
+    )?;
+    let stamp = |time: chrono::DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let measure = |from: chrono::DateTime<Utc>, value: i32| {
+        run(
+            root,
+            source.clone(),
+            "measure",
+            serde_json::json!({"measurement": {
+                "metric": "completion rate", "cohort": "fixture cohort", "from": stamp(from),
+                "until": stamp(from + TimeDelta::milliseconds(1)), "samples": 20, "value": value,
+            }}),
+            None,
+        )
+    };
+    let call = |method, input| run(root, reflect.clone(), method, input, None);
+    let read_lesson = || call("lesson", serde_json::json!({"key": "checked-flow"}));
+    let baseline = measure(Utc::now() - TimeDelta::seconds(1), 0)?;
+    assert_eq!(baseline["outcome"], "completed", "{baseline}");
+    let track = call(
+        "track",
+        serde_json::json!({
+            "key": "checked-flow", "intervention": "Validate the flow on save", "baseline_run": baseline["run_id"],
+            "direction": "increase", "minimum_improvement": 1, "minimum_samples": 10,
+        }),
+    )?;
+    assert_eq!(track["status"], "needs_approval", "{track}");
+    assert_eq!(read_lesson()?["result"]["lesson"]["status"], "untracked");
+    let tracked = answer(root, &track, serde_json::json!(true))?;
+    assert_eq!(tracked["outcome"], "completed", "{tracked}");
+    let applied_at = Utc::now();
+    let applied = run(
+        root,
+        source.clone(),
+        "apply",
+        serde_json::json!({"intervention": {
+            "key": "checked-flow", "status": "applied", "applied_at": stamp(applied_at),
+        }}),
+        None,
+    )?;
+    let followup = measure(applied_at, 2)?;
+    let learn = || {
+        call(
+            "learn",
+            serde_json::json!({"key": "checked-flow", "intervention_run": applied["run_id"], "followup_run": followup["run_id"]}),
+        )
+    };
+    let pending = learn()?;
+    assert_eq!(pending["status"], "needs_approval", "{pending}");
+    let gate = &pending["requests"][0]["gate"];
+    assert_eq!(gate["type"], "reflect_lesson", "{gate}");
+    assert_eq!(
+        gate["summary"]["proposal"]["evidence"]["followup"]["run"], followup["run_id"],
+        "{gate}"
+    );
+    assert_eq!(
+        read_lesson()?["result"]["lesson"]["status"],
+        "awaiting_measurement"
+    );
+    let declined = answer(root, &pending, serde_json::json!(false))?;
+    assert_ne!(declined["outcome"], "completed", "{declined}");
+    assert_eq!(
+        read_lesson()?["result"]["lesson"]["status"],
+        "awaiting_measurement"
+    );
+    let approved = answer(root, &learn()?, serde_json::json!(true))?;
+    assert_eq!(approved["outcome"], "completed", "{approved}");
+    let result = read_lesson()?["result"]["lesson"].clone();
+    assert_eq!(result["status"], "approved", "{result}");
+    assert_eq!(result["decision"], "reuse_in_cohort");
+    assert_eq!(result["approval"]["approved"], true);
+    assert_eq!(approved["result"]["lesson"], result, "{approved}");
+    assert_eq!(learn()?["result"]["loop"]["changed"], false);
+    Ok(())
+}
+
 /// A term reading and writing the workspace's memory, for every package a
 /// call is made from.
 fn memory(verbs: &[&str], packages: &[&str]) -> serde_json::Value {
@@ -407,7 +527,10 @@ fn reflect_as(root: &Path, endpoint: &str, reader: &str) -> TestResult<serde_jso
         None,
         None,
     )?;
-    Ok(serde_json::to_value(&ran.output)?)
+    let waiting = serde_json::to_value(&ran.output)?;
+    assert_eq!(waiting["status"], "needs_approval", "{waiting}");
+    assert_eq!(waiting["requests"][0]["gate"]["type"], "reflect_window");
+    decide_change(root, &waiting, endpoint, serde_json::json!(true))
 }
 
 /// The inputs a turn was given, from the context its request carries.
@@ -1321,8 +1444,8 @@ fn reflection_reads_no_personal_memory_and_never_keeps_or_corrects_a_persons_wor
         .to_owned();
     assert!(promoted.ends_with("@1"), "{promoted}");
 
-    // The person commits the rule, and the next reflection closes it, asking
-    // only at memory's own gate; the person's own rule is still current, at
+    // The person commits the rule, approves the next window, and confirms its
+    // close at memory's own gate. The person's own rule is still current, at
     // its first version.
     git(root, &["commit", "-qam", "the workspace's rule"])?;
     asked.borrow_mut().clear();
@@ -1330,7 +1453,9 @@ fn reflection_reads_no_personal_memory_and_never_keeps_or_corrects_a_persons_wor
     assert_eq!(next["outcome"], "completed", "{next}");
     let asked = asked.into_inner();
     assert!(
-        asked.len() == 1 && asked[0].contains("memory.disable"),
+        asked.len() == 2
+            && asked[0].contains("reflect.window")
+            && asked[1].contains("memory.disable"),
         "{asked:?}"
     );
     assert_eq!(

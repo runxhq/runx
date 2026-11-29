@@ -11,15 +11,21 @@ tags: [reflection, memory, verdict]
 default_method: reflect
 methods:
   reflect:
-    description: Read the record since this reader's mark, judge it against the checks survey lays out first, and decide the window by the one rule. Diagnosis and the purpose-only question are each a fresh turn; everything else is code.
+    description: Survey the record since this reader's mark. Ask before reflecting on the window or updating its records. Proven repairs and proposed rule edits have their own approvals.
     inputs:
       reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, optional: true, description: "Who reflects. Marks are per reader. The loop's own name when a loop wakes it and none is given." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
     result_from: [documents, judge, propose, promote, observe, decide, decision, report, keep]
     steps:
+      - id: survey
+        skill: .#survey
+        inputs: { reader: $input.reader, until: $input.until }
+      - id: confirm-window
+        ask: {gate: reflect.window, type: reflect_window, reason: "Reflect on this window, update workspace document and observation memory, and advance this reader's checkpoint?"}
+        inputs: {reader: $steps.survey.reader, subject: $steps.survey.subject, through: $steps.survey.mark.through, checkpoint_version: $steps.survey.mark.version, runs: $steps.survey.runs}
       - id: documents
-        # Memory's description of the workspace's documents, kept current:
-        # code alone, no model, pass after pass from where the last stopped.
+        guard: [{value: $steps.confirm-window.approval_decision.approved, equals: true}]
+        # Once the person approves the window, refresh its document memory.
         script: { module: reflect.mjs, export: documents }
         calls:
           skills: [runx/memory#describe]
@@ -27,9 +33,6 @@ methods:
         effects: none
         outputs:
           documents: { type: object, description: "How many documents the workspace holds, how many entries memory wrote and ended for them, in how many passes, and whether the last reached the end; with not_described, why describing stopped." }
-      - id: survey
-        skill: .#survey
-        inputs: { reader: $input.reader, until: $input.until }
       - id: judge
         # One diagnosis per resistance and one purpose-only question per
         # sampled success, each its own child run in a fresh context. A
@@ -130,7 +133,11 @@ methods:
       minimum_improvement: {type: number, exclusiveMinimum: 0, description: "Minimum material benefit in the metric's units."}
       minimum_samples: {type: integer, minimum: 1, description: "Minimum sample count in each observation window."}
     steps:
+      - id: confirm-tracking
+        ask: {gate: reflect.track, type: reflect_tracking, reason: "Record this intervention's baseline and measurement plan?"}
+        inputs: $input
       - id: track
+        guard: [{value: $steps.confirm-tracking.approval_decision.approved, equals: true}]
         script: {module: outcomes.mjs, export: track}
         inputs: $input
         calls: {tools: [run.read], operations: [store/events.append]}
@@ -138,23 +145,46 @@ methods:
         outputs:
           tracking: {type: object}
   learn:
-    description: Evaluate a tracked intervention using its applied readback and an independent, comparable follow-up measurement.
+    description: Compare the independent measurements and ask whether the exact recommendation may guide later runs.
     launches: [run, loop]
     inputs:
       key: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", description: "Stable identifier for this intervention in the workspace."}
       intervention_run: {type: string, minLength: 1, maxLength: 200, description: "A completed workspace run with one top-level intervention output confirming application."}
       followup_run: {type: string, minLength: 1, maxLength: 200, description: "A completed workspace run with one top-level measurement output for the follow-up."}
+    result_from: [unchanged, approve]
     steps:
       - id: learn
         script: {module: outcomes.mjs, export: learn}
         inputs: $input
-        calls: {tools: [run.read], operations: [store/key.inspect, store/events.append]}
+        calls: {tools: [run.read], operations: [store/key.inspect]}
         max_calls: 102
+        effects: none
+        outputs:
+          lesson: {type: object}
+          proposal: {type: [object, 'null']}
+      - id: unchanged
+        when: {value: $steps.learn.proposal, equals: null}
+        tool: {module: outcomes.mjs, export: quietLesson}
+        inputs: {lesson: $steps.learn.lesson}
+        outputs:
+          lesson: {type: object}
+          loop: {type: object}
+      - id: confirm-lesson
+        when: {value: $steps.learn.proposal, not_equals: null}
+        ask: {gate: reflect.lesson, type: reflect_lesson, reason: "Approve this recommendation for later runs in the measured cohort?"}
+        inputs: {key: $input.key, proposal: $steps.learn.proposal}
+      - id: approve
+        when: {value: $steps.learn.proposal, not_equals: null}
+        guard: [{value: $steps.confirm-lesson.approval_decision.approved, equals: true}]
+        script: {module: outcomes.mjs, export: approve}
+        inputs: {key: $input.key, proposal: $steps.learn.proposal, approval: $steps.confirm-lesson.approval_decision}
+        calls: {operations: [store/key.inspect, store/events.append]}
+        max_calls: 4
         outputs:
           lesson: {type: object}
           loop: {type: object}
   lesson:
-    description: Read the existing decision for an intervention before repeating it in its measured cohort.
+    description: Read an intervention's evidence and whether a person approved the recommendation for use in its measured cohort.
     launches: [run, loop]
     inputs:
       key: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", description: "Stable identifier for this intervention in the workspace."}
@@ -184,7 +214,11 @@ methods:
           receipt_id: {type: string}
     result_from: [judge, propose]
     steps:
+      - id: confirm-repair
+        ask: {gate: reflect.repair, type: reflect_repair, reason: "Investigate this recorded decline and prepare a repair? Applying a proven repair needs a separate approval."}
+        inputs: $input
       - id: survey
+        guard: [{value: $steps.confirm-repair.approval_decision.approved, equals: true}]
         script: {module: reflect.mjs, export: focus}
         inputs: $input
         calls: {tools: [run.read]}

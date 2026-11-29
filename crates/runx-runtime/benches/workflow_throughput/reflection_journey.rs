@@ -193,7 +193,7 @@ fn run(
     method: &str,
     what: &str,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
-    let output = execute(
+    let mut output = execute(
         root,
         env,
         reflect_package(),
@@ -201,6 +201,37 @@ fn run(
         serde_json::json!({"reader": "nightly", "until": "2099-01-01T00:00:00Z"}),
         DrivePolicy::inline(Some(4))?,
     )?;
+    if method == "reflect" && output["status"] == "needs_approval" {
+        let run_id = output["run_id"].as_str().ok_or("the reflection run id")?;
+        let paths = runx_runtime::RunxPaths::resolve(env, root);
+        let read = runx_runtime::KernelStore::for_project(&paths)?
+            .read(|read| runx_runtime::run_record::read_run(read, env, root, run_id, None))?;
+        let request = read.waiting.first().ok_or("the window approval request")?;
+        if request.address.as_str() != "reflect.window" {
+            return Err(format!("unexpected reflection approval: {output}").into());
+        }
+        let document = serde_json::from_value(serde_json::json!({"approvals": {
+            request.address.as_str(): {"request_digest": request.request_digest, "approved": true}
+        }}))?;
+        let resumed = LocalOrchestrator::with_effects_and_environment(
+            RuntimeEffectRegistry::local()?,
+            env.clone(),
+        )
+        .resume(&runx_runtime::ResumeRequest {
+            run_id: run_id.to_owned(),
+            answers: runx_runtime::Answers {
+                document,
+                by: runx_contracts::Answerers::terminal("fixture".into()),
+            },
+            receipt_dir: Some(root.join("receipts")),
+            env: env.clone(),
+            cwd: root.to_path_buf(),
+            drive: DrivePolicy::inline(Some(4))?,
+            package_digest: None,
+            closure_digest: None,
+        })?;
+        output = serde_json::to_value(&resumed.output)?;
+    }
     if output["status"] != "sealed" || output["outcome"] != "completed" {
         return Err(format!("{what} didn't complete: {output}").into());
     }

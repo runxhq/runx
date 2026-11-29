@@ -1,9 +1,8 @@
 # The loop `runx loop new runx/reflect <name>` makes: reflection over this
-# workspace's record, once a day, as its own reader. Every fix it proves and
-# every rule it promotes waits for you in its run; its notice says what it
-# read, applied and kept.
+# workspace's record, once a day, as its own reader. It waits for approval
+# before processing a window. Proven fixes and rule edits ask separately.
 calls: .#reflect
-brief: Read what this workspace's runs did since the last reflection, keep what holds up, and propose fixes proven by their cases.
+brief: Survey this workspace's runs and ask before processing the window. Proven fixes and rule edits each require approval.
 # Its mark is kept under the loop's own name.
 on:
   - {every: 1d}

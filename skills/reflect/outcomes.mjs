@@ -1,7 +1,8 @@
 // Measurements come from a project's readback runs. Reflect owns the
-// comparison, its evidence, and the decision the next run can retrieve.
+// comparison, its evidence, and the approval that lets a later run use it.
 const STREAM = "interventions";
 const MAX_PAGES = 24;
+const QUIET = { changed: false, notices: [] };
 
 async function store(ctx, operation, inputs, options) {
   const { provider_operation } = await ctx.operation(`store/${operation}`, { stream: STREAM, ...inputs }, options);
@@ -80,18 +81,41 @@ export async function track(ctx, { key, intervention, baseline_run, direction, m
 
 export async function lesson(ctx, { key }) {
   const { last_event } = await store(ctx, "key.inspect", { key });
-  if (!last_event) return { lesson: { key, status: "untracked" } };
-  const { type, data, committed_at } = last_event;
-  return type === "intervention.measured"
-    ? { lesson: { key, status: "measured", ...data } }
-    : { lesson: { key, status: "awaiting_measurement", plan: data, tracked_at: committed_at } };
+  return { lesson: lessonFrom(key, last_event) };
+}
+
+function lessonFrom(key, event) {
+  if (!event) return { key, status: "untracked" };
+  const { type, data, committed_at } = event;
+  if (type === "intervention.approved" && data.approval?.approved === true) {
+    return { ...data, key, status: "approved" };
+  }
+  if (type === "intervention.measured") return pendingLesson(key, data);
+  if (type === "intervention.tracked") {
+    return { key, status: "awaiting_measurement", plan: data, tracked_at: committed_at };
+  }
+  throw new Error(`Unrecognized or unapproved intervention record for ${key}.`);
+}
+
+function pendingLesson(key, { decision, ...evidence }) {
+  return { ...evidence, key, status: "awaiting_approval", recommendation: decision };
+}
+
+export function quietLesson({ lesson }) {
+  return { lesson, loop: QUIET };
 }
 
 export async function learn(ctx, { key, intervention_run, followup_run }) {
-  const { lesson: current } = await lesson(ctx, { key });
-  const quiet = { changed: false, notices: [] };
+  const { last_event, version } = await store(ctx, "key.inspect", { key });
+  const current = lessonFrom(key, last_event);
   if (current.status === "untracked") throw new Error(`Track ${key} before applying its intervention.`);
-  if (current.status === "measured") return { lesson: current, loop: quiet };
+  if (current.status === "approved") return { lesson: current, proposal: null };
+  if (current.status === "awaiting_approval") {
+    if (current.intervention.run !== intervention_run || current.followup.run !== followup_run) {
+      throw new Error(`Approval for ${key} must use its recorded intervention and follow-up runs.`);
+    }
+    return { lesson: current, proposal: { version, evidence: last_event.data } };
+  }
 
   const action = await evidence(ctx, intervention_run, "intervention");
   const { value, evaluator: actor, ...actionSource } = action;
@@ -116,7 +140,7 @@ export async function learn(ctx, { key, intervention_run, followup_run }) {
     throw new Error("Read the same length of exposure after application as in the completed baseline.");
   }
   if (followup.samples < plan.minimum_samples) {
-    return { lesson: { ...current, status: "inconclusive", reason: "insufficient_samples", followup }, loop: quiet };
+    return { lesson: { ...current, status: "inconclusive", reason: "insufficient_samples", followup }, proposal: null };
   }
 
   const difference = followup.value - baseline.value;
@@ -125,22 +149,28 @@ export async function learn(ctx, { key, intervention_run, followup_run }) {
   const outcome = benefit >= plan.minimum_improvement ? "improved"
     : benefit <= -plan.minimum_improvement ? "regressed" : "no_material_improvement";
   const decision = outcome === "improved" ? "reuse_in_cohort" : "avoid_repeating";
-  const data = { plan, intervention: { ...actionSource, applied_at: value.applied_at }, followup, difference, outcome, decision };
-  const saved = await append(ctx, key, 1, "intervention.measured", data);
+  const measured = { plan, intervention: { ...actionSource, applied_at: value.applied_at }, followup, difference, outcome, decision };
+  return { lesson: pendingLesson(key, measured), proposal: { version, evidence: measured } };
+}
+
+export async function approve(ctx, { key, proposal, approval }) {
+  const { version, evidence } = proposal;
+  const { plan: { baseline }, followup, decision } = evidence;
+  const saved = await append(ctx, key, version, "intervention.approved", { ...evidence, approval });
+  const latest = (await lesson(ctx, { key })).lesson;
+  if (latest.status !== "approved") {
+    throw new Error(`The approval for ${key} could not be recorded: ${saved.status}.`);
+  }
   if (saved.status !== "committed") {
-    const latest = (await lesson(ctx, { key })).lesson;
-    if (latest.status !== "measured") {
-      throw new Error(`The outcome for ${key} could not be recorded: ${saved.status}.`);
-    }
-    return { lesson: latest, loop: quiet };
+    return { lesson: latest, loop: QUIET };
   }
 
   return {
-    lesson: { key, status: "measured", ...data },
+    lesson: latest,
     loop: {
       changed: true,
       notices: [{
-        text: `Measured ${key}. ${baseline.metric} went from ${baseline.value} to ${followup.value} in ${baseline.cohort}. ${decision === "reuse_in_cohort" ? "Reuse in this cohort." : "Avoid repeating this intervention in this cohort."}`,
+        text: `Approved ${key}. ${baseline.metric} went from ${baseline.value} to ${followup.value} in ${baseline.cohort}. ${decision === "reuse_in_cohort" ? "Reuse in this cohort." : "Avoid repeating this intervention in this cohort."}`,
       }],
     },
   };
