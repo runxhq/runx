@@ -852,8 +852,9 @@ fn the_persons_words_gate_shows_the_line_and_the_purpose() -> TestResult {
 /// A write always writes once its gate passes: the person's confirmation
 /// shows the current entries their words most likely replace, so they can
 /// decline and correct one instead, and approved, the words are kept beside
-/// them. An observation is kept at once, and one that names the observation
-/// it supersedes is that entry's next version.
+/// them, however long they are, or whatever they're written in. An
+/// observation is kept at once, and one that names the observation it
+/// supersedes is that entry's next version.
 #[test]
 fn a_write_always_writes_and_the_persons_gate_shows_what_it_likely_replaces() -> TestResult {
     let memory = Memory::new("runx-memory-likely")?;
@@ -868,6 +869,23 @@ fn a_write_always_writes_and_the_persons_gate_shows_what_it_likely_replaces() ->
     );
     let beside = beside["handle"].as_str().ok_or("no handle")?;
     assert_eq!(handles(&memory.index(None)?.0), [beside, tea.as_str()]);
+    // Past what one search takes, its words are searched as far as one goes.
+    let long = format!("My tea is black, {}", "and strong as I like it ".repeat(30));
+    assert!(long.len() > 512);
+    let (_, shown) = memory.remember_shown(said(
+        &long,
+        "My tea is black and strong.",
+        "confirmed_memory",
+    ))?;
+    assert!(
+        handles(&entries(&shown["likely"])?).contains(&tea.as_str()),
+        "{shown}"
+    );
+    // With nothing search reads as a word, nothing is matched, and the words
+    // are kept all the same.
+    let (kept, shown) = memory.remember_shown(said("👍🎉", "A thumbs-up.", "confirmed_memory"))?;
+    assert!(entries(&shown["likely"])?.is_empty(), "{shown}");
+    assert!(kept["handle"].is_string(), "{kept}");
 
     let node = memory.observe("The build runs on Node 26.", "2026-11-09")?;
     let also = memory.observe("The build runs on Node 28.", "2026-11-10")?;

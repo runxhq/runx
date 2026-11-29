@@ -386,17 +386,22 @@ export async function observation(ctx, { text, summary, date, sources, subject: 
 /// The current entries a person's new words most likely replace: those on
 /// the stream they'd be kept on whose text best matches, from one search,
 /// best first, which their confirmation shows them. They're shown, never
-/// decided on, so the words are kept once the person confirms them.
+/// decided on, so the words are kept once the person confirms them. The
+/// search reads their words as it reads any question's, as many as one
+/// search takes; words with none it reads match nothing.
 export async function likely(ctx, { entry, kind, text, method }) {
-  const found = await resultOf(
-    ctx,
-    await ctx.operation("private/keys.search", {
-      stream: entry.stream,
-      query: text,
-      types: KINDS[kind].types,
-      limit: LIKELY_MATCHES,
-    }),
-  );
+  const query = boundedQuery(askedWords(text));
+  const found = query
+    ? await resultOf(
+      ctx,
+      await ctx.operation("private/keys.search", {
+        stream: entry.stream,
+        query,
+        types: KINDS[kind].types,
+        limit: LIKELY_MATCHES,
+      }),
+    )
+    : undefined;
   return {
     matches: (found?.matches ?? []).map(({ key, last_event }) =>
       entryOf({ stream: entry.stream, key, event: last_event, method }),
