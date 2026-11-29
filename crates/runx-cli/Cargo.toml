@@ -29,7 +29,6 @@ base64 = "0.23.1"
 chrono.workspace = true
 ctrlc = "3.5.2"
 fs2.workspace = true
-# A host's settings file keeps the order its owner wrote it in.
 ring = "0.17.14"
 # A credential typed at a terminal is read without echo.
 rpassword = "7.5.4"
