@@ -167,3 +167,40 @@ test("dispute operation admission refuses draft staging, arbitrary form fields a
     assert.equal(typeof operationInputError(manifest.operations["dispute.file"], { ...disputeTerms, ...patch }), "string");
   }
 });
+
+test("the account's ledger, charges, subscriptions, invoices and customers are read a page at a time, the account checked first", () => {
+  const window = { account_id: "acct_northstar", created_gte: 1764547200, created_lt: 1764633600, limit: 100 };
+  const pages = {
+    "balance_transactions.list": ["transactions", "https://api.stripe.com/v1/balance_transactions", { ...window, type: "charge", starting_after: "txn_last42" }],
+    "charges.list": ["charges", "https://api.stripe.com/v1/charges", { ...window, customer_id: "cus_northstar" }],
+    "subscriptions.list": ["subscriptions", "https://api.stripe.com/v1/subscriptions", { ...window, status: "all" }],
+    "invoices.list": ["invoices", "https://api.stripe.com/v1/invoices", { ...window, status: "paid", subscription_id: "sub_northstar" }],
+  };
+  for (const [operation, [request, url, args]] of Object.entries(pages)) {
+    const declaration = manifest.operations[operation];
+    assert.equal(declaration.verb, "read");
+    assert.equal(declaration.cost.usd_micro, 0);
+    assert.deepEqual(declaration.result_fields, [request, "has_more"]);
+    const call = render(operation, request, args);
+    assert.equal(call.method, "GET");
+    const sent = new URL(call.url);
+    assert.equal(sent.origin + sent.pathname, url);
+    assert.equal(sent.searchParams.get("created[gte]"), "1764547200");
+    assert.equal(sent.searchParams.get("created[lt]"), "1764633600");
+    assert.equal(sent.searchParams.get("limit"), "100");
+    assert.equal(call.headers["stripe-account"], "acct_northstar");
+    const check = declaration.implementation.http.preconditions[0];
+    assert.equal(check.request.url, "https://api.stripe.com/v1/account");
+    assert.ok(check.matches.some((item) => item.expected.path === "account_id" && item.observed === "account_id"));
+  }
+  assert.equal(new URL(render("balance_transactions.list", "transactions", pages["balance_transactions.list"][2]).url).searchParams.get("starting_after"), "txn_last42");
+  assert.equal(new URL(render("charges.list", "charges", pages["charges.list"][2]).url).searchParams.get("customer"), "cus_northstar");
+  // An absent filter sends nothing, so a first page names no cursor.
+  assert.equal(new URL(render("subscriptions.list", "subscriptions", { account_id: "acct_northstar" }).url).search, "");
+  const customer = render("customer.read", "customer", { account_id: "acct_northstar", customer_id: "cus_northstar" });
+  assert.equal(customer.url, "https://api.stripe.com/v1/customers/cus_northstar");
+  for (const patch of [{ customer_id: "cus_x/../charges" }, { limit: 101 }, { created_gte: -1 }, { status: "everything" }]) {
+    const operation = patch.status ? "subscriptions.list" : "charges.list";
+    assert.equal(typeof operationInputError(manifest.operations[operation], { account_id: "acct_northstar", ...patch }), "string");
+  }
+});

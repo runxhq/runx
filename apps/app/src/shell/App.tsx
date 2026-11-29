@@ -15,6 +15,7 @@ import { Settings } from "../screens/Settings.js";
 import { Skills } from "../screens/Skills.js";
 import { Talk } from "../screens/talk/Talk.js";
 import { Today } from "../screens/today/Today.js";
+import { Views } from "../screens/Views.js";
 import { TipLayer, waitingSel } from "../ui/marks.js";
 import { runHref } from "../ui/runs.js";
 import { Down, Toast } from "./Bars.js";
@@ -30,7 +31,7 @@ function WithRunx() {
   return <RunxContext.Provider value={useRunx()}><Shell /></RunxContext.Provider>;
 }
 
-const SCREENS = new Set(["today", "loops", "loop", "run", "skills", "skill", "memory", "settings", "talk"]);
+const SCREENS = new Set(["today", "views", "loops", "loop", "run", "skills", "skill", "memory", "settings", "talk"]);
 
 /** A screen that fails to draw says why in its place, and draws again once a view is read afresh: its own among them,
     which it alone held, and which may be what it couldn't draw as it was kept. */
@@ -75,6 +76,7 @@ function Shell() {
     : route.name === "skills" ? <Skills />
     : route.name === "skill" ? <Skills pkg={route.package} />
     : route.name === "install" ? <Skills installRef={route.package} />
+    : route.name === "views" ? <Views workspace={route.workspace || undefined} path={route.id || undefined} />
     : route.name === "memory" ? <Memory />
     : route.name === "settings" ? <Settings />
     : route.name === "talk" ? <Talk />

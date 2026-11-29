@@ -14,6 +14,7 @@ mod registry_ref;
 pub mod skill;
 pub mod test_fixture;
 pub mod tool;
+pub mod view;
 pub mod workflow;
 pub mod yaml;
 

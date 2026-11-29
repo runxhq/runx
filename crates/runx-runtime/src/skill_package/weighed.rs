@@ -192,6 +192,7 @@ fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
                 description: package.skill.description.clone(),
                 mark: mark(&loaded),
                 template: template(&loaded, bundled.skill_id.as_str()),
+                view: page(&loaded),
                 package_digest: loaded.package.package_digest.as_str().into(),
                 default_method: manifest
                     .default_method()
@@ -253,6 +254,7 @@ fn weighed_skill(
         description: loaded.package.skill.description.clone(),
         mark: mark(&loaded),
         template,
+        view: page(&loaded),
         package_digest: loaded.package.package_digest.as_str().into(),
         default_method: manifest
             .default_method()
@@ -543,6 +545,59 @@ fn mark(loaded: &LoadedSkillPackage) -> Option<String> {
         .package
         .file_text(runx_parser::mark::MARK_FILE)
         .map(str::to_owned)
+}
+
+/// The digest of the page `loaded` ships, when it ships one.
+fn page(loaded: &LoadedSkillPackage) -> Option<NonEmptyString> {
+    loaded
+        .package
+        .source_digests
+        .get(runx_parser::view::VIEW_FILE)
+        .map(|digest| digest.as_str().into())
+}
+
+/// The page the workspace at `cwd`, named `workspace`, holds in its own
+/// skill at `path`, such as `skills/brief`: none when no skill of its own is
+/// there, or it ships no page. Only a package the workspace's skills are
+/// found among is read, so a path never reaches outside them.
+///
+/// # Errors
+///
+/// Returns why the workspace's skills couldn't be listed, or that package
+/// doesn't load.
+pub fn skill_page(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    workspace: &NonEmptyString,
+    path: &str,
+) -> Result<Option<runx_contracts::views::SkillPage>, String> {
+    let paths = RunxPaths::resolve(env, cwd);
+    let Some(directory) = super::discover_workspace_skill_package_dirs(paths.workspace())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|directory| crate::path_util::project_path(paths.workspace(), directory) == path)
+    else {
+        return Ok(None);
+    };
+    let loaded =
+        super::load_validated_skill_package(&directory).map_err(|error| error.to_string())?;
+    let (Some(text), Some(digest)) = (
+        loaded.package.file_text(runx_parser::view::VIEW_FILE),
+        loaded
+            .package
+            .source_digests
+            .get(runx_parser::view::VIEW_FILE),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(runx_contracts::views::SkillPage {
+        schema: runx_contracts::views::SkillPageSchema::V1,
+        workspace: workspace.clone(),
+        calls: format!("./{path}").into(),
+        package_digest: loaded.package.package_digest.as_str().into(),
+        page_digest: digest.as_str().into(),
+        page: text.to_owned(),
+    }))
 }
 
 /// A directory of runx's own for one weighing, removed when it's done.

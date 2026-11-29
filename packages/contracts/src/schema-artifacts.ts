@@ -14244,6 +14244,11 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "view": {
+            "description": "The digest of the page it ships, its `view.html`, which lays out what its methods return: a workspace's own reads it whole at `runx://views/{workspace}/{its path}`. Absent when it ships none.",
+            "minLength": 1,
+            "type": "string"
+          },
           "workspace": {
             "description": "The workspace that holds it; absent for one runx bundles, which every workspace can call.",
             "minLength": 1,
@@ -14685,6 +14690,13 @@ export const runxSchemaArtifacts = {
         ],
         "title": "SkillPackageMetrics",
         "type": "object"
+      },
+      "SkillPageSchema": {
+        "enum": [
+          "runx.skill_page.v1"
+        ],
+        "title": "SkillPageSchema",
+        "type": "string"
       },
       "SkillRegression": {
         "additionalProperties": false,
@@ -21526,6 +21538,52 @@ export const runxSchemaArtifacts = {
     "title": "SkillOutput",
     "type": "object",
     "x-runx-schema": "runx.skill_run.v1"
+  } as JsonSchema,
+  "skill-page.schema.json": {
+    "$id": "https://schemas.runx.ai/runx/skill-page/v1.json",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "`runx://views/{workspace}/{path}`: the page a workspace's skill ships, whole, as its package holds it. runx draws none of it: a client frames the page and hands it what the skill's own methods return.",
+    "properties": {
+      "calls": {
+        "description": "The skill, as a loop file calls it, such as `./skills/brief`.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "package_digest": {
+        "description": "The package the page came from, as a standalone run of it names it.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "page": {
+        "description": "The page, `view.html`, as text.",
+        "type": "string"
+      },
+      "page_digest": {
+        "description": "The page's own digest, as the skills view gives it.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "schema": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/SkillPageSchema"
+      },
+      "workspace": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "schema",
+      "workspace",
+      "calls",
+      "package_digest",
+      "page_digest",
+      "page"
+    ],
+    "title": "SkillPage",
+    "type": "object",
+    "x-runx-packet": true,
+    "x-runx-schema": "runx.skill_page.v1"
   } as JsonSchema,
   "skill-search.schema.json": {
     "$id": "https://schemas.runx.ai/runx/skill/search/v1.json",

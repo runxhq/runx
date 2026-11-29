@@ -1,7 +1,7 @@
 schema: runx.connector.v1
 name: stripe
 title: Stripe
-description: Collect and refund payments on your Stripe account, with exact terms and independent processor readback.
+description: Collect and refund payments on your Stripe account, with exact terms and independent processor readback, and read its balance, charges, subscriptions, invoices and customers.
 category: payments
 auth:
   credentials:
@@ -1232,3 +1232,436 @@ operations:
           submission_count: readbacks.0.submission_count
           evidence: readbacks.0.evidence
           livemode: readbacks.0.livemode
+  balance_transactions.list:
+    description: Read one page of the account's balance transactions, newest first, within a created window when given. Each says its gross amount, Stripe's fee, the net and what kind of movement it was, so revenue collected is read from Stripe's own ledger. Follow has_more with starting_after set to the last id.
+    verb: read
+    cost: &id004
+      usd_micro: 0
+      per: request
+      source: observed
+    scopes:
+    - payment.stripe.read
+    credentials:
+    - key
+    target:
+      template:
+        $concat:
+        - stripe://
+        - $argument: /account_id
+        - /balance_transactions
+    input_schema:
+      type: object
+      required:
+      - account_id
+      additionalProperties: false
+      properties:
+        account_id: *id003
+        created_gte: &id005
+          type: integer
+          minimum: 0
+          description: Only those created at or after this Unix time, in seconds.
+        created_lt: &id006
+          type: integer
+          minimum: 0
+          description: Only those created before this Unix time, in seconds.
+        type:
+          type: string
+          enum: [charge, refund, payment, payment_refund, adjustment, payout, stripe_fee, application_fee]
+        limit: &id007
+          type: integer
+          minimum: 1
+          maximum: 100
+        starting_after: &id008
+          type: string
+          pattern: ^[a-z]{2,6}_[A-Za-z0-9]{1,128}$
+          description: The last id of the page before, to read the next one.
+    result_fields:
+    - transactions
+    - has_more
+    implementation:
+      http:
+        allowed_hosts:
+        - api.stripe.com
+        auth:
+          key:
+            type: bearer
+            field: api_key
+        requests:
+        - id: transactions
+          http_method: GET
+          url: https://api.stripe.com/v1/balance_transactions
+          query:
+            created[gte]:
+              $argument: /created_gte
+            created[lt]:
+              $argument: /created_lt
+            type:
+              $argument: /type
+            limit:
+              $argument: /limit
+            starting_after:
+              $argument: /starting_after
+          headers: *id001
+        decode:
+        - op: auto_json
+        - op: each
+          path: data
+          fields:
+            id: id
+            amount: amount
+            fee: fee
+            net: net
+            currency: currency
+            type: type
+            reporting_category: reporting_category
+            status: status
+            created: created
+            available_on: available_on
+            source: source
+        - op: project
+          fields:
+            transactions: data
+            has_more: has_more
+        preconditions: &id009
+        - request:
+            id: account
+            http_method: GET
+            url: https://api.stripe.com/v1/account
+            headers: *id001
+          decode:
+          - op: auto_json
+          - op: project
+            fields:
+              account_id: id
+          matches:
+          - expected:
+              source: argument
+              path: account_id
+            observed: account_id
+        result_paths:
+          transactions: acknowledgement.transactions
+          has_more: acknowledgement.has_more
+  charges.list:
+    description: Read one page of the account's charges, newest first, within a created window or for one customer when given, each with its amount, what was refunded and its status. Follow has_more with starting_after set to the last id.
+    verb: read
+    cost: *id004
+    scopes:
+    - payment.stripe.read
+    credentials:
+    - key
+    target:
+      template:
+        $concat:
+        - stripe://
+        - $argument: /account_id
+        - /charges
+    input_schema:
+      type: object
+      required:
+      - account_id
+      additionalProperties: false
+      properties:
+        account_id: *id003
+        customer_id: &id010
+          type: string
+          pattern: ^cus_[A-Za-z0-9]{1,128}$
+        created_gte: *id005
+        created_lt: *id006
+        limit: *id007
+        starting_after: *id008
+    result_fields:
+    - charges
+    - has_more
+    implementation:
+      http:
+        allowed_hosts:
+        - api.stripe.com
+        auth:
+          key:
+            type: bearer
+            field: api_key
+        requests:
+        - id: charges
+          http_method: GET
+          url: https://api.stripe.com/v1/charges
+          query:
+            customer:
+              $argument: /customer_id
+            created[gte]:
+              $argument: /created_gte
+            created[lt]:
+              $argument: /created_lt
+            limit:
+              $argument: /limit
+            starting_after:
+              $argument: /starting_after
+          headers: *id001
+        decode:
+        - op: auto_json
+        - op: each
+          path: data
+          fields:
+            id: id
+            amount: amount
+            amount_captured: amount_captured
+            amount_refunded: amount_refunded
+            currency: currency
+            status: status
+            paid: paid
+            refunded: refunded
+            created: created
+            customer: customer
+            invoice: invoice
+            payment_intent: payment_intent
+        - op: project
+          fields:
+            charges: data
+            has_more: has_more
+        preconditions: *id009
+        result_paths:
+          charges: acknowledgement.charges
+          has_more: acknowledgement.has_more
+  subscriptions.list:
+    description: Read one page of the account's subscriptions, newest first, by status (active unless named; all includes canceled ones), within a created window or for one customer. Each gives when it started, was canceled and ended, its items with their recurring prices and quantities, and its discounts, so recurring revenue at any date is worked out from Stripe's own records. Follow has_more with starting_after set to the last id.
+    verb: read
+    cost: *id004
+    scopes:
+    - billing.stripe.read
+    credentials:
+    - key
+    target:
+      template:
+        $concat:
+        - stripe://
+        - $argument: /account_id
+        - /subscriptions
+    input_schema:
+      type: object
+      required:
+      - account_id
+      additionalProperties: false
+      properties:
+        account_id: *id003
+        status:
+          type: string
+          enum: [active, past_due, unpaid, canceled, incomplete, incomplete_expired, trialing, paused, ended, all]
+        customer_id: *id010
+        created_gte: *id005
+        created_lt: *id006
+        limit: *id007
+        starting_after: *id008
+    result_fields:
+    - subscriptions
+    - has_more
+    implementation:
+      http:
+        allowed_hosts:
+        - api.stripe.com
+        auth:
+          key:
+            type: bearer
+            field: api_key
+        requests:
+        - id: subscriptions
+          http_method: GET
+          url: https://api.stripe.com/v1/subscriptions
+          query:
+            status:
+              $argument: /status
+            customer:
+              $argument: /customer_id
+            created[gte]:
+              $argument: /created_gte
+            created[lt]:
+              $argument: /created_lt
+            limit:
+              $argument: /limit
+            starting_after:
+              $argument: /starting_after
+          headers: *id001
+        decode:
+        - op: auto_json
+        - op: each
+          path: data
+          fields:
+            id: id
+            customer: customer
+            status: status
+            currency: currency
+            created: created
+            start_date: start_date
+            trial_end: trial_end
+            cancel_at: cancel_at
+            cancel_at_period_end: cancel_at_period_end
+            canceled_at: canceled_at
+            ended_at: ended_at
+            items: items.data
+            discounts: discounts
+            metadata: metadata
+        - op: project
+          fields:
+            subscriptions: data
+            has_more: has_more
+        preconditions: *id009
+        result_paths:
+          subscriptions: acknowledgement.subscriptions
+          has_more: acknowledgement.has_more
+  invoices.list:
+    description: Read one page of the account's invoices, newest first, by status, within a created window or for one customer or subscription, each with what was due and paid, its period and why it was billed. Follow has_more with starting_after set to the last id.
+    verb: read
+    cost: *id004
+    scopes:
+    - billing.stripe.read
+    credentials:
+    - key
+    target:
+      template:
+        $concat:
+        - stripe://
+        - $argument: /account_id
+        - /invoices
+    input_schema:
+      type: object
+      required:
+      - account_id
+      additionalProperties: false
+      properties:
+        account_id: *id003
+        status:
+          type: string
+          enum: [draft, open, paid, uncollectible, void]
+        customer_id: *id010
+        subscription_id:
+          type: string
+          pattern: ^sub_[A-Za-z0-9]{1,128}$
+        created_gte: *id005
+        created_lt: *id006
+        limit: *id007
+        starting_after: *id008
+    result_fields:
+    - invoices
+    - has_more
+    implementation:
+      http:
+        allowed_hosts:
+        - api.stripe.com
+        auth:
+          key:
+            type: bearer
+            field: api_key
+        requests:
+        - id: invoices
+          http_method: GET
+          url: https://api.stripe.com/v1/invoices
+          query:
+            status:
+              $argument: /status
+            customer:
+              $argument: /customer_id
+            subscription:
+              $argument: /subscription_id
+            created[gte]:
+              $argument: /created_gte
+            created[lt]:
+              $argument: /created_lt
+            limit:
+              $argument: /limit
+            starting_after:
+              $argument: /starting_after
+          headers: *id001
+        decode:
+        - op: auto_json
+        - op: each
+          path: data
+          fields:
+            id: id
+            number: number
+            customer: customer
+            status: status
+            currency: currency
+            billing_reason: billing_reason
+            subtotal: subtotal
+            total: total
+            amount_due: amount_due
+            amount_paid: amount_paid
+            amount_remaining: amount_remaining
+            created: created
+            period_start: period_start
+            period_end: period_end
+            paid_at: status_transitions.paid_at
+        - op: project
+          fields:
+            invoices: data
+            has_more: has_more
+        preconditions: *id009
+        result_paths:
+          invoices: acknowledgement.invoices
+          has_more: acknowledgement.has_more
+  customer.read:
+    description: Read one customer of the account, by its id, with its email, name, currency and whether it's delinquent.
+    verb: read
+    cost: *id004
+    scopes:
+    - billing.stripe.read
+    credentials:
+    - key
+    target:
+      template:
+        $concat:
+        - stripe://
+        - $argument: /account_id
+        - /customers/
+        - $argument: /customer_id
+    input_schema:
+      type: object
+      required:
+      - account_id
+      - customer_id
+      additionalProperties: false
+      properties:
+        account_id: *id003
+        customer_id: *id010
+    result_fields:
+    - customer_id
+    - email
+    - name
+    - currency
+    - delinquent
+    - created
+    - metadata
+    implementation:
+      http:
+        allowed_hosts:
+        - api.stripe.com
+        auth:
+          key:
+            type: bearer
+            field: api_key
+        requests:
+        - id: customer
+          http_method: GET
+          url:
+            $concat:
+            - https://api.stripe.com/v1/customers/
+            - $argument: /customer_id
+          headers: *id001
+        decode:
+        - op: auto_json
+        - op: project
+          fields:
+            customer_id: id
+            email: email
+            name: name
+            currency: currency
+            delinquent: delinquent
+            created: created
+            metadata: metadata
+        preconditions: *id009
+        result_paths:
+          customer_id: acknowledgement.customer_id
+          email: acknowledgement.email
+          name: acknowledgement.name
+          currency: acknowledgement.currency
+          delinquent: acknowledgement.delinquent
+          created: acknowledgement.created
+          metadata: acknowledgement.metadata

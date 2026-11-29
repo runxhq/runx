@@ -4560,6 +4560,8 @@ export type SkillContract = {
   /** How far the registry vouches for its publisher, as a decision here reads it now: `first_party` for one runx bundles, and for a signed one the statement kept in the home while it holds, else `community`. Absent for a workspace's own. */
   readonly tier?: TrustTierContract;
   readonly version?: string;
+  /** The digest of the page it ships, its `view.html`, which lays out what its methods return: a workspace's own reads it whole at `runx://views/{workspace}/{its path}`. Absent when it ships none. */
+  readonly view?: string;
   /** The workspace that holds it; absent for one runx bundles, which every workspace can call. */
   readonly workspace?: string;
 };
@@ -4817,6 +4819,22 @@ export type SkillPackageMetricsContract = {
   readonly production_lines: number;
   readonly test_lines: number;
 };
+
+/** `runx://views/{workspace}/{path}`: the page a workspace's skill ships, whole, as its package holds it. runx draws none of it: a client frames the page and hands it what the skill's own methods return. */
+export type SkillPageContract = {
+  /** The skill, as a loop file calls it, such as `./skills/brief`. */
+  readonly calls: string;
+  /** The package the page came from, as a standalone run of it names it. */
+  readonly package_digest: string;
+  /** The page, `view.html`, as text. */
+  readonly page: string;
+  /** The page's own digest, as the skills view gives it. */
+  readonly page_digest: string;
+  readonly schema: SkillPageSchemaContract;
+  readonly workspace: string;
+};
+
+export type SkillPageSchemaContract = "runx.skill_page.v1";
 
 /** A new case for the supplied reproduction. runx takes its method and inputs from the reproduction and renders its file in tests/. */
 export type SkillRegressionContract = {

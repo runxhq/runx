@@ -23,6 +23,7 @@ const ICON: Record<string, string> = {
   loops: '<path d="M3 7.5A5 5 0 0 1 12 5M13 8.5A5 5 0 0 1 4 11M12.2 2.4V5H9.6M3.8 13.6V11h2.6"/>',
   skills: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1.1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1.1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1.1"/>',
   memory: '<path d="M4.5 2.5h7v11L8 11l-3.5 2.5z"/>',
+  views: '<path d="M2.5 13.5h11"/><path d="M4.5 11V8.5M8 11V4.5M11.5 11V6.5"/>',
   settings: '<path d="M2.5 5h5.5M11.5 5h2M2.5 11h2M8 11h5.5"/><circle cx="9.8" cy="5" r="1.6"/><circle cx="6.2" cy="11" r="1.6"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.4"/>',

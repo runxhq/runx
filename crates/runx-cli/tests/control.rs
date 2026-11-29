@@ -63,6 +63,11 @@ fn write_paying_skill(root: &Path) -> TestResult {
         skill.join("SKILL.md"),
         "---\nname: payer\ndescription: Pays one resource.\n---\n\nPays.\n",
     )?;
+    // Its page, which lays out what its methods return.
+    fs::write(
+        skill.join("view.html"),
+        "<!doctype html><title>Payer</title><p>Paid.</p>\n",
+    )?;
     fs::write(
         skill.join("run.yaml"),
         "minimum_runx: 0.12.0\nmethods:\n  pay:\n    description: Pay for one resource.\n    inputs:\n      url: {type: string}\n      note: {type: string, optional: true}\n    steps:\n      - id: pay\n        operation: fixture/wallet/payment.x402\n        idempotency_key: pay-1\n        inputs: {payment_signal: {resource: {url: $input.url}}}\n  keep:\n    steps:\n      - id: keep\n        skill: runx/memory#remember\n",
@@ -650,6 +655,28 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
         "{payer}"
     );
     assert!(payer.get("loops").is_none(), "{payer}");
+    // Its page: the skills view names it by digest, and it reads whole at
+    // the skill's path. A path that holds no skill reads nothing.
+    let digest = payer["view"]
+        .as_str()
+        .ok_or(format!("no page in {payer}"))?;
+    assert!(digest.starts_with("sha256:"), "{payer}");
+    let page = client
+        .read(&format!("runx://views/{workspace}/skills/payer"))?
+        .remove(0);
+    assert_eq!(page["schema"], "runx.skill_page.v1", "{page}");
+    assert_eq!(page["calls"], "./skills/payer", "{page}");
+    assert_eq!(page["page_digest"], digest, "{page}");
+    assert_eq!(page["package_digest"], payer["package_digest"], "{page}");
+    assert_eq!(
+        page["page"], "<!doctype html><title>Payer</title><p>Paid.</p>\n",
+        "{page}"
+    );
+    assert!(
+        client
+            .read(&format!("runx://views/{workspace}/skills/nothing"))
+            .is_err()
+    );
 
     // What runx keeps for the person: the observation as it stands now,
     // with the one it superseded.

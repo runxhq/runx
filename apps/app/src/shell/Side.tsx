@@ -18,7 +18,8 @@ export function Side({ at }: { readonly at: string }) {
   // Whether a conversation's turn is at work now, or waits on the person: said quietly on the way to it from every other
   // screen, as a loop at work says it, since the conversation shows the turn itself as it goes.
   const turns = (loopsDocs ?? []).flatMap((doc) => (doc.conversation.live ? [doc.conversation.live.waits_on] : [])), talking = at === "talk" ? "" : turns.includes("person") ? "you" : turns.includes("nothing") ? "live" : "";
-  const nav: [string, string, number | undefined, string?][] = [["today", "Today", today && asked(today), "you"], ["loops", "Loops", served ? loops.length : undefined], ["skills", "Skills", skills?.skills.length], ["memory", "Memory", memory?.entries.length], ["settings", "Settings", undefined]];
+  const views = skills?.skills.filter((skill) => skill.view && skill.workspace).length;
+  const nav: [string, string, number | undefined, string?][] = [["today", "Today", today && asked(today), "you"], ["views", "Views", views], ["loops", "Loops", served ? loops.length : undefined], ["skills", "Skills", skills?.skills.length], ["memory", "Memory", memory?.entries.length], ["settings", "Settings", undefined]];
   const route = ui.route.value, model = s?.model, state = model && modelState(model, t);
   return <aside class="side">
     <div class="shead">

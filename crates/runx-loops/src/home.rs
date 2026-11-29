@@ -127,6 +127,11 @@ pub const TEMPLATES: &[HomeView] = &[
         name: "run",
         description: "One run: its steps, rounds and calls.",
     },
+    HomeView {
+        uri: "runx://views/{workspace}/{path}",
+        name: "view",
+        description: "The page a workspace's skill ships, its view.html, whole, by the skill's path in the workspace: a client frames it and hands it what the skill's methods return.",
+    },
 ];
 
 /// How many skills a page of the registry holds, unless it asks for another
@@ -188,10 +193,11 @@ pub fn read(
         .strip_prefix("runx://")
         .map(|rest| rest.split(['?', '/']).next().unwrap_or(rest))
     {
-        // Connectors read packages on disk and the registry what it added:
-        // only files move them. Skills and memory name the stores they read
-        // too, the private store memory lives in among them.
-        Some("connectors" | "registry") => ViewMoves::Files,
+        // Connectors read packages on disk and the registry what it added,
+        // and a skill's page is its package's file: only files move them.
+        // Skills and memory name the stores they read too, the private store
+        // memory lives in among them.
+        Some("connectors" | "registry" | "views") => ViewMoves::Files,
         _ => ViewMoves::Stores,
     };
     Ok(documents.map(|documents| Viewed {
@@ -259,6 +265,13 @@ fn documents(
             ))
         }
         ["skills"] => one(serde_json::to_value(skills(home)?)),
+        ["views", workspace, path @ ..] if !path.is_empty() => {
+            let at = workspace_of(home, workspace)?;
+            runx_runtime::skill_page(at.env(), at.cwd(), &(*workspace).into(), &path.join("/"))?
+                .map(|page| serde_json::to_value(page).map_err(|error| error.to_string()))
+                .transpose()
+                .map(|page| page.map(|page| vec![page]))
+        }
         ["connectors"] => one(serde_json::to_value(connectors(home)?)),
         ["memory"] => one(serde_json::to_value(memory(home)?)),
         ["registry"] => one(serde_json::to_value(registry(home, &query)?)),

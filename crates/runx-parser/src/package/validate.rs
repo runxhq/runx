@@ -99,6 +99,12 @@ pub fn validate_skill_package(
         })?;
         consumed_files.insert(crate::mark::MARK_FILE.to_owned());
     }
+    // A page is the package's own to lay out: runx reads it only as text,
+    // which a client frames.
+    if let Some(page) = source.files.get(crate::view::VIEW_FILE) {
+        text_file(crate::view::VIEW_FILE, page)?;
+        consumed_files.insert(crate::view::VIEW_FILE.to_owned());
+    }
     let source_digests = source
         .files
         .iter()

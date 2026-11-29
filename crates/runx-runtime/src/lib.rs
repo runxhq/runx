@@ -264,7 +264,7 @@ pub use skill_package::{
     hit_methods, inspect_connector_readiness, inspect_skill_package, inspect_skill_readiness,
     launch_setup, load_validated_skill_package, method_opens_turns, package_named,
     resolve_local_skill_reference, shipped_loop, skill_connectors, unheld_registry_refs_at,
-    workspace_skills,
+    skill_page, workspace_skills,
 };
 pub use skill_package::{OWN_PACKAGE, ShippedLoop, method_commands};
 pub use test::{

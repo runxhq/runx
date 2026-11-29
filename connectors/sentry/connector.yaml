@@ -22,8 +22,10 @@ placements:
     auth: [credentials]
 operations:
   issues.list:
-    description: Read one bounded page of issues from a selected project; does not traverse subsequent pages.
+    description: Read one bounded page of issues from a selected project, sorted as asked, each with its event counts over the stats period asked (hourly over 24h, daily over 14d); does not traverse subsequent pages.
     verb: read
+    # Sentry's API charges nothing for a read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes: [event:read]
     credentials: [access_token]
     target:
@@ -36,6 +38,8 @@ operations:
         project: {type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$'}
         limit: {type: integer, minimum: 1, maximum: 100}
         query: {type: string, maxLength: 1000}
+        sort: {type: string, enum: [date, new, freq, user]}
+        stats_period: {type: string, enum: [24h, 14d]}
         cursor: {type: string, maxLength: 1000}
     result_fields: [issues]
     implementation:
@@ -48,6 +52,8 @@ operations:
             query:
               limit: {$argument: /limit}
               query: {$argument: /query}
+              sort: {$argument: /sort}
+              statsPeriod: {$argument: /stats_period}
               cursor: {$argument: /cursor}
             headers: {accept: application/json}
   issue.read:

@@ -12852,6 +12852,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "view": {
+          "description": "The digest of the page it ships, its `view.html`, which lays out what its methods return: a workspace's own reads it whole at `runx://views/{workspace}/{its path}`. Absent when it ships none.",
+          "minLength": 1,
+          "type": "string"
+        },
         "workspace": {
           "description": "The workspace that holds it; absent for one runx bundles, which every workspace can call.",
           "minLength": 1,
@@ -13293,6 +13298,13 @@
       ],
       "title": "SkillPackageMetrics",
       "type": "object"
+    },
+    "SkillPageSchema": {
+      "enum": [
+        "runx.skill_page.v1"
+      ],
+      "title": "SkillPageSchema",
+      "type": "string"
     },
     "SkillRegression": {
       "additionalProperties": false,

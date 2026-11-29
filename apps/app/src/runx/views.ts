@@ -50,6 +50,7 @@ import type {
   StrandedRunContract,
   LateContract,
   SettingsViewContract,
+  SkillPageContract,
   SkillsViewContract,
   MemoryViewContract,
   RegistryViewContract,
@@ -61,6 +62,8 @@ export type MemoryEntry = MemoryViewContract["entries"][number];
 
 export type SkillsView = SkillsViewContract;
 export type Skill = SkillsViewContract["skills"][number];
+/** A workspace skill's page, whole: the app frames it and hands it what the skill's methods return. */
+export type SkillPage = SkillPageContract;
 
 export type SettingsView = SettingsViewContract;
 /** `runx://registry`: a page of the registry runx installs from, searched live, so it has no store position. */
@@ -166,6 +169,8 @@ export const uri = {
   loops: () => "runx://loops",
   loop: (workspace: string, name: string) => `runx://loops/${enc(workspace)}/${enc(name)}`,
   run: (workspace: string, id: string) => `runx://runs/${enc(workspace)}/${enc(id)}`,
+  /** A workspace skill's page, by its path in the workspace, such as `skills/brief`. */
+  view: (workspace: string, path: string) => `runx://views/${enc(workspace)}/${path.split("/").map(enc).join("/")}`,
   /** A run's browser tab, live: its next repaint after `after` (control.md §12). */
   browser: (workspace: string, id: string, after: number) => `runx://runs/${enc(workspace)}/${enc(id)}/browser?after=${after}`,
   schedule: (from: Date, until: Date) => `runx://schedule?from=${encodeURIComponent(from.toISOString())}&until=${encodeURIComponent(until.toISOString())}`,

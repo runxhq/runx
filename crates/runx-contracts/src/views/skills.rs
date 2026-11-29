@@ -64,6 +64,11 @@ pub struct Skill {
     /// The loop it ships to start from, when it ships one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<LoopTemplate>,
+    /// The digest of the page it ships, its `view.html`, which lays out what
+    /// its methods return: a workspace's own reads it whole at
+    /// `runx://views/{workspace}/{its path}`. Absent when it ships none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<NonEmptyString>,
     /// The execution package digest of the package as runx loads it now,
     /// which a run of it records as its own. A standalone run names it, so
     /// it runs only the package the person chose.
@@ -191,4 +196,29 @@ pub struct BrokenSkill {
     /// Its directory, from the workspace.
     pub path: NonEmptyString,
     pub why: NonEmptyString,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+pub enum SkillPageSchema {
+    #[serde(rename = "runx.skill_page.v1")]
+    V1,
+}
+
+/// `runx://views/{workspace}/{path}`: the page a workspace's skill ships,
+/// whole, as its package holds it. runx draws none of it: a client frames
+/// the page and hands it what the skill's own methods return.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+#[runx_schema(id = "runx.skill_page.v1")]
+pub struct SkillPage {
+    pub schema: SkillPageSchema,
+    pub workspace: NonEmptyString,
+    /// The skill, as a loop file calls it, such as `./skills/brief`.
+    pub calls: NonEmptyString,
+    /// The package the page came from, as a standalone run of it names it.
+    pub package_digest: NonEmptyString,
+    /// The page's own digest, as the skills view gives it.
+    pub page_digest: NonEmptyString,
+    /// The page, `view.html`, as text.
+    pub page: String,
 }
