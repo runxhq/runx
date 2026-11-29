@@ -875,13 +875,16 @@ impl Workspace {
             }
             self.unwaited.retain(|name| driven.contains(name));
             self.waited.retain(|name| driven.contains(name));
-            for name in &driven {
-                if self.waited.insert(name.clone()) {
-                    wait_on(&self.store, location, name, sender);
-                }
-            }
-            self.driven = driven;
         }
+        // Each lock held that nothing waits on is waited on, the set moved or
+        // not: one driver's end and the next's taking the same run between
+        // two looks leave it as it was.
+        for name in &driven {
+            if self.waited.insert(name.clone()) {
+                wait_on(&self.store, location, name, sender);
+            }
+        }
+        self.driven = driven;
         observed
     }
 }
@@ -920,7 +923,7 @@ mod tests {
     use runx_loops::LoopName;
     use runx_runtime::{KernelStore, WorkspaceEnv, WorkspaceLocation};
 
-    use super::{Heard, Watch, Workspace};
+    use super::{Heard, Message, Watch, Workspace};
 
     type Tested<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -1010,6 +1013,41 @@ mod tests {
                 return Ok(());
             }
         }
+    }
+
+    /// A driver that takes a run another let go of between two looks is
+    /// waited on all the same, though the drivers held look as they were.
+    #[test]
+    fn a_driver_taking_a_run_another_let_go_of_is_waited_on() -> Tested {
+        let temp = tempfile::tempdir()?;
+        let (location, env, store) = workspace(temp.path())?;
+        let drivers = store.path().parent().ok_or("a project")?.join("drivers");
+        fs::create_dir_all(&drivers)?;
+        let path = drivers.join("run.lock");
+        let first = fs::File::create(&path)?;
+        first.lock()?;
+        let (sender, receiver) = channel();
+        let mut held = Workspace::of(
+            &location,
+            &env,
+            Arc::clone(&store),
+            &sender,
+            &mut Vec::new(),
+        );
+        drop(first);
+        let Message::Released(_, name) = receiver.recv()? else {
+            return Err("the first driver's release".into());
+        };
+        let next = fs::File::open(&path)?;
+        next.lock()?;
+        // As the watch's thread takes a release: no longer waited on, and
+        // looked at again.
+        held.waited.remove(&name);
+        let _ = held.observe(&location, &sender, &mut Vec::new());
+        assert!(held.waited.contains(&name), "the next driver is waited on");
+        drop(next);
+        assert!(matches!(receiver.recv()?, Message::Released(..)));
+        Ok(())
     }
 
     /// A driver killed mid-run removes nothing: the release of its lock is
