@@ -288,8 +288,8 @@ fn connector_readiness(
     Ok((readiness, ready))
 }
 
-/// Setup known before the method starts, including whether an unattended
-/// host needs a model to work its known turns.
+/// Setup known before the method starts, including whether a host that
+/// drives it needs a model to work its known turns.
 #[derive(Default)]
 pub struct LaunchSetup {
     pub requirements: Vec<runx_contracts::SetupRequirement>,

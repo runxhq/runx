@@ -2869,7 +2869,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     assert_eq!(state.pending.as_deref(), Some(funded.as_str()));
     let active = loops.file(&acme, &state)?.ok_or("active file")?;
     assert!(active.authority.is_none());
-    assert_eq!(active.policy.spend.per_day_micro_usd(), 0);
+    assert_eq!(active.policy.spend.per_day_micro_usd(), None);
     assert!(
         loops
             .start(&acme, &runx_contracts::Actor::run("test"), now)
@@ -2896,7 +2896,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     let state = loops.start(&acme, &kam(), now)?;
     let active = loops.file(&acme, &state)?.ok_or("funded file")?;
     assert_eq!(active.authority.as_deref(), Some("fixture"));
-    assert_eq!(active.policy.spend.per_day_micro_usd(), 2_500_000);
+    assert_eq!(active.policy.spend.per_day_micro_usd(), Some(2_500_000));
     // Written while runx was off, so no pass has kept it: removed, its record
     // keeps it as it went.
     let last = format!(

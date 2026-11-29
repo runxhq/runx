@@ -374,7 +374,7 @@ fn decided(
             _ if standing
                 .waiting
                 .iter()
-                .any(|waited| loops.persons(&waited.request, standing.run.driven)) =>
+                .any(|waited| loops.persons(&waited.request, &standing)) =>
             {
                 RunAfter::Waiting {}
             }
@@ -582,12 +582,11 @@ fn waiting(
         }
         // The person is asked what's theirs that no answer of theirs waits
         // for a driver on: one they answered isn't asked again.
-        let driven = standing.run.driven;
         let asked = standing
             .waiting
             .iter()
             .filter(|waited| {
-                loops.persons(&waited.request, driven)
+                loops.persons(&waited.request, &standing)
                     && !judged.answered.contains(waited.address.as_str())
             })
             .cloned()

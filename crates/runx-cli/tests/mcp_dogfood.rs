@@ -1112,9 +1112,9 @@ fn a_waiting_call_sent_again_is_the_same_call() -> Result<(), Box<dyn std::error
 /// person set for it works (surface.md section 5). With none set, its turn
 /// ends saying what would let runx's model work it, for the calls made
 /// after; with theirs for that skill's method, or the session's default,
-/// runx's model works it. A model that charges works a child only within a
-/// money limit the session states, or where the person lets it spend
-/// unbounded. Each child records whose its turns are.
+/// runx's model works it. A model that charges works a child metered within
+/// a money limit the session states, and unmetered where it states none.
+/// Each child records whose its turns are.
 #[test]
 fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1237,9 +1237,8 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
     failed(&called[0], "this turn of ode#write");
     completed(&called[1]);
 
-    // A model that charges works a child only within a money limit the
-    // session states, or with none from the call made after the person lets
-    // it spend unbounded (D33).
+    // A model that charges works a child as it works any run: metered within
+    // the money limit the session states, and unmetered where it states none.
     runx(&["config", "set", "agent.model", "fixture"])?;
     runx(&["config", "set", "agent.input_price", "1"])?;
     runx(&["config", "set", "agent.output_price", "1"])?;
@@ -1253,17 +1252,8 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
     ])?;
     let called = session(&["--authority", "capped"], &["verse"], &[])?;
     completed(&called[0]);
-    let unbounded: &[&str] = &["config", "set", "driver.spend", "unbounded"];
-    let called = session(&[], &["verse", "verse"], &[(1, unbounded)])?;
-    failed(
-        &called[0],
-        "fixture on scripted charges, and this session states no money limit to bound it",
-    );
-    failed(
-        &called[0],
-        "`runx config set driver.spend unbounded` lets runx's model work a session's children with no limit",
-    );
-    completed(&called[1]);
+    let called = session(&[], &["verse"], &[])?;
+    completed(&called[0]);
 
     // Each child records whose its turns are, fixed as it started.
     let env = std::collections::BTreeMap::from([
@@ -1316,7 +1306,6 @@ fn a_sessions_child_is_worked_only_by_the_driver_the_person_set()
             "ode unassigned",
             "ode unassigned",
             "ode managed",
-            "verse managed",
             "verse managed",
             "verse managed",
         ],

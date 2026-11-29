@@ -140,7 +140,7 @@ impl DriverName {
 
 /// What an attached session's children are worked under, as the person set
 /// it (surface.md sections 4 and 5): their drivers for skills, and the
-/// `driver.attached` and `driver.spend` settings. Read again from the home as
+/// `driver.attached` setting. Read again from the home as
 /// each child starts and each of its turns is worked, so what the person sets
 /// while a session lives holds for the calls made after it, though the
 /// session's process read its home as it began. A home that fell back to the
@@ -187,17 +187,6 @@ impl SessionDrivers {
             None => (Choice::DriverAttached.read(&self.settings)? == "default")
                 .then_some(DriverName::Default),
         })
-    }
-
-    /// Whether runx's driver may work the children on a model that charges
-    /// with no money limit stated, as `driver.spend` set to `unbounded` says
-    /// (D33).
-    ///
-    /// # Errors
-    ///
-    /// Returns why `driver.spend` doesn't read as one of its choices.
-    pub fn spends_unbounded(&self) -> Result<bool, SettingError> {
-        Ok(Choice::DriverSpend.read(&self.settings)? == "unbounded")
     }
 }
 
@@ -966,8 +955,6 @@ mod tests {
         for (key, value, kept) in [
             ("driver.attached", "default", true),
             ("driver.attached", "claude", false),
-            ("driver.spend", "unbounded", true),
-            ("driver.spend", "always", false),
         ] {
             let set =
                 update_runx_config_value(RunxConfigFile::default(), parse_config_key(key)?, value);
@@ -997,27 +984,28 @@ mod tests {
             drivers.for_child("other", "any")?,
             Some(DriverName::Default)
         );
-        assert!(!drivers.spends_unbounded()?);
 
         // A session's environment, filled from its home as it began, gives
         // way to what the home holds now; what the process set stays.
+        let began_with = load_runx_config_file(&home.join("config.json"))?.settings;
         let mut began = at_home.clone();
-        began.insert("RUNX_DRIVER_SPEND".to_owned(), "bounded".to_owned());
-        crate::settings::fill(
-            &mut began,
-            &load_runx_config_file(&home.join("config.json"))?.settings,
-        );
+        crate::settings::fill(&mut began, &began_with);
+        let mut own = at_home.clone();
+        own.insert("RUNX_DRIVER_ATTACHED".to_owned(), "default".to_owned());
+        crate::settings::fill(&mut own, &began_with);
         fs::write(
             home.join("config.json"),
-            r#"{"settings": {"driver.spend": "unbounded"}}"#,
+            r#"{"settings": {"driver.attached": "none"}}"#,
         )?;
-        let now = SessionDrivers::read(&rooted, &began)?;
-        assert_eq!(now.for_child("other", "any")?, None, "unset since");
-        assert!(!now.spends_unbounded()?, "the process's own variable stays");
-        began.remove("RUNX_DRIVER_SPEND");
-        assert!(
-            SessionDrivers::read(&rooted, &began)?.spends_unbounded()?,
-            "set since"
+        assert_eq!(
+            SessionDrivers::read(&rooted, &began)?.for_child("other", "any")?,
+            None,
+            "the home's since"
+        );
+        assert_eq!(
+            SessionDrivers::read(&rooted, &own)?.for_child("other", "any")?,
+            Some(DriverName::Default),
+            "the process's own variable stays"
         );
         Ok(())
     }

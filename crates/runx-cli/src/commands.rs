@@ -1318,7 +1318,7 @@ fn submit_skill(
                 answers: None,
                 env: workspace.env().clone(),
                 cwd: workspace.cwd().to_path_buf(),
-                drive: DrivePolicy::unattended(),
+                drive: DrivePolicy::Inline { max_rounds: None },
             },
             args.method.as_str(),
             args.package_digest.as_ref(),

@@ -48,8 +48,8 @@ fn accepts_provider(
 }
 
 /// Whether a model costs nothing to call: one served on this machine, at a
-/// loopback endpoint, or one that takes no key. Unattended runs drive only
-/// such a model (loop contract §13), checked at every turn.
+/// loopback endpoint, or one that takes no key. Its calls are priced at
+/// nothing unless the operator prices them.
 #[must_use]
 pub fn is_zero_price(config: &DriveConfig) -> bool {
     config.auth_mode == crate::config::DriveAuthMode::LocalNone
@@ -66,9 +66,33 @@ pub fn is_zero_price(config: &DriveConfig) -> bool {
             })
 }
 
+/// The model runx works a turn on: `drive`, the one set up now, when it can
+/// work a turn of a run whose money limit, `metered` says, meters it. Any
+/// model set up works a turn with no money limit; with one, each call is
+/// held to the limit at its price, so the model needs one (control.md §3).
+/// Why it can't, in words that say what to set.
+///
+/// # Errors
+///
+/// Returns why: no model is set up, or a metered run's has no price.
+pub fn turn_model(drive: Option<DriveConfig>, metered: bool) -> Result<DriveConfig, String> {
+    let drive = drive.ok_or_else(|| {
+        "no model is set up for runx to work its turns: set agent.provider and agent.model with `runx config set`"
+            .to_owned()
+    })?;
+    if metered && drive.pricing.is_none() {
+        return Err(format!(
+            "its money limit meters its model calls, and {} on {} has no price to meter them at: set agent.input_price and agent.output_price, in US dollars per million tokens, or serve a model on this machine",
+            drive.model,
+            drive.provider.as_str()
+        ));
+    }
+    Ok(drive)
+}
+
 /// What the drive's calls cost: its model's prices, when the operator set
 /// all it needs for this model, or nothing for a model served on this
-/// machine. Otherwise it's unpriced, and its spend can't be bounded.
+/// machine. Otherwise it's unpriced, and a money limit can't meter it.
 fn pricing(
     agent: Option<&crate::config::RunxAgentConfig>,
     drive: &DriveConfig,
@@ -412,7 +436,60 @@ impl ConversationRoom {
 
 #[cfg(test)]
 mod tests {
-    use super::{SCRIPTED_PROVIDER, accepts_provider};
+    use std::collections::BTreeMap;
+
+    use super::{SCRIPTED_PROVIDER, accepts_provider, load_drive_config, turn_model};
+
+    /// With no money limit, any model set up works a turn; a run its limit
+    /// meters needs one with a price, as one served on this machine has;
+    /// with no model set up, none works it.
+    #[test]
+    fn a_metered_turn_needs_a_price_and_any_other_a_model() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let home = tempfile::tempdir()?;
+        let model = |served: &[(&str, &str)]| {
+            let mut env = BTreeMap::from([
+                ("RUNX_HOME".to_owned(), home.path().display().to_string()),
+                ("RUNX_AGENT_PROVIDER".to_owned(), "gateway".to_owned()),
+                (
+                    "RUNX_AGENT_DIALECT".to_owned(),
+                    "chat_completions".to_owned(),
+                ),
+                ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+            ]);
+            env.extend(
+                served
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+            );
+            load_drive_config(&env, home.path())
+        };
+        let remote = model(&[
+            ("RUNX_AGENT_API_KEY", "gateway-secret"),
+            (
+                "RUNX_AGENT_ENDPOINT_URL",
+                "https://gateway.example.test/v1/chat/completions",
+            ),
+        ])?;
+        let local = model(&[
+            ("RUNX_AGENT_AUTH_MODE", "local_none"),
+            (
+                "RUNX_AGENT_ENDPOINT_URL",
+                "http://127.0.0.1:4000/v1/chat/completions",
+            ),
+        ])?;
+        assert!(turn_model(None, false).is_err_and(|why| why.contains("no model is set up")));
+        assert!(
+            turn_model(remote.clone(), false).is_ok(),
+            "unmetered, any model"
+        );
+        assert!(turn_model(remote, true).is_err_and(|why| why.contains("has no price")));
+        assert!(
+            turn_model(local, true).is_ok(),
+            "served here, it costs nothing"
+        );
+        Ok(())
+    }
 
     /// A shipped build refuses `scripted` by name, and a build with a scripted
     /// model runs it only at a loopback endpoint. Every other provider is a

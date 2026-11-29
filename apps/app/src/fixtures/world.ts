@@ -348,17 +348,9 @@ export class World {
   private openRequests() { return this.raw.requests.filter((q) => !q.decided && q.kind !== "pairing" && this.runOf(q)).sort((a, b) => a.since - b.since); }
   private schedule() { return this.sched.filter((entry) => this.live(this.loopNamed(entry.loop))).sort((a, b) => a.at - b.at); }
 
-  /** Whether the conversation can't run yet: its model charges, and it has no day budget to bound it, as runx's pass
-      refuses an unattended wake (`unattended`). */
-  private unbudgeted() {
-    const m = this.raw.settings.model;
-    return !!(m.price_in || m.price_out) && !this.controls.get(CONVERSATION)?.per_day_usd;
-  }
   /** The conversation takes a message: made the first time, then a run of it that answers, and the loop it wakes. */
   private take(m: Raw["messages"][number]) {
     const loop = this.loopNamed(CONVERSATION) ?? (this.raw.loops.push(conversation()), this.loopNamed(CONVERSATION)!), down = this.raw.down;
-    // With no budget on a model that charges it waits in the inbox, and what the conversation needs is asked.
-    if (this.unbudgeted()) return;
     // While the model can't be reached no run takes it: it waits in the conversation's inbox, which is overdue.
     if (down && m.at >= down.from) return;
     // Said while the turn before it is open, it waits in the inbox until that turn ends.
@@ -483,6 +475,12 @@ export class World {
     });
   }
   /** The loop's file as written now, which an edit names by its revision. */
+  /** A loop's authority and daily limit as its view shows them: the limit only while it's above zero, which meters the
+      loop's runs, as runx shows it. */
+  private metered(name: string) {
+    const { authority = `${name}.authority`, per_day_usd } = this.controls.get(name) ?? {};
+    return { authority, ...(per_day_usd ? { per_day_usd } : {}) };
+  }
   /** An edit written into a loop's file as the person's own edit writes it: theirs, or a run's change they accept.
       Authority and daily spend wait for its next start. */
   private edit(loop: RawLoop, a: { readonly brief?: string; readonly inputs?: JsonObject; readonly on?: readonly FileTrigger[]; readonly authority?: string; readonly per_day_usd?: number }) {
@@ -543,11 +541,10 @@ export class World {
     return {
       schema: "runx.loop.v1", workspace, messages_to: CONVERSATION, ...(loop.unfiled ? {} : { written }), at: this.at(), answered_through: this.runs.filter((run) => run.loop === name).length,
       ...(this.pendingControls.has(name) ? { pending_revision: written.revision } : {}),
-      ...(name === CONVERSATION && this.unbudgeted() ? { setup: { revision: written.revision, requirements: [{ kind: "model" as const, guidance: "its model charges, and the loop has no day budget to bound it: set policy.spend.per_day_usd in its file" }] } } : {}),
       ...(name === "outreach" && last ? { notices: [{ id: "notice-preview", run: last.id, at: this.iso(last.end ?? last.at), text: "One prospect is ready for a draft.",
         action: { method: "prepare", label: "Draft for Jordan", inputs: { lead: "Jordan Example" } } }] } : {}),
       file: { brief: loop.brief, calls: this.calls(loop), ...(Object.keys(loop.inputs).length ? { inputs: loop.inputs } : {}),
-        authority: `${loop.name}.authority`, per_day_usd: 0, ...this.controls.get(name), wakes_on: loop.on.map((on) => this.trigger(on, loop)) },
+        ...this.metered(name), wakes_on: loop.on.map((on) => this.trigger(on, loop)) },
       summary: this.summary(loop),
     };
   }

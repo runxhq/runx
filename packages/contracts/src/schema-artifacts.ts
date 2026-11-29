@@ -6992,7 +6992,7 @@ export const runxSchemaArtifacts = {
             "type": "array"
           },
           "per_day_usd": {
-            "description": "The active daily spending limit in USD, including zero.",
+            "description": "Its daily spending limit in USD, which meters its runs: absent when its file says zero or nothing, which meters nothing.",
             "type": "number"
           },
           "reads_memory": {

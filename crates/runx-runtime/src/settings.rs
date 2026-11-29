@@ -319,11 +319,6 @@ pub enum Choice {
     /// section 5): nobody (`none`), so its call ends saying so, or runx's
     /// own driver (`default`), on the model `agent.*` sets up.
     DriverAttached,
-    /// `driver.spend`: how runx's driver spends working an attached
-    /// session's children on a model that charges: within a money limit the
-    /// session states (`bounded`), or with none where it states none
-    /// (`unbounded`), as the person may say (D33).
-    DriverSpend,
     /// `browser.network`: what a browser binding's pages may send. As a
     /// person's browser does (`open`), or, `held`, as such until the agent
     /// first clicks, fills or selects on a page, and from then each request
@@ -332,10 +327,9 @@ pub enum Choice {
 }
 
 impl Choice {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 3] = [
         Self::ProfileSharing,
         Self::DriverAttached,
-        Self::DriverSpend,
         Self::BrowserNetwork,
     ];
 
@@ -344,7 +338,6 @@ impl Choice {
         match self {
             Self::ProfileSharing => "profile.sharing",
             Self::DriverAttached => "driver.attached",
-            Self::DriverSpend => "driver.spend",
             Self::BrowserNetwork => "browser.network",
         }
     }
@@ -354,7 +347,6 @@ impl Choice {
         match self {
             Self::ProfileSharing => &["configured_model", "local_only"],
             Self::DriverAttached => &["none", "default"],
-            Self::DriverSpend => &["bounded", "unbounded"],
             Self::BrowserNetwork => &["open", "held"],
         }
     }
@@ -442,7 +434,6 @@ impl Setting {
             Self::Wait(Wait::Purchase) => "RUNX_PURCHASE_WAIT_SECONDS",
             Self::Choice(Choice::ProfileSharing) => "RUNX_PROFILE_SHARING",
             Self::Choice(Choice::DriverAttached) => "RUNX_DRIVER_ATTACHED",
-            Self::Choice(Choice::DriverSpend) => "RUNX_DRIVER_SPEND",
             Self::Choice(Choice::BrowserNetwork) => "RUNX_BROWSER_NETWORK",
         }
     }

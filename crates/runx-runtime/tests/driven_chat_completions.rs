@@ -3558,12 +3558,13 @@ fn thinking_off_asks_a_chat_template_not_to_reason() -> Result<(), Box<dyn std::
     Ok(())
 }
 
-/// A run nobody watches drives each turn only on a model that costs nothing,
-/// read at that turn: on a model that may charge, the turn is handed back,
-/// and nothing is sent to it. On a local one, it's driven.
+/// A run its money limit meters drives each turn only on a model with a
+/// price to meter it at, read at that turn: on one with none, the turn is
+/// handed back, and nothing is sent to it. A model served on this machine
+/// costs nothing, so it's driven (control.md §3).
 #[test]
-fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_metered_turn_is_driven_only_on_a_model_with_a_price() -> Result<(), Box<dyn std::error::Error>>
+{
     let temp = tempdir()?;
     let skill_dir = temp.path().join("judge");
     fs::create_dir_all(&skill_dir)?;
@@ -3597,7 +3598,10 @@ fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
             &SkillRunRequest {
                 current_context: Vec::new(),
                 historical_context: Vec::new(),
-                run_authority: None,
+                run_authority: Some(runx_runtime::RunAuthority {
+                    max_spend_micro_usd: Some(1_000_000),
+                    ..runx_runtime::RunAuthority::default()
+                }),
                 act: None,
                 skill_path: skill_dir.clone(),
                 receipt_dir: Some(temp.path().join("receipts")),
@@ -3606,7 +3610,7 @@ fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
                 inputs: JsonObject::new(),
                 env,
                 cwd: temp.path().to_path_buf(),
-                drive: DrivePolicy::unattended(),
+                drive: DrivePolicy::Inline { max_rounds: None },
             },
             None,
             None,
@@ -3615,9 +3619,9 @@ fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
         Ok(serde_json::to_value(&result.output)?)
     };
 
-    // A model that may charge: a key, at an address off this machine. Were
-    // it called, the request would fail; it's never made.
-    let charged = run(&[
+    // A model with no price: a key, at an address off this machine. Were it
+    // called, the request would fail; it's never made.
+    let unpriced = run(&[
         ("RUNX_AGENT_PROVIDER", "gateway"),
         ("RUNX_AGENT_API_KEY", "gateway-secret"),
         (
@@ -3625,10 +3629,10 @@ fn an_unattended_turn_is_driven_only_on_a_model_that_costs_nothing()
             "https://gateway.example.test/v1/chat/completions",
         ),
     ])?;
-    assert_ne!(charged["status"], "sealed", "{charged}");
+    assert_ne!(unpriced["status"], "sealed", "{unpriced}");
     assert!(
-        charged.to_string().contains("\"kind\":\"turn\""),
-        "the turn is handed back: {charged}"
+        unpriced.to_string().contains("\"kind\":\"turn\""),
+        "the turn is handed back: {unpriced}"
     );
 
     // A local one is driven.

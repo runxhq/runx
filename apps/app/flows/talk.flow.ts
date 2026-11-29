@@ -160,7 +160,7 @@ test("what's said is in the thread the moment it's sent, and the box is clear fo
   await expect(page.locator("#toast")).not.toContainText("told runx");
 });
 
-test("on a model that charges, what's said first waits for the day budget asked under it, and is taken once it's set", async ({ page, open }) => {
+test("on a model that charges, what's said is taken at once: nothing meters it, so nothing is asked first", async ({ page, open }) => {
   await open("fresh", "#talk");
   // A first morning opens on the cards a first loop starts from, once runx is read: put away, Talk to runx is under them.
   const start = page.locator("dialog.start[open]");
@@ -170,20 +170,8 @@ test("on a model that charges, what's said first waits for the day budget asked 
   await page.getByPlaceholder("Talk to runx").fill("what's on today?");
   await page.keyboard.press("Enter");
   const turn = page.locator(".thread .t-turn").filter({ hasText: "what's on today?" });
-  await expect(turn.locator(".t-queued")).toHaveText("Queued · Talk to runx needs setting up first.");
-  // What it needs is asked in the thread, under what waits for it, in the person's terms: a day's spend.
-  const ask = page.locator(".thread .t-asks .day-budget");
-  await expect(ask).toContainText("Talk to runx may spend up to");
-  await expect(ask).toContainText("gemini-3.5-flash-lite charges for each turn");
-  const limit = ask.getByRole("textbox"), set = ask.getByRole("button", { name: "Set it" });
-  await limit.fill("0");
-  await expect(ask.getByRole("alert")).toBeVisible();
-  await expect(set).toBeDisabled();
-  await limit.fill("2");
-  await set.click();
-  // Set, the ask goes, and what waited is taken at once.
-  await expect(page.locator(".thread .t-asks")).toHaveCount(0);
   await expect(turn.locator(".t-work.live")).toBeVisible();
+  await expect(page.locator(".thread .t-asks")).toHaveCount(0);
 });
 
 test("what's said while the turn before it is open waits for the next run, and says what that turn waits on", async ({ page, open }) => {
@@ -332,7 +320,7 @@ test("a call a slot served names its connector, and the one passed over says why
   const turn = page.locator(".thread .t-turn").filter({ hasText: "PostgreSQL 18" });
   await turn.locator(".t-work").click();
   await expect(turn.locator(".trail .cchip").filter({ hasText: "runx's browser" })).toHaveCount(1);
-  await expect(turn.locator(".trail li.passed")).toContainText("Talk to runx may spend $0 a day");
+  await expect(turn.locator(".trail li.passed")).toContainText("Talk to runx states no daily limit");
 });
 
 test("Stop ends the turn answering, which then says it was stopped; a turn the model failed says why", async ({ page, open }) => {

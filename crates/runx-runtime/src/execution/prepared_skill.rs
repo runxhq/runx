@@ -1105,7 +1105,6 @@ mod tests {
             inline.report().request.drive,
             DrivePolicy::Inline {
                 max_rounds: Some(3),
-                bounded_only: false,
             }
         );
         Ok(())

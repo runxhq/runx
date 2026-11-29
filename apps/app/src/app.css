@@ -922,8 +922,6 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 /* What the conversation still needs set up, asked at the thread's end, in the reply's column. */
 .t-asks { justify-items: start; }
 .t-asks > * { width: 100%; max-width: 640px; }
-.day-budget { display: grid; gap: 8px; }
-.day-budget .slot-spend label .btn { margin-left: auto; }
 .t-none { color: var(--mut); font-size: 12.5px; }
 .t-none.bad { color: var(--bad); }
 .t-says { display: grid; gap: 10px; max-width: 66ch; font-size: 14.5px; line-height: 1.6; overflow-wrap: anywhere; text-wrap: pretty; }
@@ -1733,15 +1731,16 @@ img.tile.cmark.xl { padding: 7.5px; }
 .slot-choice > .crow.on { padding: 2px 0; }
 .slot-spend { display: grid; gap: 7px; padding: 13px 14px; border-radius: 12px; background: var(--orange-soft); }
 .slot-spend label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text); font-size: 14px; font-weight: 500; }
-.slot-spend .money-in { display: inline-flex; align-items: center; height: 32px; padding: 0 9px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-family: var(--mono); }
-.slot-spend .money-in i { color: var(--mut); font-style: normal; }
-.slot-spend .money-in input { appearance: none; width: 50px; height: auto; min-height: 0; margin: 0; padding: 0 0 0 3px; border: 0; border-radius: 0; box-shadow: none; background: transparent; font: 600 14px var(--mono); color: var(--text); outline: 0; }
-.slot-spend .money-in:focus-within { box-shadow: inset 0 0 0 1.5px var(--text); }
+.slot-spend .money-in, .daily-limit .money-in { display: inline-flex; align-items: center; height: 32px; padding: 0 9px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-family: var(--mono); }
+.slot-spend .money-in i, .daily-limit .money-in i { color: var(--mut); font-style: normal; }
+.slot-spend .money-in input, .daily-limit .money-in input { appearance: none; width: 50px; height: auto; min-height: 0; margin: 0; padding: 0 0 0 3px; border: 0; border-radius: 0; box-shadow: none; background: transparent; font: 600 14px var(--mono); color: var(--text); outline: 0; }
+.slot-spend .money-in:focus-within, .daily-limit .money-in:focus-within { box-shadow: inset 0 0 0 1.5px var(--text); }
 .slot-spend p { margin: 0; color: var(--sec); font-size: 12.5px; line-height: 1.5; }
 .slot-spend .limit-in { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .slot-spend.bad { background: var(--bad-soft); }
+.daily-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .slot-spend.bad p { color: var(--bad); }
-.slot-spend .money-in:has(input[aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--bad); }
+.slot-spend .money-in:has(input[aria-invalid="true"]), .daily-limit .money-in:has(input[aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--bad); }
 /* On a phone a connector's terms take a line each, so no line opens on a separator. */
 @media (max-width: 560px) {
   .crow-terms { flex-direction: column; align-items: flex-start; }

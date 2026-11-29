@@ -57,6 +57,10 @@ export function Confirm({ label, ask, says, act }: { readonly label: ComponentCh
 }
 
 /** Choices side by side, one on; each may carry a count. */
+/** A switch the person flips. */
+export const Toggle = ({ on, onClick, disabled, label }: { readonly on: boolean; readonly onClick: () => void; readonly disabled?: boolean; readonly label: string }) =>
+  <button type="button" class={`toggle ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick}><i /></button>;
+
 export function Seg<T extends string | number>({ options, value, pick }: { readonly options: readonly (readonly [T, string, number?])[]; readonly value: T; readonly pick: (id: T) => void }) {
   return <div class="seg" role="tablist">{options.map(([id, label, n]) => <button type="button" role="tab" aria-selected={id === value} class={id === value ? "on" : ""} onClick={() => pick(id)}><span class="button-label">{label}</span>{n != null && <i>{n}</i>}</button>)}</div>;
 }

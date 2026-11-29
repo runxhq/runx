@@ -690,12 +690,11 @@ fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult
 }
 
 /// What a linked person meets talking to runx on a model that charges: what
-/// they say first waits, and the thread asks for what its conversation may
-/// spend a day; once they set it, that message is taken at once. While its
-/// turn is at work they're told its run moved as it records each round, not
-/// only once it ends; then its reply.
+/// they say is taken at once, since no limit meters the conversation, and
+/// nothing asks for one. While its turn is at work they're told its run
+/// moved as it records each round, not only once it ends; then its reply.
 #[test]
-fn a_linked_person_sets_the_conversations_budget_and_hears_its_turn_at_work() -> TestResult {
+fn a_linked_person_talks_on_a_model_that_charges_and_hears_its_turn_at_work() -> TestResult {
     use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env, tool_call};
     use std::sync::{Mutex, mpsc};
 
@@ -768,18 +767,12 @@ fn a_linked_person_sets_the_conversations_budget_and_hears_its_turn_at_work() ->
         assert_eq!(elsewhere["isError"], true, "{elsewhere}");
         assert!(elsewhere.to_string().contains("run_of_another_workspace isn't one of this workspace's runs"), "{elsewhere}");
 
-        // What's said first waits: its model charges and the conversation
-        // has no day budget yet, which runx asks for.
+        // What's said is taken at once, with no setup asked of the person:
+        // its turn reaches its second round.
         let told = session.call("loop_message", json!({"workspace": workspace, "loop": "runx", "text": "when is the Harbor report due?"}))?;
         assert_ne!(told["isError"], true, "{told}");
         let setup = &told["structuredContent"]["setup"];
-        assert!(setup.as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "model")), "{told}");
-        let revision = session.read(&format!("runx://loops/{workspace}/runx"))?["written"]["revision"].clone();
-
-        // The person sets it, and the message is taken at once: its turn
-        // reaches its second round.
-        let set = session.call("loop_edit", json!({"workspace": workspace, "loop": "runx", "revision": revision, "per_day_usd": 1.0}))?;
-        assert_ne!(set["isError"], true, "{set}");
+        assert!(!setup.as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "model")), "{told}");
         assert_eq!(asked.recv()?, 2);
         let run = session.read("runx://loops")?["conversation"]["live"]["run"].as_str().ok_or("the turn's run")?.to_owned();
         let uri = format!("runx://runs/{workspace}/{run}");

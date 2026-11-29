@@ -320,7 +320,8 @@ pub struct EditArgs {
     /// The saved authority to use. An empty name uses the workspace's standing authority.
     #[serde(default)]
     pub authority: Option<String>,
-    /// The daily spending limit in USD. Zero forbids spending.
+    /// The daily spending limit in USD: above zero, it meters the loop's
+    /// runs, each held to what's left of it; zero turns metering off.
     #[serde(default)]
     pub per_day_usd: Option<f64>,
     /// What the loop is for, judged by a check apart from its work.

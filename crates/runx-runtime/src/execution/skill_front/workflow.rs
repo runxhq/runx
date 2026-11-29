@@ -70,7 +70,6 @@ impl BoundRun {
                     self.request
                         .drive
                         .rounds(&self.request.env, &self.request.cwd),
-                    self.request.drive.bounded_only(),
                 ))
             });
         }
@@ -673,7 +672,7 @@ impl BoundRun {
 
     /// What works an attached session's children: the drivers the person
     /// set, read from the home as each child starts, and runx's own drive,
-    /// bounded as a run nobody watches is, for those its record gives runx.
+    /// for those its record gives runx.
     /// Every continuation of the session's tree carries it, so a child runx
     /// works is taken further whoever continues the session (surface.md
     /// section 4).
@@ -687,7 +686,6 @@ impl BoundRun {
                     self.workspace.skill_env_for_skill(&self.skill_dir),
                     self.skill_dir.clone(),
                     crate::agent_config::configured_rounds(&self.request.env, &self.request.cwd),
-                    self.workspace.paths().clone(),
                 )),
             })
         }))

@@ -227,17 +227,21 @@ test("a notice opens its named action with the loop and notice inputs", async ({
   await expect(sheet).toHaveCount(0);
 });
 
-test("a loop keeps the active authority and budget until the person starts the saved revision", async ({ page, open }) => {
+test("a loop keeps the active authority and daily limit until the person starts the saved revision", async ({ page, open }) => {
   await open("mixed", "#loops");
   await openLoop(page, "outreach");
   const buttons = page.locator(".lacts");
   await buttons.getByRole("button", { name: "Edit", exact: true }).click();
   const sheet = page.locator(".pal.sheet");
   await sheet.getByRole("combobox", { name: "Authority" }).selectOption("outreach-fixture");
-  await sheet.getByRole("spinbutton", { name: "Daily spending limit (USD)" }).fill("2.50");
+  // Spending is a switch: off, nothing meters the loop; on, it takes the amount that meters it.
+  const meter = sheet.getByRole("switch", { name: "Meter its spending" });
+  await expect(meter).toHaveAttribute("aria-checked", "false");
+  await meter.click();
+  await sheet.getByRole("spinbutton", { name: "Its daily limit in US dollars" }).fill("2.50");
   await sheet.getByRole("button", { name: /^Save\b/ }).click();
   await expect(page.getByText("Start to apply changes")).toBeVisible();
-  await expect(page.locator(".lside")).toContainText("$0.00");
+  await expect(page.locator(".lside")).not.toContainText("$2.50");
   await expect(buttons.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await buttons.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByText("Start to apply changes")).toHaveCount(0);

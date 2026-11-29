@@ -2223,7 +2223,7 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
         return recover_session(&orchestrator, workspace, run);
     }
     let drive = match started.driver {
-        RunDriver::Managed => DrivePolicy::unattended(),
+        RunDriver::Managed => DrivePolicy::Inline { max_rounds: None },
         RunDriver::Attached | RunDriver::Unassigned => DrivePolicy::HostDriven,
     };
     if crate::commands::is_skill_submission(run)

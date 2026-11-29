@@ -149,7 +149,7 @@ pub use adapter::{
     EphemeralValue, Executable, InvocationDiagnostics, InvocationOutput, InvocationStatus,
     SkillAdapter, SkillInvocation,
 };
-pub use agent_config::{ConversationRoom, is_zero_price, load_drive_config};
+pub use agent_config::{ConversationRoom, is_zero_price, load_drive_config, turn_model};
 pub use approval::{ApprovalError, LocalApprovalGateResolver, request_approval};
 pub use capability::{
     CapabilityApproval, CapabilityArtifacts, CapabilityContract, CapabilityDefinition,

@@ -125,7 +125,7 @@ pub(crate) fn lane(
                         standing
                             .waiting
                             .iter()
-                            .filter(|waited| loops.persons(&waited.request, standing.run.driven))
+                            .filter(|waited| loops.persons(&waited.request, &standing))
                             .map(|waited| waited.address.as_str()),
                     )
                     .cloned();

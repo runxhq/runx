@@ -16,7 +16,7 @@ import type { SheetOpen } from "../store/ui.js";
 import { answered, type FileTrigger, type LoopRef } from "../runx/source.js";
 import { uri, type LoopView, type RegistrySkill, type Skill } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
-import { Btn, Chip, Facts, Seg, Tile } from "../ui/kit.js";
+import { Btn, Chip, Facts, Seg, Tile, Toggle } from "../ui/kit.js";
 import { goalFacts } from "../ui/goal.js";
 import { MATURITY, TIER } from "../ui/labels.js";
 import { loopHref, skillOf } from "../ui/runs.js";
@@ -97,7 +97,8 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
       {typeof value === "string" && value && !authorities.includes(value) ? <option value={value}>{value} · unavailable</option> : null}
       {authorities.map((name) => <option key={name} value={name}>{name}</option>)}
     </select> },
-    "/per_day_usd": { label: "Daily spending limit (USD)", hint: "Set to zero to disable spending." },
+    "/per_day_usd": { label: "Spending", hint: "On, each run is held to what's left of its daily limit, at its model's price. Off, nothing meters its runs.",
+      render: (field) => <DailyLimit {...field} /> },
     ...setup.looks,
   };
   const blank: Values = { workspace, loop: "", brief: "", inputs: {}, on: [] };
@@ -341,6 +342,18 @@ function Every({ value, set, invalid }: FieldProps) {
     <input class="n" type="number" min="1" step="1" value={n} aria-label="How often" aria-invalid={invalid || undefined} onInput={(e) => set(`${(e.target as HTMLInputElement).value}${unit || "d"}`)} />
     <select aria-label="Time unit" value={unit || "d"} onChange={(e) => set(`${n}${(e.target as HTMLSelectElement).value}`)}>{UNITS.map(([u, label]) => <option value={u}>{label}</option>)}</select>
   </>;
+}
+
+/** A loop's daily spending limit, as its switch: on, an amount above $0 meters its runs, each held to what's left of it
+    at its model's price; off is a limit of zero, which meters nothing. */
+function DailyLimit({ value, set, invalid }: FieldProps) {
+  const on = value !== 0;
+  return <div class="daily-limit">
+    <Toggle on={on} label="Meter its spending" onClick={() => set(on ? 0 : 1)} />
+    {on ? <><span class="money-in"><i>$</i><input type="number" min="0" step="any" aria-label="Its daily limit in US dollars" aria-invalid={invalid || undefined}
+      value={value == null ? "" : String(value)} onInput={(event) => { const text = event.currentTarget.value; set(text === "" ? undefined : Number(text)); }} /></span><span>a day</span></>
+      : <span class="sh2">Not metered</span>}
+  </div>;
 }
 
 function Confirm({ name, remove, keep }: { readonly name: string; readonly remove: () => void; readonly keep: () => void }) {

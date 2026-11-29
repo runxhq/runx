@@ -6,7 +6,7 @@ import type { Delivery } from "../notify/cloud.js";
 import { useApp, useCore } from "../store/app.js";
 import type { SettingsView } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
-import { Btn, Chip, Facts, Seg, Tile, Unread } from "../ui/kit.js";
+import { Btn, Chip, Facts, Seg, Tile, Toggle, Unread } from "../ui/kit.js";
 import { SERVING } from "../ui/labels.js";
 import { ConnectorMark, useConnector } from "../ui/connector.js";
 
@@ -23,10 +23,6 @@ export function modelState(m: Model, t: number): { dot: string; short: string; l
   if (serving) { const words = serving.state === "fails" ? serving.why ?? SERVING.fails : SERVING[serving.state] ?? ""; return { dot: serving.state === "answers" ? "ok" : serving.state === "fails" ? "failing" : "", short: words, long: [words, when(instant(serving.at), t)].filter(Boolean).join(" · "), bad: serving.state === "fails" }; }
   return { dot: "", short: "", long: "", bad: false };
 }
-
-/** A switch the person flips: drawn only for what the app itself can change. */
-const Toggle = ({ on, onClick, disabled, label }: { readonly on: boolean; readonly onClick: () => void; readonly disabled?: boolean; readonly label: string }) =>
-  <button type="button" class={`toggle ${on ? "on" : ""}`} role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick}><i /></button>;
 
 /** How the last notification to a browser went. */
 const Last = ({ last }: { readonly last?: Delivery }) => {

@@ -466,41 +466,50 @@ pub enum Late {
     Skip,
 }
 
-/// What the loop may spend in a day.
+/// What the loop may spend in a day: above zero, a limit that meters its
+/// runs, and zero or none, which meters nothing (control.md §3).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spend {
-    /// In US dollars, as its file says it: none when it says none, which is
-    /// a budget of nothing, never one without a limit.
+    /// In US dollars, as its file says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_day_usd: Option<f64>,
 }
 
 impl Spend {
-    /// The day's budget in millionths of a dollar: nothing when the file
-    /// names no budget, so a loop that names none spends nothing a price
-    /// charges. A fraction of a millionth can't be spent.
+    /// The day's limit in millionths of a dollar, when it meters the loop's
+    /// runs: none when its file says zero or nothing.
     #[must_use]
-    pub fn per_day_micro_usd(&self) -> u64 {
-        self.per_day_usd
-            .map_or(0, |usd| (usd * 1_000_000.0).floor() as u64)
+    pub fn per_day_micro_usd(&self) -> Option<u64> {
+        self.per_day_usd.map(micro_usd).filter(|&micro| micro > 0)
     }
 
-    /// Refuses an amount no day's budget is: below zero, not a finite
-    /// number, or more millionths of a dollar than a count of them holds.
+    /// Refuses an amount no day's limit is: below zero, not a finite number,
+    /// above zero by less than a millionth of a dollar, which would meter
+    /// nothing, or more millionths of a dollar than a count of them holds.
     fn check(&self) -> Result<(), LoopFileError> {
         match self.per_day_usd {
-            Some(usd) if !usd.is_finite() || usd < 0.0 || usd * 1_000_000.0 >= u64::MAX as f64 => {
+            Some(usd)
+                if !usd.is_finite()
+                    || usd < 0.0
+                    || usd * 1_000_000.0 >= u64::MAX as f64
+                    || (usd > 0.0 && micro_usd(usd) == 0) =>
+            {
                 Err(LoopFileError::at(
                     "/policy/spend/per_day_usd",
                     format!(
-                        "policy.spend.per_day_usd is a day's budget in US dollars, zero or more, and {usd} isn't one"
+                        "policy.spend.per_day_usd is a day's limit in US dollars, zero, which meters nothing, or from 0.000001, and {usd} isn't one"
                     ),
                 ))
             }
             _ => Ok(()),
         }
     }
+}
+
+/// `usd` US dollars in millionths of a dollar, to the nearest.
+fn micro_usd(usd: f64) -> u64 {
+    (usd * 1_000_000.0).round() as u64
 }
 
 /// A loop's policies (the loop contract §12), each with its default.
@@ -1321,27 +1330,33 @@ pub fn resolve(
 mod tests {
     use super::{LoopFile, LoopName, Span, Trigger};
 
-    /// A day's budget is zero or more US dollars. One its file names none
-    /// of is nothing to spend, and is shown as none.
+    /// A day's limit above zero meters the loop's runs, to the millionth of
+    /// a dollar; zero, or none, meters nothing, and none is written as none.
     #[test]
-    fn a_days_budget_is_dollars_from_zero_and_none_spends_nothing()
+    fn a_days_limit_above_zero_meters_and_zero_or_none_meters_nothing()
     -> Result<(), Box<dyn std::error::Error>> {
         let file = |policy: &str| {
             LoopFile::parse(format!("calls: acme/outreach#cycle\nbrief: Win.\n{policy}").as_bytes())
         };
         let unset = file("")?;
-        assert_eq!(unset.policy.spend.per_day_usd, None);
-        assert_eq!(unset.policy.spend.per_day_micro_usd(), 0);
+        assert_eq!(unset.policy.spend.per_day_micro_usd(), None);
         assert!(
             serde_json::to_value(&unset.policy.spend)?
                 .get("per_day_usd")
                 .is_none()
         );
         let named = |amount: &str| file(&format!("policy: {{spend: {{per_day_usd: {amount}}}}}\n"));
-        assert_eq!(named("2.5")?.policy.spend.per_day_micro_usd(), 2_500_000);
-        assert_eq!(named("0")?.policy.spend.per_day_micro_usd(), 0);
-        for refused in ["-1", ".inf", ".nan", "1e300"] {
-            assert!(named(refused).is_err(), "{refused} is no day's budget");
+        assert_eq!(
+            named("2.5")?.policy.spend.per_day_micro_usd(),
+            Some(2_500_000)
+        );
+        assert_eq!(
+            named("0.3")?.policy.spend.per_day_micro_usd(),
+            Some(300_000)
+        );
+        assert_eq!(named("0")?.policy.spend.per_day_micro_usd(), None);
+        for refused in ["-1", ".inf", ".nan", "1e300", "0.0000001"] {
+            assert!(named(refused).is_err(), "{refused} is no day's limit");
         }
         Ok(())
     }

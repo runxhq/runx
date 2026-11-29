@@ -104,7 +104,7 @@ export function SetupConnections(props: SetupProps) {
 }
 
 function ConnectorSetups({ workspace, requirements, subject, verified, who }: SetupProps) {
-  const { draftScope } = useApp(), { settings } = useCore();
+  const { draftScope } = useApp();
   const namespace = subject?.kind === "loop"
     ? ["setup", workspace, subject.loop, subject.revision]
     : ["setup-run", workspace, subject && { run: subject.run, request_digest: subject.request_digest }];
@@ -187,9 +187,7 @@ function ConnectorSetups({ workspace, requirements, subject, verified, who }: Se
     </div> : null}
     {requirements.map((requirement) => {
       if (requirement.kind === "skill_record") return <SkillRecord key={`${requirement.skill}/${requirement.method}/${requirement.key}`} requirement={requirement} workspace={workspace} />;
-      if (requirement.kind === "model") return subject?.kind === "loop" && settings?.model?.prices
-        ? <DayBudget key="model" workspace={workspace} loop={subject.loop} who={who} model={settings.model.model} verified={verified} />
-        : <div class="sf" key="model"><span class="sl2">Unattended model</span><p class="sh2">{requirement.guidance}</p></div>;
+      if (requirement.kind === "model") return <div class="sf" key="model"><span class="sl2">Model</span><p class="sh2">{requirement.guidance}</p></div>;
       if (requirement.kind === "workspace_file") return <div class="sf" key={`${requirement.skill}/${requirement.method}/${requirement.input}`}>
         <code class="sl2">{requirement.path}</code><p class="sh2">{requirement.guidance}</p>
       </div>;
@@ -572,40 +570,5 @@ function SpendLimit({ who, perDay, setPerDay, children, action }: {
       {action}
     </label>
     {"error" in limit ? <p role="alert">{limit.error}</p> : <p>{children}</p>}
-  </div>;
-}
-
-/** A loop whose model charges runs only within a day budget, as nobody watches its wakes: the person gives it here, and
-    the loop's file keeps it, edited as it's written now. More a loop may do waits for its start on its page; the
-    conversation, which runx starts each time the person tells it something, starts with it at once, and takes what
-    waits for it. */
-function DayBudget({ workspace, loop, who, model, verified }: {
-  readonly workspace: string;
-  readonly loop: string;
-  readonly who?: string;
-  readonly model: string;
-  readonly verified?: () => void;
-}) {
-  const { commands, views } = useApp(), [perDay, setPerDay] = useState(DEFAULT_PER_DAY_USD), [busy, setBusy] = useState(false), [refused, setRefused] = useState<string | null>(null);
-  const limit = limitOf(perDay), address = uri.loop(workspace, loop);
-  const set = async () => {
-    if (!("ok" in limit)) return;
-    setBusy(true); setRefused(null);
-    try {
-      // The file as written now, read afresh: an edit names the revision it changes.
-      await views.read(address);
-      const revision = views.view<LoopView>(address).docs.value?.[0]?.written?.revision;
-      if (!revision) throw new Error(`${loop} has no file to set a budget in`);
-      await commands.attempt("loop_edit", { workspace, loop, revision, per_day_usd: limit.ok });
-      verified?.();
-    } catch (error) { setRefused(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
-  };
-  return <div class="day-budget">
-    <SpendLimit who={who} perDay={perDay} setPerDay={(value) => { setPerDay(value); setRefused(null); }}
-      action={<Btn cls="go" disabled={busy || !("ok" in limit)} onClick={() => void set()}>Set it</Btn>}>
-      <code>{model}</code> charges for each turn, and runx stops at this limit.
-    </SpendLimit>
-    {refused ? <em class="ferr" role="alert">{refused}</em> : null}
   </div>;
 }

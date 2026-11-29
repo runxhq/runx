@@ -37,6 +37,9 @@ pub struct RunStanding {
     pub retry_due: Option<DateTime<Utc>>,
     /// What stopped it short, as its record holds it.
     pub stopped: Option<crate::Failure>,
+    /// The money limit its authority states, in millionths of a dollar,
+    /// which meters its model calls (control.md §3).
+    pub money_limit: Option<u64>,
 }
 
 /// What a host judges a run by beside how it stands, read only where its
@@ -255,6 +258,10 @@ fn standing_of(stood: &Stood, paths: &RunxPaths, run_id: &str, driven: bool) -> 
         pending_request_id: stood.pending_request_id.clone(),
         retry_due: stood.retry_due,
         stopped: stood.stop.clone(),
+        money_limit: started
+            .run_authority
+            .as_ref()
+            .and_then(|authority| authority.max_spend_micro_usd),
     }
 }
 

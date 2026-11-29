@@ -355,7 +355,7 @@ const SCRIPTS = {
         calls: [
           { target: "runx/web-search#search", arg: "PostgreSQL 18 release notes", ms: 3400, result: "8 sources",
             inside: [{ target: "search/search.query", arg: "PostgreSQL 18 release notes", ms: 3100, result: "8 results",
-              served: { connector: "browser", passed: [{ connector: "exa", why: "it quotes $0.014 a search, and Talk to runx may spend $0 a day" }] } }] },
+              served: { connector: "browser", passed: [{ connector: "exa", why: "it quotes $0.014 a search, and Talk to runx states no daily limit to spend it within" }] } }] },
           { target: "runx/web-fetch#web-fetch", arg: "postgresql.org/docs/18/release-18.html", ms: 1200, result: "read 41 KB",
             inside: [{ target: "web/page.read", arg: "postgresql.org/docs/18/release-18.html", ms: 1100, result: "41 KB" }] }] },
       { step: "reply", text: "Replied with the notes' headline changes and the page it read.", ms: 3900, usage: { inp: 14100, out: 520, cached: 9800 }, calls: [] }] },
@@ -546,7 +546,7 @@ function fresh() {
   s.settings.connections = [];
   s.settings.clients = [s.settings.clients[0]];
   s.settings.runx.since = H(8, 58);
-  // A hosted model that charges: what's said to runx first waits for the day budget its conversation may spend.
+  // A hosted model that charges: what's said to runx is taken at once, unmetered.
   s.settings.model = { provider: "gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.5-flash-lite", window: 1048576, output_cap: 8192, price_in: 0.3, price_out: 2.5, ready: true, ms: 420 };
   s.skills = s.skills.filter((skill) => skill.tier === "first_party");
   // Three sample skills that ship a loop, so each of the Start sheet's sample cards has one to start.

@@ -252,13 +252,13 @@ runx's loops meet them in code:
 - A loop's runs act under the authority its file names, or the workspace's
   standing one. A revision that would widen what it calls, its authority or
   its policy waits for a start.
-- Each wake reserves from the day's budget (`policy.spend.per_day_usd`, zero
-  when absent), so a loop that calls a priced operation needs one.
-- An unattended wake runs only on a model runx can bound: one priced with
-  `agent.input_price` and `agent.output_price`, or served on this machine.
-  When the model charges, the loop needs a day budget too, since each wake's
-  money limit is its share of it, and each of its model calls is held against
-  that limit before it's sent.
+- A loop's day limit, `policy.spend.per_day_usd`, is its switch. Above zero,
+  it meters the loop's runs: each wake, check and person's run is held to
+  what's left of it, and each of their model calls is held against that before
+  it's sent, so the model needs a price (`agent.input_price` and
+  `agent.output_price`) or to be served on this machine. Zero, or none, meters
+  nothing, and any model set up works their turns. A call that quotes a
+  charge, such as a priced connector's, still needs a limit that covers it.
 - A failed wake is tried again on a ladder (`policy.retry`), and failures in
   a row pause the loop for the person, three by default
   (`policy.on_failure.pause_after`).

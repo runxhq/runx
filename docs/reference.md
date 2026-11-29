@@ -302,15 +302,12 @@ driver.attached default` gives it every skill nothing names one for. Each is
 read only from a home `RUNX_HOME` or the person's home directory names, never
 from a workspace's `.runx`, and applies to the calls made after it: a child's
 driver is fixed as it starts and recorded on it. A child no driver is set to
-work, or one runx can't (no model set up, a model with no price that isn't
-served on this machine, or one that charges where the session states no money
-limit), ends its turn failed, saying what would let it, so its call ends and
-the host can make it again once the person has. runx works a child's turn as it
-works a run nobody watches: within the session's authority, and a model that
-charges within the money limit of the saved authority the session runs under.
-`runx config set driver.spend unbounded` is the person's word that it may
-spend with no limit where the session states none; a limit the session does
-state still bounds it.
+work, or one runx can't (no model set up, or, where a money limit meters the
+session, a model with no price that isn't served on this machine), ends its
+turn failed, saying what would let it, so its call ends and the host can make
+it again once the person has. runx works a child's turn as it works any run:
+within the session's authority, metered within the money limit of the saved
+authority the session runs under, and unmetered where it states none.
 The host reads such a child's open turn only as its skill and method, never its
 brief. A session whose process ends with a call whose child runx works still
 waiting is taken further by the always-on runx, which closes it once its calls
@@ -625,10 +622,6 @@ through. `runx config unset <key>` returns a setting to runx's default.
   turns of an attached session's child where no `driver.skill.<skill>` names
   one: nobody, so its call ends saying so, or runx's own driver (see an
   attached session, below);
-- `driver.spend` (`bounded` or `unbounded`, default `bounded`): how runx's
-  driver spends working an attached session's children on a model that
-  charges: within a money limit the session states, or, `unbounded`, with
-  none where it states none;
 - `browser.network` (`open` or `held`, default `open`): what a browser
   binding's pages may send. `open` lets them send what a person's browser
   would. `held` does too until the agent first clicks, fills or selects on a
@@ -757,10 +750,11 @@ it's sent (every byte it sends at the input price, and its whole output cap at
 the output price), and settles at what the provider counted; a call the limit
 can't cover isn't sent. Every call runx's driver makes is in the run's record,
 `runx history <run-id>`, with what the model wrote, its reasoning when the
-provider returns it, its tokens and what it cost. A loop's wake, which nobody
-watches, runs only on a model runx can bound: one that's priced or served on
-this machine, and, when it charges, within the loop's
-`policy.spend.per_day_usd`.
+provider returns it, its tokens and what it cost. A run with a money limit is
+metered: each of its model calls is held against the limit at its model's
+price, so its model needs one, or to be served on this machine. A run with none
+runs on any model set up. A loop's `policy.spend.per_day_usd` above zero meters
+its runs, each held to what's left of the day; zero, or none, meters nothing.
 
 Prepared context never asks for performative approval: it binds the selected
 skill, inputs, closure, and drift guards into the receipt. A

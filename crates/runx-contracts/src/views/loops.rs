@@ -460,7 +460,8 @@ pub struct LoopFileView {
     /// The saved authority its runs act under, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
-    /// The active daily spending limit in USD, including zero.
+    /// Its daily spending limit in USD, which meters its runs: absent when
+    /// its file says zero or nothing, which meters nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_day_usd: Option<f64>,
     /// The person's memory its runs read, each level as memory takes it:

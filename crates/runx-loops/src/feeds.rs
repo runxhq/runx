@@ -104,8 +104,9 @@ impl Loops {
             .iter()
             .any(|trigger| matches!(trigger, Trigger::Feed { .. }))
         {
+            // A feed's read buys nothing: its money limit is zero.
             let authority = self
-                .authority(file, None, 0, now)
+                .authority(file, None, Some(0), now)
                 .map_err(LoopError::Refused)?;
             let authority = connections.map_or_else(
                 || authority.clone(),
@@ -181,7 +182,7 @@ impl Loops {
             .transpose()
             .map_err(|error| LoopError::json("a feed's cursor", &error))?;
         let authority = self
-            .authority(&file, None, 0, crate::now())
+            .authority(&file, None, Some(0), crate::now())
             .map_err(LoopError::Refused)?;
         let authority = state
             .active

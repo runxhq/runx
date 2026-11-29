@@ -660,7 +660,11 @@ impl Loops {
             });
         }
         let (day, start, end) = file.day_zone().day_bounds(now)?;
-        let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
+        let reserved = file
+            .policy
+            .spend
+            .per_day_micro_usd()
+            .map(|limit| state.left_today(limit, &day));
         let authority = match self.authority(file, Some(&bound.owner), reserved, now) {
             Ok(authority) => authority,
             Err(why) => return Ok(couldnt(why)),
@@ -781,15 +785,13 @@ impl Loops {
                 &now_text,
             )?);
         }
-        // A wake runs with nobody watching: each turn only on a model that
-        // costs nothing, read at that turn.
         let request = self.request(
             &bound,
             &run,
             &file.inputs,
             current_context,
             authority,
-            DrivePolicy::unattended(),
+            DrivePolicy::Inline { max_rounds: None },
         )?;
         let claim = HostEvents {
             host: HostName::new(crate::records::HOST)?,
@@ -1167,27 +1169,25 @@ impl Loops {
             .iter()
             .any(|waited| matches!(waited.request, ResolutionRequest::Turn { .. }));
         let waits = match standing.waits(&judged) {
-            RunWaits::Turn if owns_a_turn && self.turn_is_persons(standing.run.driven) => {
-                RunWaits::Person
-            }
+            RunWaits::Turn if owns_a_turn && self.turn_is_persons(standing) => RunWaits::Person,
             waits => waits,
         };
         Ok((waits, judged))
     }
 
-    /// Whether `request`, which a run waits on, is the person's to answer
-    /// here, `driven` saying whether a driver holds the run: the run's own
-    /// rule, and a model's turn where [`Self::turn_is_persons`] says.
-    pub(crate) fn persons(&self, request: &ResolutionRequest, driven: bool) -> bool {
-        runx_runtime::run_record::persons(request, driven)
-            || (matches!(request, ResolutionRequest::Turn { .. }) && self.turn_is_persons(driven))
+    /// Whether `request`, which the run `standing` says waits on it, is the
+    /// person's to answer here: the run's own rule, and a model's turn where
+    /// [`Self::turn_is_persons`] says.
+    pub(crate) fn persons(&self, request: &ResolutionRequest, standing: &RunStanding) -> bool {
+        runx_runtime::run_record::persons(request, standing.run.driven)
+            || (matches!(request, ResolutionRequest::Turn { .. }) && self.turn_is_persons(standing))
     }
 
     /// The loop's one rule of whose a model's turn is: the loop's own to
-    /// drive on a model whose spend runx can bound, and the person's while
-    /// nothing drives it on any other, since only the person can drive it.
-    fn turn_is_persons(&self, driven: bool) -> bool {
-        !driven && self.bounded_model().is_err()
+    /// drive on a model that can work it, and the person's while nothing
+    /// drives it on any other, since only the person can drive it.
+    fn turn_is_persons(&self, standing: &RunStanding) -> bool {
+        !standing.run.driven && self.unworkable(standing.money_limit.is_some()).is_some()
     }
 
     /// How run `run`, whose `standing` says it's sealed with nothing it
@@ -1303,11 +1303,6 @@ impl Loops {
         }
     }
 
-    /// Drive a waiting run on: at its time, or at a model's turn, resumed
-    /// with nothing new; after its process died, started again by its id,
-    /// which continues it from its record. Either way its turns are driven
-    /// as nobody's watching: each only on a model whose spend runx can bound,
-    /// read at that turn.
     /// Whether an open run is driven on now: when the time it waits for
     /// came, a model's turn waits, an answer nothing took, or no process
     /// drives it, unless the host is giving way, whose next drives it on.
@@ -1320,8 +1315,11 @@ impl Loops {
             }
     }
 
-    /// Drive an open run on. One the host's giving way stopped stays where it
-    /// is, for the host that comes next: that's no trouble of the pass's.
+    /// Drive an open run on: at its time, or at a model's turn, resumed with
+    /// nothing new; after its process died, started again by its id, which
+    /// continues it from its record. One the host's giving way stopped stays
+    /// where it is, for the host that comes next: that's no trouble of the
+    /// pass's.
     pub(crate) fn drive_on(
         &self,
         run: &str,
@@ -1343,7 +1341,7 @@ impl Loops {
                     receipt_dir: None,
                     env: self.env.clone(),
                     cwd: self.cwd.clone(),
-                    drive: DrivePolicy::unattended(),
+                    drive: DrivePolicy::Inline { max_rounds: None },
                     package_digest: None,
                     closure_digest: None,
                 }),
@@ -1436,37 +1434,15 @@ impl Loops {
         Ok(found.filter(|found| !found.is_null()))
     }
 
-    /// What unattended wakes' model costs, when runx can bound it: priced
-    /// by the operator, or served on this machine (control.md §3). The
-    /// runtime checks it again at every turn.
-    pub(crate) fn bounded_model(&self) -> Result<runx_runtime::Pricing, String> {
-        let config = runx_runtime::load_drive_config(&self.env, &self.cwd)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| {
-                "no model is set up for unattended wakes: set agent.provider and agent.model with `runx config set`".to_owned()
-            })?;
-        config.pricing.ok_or_else(|| {
-            format!(
-                "unattended wakes run only on a model whose spend runx can bound, and {} on {} has no price: set agent.input_price and agent.output_price, in US dollars per million tokens, or point it at a model served on this machine",
-                config.model,
-                config.provider.as_str()
-            )
-        })
-    }
-
-    /// Whether a wake of `file` can run with nobody watching: on a model
-    /// whose spend runx can bound, and, when that model charges, within the
-    /// loop's day budget, which every wake's money limit is a share of.
-    fn unattended(&self, file: &LoopFile) -> Result<(), String> {
-        let pricing = self.bounded_model()?;
-        if pricing != runx_runtime::Pricing::default() && file.policy.spend.per_day_micro_usd() == 0
-        {
-            return Err(
-                "its model charges, and the loop has no day budget to bound it: set policy.spend.per_day_usd in its file"
-                    .to_owned(),
-            );
-        }
-        Ok(())
+    /// Why runx can't work a loop's model turns now, for a run that
+    /// `metered` says a money limit meters ([`runx_runtime::turn_model`]):
+    /// none when it can. A model's config moves with no commit, so it's read
+    /// again each time, and the runtime reads it again at every turn.
+    pub(crate) fn unworkable(&self, metered: bool) -> Option<String> {
+        runx_runtime::load_drive_config(&self.env, &self.cwd)
+            .map_err(|error| error.to_string())
+            .and_then(|config| runx_runtime::turn_model(config, metered))
+            .err()
     }
 
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
@@ -1483,13 +1459,13 @@ impl Loops {
     }
 
     /// The authority a loop's runs act under: the saved authority its file
-    /// names, else the workspace's standing one, its spend bounded by what
-    /// the run reserved.
+    /// names, else the workspace's standing one, its spend held to what the
+    /// run `reserved` of a day's limit that meters it.
     pub(crate) fn authority(
         &self,
         file: &LoopFile,
         owner: Option<&str>,
-        reserved: u64,
+        reserved: Option<u64>,
         now: DateTime<Utc>,
     ) -> Result<Option<RunAuthority>, String> {
         let paths = runx_runtime::RunxPaths::resolve(&self.env, &self.cwd);
@@ -1536,16 +1512,18 @@ impl Loops {
             .map_err(|error| format!("its commands' terms: {error}"))?,
             None => authority,
         };
-        authority.max_spend_micro_usd = Some(
-            authority
-                .max_spend_micro_usd
-                .map_or(reserved, |limit| limit.min(reserved)),
-        );
+        if let Some(reserved) = reserved {
+            authority.max_spend_micro_usd = Some(
+                authority
+                    .max_spend_micro_usd
+                    .map_or(reserved, |limit| limit.min(reserved)),
+            );
+        }
         Ok(Some(authority))
     }
 
     /// The request that continues run `run`, which takes its inputs and its
-    /// context from its record, its turns driven as nobody's watching.
+    /// context from its record, its turns driven by runx.
     fn continuation(&self, bound: &Bound, run: &str) -> Result<SkillRunRequest, LoopError> {
         self.request(
             bound,
@@ -1553,7 +1531,7 @@ impl Loops {
             &Map::new(),
             Vec::new(),
             None,
-            DrivePolicy::unattended(),
+            DrivePolicy::Inline { max_rounds: None },
         )
     }
 
@@ -1736,8 +1714,11 @@ impl Loops {
             activating,
         )
         .map_err(|error| LoopError::Refused(error.to_string()))?;
+        let metered = authority
+            .as_ref()
+            .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
         if setup.needs_model
-            && let Err(guidance) = self.unattended(file)
+            && let Some(guidance) = self.unworkable(metered)
         {
             setup
                 .requirements
@@ -2202,7 +2183,11 @@ impl Loops {
             )));
         };
         let (day, start, end) = file.day_zone().day_bounds(now)?;
-        let reserved = state.left_today(file.policy.spend.per_day_micro_usd(), &day);
+        let reserved = file
+            .policy
+            .spend
+            .per_day_micro_usd()
+            .map(|limit| state.left_today(limit, &day));
         let authority = self
             .authority(&file, Some(&bound.owner), reserved, now)
             .map_err(LoopError::Refused)?;
@@ -2248,22 +2233,13 @@ impl Loops {
             current_context.extend(crate::goal::last_checked(name, state, &file, &now_text)?);
         }
         current_context.extend_from_slice(told);
-        // A run a person drives at their terminal is theirs, driven on the
-        // model they have; one its host drives, nobody watches.
         let request = self.request(
             &bound,
             &run,
             &inputs,
             current_context,
             authority,
-            if here {
-                DrivePolicy::Inline {
-                    max_rounds: None,
-                    bounded_only: false,
-                }
-            } else {
-                DrivePolicy::unattended()
-            },
+            DrivePolicy::Inline { max_rounds: None },
         )?;
         let claim = HostEvents {
             host: HostName::new(crate::records::HOST)?,
@@ -2396,12 +2372,11 @@ mod tests {
         runx_contracts::Actor::person_at_terminal("kam".into())
     }
 
-    /// An unattended wake runs only on a model whose spend runx can bound,
-    /// and, when that model charges, within its loop's day budget, which
-    /// every wake's money limit is a share of (control.md §3). A budget its
-    /// file names as zero, or names none of, is nothing to spend.
+    /// A loop's day limit is its switch: above zero, it meters each of its
+    /// runs, whose model then needs a price; zero, or none, meters nothing,
+    /// and any model set up works their turns (control.md §3).
     #[test]
-    fn an_unattended_wake_needs_a_bounded_model_and_a_budget_when_it_charges()
+    fn a_loops_day_limit_meters_its_runs_and_zero_or_none_meters_nothing()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -2454,12 +2429,23 @@ mod tests {
                 .ok_or("no active file")??)
         };
         let (plain, budgeted, zero) = (file("plain")?, file("budgeted")?, file("zero")?);
+        let metered = |file: &LoopFile| -> Result<bool, String> {
+            Ok(loops
+                .authority(
+                    file,
+                    None,
+                    file.policy.spend.per_day_micro_usd(),
+                    Utc::now(),
+                )?
+                .is_some_and(|authority| authority.max_spend_micro_usd.is_some()))
+        };
+        assert!(!metered(&plain)? && !metered(&zero)?, "nothing meters them");
+        assert!(metered(&budgeted)?);
 
-        for file in [&plain, &zero] {
-            let unpriced = loops.unattended(file).err().unwrap_or_default();
-            assert!(unpriced.contains("has no price"), "{unpriced}");
-        }
-
+        // Gemini with no price works a run nothing meters, and no metered one.
+        assert_eq!(loops.unworkable(false), None);
+        let unpriced = loops.unworkable(true).unwrap_or_default();
+        assert!(unpriced.contains("has no price"), "{unpriced}");
         runx_runtime::write_runx_config_file(
             &home.join("config.json"),
             &runx_runtime::RunxConfigFile {
@@ -2475,11 +2461,7 @@ mod tests {
                 ..runx_runtime::RunxConfigFile::default()
             },
         )?;
-        for file in [&plain, &zero] {
-            let unbudgeted = loops.unattended(file).err().unwrap_or_default();
-            assert!(unbudgeted.contains("no day budget"), "{unbudgeted}");
-        }
-        assert_eq!(loops.unattended(&budgeted), Ok(()));
+        assert_eq!(loops.unworkable(true), None, "priced, it meters");
         Ok(())
     }
 

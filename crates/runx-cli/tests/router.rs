@@ -829,7 +829,6 @@ fn drive_rounds_need_explicit_drive_consent() {
             skill.drive,
             runx_runtime::DrivePolicy::Inline {
                 max_rounds: Some(2),
-                bounded_only: false,
             }
         );
     }

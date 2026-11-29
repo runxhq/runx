@@ -128,8 +128,8 @@ impl Loops {
             crate::pass::stored_inputs(&inputs).map_err(|error| refuse(error.to_string()))?;
         runx_runtime::check_method_inputs(&bound.skill_path, &goal.evaluator.method, &inputs)
             .map_err(|why| refuse(format!("its inputs don't validate: {why}")))?;
-        // A check runs with nobody watching and may spend nothing: a turn it
-        // opens runs only on a model that costs nothing.
+        // A check's turns are worked as its loop's runs' are, and metered as
+        // they are.
         if runx_runtime::method_opens_turns(
             &self.env,
             &self.cwd,
@@ -138,14 +138,17 @@ impl Loops {
         )
         .map_err(refuse)?
         {
-            match self.bounded_model() {
-                Ok(pricing) if pricing == runx_runtime::Pricing::default() => {}
-                Ok(_) => {
-                    return Err(refuse(
-                        "it opens a model's turn, and a check runs only on a model that costs nothing, such as one served on this machine".to_owned(),
-                    ));
-                }
-                Err(why) => return Err(refuse(format!("it opens a model's turn, and {why}"))),
+            let metered = self
+                .authority(
+                    file,
+                    None,
+                    file.policy.spend.per_day_micro_usd(),
+                    crate::now(),
+                )
+                .map_err(refuse)?
+                .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
+            if let Some(why) = self.unworkable(metered) {
+                return Err(refuse(format!("it opens a model's turn, and {why}")));
             }
         }
         if let Some(revise) = &goal.revise {
@@ -385,18 +388,27 @@ impl Loops {
             let (day, _, _) = file.day_zone().day_bounds(now)?;
             // A run of the loop's own skill reads the memory its file
             // declares; another skill's evaluator acts under the loop's
-            // authority alone. Either way it changes nothing and spends
-            // nothing: it reserves none of the day's budget, which stays the
-            // wakes'.
+            // authority alone. Either way it changes nothing, and, where the
+            // loop's day limit meters its runs, it's held to what's left of
+            // the day as they are.
             let owner = (goal.evaluator.skill == file.calls.skill)
                 .then_some(evaluator.bound.owner.as_str());
+            let reserved = file
+                .policy
+                .spend
+                .per_day_micro_usd()
+                .map(|limit| state.left_today(limit, &day));
             let authority = self
-                .authority(file, owner, 0, now)
+                .authority(file, owner, reserved, now)
                 .map_err(LoopError::Refused)?
                 .map(|mut authority| {
                     authority.effects = Effects::None;
                     authority
                 });
+            let reserved = authority
+                .as_ref()
+                .and_then(|authority| authority.max_spend_micro_usd)
+                .unwrap_or_default();
             let run = runx_runtime::run_record::mint_run_id(&goal.evaluator.skill)
                 .map_err(|error| LoopError::Runtime(error.to_string()))?;
             let ran = RecordEvent::Ran {
@@ -404,7 +416,7 @@ impl Loops {
                 method: goal.evaluator.method.clone(),
                 by: by.clone(),
                 revision,
-                reserved_micro_usd: 0,
+                reserved_micro_usd: reserved,
                 day,
                 at: stamp(now),
                 goal: Some(GoalRun::Check {
@@ -432,7 +444,7 @@ impl Loops {
                 &inputs,
                 current_context,
                 authority,
-                DrivePolicy::unattended(),
+                DrivePolicy::Inline { max_rounds: None },
             )?;
             let claim = HostEvents {
                 host: HostName::new(crate::records::HOST)?,
