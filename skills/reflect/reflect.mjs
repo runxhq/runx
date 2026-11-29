@@ -365,7 +365,13 @@ export function historyEntry(to, acts) {
   };
 }
 
-export async function survey(ctx, { reader, until: given }) {
+export async function survey(ctx, { reader: given_reader, until: given }) {
+  // Who reflects: the reader given, else the loop that woke it, so two
+  // reflections, from one template or not, never move each other's mark.
+  const reader = given_reader ?? (ctx.context?.current ?? []).find((entry) => entry.type === "runx.loop.wake")?.data?.loop;
+  if (typeof reader !== "string" || reader === "") {
+    throw new Error("reader names who reflects, and no loop woke this reflection to name its own");
+  }
   // A window ends when it's given, or now: a loop's wake reads up to its time.
   const until = given ?? new Date(await ctx.now()).toISOString();
   let calls = 0;
@@ -560,6 +566,7 @@ export async function survey(ctx, { reader, until: given }) {
   const subject = { ref: `runx/reflect/window/${reader}`, revision };
   const { criteria } = await tool("verdict.criteria", { criteria: checksOf({ resistance, unheld, sampled }) });
   return {
+    reader,
     criteria,
     subject,
     head,

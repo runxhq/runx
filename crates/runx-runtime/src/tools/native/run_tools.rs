@@ -167,7 +167,7 @@ static READ: TypedNativeCapability<RunReadInput, RunReadOutput> = TypedNativeCap
     CapabilityDefinition {
         id: "run.read",
         source: "runx-runtime/runs",
-        summary: "Read one run's record: how it stands or ended and why, what it waits on, and its events and its child runs' in commit order, or with events: false only the first two.",
+        summary: "Read one run's record: how it stands or ended and why, what it returned once it ended, what it waits on, and its events and its child runs' in commit order, or with events: false none of its events.",
         effect: CapabilityEffect::Read,
         approval: CapabilityApproval::None,
         artifacts: CapabilityArtifacts::Named {

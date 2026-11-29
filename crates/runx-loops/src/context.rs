@@ -323,6 +323,10 @@ pub(crate) fn about(
                 "run": run,
                 "result": format!("larger than fits here: run_read reads {run} whole"),
             }),
+            runx_runtime::run_record::Returned::LocalOnly => json!({
+                "run": run,
+                "result": "labelled local_only: runx shows it to the person, and gives it to no model",
+            }),
         };
         summary.push_str(", and what its last run returned");
     }

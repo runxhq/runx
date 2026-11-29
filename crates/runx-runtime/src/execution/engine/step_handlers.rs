@@ -794,21 +794,16 @@ pub(crate) fn child_chain_at(
             None => crate::identity::skill_identity(&package, &options.env).map_err(refused)?,
         };
         return Ok((
-            vec![
-                options
-                    .placed(crate::identity::ChainLink::of(&identity, &package).map_err(refused)?),
-            ],
+            vec![crate::identity::ChainLink::of(&identity, &package).map_err(refused)?],
             true,
         ));
     };
     if package.package_root == parent.root {
         return Ok((chain, true));
     }
-    let link = options.placed(
-        parent
-            .child(&reference, &package, signed, &options.env)
-            .map_err(refused)?,
-    );
+    let link = parent
+        .child(&reference, &package, signed, &options.env)
+        .map_err(refused)?;
     let inherits_context = link.package == parent.package;
     chain.push(link);
     Ok((chain, inherits_context))
@@ -877,7 +872,6 @@ where
         receipt_signature: parent.receipt_signature.clone(),
         effects: parent.effects.clone(),
         call_stops: parent.call_stops.clone(),
-        stream_scope: parent.stream_scope.clone(),
         reads: parent.reads.clone(),
         rules: parent.rules.clone(),
         goal: parent.goal.clone(),

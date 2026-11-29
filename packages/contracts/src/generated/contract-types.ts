@@ -4113,6 +4113,12 @@ export type RunReadContract = {
   readonly events: readonly RunEventRecordContract[];
   /** Whether events past this page exist now. */
   readonly more: boolean;
+  /** What the run returned, once it ended with a result: the exact public result recorded at seal, as a run's view carries it. */
+  readonly result?: JsonValue;
+  /** A step of the run read what's labelled `local_only`, so `result` is absent: what it returned is shown to the person in runx, and given to no model. */
+  readonly result_local_only?: true;
+  /** The result was recorded at seal but is larger than a run's view carries, so `result` is absent: the run's view says the same. */
+  readonly result_too_large?: true;
   readonly run: RunReadSummaryContract;
   readonly schema: RunReadSchemaContract;
   /** Each open turn of a child another driver works than its root's, never its invocation. */

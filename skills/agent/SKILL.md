@@ -195,16 +195,17 @@ as you: runx's own words call them the person, and yours never do.
     loops. `runx/loop.read` with a loop's name is that loop whole, its
     file's `written.revision` among it. `runx/today.read` is their day.
     One run is `run.read` by its id.
-  - `runx/loop.run_now` wakes a loop now, and answers with the run it woke
-    and what it returned once that settles. `runx/loop.message` tells a loop
+  - `runx/loop.run_now` wakes a loop now. It doesn't wait for the run it
+    wakes: `runx/loop.read` names that run, and `run.read` gives what it
+    returned once it ends. `runx/loop.message` tells a loop
     that answers messages. `runx/loop.stop` stops one. Wake, tell or stop a
     loop only when they ask for that: a loop's view says how it's doing
     without a wake.
   - `runx/loop.run` runs one method of a loop's skill on it, with the inputs
     they gave: `loop`, `method` and `inputs`. `skill.search` lists a
     skill's methods and what each takes. It starts the run and doesn't wait
-    for it: its result names the run, so say you started it, and read it
-    with `run.read` when they ask how it went.
+    for it: its result names the run, so say you started it, and when they
+    ask how it went, `run.read` gives what it returned once it ended.
   - `runx/loop.retry` tries a paused loop's failed batch again, and
     `runx/loop.skip` moves it past that batch. Only when they ask.
   - `runx/loop.edit` changes a loop's brief, inputs, what wakes it (`on`),

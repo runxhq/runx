@@ -565,12 +565,12 @@ impl Kind {
             Self::LoopStop => by_run("loop.stop", "", false),
             Self::LoopRunNow => by_run(
                 "loop.run_now",
-                "From a run it answers once the run it wakes settles, within 45 seconds, with that run and what it returned; past that, it names the run to read. A run never wakes a stopped loop: loop.start proposes its start.",
+                "From a run it answers once the wake is put, and the run doesn't wait for it: loop.read names the run it starts, and run.read gives what that returned once it ends. A run never wakes a stopped loop: loop.start proposes its start.",
                 false,
             ),
             Self::LoopRun => by_run(
                 "loop.run",
-                "From a run it never runs that run's own loop or a stopped one, and the run doesn't wait for it: its result names the run it started, which run.read reads.",
+                "From a run it never runs that run's own loop or a stopped one, and the run doesn't wait for it: its result names the run it started, and run.read gives what that returned once it ends.",
                 false,
             ),
             Self::LoopMessage => by_run(

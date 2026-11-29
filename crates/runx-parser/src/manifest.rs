@@ -201,9 +201,12 @@ pub fn validate_method_manifest(
             else {
                 continue;
             };
+            // A configuration is a call of its skill, which writes the record
+            // whoever runs it: so a person runs it as a standalone run.
             let valid = methods.get(configure.as_str()).is_some_and(|configured| {
                 configure.as_str() != name
                     && configured.prerequisites.is_empty()
+                    && configured.allows_launch(runx_contracts::views::SkillLaunch::Run)
                     && configured
                         .inputs
                         .get(input.as_str())
@@ -214,7 +217,7 @@ pub fn validate_method_manifest(
                         .is_some_and(|field| field.input_type == "integer")
             });
             if !valid {
-                return Err(FIELDS.validation_error(format!("methods.{name}.prerequisites: configure must name a separate setup method with inputs {input} (string) and {version_input} (integer)")));
+                return Err(FIELDS.validation_error(format!("methods.{name}.prerequisites: configure must name a separate setup method a person runs as a standalone run, with inputs {input} (string) and {version_input} (integer)")));
             }
         }
     }

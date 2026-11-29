@@ -2168,13 +2168,20 @@ where
         // out can be shown neither allowed nor current.
         let today = self.child_today(call, &skill);
         let now = options.clock.now();
+        // A result is reused only for a child given the same context: what
+        // the call passes and what the child inherits, as it would start now.
+        let given = today
+            .as_ref()
+            .map_or((call.context.as_slice(), &[][..]), |today| {
+                (today.current_context.as_slice(), today.historical_context)
+            });
         reuse::decide(
             store,
             reuse::identity(
                 &skill,
                 &call.step.inputs,
                 call.act.as_ref(),
-                (&call.context, options.stream_scope.as_ref()),
+                given,
                 &options.env,
             ),
             workflow,
@@ -2222,6 +2229,11 @@ where
         // What the child is given, as the child run itself starts with it.
         let current_context =
             super::step_handlers::child_context(options, inherits_context, &call.context);
+        let historical_context = if inherits_context {
+            options.historical_context.as_slice()
+        } else {
+            &[]
+        };
         Ok(crate::execution::reuse::Today {
             input_paths: options.input_paths.for_child(&call.step.inputs),
             options,
@@ -2229,6 +2241,7 @@ where
             skill,
             act: call.act.as_ref(),
             current_context,
+            historical_context,
             run_id: options.run.child_id(&call.step.id),
             authority: crate::RunAuthority::of_child(
                 options.run_authority.clone(),
@@ -3263,13 +3276,20 @@ where
                 }
                 StepKind::Operation(target)
             }
-            CallTarget::Skill { skill, method, .. } => {
+            CallTarget::Skill {
+                skill,
+                method,
+                bound,
+            } => {
                 // `act` is never a skill input: it is why the skill is run.
                 act = inputs
                     .to_mut()
                     .shift_remove("act")
                     .map(|value| CallAct::parse(&value))
                     .transpose()?;
+                if bound.is_some() {
+                    self.refuse_undeclared(target, &inputs)?;
+                }
                 // A script's name for a skill runs as the allowance names it.
                 let listed = self.listed_as(skill.as_str());
                 let skill = listed.as_deref().unwrap_or(skill.as_str());
@@ -3819,6 +3839,35 @@ where
     }
 
     /// Whether a load of this turn offers `target`.
+    /// A bound method's call gives only the inputs the method declares: one
+    /// it doesn't take is refused, naming those it does, so a call never
+    /// runs as though an input its caller named had applied.
+    fn refuse_undeclared(&self, target: &CallTarget, inputs: &JsonObject) -> Result<(), String> {
+        let loads = self.loads().map_err(|error| error.to_string())?;
+        let Some(JsonValue::Object(properties)) = loads
+            .iter()
+            .flat_map(|load| load.tools.iter())
+            .find(|tool| &tool.target == target)
+            .and_then(|tool| tool.input_schema.get("properties"))
+        else {
+            return Ok(());
+        };
+        let Some(name) = inputs.keys().find(|name| !properties.contains_key(*name)) else {
+            return Ok(());
+        };
+        let takes = properties
+            .keys()
+            .map(String::as_str)
+            .filter(|input| *input != "act")
+            .collect::<Vec<_>>();
+        let takes = match takes.as_slice() {
+            [] => "it takes none".to_owned(),
+            [one] => format!("its one input is {one}"),
+            [rest @ .., last] => format!("its inputs are {} and {last}", rest.join(", ")),
+        };
+        Err(format!("{} takes no input {name}: {takes}", label(target)))
+    }
+
     fn loaded_offers(&self, target: &CallTarget) -> Result<bool, RuntimeError> {
         Ok(self
             .loads()?

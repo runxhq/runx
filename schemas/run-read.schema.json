@@ -19,6 +19,19 @@
       "description": "Whether events past this page exist now.",
       "type": "boolean"
     },
+    "result": {
+      "description": "What the run returned, once it ended with a result: the exact public result recorded at seal, as a run's view carries it."
+    },
+    "result_local_only": {
+      "const": true,
+      "description": "A step of the run read what's labelled `local_only`, so `result` is absent: what it returned is shown to the person in runx, and given to no model.",
+      "type": "boolean"
+    },
+    "result_too_large": {
+      "const": true,
+      "description": "The result was recorded at seal but is larger than a run's view carries, so `result` is absent: the run's view says the same.",
+      "type": "boolean"
+    },
     "run": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RunReadSummary"
     },

@@ -4,8 +4,7 @@
 # read, applied and kept.
 calls: .#reflect
 brief: Read what this workspace's runs did since the last reflection, keep what holds up, and propose fixes proven by their cases.
-inputs:
-  reader: daily
+# Its mark is kept under the loop's own name.
 on:
   - {every: 1d}
 # It reads the workspace's memory, never the person's, keeps what it finds,

@@ -13,7 +13,7 @@ methods:
   reflect:
     description: Read the record since this reader's mark, judge it against the checks survey lays out first, and decide the window by the one rule. Diagnosis and the purpose-only question are each a fresh turn; everything else is code.
     inputs:
-      reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, description: "Who reflects, such as a loop. Marks are per reader." }
+      reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, optional: true, description: "Who reflects. Marks are per reader. The loop's own name when a loop wakes it and none is given." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
     result_from: [documents, judge, propose, promote, observe, decide, decision, report, keep]
     steps:
@@ -110,7 +110,7 @@ methods:
         # whose own gate asks the person, and the mark, moved past the window
         # the verdict covers, remembering each cause it saw.
         script: { module: reflect.mjs, export: keep }
-        inputs: { reader: $input.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, histories: $steps.observe.histories, unwritten: $steps.observe.unwritten, verdict: $steps.decide.verdict, report: $steps.report.report }
+        inputs: { reader: $steps.survey.reader, survey: $steps.survey, proposals: $steps.propose.proposals, promotion: $steps.promote.promotion, observed: $steps.observe.observed, histories: $steps.observe.histories, unwritten: $steps.observe.unwritten, verdict: $steps.decide.verdict, report: $steps.report.report }
         calls:
           skills: [runx/memory#disable]
           tools: [data.digest]
@@ -217,7 +217,7 @@ methods:
   survey:
     description: Read the mark, the record since it, the workspace's standing memory and its revision, and lay out the checks before anything is judged. No model.
     inputs:
-      reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, description: "Who reflects, such as a loop. Marks are per reader." }
+      reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, optional: true, description: "Who reflects. Marks are per reader. The loop's own name when a loop wakes it and none is given." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now when none is given." }
     steps:
       - id: survey
@@ -230,6 +230,7 @@ methods:
         max_calls: 400
         effects: none
         outputs:
+          reader: { type: string, description: "Who reflects: the reader given, else the loop whose wake this is." }
           criteria: { type: object, packet: runx.criteria.v1, description: "One check per item, and survey's own, that every run was read to its end. The same record gives the same set, by digest." }
           subject: { type: object, description: "The window judged, { ref, revision }: its revision the digest of the window's runs and the workspace's HEAD." }
           head: { type: string, description: The workspace's HEAD commit the checks are bound to. }

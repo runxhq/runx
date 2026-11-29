@@ -8,11 +8,11 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome};
-use runx_runtime::{At, Read};
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
 use runx_runtime::registry::resolve::resolve_skill_path;
 use runx_runtime::run_record::{RunJudged, RunStanding, RunWaits};
-use runx_runtime::{HostEvents, HostName, RunAuthority, StreamScope};
+use runx_runtime::{At, Read};
+use runx_runtime::{HostEvents, HostName, RunAuthority};
 use serde_json::{Map, Value, json};
 
 use crate::clock;
@@ -146,15 +146,6 @@ fn names_absolute_path(value: &Value) -> bool {
         Value::Array(values) => values.iter().any(names_absolute_path),
         _ => false,
     }
-}
-
-/// A wake the person asked for, as it waits in a loop's inbox: its place
-/// there, and the record's version when it was put, after which the wake
-/// that takes it is recorded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wake {
-    position: u64,
-    after: u64,
 }
 
 impl Loops {
@@ -538,7 +529,6 @@ impl Loops {
         };
         let revision = state.active.clone().unwrap_or_default();
         let setup = match self.check_bound_setup(
-            name,
             file,
             &bound,
             state.connections.get(&revision),
@@ -689,12 +679,11 @@ impl Loops {
                 .into_iter()
                 .collect(),
         };
-        let scope = StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?;
         let version = state.version;
         let began = std::time::Instant::now();
         let started = self.driving(|| {
             self.orchestrator
-                .run_claimed(&request, Some(&bound.method), (claim, Some(scope)))
+                .run_claimed(&request, Some(&bound.method), claim)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });
@@ -1557,12 +1546,11 @@ impl Loops {
         // person's message, so it starts with what its steps run, and a call
         // its turn makes that lacks a connection asks them for it there.
         let activating = self.conversation() != Some(name);
-        self.check_bound_setup(name, file, &bound, connections, now, activating)
+        self.check_bound_setup(file, &bound, connections, now, activating)
     }
 
     fn check_bound_setup(
         &self,
-        name: &LoopName,
         file: &LoopFile,
         bound: &Bound,
         connections: Option<&runx_contracts::admission::ConnectionSelections>,
@@ -1596,10 +1584,7 @@ impl Loops {
             authority.as_ref(),
             &self.env,
             &self.cwd,
-            (
-                &StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?,
-                activating,
-            ),
+            activating,
         )
         .map_err(|error| LoopError::Refused(error.to_string()))?;
         if setup.needs_model
@@ -1799,50 +1784,18 @@ impl Loops {
         }
     }
 
-    /// The person's "run now": one wake, whether the loop runs or not, and
-    /// where it waits to be taken, which [`Loops::woken`] follows.
-    pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<Wake, LoopError> {
+    /// The person's "run now": one wake, whether the loop runs or not.
+    pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<(), LoopError> {
         self.require(name)?;
         let identity = fresh("manual")?;
-        let state = self.state_now(name)?;
-        let event = InboxEvent::Manual {
-            identity,
-            by: by.clone(),
-        };
-        match self.commit(name, &state, &[], Some(&event))? {
-            Committed::Done {
-                inbox: Some(position),
-            } => Ok(Wake {
-                position,
-                after: state.version,
-            }),
-            // A fresh identity is never in the inbox already.
-            _ => Err(LoopError::Runtime(format!(
-                "loop {name}'s wake went into no place in its inbox"
-            ))),
-        }
-    }
-
-    /// The run that took `wake` of loop `name` up, once one did: the wake
-    /// whose batch holds it. Only what was recorded since it was put is read.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the loop's record couldn't be read.
-    pub fn woken(&self, name: &LoopName, wake: Wake) -> Result<Option<String>, LoopError> {
-        let mut took = None;
-        self.each_fact_after(self.store(), name, wake.after, |_, event| {
-            if let RecordEvent::Woke {
-                run, from, through, ..
-            } = event
-                && took.is_none()
-                && (from..=through).contains(&wake.position)
-            {
-                took = Some(run);
-            }
-            Ok(())
-        })?;
-        Ok(took)
+        self.put(
+            name,
+            &InboxEvent::Manual {
+                identity,
+                by: by.clone(),
+            },
+        )
+        .map(drop)
     }
 
     /// Put `event` in loop `name`'s inbox, once for its identity.
@@ -2179,13 +2132,10 @@ impl Loops {
                 .into_iter()
                 .collect(),
         };
-        let scope = StreamScope::new(&bound.owner, name.as_str()).map_err(LoopError::Invalid)?;
-        let claimed = (claim, Some(scope));
         let started = if here {
-            self.orchestrator
-                .run_claimed(&request, Some(method), claimed)
+            self.orchestrator.run_claimed(&request, Some(method), claim)
         } else {
-            self.orchestrator.submit_claimed(&request, method, claimed)
+            self.orchestrator.submit_claimed(&request, method, claim)
         };
         let mut after = self.state_now(name)?;
         let ours = after.people.get(method).is_some_and(|live| live.run == run);

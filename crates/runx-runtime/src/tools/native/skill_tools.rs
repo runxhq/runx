@@ -296,23 +296,33 @@ pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String
     let named = held
         .iter()
         .filter(|weighed| weighed.offered && weighed.listed)
-        .map(|weighed| {
-            // Its methods by name, which the call names, then what it does.
+        .filter_map(|weighed| {
+            // Its methods by name, which the call names, then what it does:
+            // only those a call runs, never one its skill offers only to a
+            // loop, which this call refuses.
             let methods = weighed
                 .skill
                 .methods
                 .iter()
+                .filter(|method| {
+                    method.launches.as_ref().is_none_or(|launches| {
+                        launches.contains(&runx_contracts::views::SkillLaunch::Run)
+                    })
+                })
                 .map(|method| method.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            match weighed.skill.description.as_deref() {
+            if methods.is_empty() {
+                return None;
+            }
+            Some(match weighed.skill.description.as_deref() {
                 Some(summary) => format!(
                     "{} ({methods}: {})",
                     weighed.skill.name.as_str(),
                     summary.trim().trim_end_matches('.')
                 ),
                 None => format!("{} ({methods})", weighed.skill.name.as_str()),
-            }
+            })
         })
         .collect::<Vec<_>>();
     // The skills fit beside the words around them, the count of any left

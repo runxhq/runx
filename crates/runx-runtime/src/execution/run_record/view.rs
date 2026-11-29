@@ -30,11 +30,17 @@ const REPEATED_SHARE_BP: u32 = 2_500;
 pub enum Returned {
     Whole(runx_contracts::JsonValue),
     TooLarge,
+    /// A step of the run read what's labelled `local_only`, so what it
+    /// returned is shown to the person and given to no model.
+    LocalOnly,
 }
 
-/// What run `run_id` returned, at the moment `read` reads, once it sealed
-/// a result: whole when it's at most `most` bytes. None while it runs, or
-/// when it sealed none.
+/// What run `run_id` returned, as a model is given it, at the moment `read`
+/// reads, once it sealed a result: whole when it's at most `most` bytes, and
+/// never when a step of the run read what's labelled `local_only`, since
+/// what a run returns keeps the labels of every step it ran
+/// (`workflow_run_labels`). None while it runs, or when it sealed none. A
+/// person's view of the run reads it whole.
 ///
 /// # Errors
 ///
@@ -44,7 +50,21 @@ pub fn returned(
     run_id: &str,
     most: usize,
 ) -> Result<Option<Returned>, RunRecordError> {
-    sealed_result(read, super::validate_run_id(run_id)?, most)
+    let run_id = super::validate_run_id(run_id)?;
+    let Some(returned) = sealed_result(read, run_id, most)? else {
+        return Ok(None);
+    };
+    for recorded in read.read_stream::<RunEvent>(run_id)? {
+        if let RunEvent::Step(step) = recorded.event
+            && read
+                .blob_json::<super::RecordedStep>(&step.record)?
+                .labels
+                .is_local_only()
+        {
+            return Ok(Some(Returned::LocalOnly));
+        }
+    }
+    Ok(Some(returned))
 }
 
 /// The result run `run_id` sealed in `store`, read up to `most` bytes.
@@ -117,7 +137,7 @@ pub fn run_view(
         let (result, result_too_large) = match &traced.result {
             Some(Returned::Whole(result)) => (Some(result.clone()), false),
             Some(Returned::TooLarge) => (None, true),
-            None => (None, false),
+            Some(Returned::LocalOnly) | None => (None, false),
         };
         let driven = standing.run.driven;
         let waiting_since = glance
@@ -242,8 +262,9 @@ impl Traced {
 /// The most events one page of a trace takes.
 const TRACE_PAGE: usize = 500;
 
-/// The most bytes of a sealed result a view holds whole.
-const RESULT_MOST: usize = 256 * 1024;
+/// The most bytes of a sealed result a view, or a read of a run, holds
+/// whole.
+pub(super) const RESULT_MOST: usize = 256 * 1024;
 
 /// The run's steps as its events fold, with those of the runs its calls
 /// started, keyed by the order each attempt began.

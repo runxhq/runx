@@ -480,7 +480,6 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
                 runtime: "sha256:runtime".into(),
                 worker: None,
             },
-            stream_scope: None,
             ran_on: runx_contracts::RanOn::Local,
             created_at: "2026-11-22T00:00:00.000Z",
         })
@@ -634,7 +633,6 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
         prepared: None,
         purchase: None,
         implementation: &implementation,
-        stream_scope: None,
         ran_on: runx_contracts::RanOn::Local,
         created_at: "2026-11-25T00:00:00.000Z",
     })

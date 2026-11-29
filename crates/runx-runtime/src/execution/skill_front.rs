@@ -300,9 +300,6 @@ pub(crate) struct SkillRunOverrides {
     /// A host's appends that commit in the run's start (the loop contract's
     /// E1): a new run only, never a continuation.
     pub(crate) host_events: Option<crate::kernel::host_streams::HostEvents>,
-    /// The new run's scope for one package's streams (the loop contract's
-    /// E3); a continuation keeps the one it started with.
-    pub(crate) stream_scope: Option<crate::identity::StreamScope>,
     /// Native host services shared for the lifetime of a local server session.
     pub(crate) javascript: Option<crate::adapters::javascript::JavaScriptAdapter>,
     /// The registry reference the skill was resolved through, when its method
@@ -546,7 +543,6 @@ fn bind_pinned(
         let overrides = SkillRunOverrides {
             method: Some(plain::METHOD.to_owned()),
             host_events: overrides.host_events.clone(),
-            stream_scope: overrides.stream_scope.clone(),
             javascript: overrides.javascript.clone(),
             purchase: overrides.purchase.clone(),
             run_log: overrides.run_log.clone(),
@@ -555,7 +551,10 @@ fn bind_pinned(
         return bind_pinned(&request, &overrides, effects, paths, pins);
     };
     let method = selected_method(&manifest, overrides.method.as_deref())?.clone();
-    if !pins.continuation && overrides.stream_scope.is_none() {
+    // A host that claims a run's start in its own record (E1), as a loop's
+    // wake or person's run does, starts the methods its skill offers that
+    // host; any other start is a standalone run.
+    if !pins.continuation && overrides.host_events.is_none() {
         method
             .require_launch(runx_contracts::views::SkillLaunch::Run)
             .map_err(invalid)?;
@@ -1015,16 +1014,13 @@ fn bind_resolved(
         log.with_record(|record| {
             let waiting = record.setup.is_some();
             let recovery = (waiting && record.sealed.is_none()).then(|| {
-                let (authority, stream_scope) = match &record.origin {
+                let authority = match &record.origin {
                     crate::execution::run_record::Origin::Run(started) => {
-                        (started.run_authority.clone(), started.stream_scope.clone())
+                        started.run_authority.clone()
                     }
-                    _ => (request.run_authority.clone(), None),
+                    _ => request.run_authority.clone(),
                 };
-                (
-                    crate::RunAuthority::with_connections(authority, &record.connections),
-                    stream_scope,
-                )
+                crate::RunAuthority::with_connections(authority, &record.connections)
             });
             (waiting, recovery)
         })?
@@ -1034,13 +1030,11 @@ fn bind_resolved(
     // A started run keeps its admitted authority. Only a new submission or a
     // run waiting at its original prerequisites projects launch setup.
     let setup_context = match &prior_setup {
-        None if can_need_setup => Some((request.run_authority.as_ref(), None)),
-        Some((_, Some((authority, stream_scope)))) => {
-            Some((authority.as_ref(), stream_scope.as_ref()))
-        }
+        None if can_need_setup => Some(request.run_authority.as_ref()),
+        Some((_, Some(authority))) => Some(authority.as_ref()),
         _ => None,
     };
-    let setup = if let Some((authority, recorded_scope)) = setup_context {
+    let setup = if let Some(authority) = setup_context {
         crate::skill_package::project_launch_setup(
             loaded,
             &method.name,
@@ -1048,12 +1042,7 @@ fn bind_resolved(
             authority,
             workspace.env(),
             workspace.cwd(),
-            (
-                Some(&packages),
-                overrides.stream_scope.as_ref().or(recorded_scope),
-                false,
-                false,
-            ),
+            (Some(&packages), false, false),
         )
         .map_err(|error| invalid(error.to_string()))?
     } else {

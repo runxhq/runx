@@ -76,7 +76,13 @@ export async function read(ctx, input) {
   const until = new Date(
     dayEnd > Date.parse(as_of) ? dayEnd : Date.parse(as_of) + DAY_MS,
   ).toISOString();
-  const key = `brief:${input.reader}`;
+  // Whose places these are: the reader given, else the loop that woke it,
+  // so two briefs, from one template or not, never share their places.
+  const reader = input.reader ?? wake?.loop;
+  if (typeof reader !== "string" || reader === "") {
+    throw new Error("reader names whose places these are, and no loop woke this brief to name its own");
+  }
+  const key = `brief:${reader}`;
   const inspected = await call.operation("store/key.inspect", {
     stream: PLACES,
     key,

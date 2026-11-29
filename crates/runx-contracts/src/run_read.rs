@@ -37,6 +37,19 @@ pub struct RunRead {
     /// its invocation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<crate::WaitedTurn>,
+    /// What the run returned, once it ended with a result: the exact public
+    /// result recorded at seal, as a run's view carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<crate::JsonValue>,
+    /// The result was recorded at seal but is larger than a run's view
+    /// carries, so `result` is absent: the run's view says the same.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub result_too_large: bool,
+    /// A step of the run read what's labelled `local_only`, so `result` is
+    /// absent: what it returned is shown to the person in runx, and given to
+    /// no model.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub result_local_only: bool,
     pub events: Vec<RunEventRecord>,
     /// Opaque. Pass it as `--after` to read what follows.
     pub cursor: NonEmptyString,

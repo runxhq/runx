@@ -10,7 +10,8 @@ methods:
         type: string
         pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$"
         maxLength: 128
-        description: Whose places these are, such as the loop's name, so two briefs never take each other's mail or changes.
+        description: Whose places these are, so two briefs never take each other's mail or changes. A loop's own name when a loop wakes it and none is given.
+        optional: true
       mail:
         type: object
         description: The mailbox, by the mail connector it's reached through, as message takes it.

@@ -5,8 +5,8 @@
 # read from each source and what it couldn't.
 calls: .#brief
 brief: Each morning, tell the person what needs them in what arrived since the last brief, what's on the rest of their day, and what couldn't be read.
+# Its places are kept under the loop's own name.
 inputs:
-  reader: morning
   # google/gmail, nitrosend or any other mail connector message lists.
   mail: {connector: google/gmail}
   calendar_id: primary

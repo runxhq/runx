@@ -41,8 +41,6 @@ pub(crate) struct Executed {
     /// For a command that asks for a wake, while runx isn't on for its
     /// workspace, the host's line saying so: nothing wakes until it is.
     pub not_on: Option<String>,
-    /// The wake "run now" put, for a run's call to wait on (control.md §7).
-    pub wake: Option<(LoopName, runx_loops::Wake)>,
 }
 
 impl Executed {
@@ -250,7 +248,6 @@ pub(crate) fn execute(
     };
     let mut drive = None;
     let mut started = None;
-    let mut wake = None;
     let mut setup = Vec::new();
     let mut setup_revision = None;
     let mut connection = None;
@@ -547,18 +544,16 @@ pub(crate) fn execute(
                 &name,
                 &format!("run it once with `runx run {name}`"),
             )?;
-            let woke = loops.run_now(&name, &giver.actor()).map_err(fail)?;
+            loops.run_now(&name, &giver.actor()).map_err(fail)?;
             // The person's wake of a stopped loop runs it once: it says so,
             // and how the loop starts again.
-            let said = if stopped {
+            if stopped {
                 format!(
                     "{name} wakes now, once: it stays stopped, and `runx start {name}` starts it again"
                 )
             } else {
                 format!("{name} wakes now")
-            };
-            wake = Some((name, woke));
-            said
+            }
         }
         Command::LoopRun(RunArgs {
             name,
@@ -1065,136 +1060,6 @@ pub(crate) fn execute(
         not_on: asks_a_wake
             .then(|| crate::always_on::not_on_here(workspace))
             .flatten(),
-        wake,
-    })
-}
-
-/// What a wake came to, as a run's call is answered with it.
-pub(crate) struct Woken {
-    pub said: String,
-    pub run: Option<String>,
-    /// What the run returned, once it sealed.
-    pub result: Option<Value>,
-}
-
-/// What wake `wake` of loop `name` came to within `within`: the run that took
-/// it, and once that run settles, how it ended and what it returned, or what
-/// it waits on; past `within`, the run to read, or that none has taken the
-/// wake yet. Only the loop's record since the wake and the run's own standing
-/// are read, a little less often each time.
-///
-/// # Errors
-///
-/// Returns why the loop or the run couldn't be read.
-pub(crate) fn woken(
-    workspace: &WorkspaceEnv,
-    by: &Answerers,
-    name: &LoopName,
-    wake: runx_loops::Wake,
-    within: std::time::Duration,
-) -> Result<Woken, String> {
-    use runx_runtime::RunState;
-    let until = std::time::Instant::now() + within;
-    let mut pause = std::time::Duration::from_millis(50);
-    let mut waited = || {
-        let left = until.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            return false;
-        }
-        std::thread::sleep(pause.min(left));
-        pause = (pause * 2).min(std::time::Duration::from_secs(1));
-        true
-    };
-    let loops = crate::loops::open(workspace)?;
-    let run = loop {
-        if let Some(run) = loops.woken(name, wake).map_err(|error| error.to_string())? {
-            break run;
-        }
-        if !waited() {
-            return Ok(Woken {
-                said: format!(
-                    "{name} wakes now, and no run has taken the wake yet: run_list lists the run once one has"
-                ),
-                run: None,
-                result: None,
-            });
-        }
-    };
-    loop {
-        // A wake's commit starts its run, whose record may not be there yet.
-        let standing = runx_runtime::KernelStore::for_project(workspace.paths())
-            .map_err(runx_runtime::RunRecordError::from)
-            .and_then(|store| {
-                store.read(|read| {
-                    runx_runtime::run_record::run_standing(
-                        read,
-                        workspace.env(),
-                        workspace.cwd(),
-                        &run,
-                    )
-                })
-            });
-        match standing
-            .as_ref()
-            .map(|standing| (standing.run.state, standing.run.driven))
-        {
-            // A sealed run is read once its driver lets it go, as it does
-            // moments after the seal: before, a read of it reaches only the
-            // driver's inbox.
-            Ok((RunState::Sealed, false)) => return sealed_wake(workspace, by, name, run),
-            Ok((RunState::Paused, _)) => {
-                return Ok(Woken {
-                    said: format!("{name} woke as {run}, which waits on the person in runx"),
-                    run: Some(run),
-                    result: None,
-                });
-            }
-            // A wake's run going on, about to be driven, or sealed with its
-            // driver still finishing: looked at again.
-            Ok((RunState::Sealed, true) | (RunState::Running | RunState::Stopped, _))
-            | Err(runx_runtime::RunRecordError::UnknownRun { .. }) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-        if !waited() {
-            return Ok(Woken {
-                said: format!("{name} woke as {run}, which is still running: run_read reads it"),
-                run: Some(run),
-                result: None,
-            });
-        }
-    }
-}
-
-/// A woken run that sealed: how it ended, and what it returned, as its own
-/// record restores it.
-fn sealed_wake(
-    workspace: &WorkspaceEnv,
-    by: &Answerers,
-    name: &LoopName,
-    run: String,
-) -> Result<Woken, String> {
-    let sealed = crate::runtime::local_orchestrator(workspace.env())
-        .map_err(|error| error.to_string())?
-        .resume(&ResumeRequest {
-            run_id: run.clone(),
-            answers: runx_runtime::Answers {
-                document: ResumeDocument::default(),
-                by: by.clone(),
-            },
-            receipt_dir: None,
-            env: workspace.env().clone(),
-            cwd: workspace.cwd().to_path_buf(),
-            drive: DrivePolicy::HostDriven,
-            package_digest: None,
-            closure_digest: None,
-        })
-        .map_err(|error| error.to_string())?;
-    let output = serde_json::to_value(&sealed.output).map_err(|error| error.to_string())?;
-    let outcome = output["outcome"].as_str().unwrap_or("sealed");
-    Ok(Woken {
-        said: format!("{name} woke as {run}, which {outcome}"),
-        result: output.get("result").cloned(),
-        run: Some(run),
     })
 }
 

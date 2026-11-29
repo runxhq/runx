@@ -12,7 +12,7 @@ use runx_contracts::{Actor, Criteria, Effects, Pinned, VERDICT_SCHEMA, Verdict};
 use runx_contracts::{VerdictAnswer, schema::BoundedString};
 use runx_runtime::orchestrator::DrivePolicy;
 use runx_runtime::run_record::RunWaits;
-use runx_runtime::{HostEvents, HostName, StreamScope};
+use runx_runtime::{HostEvents, HostName};
 use serde_json::{Map, Value, json};
 
 use crate::file::{CHECK_INPUTS, Calls, Goal, LoopFile, LoopName, Met, digest};
@@ -432,12 +432,10 @@ impl Loops {
                 .into_iter()
                 .collect(),
         };
-        let scope =
-            StreamScope::new(&evaluator.bound.owner, name.as_str()).map_err(LoopError::Invalid)?;
         let version = state.version;
         let started = self.driving(|| {
             self.orchestrator
-                .run_claimed(&request, Some(&goal.evaluator.method), (claim, Some(scope)))
+                .run_claimed(&request, Some(&goal.evaluator.method), claim)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });

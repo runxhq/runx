@@ -54,7 +54,6 @@ fn start_waiting(log: &RunLog, inputs: &JsonObject, setup: Option<&JsonValue>) {
             prepared: None,
             purchase: None,
             implementation: &implementation(),
-            stream_scope: None,
             ran_on: runx_contracts::RanOn::Local,
             created_at: "2026-10-09T00:00:00.000Z",
         },
@@ -278,7 +277,6 @@ fn a_second_driver_of_the_same_run_is_refused() {
                 prepared: None,
                 purchase: None,
                 implementation: &implementation(),
-                stream_scope: None,
                 ran_on: runx_contracts::RanOn::Local,
                 created_at: "2026-10-09T00:00:00.000Z",
             }),
@@ -2743,7 +2741,6 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
             prepared: None,
             purchase: None,
             implementation: &crate::implementation::runtime_alone(),
-            stream_scope: None,
             ran_on: runx_contracts::RanOn::Local,
             created_at: "2026-10-09T00:00:00.000Z",
         })

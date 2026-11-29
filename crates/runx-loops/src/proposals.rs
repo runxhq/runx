@@ -410,33 +410,33 @@ pub(crate) fn new_loop_bytes(new: &NewLoop, authority: Option<&str>) -> Result<V
 impl Loops {
     /// The loop here run `run` is a wake or a person's run of, and the
     /// revision of its file it runs under; none for a run no loop here holds.
-    /// The run's record names the loop that started it, so only that loop's
-    /// record is read.
+    /// A loop's record names each run it starts, which is the one place that
+    /// says so: a run's own record knows no loop.
     ///
     /// # Errors
     ///
-    /// Returns why the run's record or its loop's couldn't be read.
+    /// Returns why a loop's record couldn't be read.
     pub fn loop_of(&self, run: &str) -> Result<Option<(LoopName, String)>, LoopError> {
-        let scope = runx_runtime::run_record::read_run_scope(&self.env, &self.cwd, run)
-            .map_err(|error| LoopError::Runtime(error.to_string()))?;
-        let Some(name) = scope.and_then(|scope| LoopName::new(scope.scope()).ok()) else {
-            return Ok(None);
-        };
-        let state = self.state_now(&name)?;
-        let revision = state
-            .live
-            .iter()
-            .filter(|live| live.run == run)
-            .map(|live| live.revision.clone())
-            .chain(
-                state
-                    .people
-                    .values()
-                    .filter(|person| person.run == run)
-                    .map(|person| person.revision.clone()),
-            )
-            .next();
-        Ok(revision.map(|revision| (name, revision)))
+        for name in self.names_now()? {
+            let state = self.state_now(&name)?;
+            let revision = state
+                .live
+                .iter()
+                .filter(|live| live.run == run)
+                .map(|live| live.revision.clone())
+                .chain(
+                    state
+                        .people
+                        .values()
+                        .filter(|person| person.run == run)
+                        .map(|person| person.revision.clone()),
+                )
+                .next();
+            if let Some(revision) = revision {
+                return Ok(Some((name, revision)));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether `pending`, a proposal of the loop `state` is, was made against

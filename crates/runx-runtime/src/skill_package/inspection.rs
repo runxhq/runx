@@ -306,9 +306,8 @@ pub fn launch_setup(
     authority: Option<&crate::RunAuthority>,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-    scope: (&crate::identity::StreamScope, bool),
+    activating: bool,
 ) -> Result<LaunchSetup, SkillInspectionError> {
-    let (stream_scope, activating) = scope;
     let loaded = super::load_validated_skill_package(skill_path)?;
     let manifest = loaded
         .manifest()
@@ -333,7 +332,7 @@ pub fn launch_setup(
         authority,
         env,
         cwd,
-        (None, Some(stream_scope), false, activating),
+        (None, false, activating),
     )?;
     if activating {
         let manifest = loaded
@@ -363,7 +362,7 @@ pub fn launch_setup(
                 authority,
                 env,
                 cwd,
-                (None, Some(stream_scope), true, true),
+                (None, true, true),
             )?;
             setup.requirements.extend(action_setup.requirements);
             setup.connections.extend(action_setup.connections);
@@ -374,8 +373,8 @@ pub fn launch_setup(
 }
 
 /// The setup a launch of `method` needs, through the skills its steps run.
-/// `binding` holds the packages the run admitted, its stream scope, whether
-/// the method is an action the launch requires, and whether setup also
+/// `binding` holds the packages the run admitted, whether the method is an
+/// action the launch requires, and whether setup also
 /// follows the skills a turn or script declares in its `calls`: an
 /// activation does, so a loop starts with all it may need, and a run's
 /// start and a wake don't, since a call's missing connection waits at the
@@ -387,17 +386,12 @@ pub(crate) fn project_launch_setup(
     authority: Option<&crate::RunAuthority>,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-    binding: (
-        Option<&super::AdmittedPackages>,
-        Option<&crate::identity::StreamScope>,
-        bool,
-        bool,
-    ),
+    binding: (Option<&super::AdmittedPackages>, bool, bool),
 ) -> Result<LaunchSetup, SkillInspectionError> {
     let mut setup = Vec::new();
     let mut connections = runx_contracts::admission::ConnectionSelections::new();
     let mut needs_model = false;
-    let (packages, stream_scope, required_action, declared_calls) = binding;
+    let (packages, required_action, declared_calls) = binding;
     let mut projected_calls = BTreeSet::new();
     // The run's delegations resolve once, where the root starts, as the
     // run's admission resolves them: a child package's scope holds only its
@@ -430,14 +424,11 @@ pub(crate) fn project_launch_setup(
     };
     let root = crate::identity::ChainLink::of(&identity(loaded)?, loaded)
         .map_err(SkillInspectionError::Identity)?;
-    let place = |link: crate::identity::ChainLink| {
-        stream_scope.map_or_else(|| link.clone(), |scope| scope.place(link.clone()))
-    };
     let mut pending = vec![(
         Arc::clone(loaded),
         method.to_owned(),
         Cow::Borrowed(inputs),
-        vec![place(root)],
+        vec![root],
         "launch".to_owned(),
     )];
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
@@ -454,16 +445,8 @@ pub(crate) fn project_launch_setup(
                 setup.push(row);
             }
         }
-        let records = launch_record_setup(
-            &package,
-            method,
-            &inputs,
-            &chain,
-            authority,
-            env,
-            &paths,
-            stream_scope,
-        )?;
+        let records =
+            launch_record_setup(&package, method, &inputs, &chain, authority, env, &paths)?;
         for requirement in records {
             if !setup.contains(&requirement) {
                 setup.push(requirement);
@@ -579,7 +562,7 @@ pub(crate) fn project_launch_setup(
                     )
                     .map_err(SkillInspectionError::Identity)?;
                 if &link != parent {
-                    child_chain.push(place(link));
+                    child_chain.push(link);
                 }
                 pending.push((
                     Arc::clone(&child.package),
@@ -681,7 +664,6 @@ fn launch_record_setup(
     authority: Option<&crate::RunAuthority>,
     env: &BTreeMap<String, String>,
     paths: &crate::paths::RunxPaths,
-    stream_scope: Option<&crate::identity::StreamScope>,
 ) -> Result<Vec<runx_contracts::SetupRequirement>, RuntimeError> {
     use crate::kernel::{
         admission, instances::Instances, operation::hosted::HostedClient, store::KernelStore,
@@ -758,13 +740,9 @@ fn launch_record_setup(
                     package_digest: package.package.package_digest.clone(),
                     skill_scope: paths.named(&package.directory),
                     method: configure.clone(),
-                    loop_name: stream_scope
-                        .filter(|scope| {
-                            chain.last().is_some_and(|link| {
-                                link.owner == format!("{}#{}", scope.owner(), scope.scope())
-                            })
-                        })
-                        .map(|scope| scope.scope().to_owned()),
+                    // A configuration is a call of the skill, which reads
+                    // the same record whoever runs it.
+                    loop_name: None,
                     inputs: JsonObject::from([
                         (input.to_string(), JsonValue::String(key.to_owned())),
                         (
@@ -1565,7 +1543,7 @@ operations:
                 None,
                 &env,
                 temp.path(),
-                (None, None, false, declared_calls),
+                (None, false, declared_calls),
             )
         };
 
@@ -1731,7 +1709,7 @@ operations:
             Some(&authority),
             &env,
             temp.path(),
-            (None, None, false, true),
+            (None, false, true),
         )?;
         assert!(setup.requirements.is_empty(), "{:?}", setup.requirements);
         Ok(())

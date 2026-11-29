@@ -40,7 +40,7 @@ pub use file::{
     Calls, DayZone, Goal, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
     Met, OnFailure, Policy, Span, Spend, Trigger, digest,
 };
-pub use pass::{Passed, PersonRunStart, Wake, stamp};
+pub use pass::{Passed, PersonRunStart, stamp};
 pub use proposals::{AskedLoop, GIVE_WHY, NewLoop};
 pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
 pub use schedule::{Range, line_of, schedule_lanes, wake_of};

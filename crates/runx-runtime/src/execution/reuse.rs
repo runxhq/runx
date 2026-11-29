@@ -40,9 +40,8 @@ pub(crate) struct Source {
 
 /// What makes two calls ask for the same result: the method, the closure
 /// it runs over, the implementation that runs it, the act it's given, what
-/// it's given, the context it gives its child among it, and the run's scope
-/// for its streams, so two loops on one skill never share a result (the loop
-/// contract's E3).
+/// it's given, and the context the child is given: what the call passes and
+/// what it inherits from the run that makes it, current and historical.
 #[derive(Serialize)]
 struct Identity<'a> {
     method: &'a str,
@@ -51,8 +50,8 @@ struct Identity<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     act: Option<&'a CallAct>,
     input_digest: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stream_scope: Option<&'a crate::identity::StreamScope>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    historical_context: &'a [runx_contracts::ContextEntry],
 }
 
 /// The reuse identity of a call of `skill` given `inputs` and `act`.
@@ -67,9 +66,9 @@ pub(crate) fn identity(
     skill: &LoadedStepSkill,
     inputs: &JsonObject,
     act: Option<&CallAct>,
-    (context, stream_scope): (
+    (context, historical_context): (
         &[runx_contracts::ContextEntry],
-        Option<&crate::identity::StreamScope>,
+        &[runx_contracts::ContextEntry],
     ),
     env: &BTreeMap<String, String>,
 ) -> Result<String, String> {
@@ -99,7 +98,7 @@ pub(crate) fn identity(
         implementation: &implementation,
         act,
         input_digest: &input_digest,
-        stream_scope,
+        historical_context,
     })
     .map_err(|error| error.to_string())
 }
@@ -171,6 +170,9 @@ pub(crate) struct Today<'a> {
     pub skill: &'a LoadedStepSkill,
     pub act: Option<&'a CallAct>,
     pub current_context: Vec<runx_contracts::ContextEntry>,
+    /// What the child inherits of its parent's historical context: all of
+    /// it, for a child of the parent's own package, else none.
+    pub historical_context: &'a [runx_contracts::ContextEntry],
     pub run_id: String,
     pub authority: Option<crate::RunAuthority>,
     pub env: BTreeMap<String, String>,

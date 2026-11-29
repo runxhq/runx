@@ -68,8 +68,8 @@ pub(crate) use driver::driven;
 pub use driver::{DriverLock, drivers_held};
 pub use glance::{GivenAnswer, RunGlance, Said, first_line, glance};
 pub use read::{
-    RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_scope,
-    read_run_summary, run_has_inputs, setup_choices, stopped,
+    RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_summary,
+    run_has_inputs, setup_choices, stopped,
 };
 pub use standing::{RunJudged, RunStanding, RunWaits, persons, run_judged, run_standing};
 
@@ -343,9 +343,10 @@ pub(crate) struct Started {
     /// What started it: the source-tree digest each of its binaries reports.
     /// A resume under another is refused.
     pub implementation: runx_contracts::RunImplementation,
-    /// The run's scope for one package's streams, which a continuation keeps.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stream_scope: Option<crate::identity::StreamScope>,
+    /// A start written while a host could open a run's streams under a scope
+    /// of its own: read, and kept for nothing (the loop contract's §13).
+    #[serde(default, skip_serializing)]
+    stream_scope: Option<JsonValue>,
     /// Where it ran, as it was started.
     pub ran_on: runx_contracts::RanOn,
     pub created_at: String,
@@ -2150,7 +2151,7 @@ impl RunLog {
             prepared: started.prepared.cloned(),
             purchase: started.purchase.map(str::to_owned),
             implementation: started.implementation.clone(),
-            stream_scope: started.stream_scope.cloned(),
+            stream_scope: None,
             ran_on: started.ran_on,
             created_at: started.created_at.to_owned(),
             setup: setup.as_ref().map(|blob| SetupRequest {
@@ -3307,8 +3308,6 @@ pub(crate) struct StartRequest<'a> {
     pub purchase: Option<&'a str>,
     /// The implementation it runs on.
     pub implementation: &'a runx_contracts::RunImplementation,
-    /// Its scope for one package's streams.
-    pub stream_scope: Option<&'a crate::identity::StreamScope>,
     /// Where it runs.
     pub ran_on: runx_contracts::RanOn,
     pub created_at: &'a str,

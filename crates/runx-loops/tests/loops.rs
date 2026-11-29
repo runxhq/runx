@@ -1,6 +1,6 @@
 //! Loops over real runs: a skill's method, woken by the person, its clock
-//! and its own proposals, its records kept apart per loop, its failures
-//! retried and then paused (the loop contract §5 to §8, §17).
+//! and its own proposals, the skill's one record whichever loop runs it,
+//! its failures retried and then paused (the loop contract §5 to §8, §17).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -316,8 +316,7 @@ fn a_loop_view_reads_its_next_wake_at_the_same_moment_as_its_state() -> TestResu
 }
 
 #[test]
-fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_records_apart()
--> TestResult {
+fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     write_skill(root)?;
@@ -342,16 +341,13 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     assert_eq!(first.woke, None);
     assert_eq!(first.next, Some(at("2026-11-17T01:00:00Z")?));
 
-    // The person's "run now" wakes it once, and the wake it put is found
-    // taken by the run that took it.
-    let wake = loops.run_now(&acme, &kam())?;
-    assert_eq!(loops.woken(&acme, wake)?, None, "nothing has taken it yet");
+    // The person's "run now" wakes it once.
+    loops.run_now(&acme, &kam())?;
     let manual = loops.pass(&acme, start + Duration::seconds(5))?;
     let run = manual
         .woke
         .clone()
         .ok_or_else(|| format!("no wake: {manual:?}"))?;
-    assert_eq!(loops.woken(&acme, wake)?.as_deref(), Some(run.as_str()));
     assert!(
         matches!(manual.settled.as_slice(), [(settled, Ending::Answered { .. })] if *settled == run)
     );
@@ -384,13 +380,14 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_keeps_its_recor
     assert_eq!(told["count"], 4);
     assert_eq!(loops.state_now(&acme)?.position, 4);
 
-    // Another loop on the same skill, writing the same key, keeps its own
-    // records: it counts from one.
+    // A loop owns no data (loop.md §13): another loop on the same skill,
+    // writing the same key, reads and keeps the skill's one record, so it
+    // counts on from acme's four.
     loops.start(&beta, &kam(), start)?;
     loops.run_now(&beta, &kam())?;
     let other = loops.pass(&beta, start + Duration::minutes(62))?;
     let run = other.woke.ok_or("beta didn't run")?;
-    assert_eq!(result(root, &run)?["count"], 1);
+    assert_eq!(result(root, &run)?["count"], 5);
     // It asked to wake in ten minutes; its min_interval paces it to thirty
     // after its run ended, when the wake was checked.
     let state = loops.state_now(&beta)?;

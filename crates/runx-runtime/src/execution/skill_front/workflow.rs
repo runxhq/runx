@@ -263,7 +263,6 @@ impl BoundRun {
                         prepared: prepared.as_ref(),
                         purchase: self.purchase(),
                         implementation: &crate::implementation::runtime_alone(),
-                        stream_scope: self.overrides.stream_scope.as_ref(),
                         ran_on: crate::execution_environment::ran_on(&request.env),
                         created_at: &crate::time::now_iso8601(),
                     },
@@ -320,12 +319,6 @@ impl BoundRun {
         // The run holds what its host gave it, narrowed by its method's own
         // effects and reach.
         let effective_authority = RunAuthority::of_method(run_authority, &self.method.workflow);
-        // A continuation keeps the scope its run started with; a start takes
-        // the one its host brings (the loop contract's E3).
-        let stream_scope = match &started {
-            Some(started) => started.stream_scope.clone(),
-            None => self.overrides.stream_scope.clone(),
-        };
         let input_paths = match &started {
             Some(started) => started.input_paths.clone(),
             None => crate::services::InputPaths::from_inputs(&workflow_inputs),
@@ -333,7 +326,6 @@ impl BoundRun {
         let runtime = self.runtime(
             Granted {
                 authority: effective_authority,
-                stream_scope,
                 input_paths,
             },
             &log,
@@ -404,7 +396,6 @@ impl BoundRun {
                     prepared: prepared.as_ref(),
                     purchase: self.purchase(),
                     implementation: &start.implementation,
-                    stream_scope: self.overrides.stream_scope.as_ref(),
                     ran_on: crate::execution_environment::ran_on(&request.env),
                     created_at: &crate::time::now_iso8601(),
                 },
@@ -630,7 +621,6 @@ impl BoundRun {
             run: log.clone(),
             call_stops: host.stops.clone().unwrap_or_default(),
             packages: Some(self.packages.clone()),
-            stream_scope: granted.stream_scope,
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
             rules: context.rules,
@@ -844,10 +834,9 @@ fn continuation_identity<'a>(
 
 /// A run being driven, and what sealing it needs.
 /// What a run was granted as it started, and keeps across its continuations:
-/// its authority, the scope of its streams, and the paths its inputs name.
+/// its authority and the paths its inputs name.
 struct Granted {
     authority: Option<RunAuthority>,
-    stream_scope: Option<crate::identity::StreamScope>,
     input_paths: crate::services::InputPaths,
 }
 
@@ -1715,7 +1704,6 @@ methods:
                     runtime: "sha256:runtime".into(),
                     worker: None,
                 },
-                stream_scope: None,
                 ran_on: runx_contracts::RanOn::Local,
                 created_at: "2026-07-24T00:00:00Z",
             })?;

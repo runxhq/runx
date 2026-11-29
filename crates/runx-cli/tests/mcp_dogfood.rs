@@ -1669,23 +1669,50 @@ fn a_completed_call_sent_again_next_is_the_same_call() -> Result<(), Box<dyn std
     Ok(())
 }
 
-/// A session's wake answers once the run it woke settles, with that run and
-/// what it returned, so its host needn't wake the loop again or poll for it
-/// (surface.md, T5).
+/// A loop owns no data, and a loop command waits on no run (loop.md §13,
+/// control.md §7): a session's wake answers once it's put; the run it starts
+/// keeps a record in its skill's store, which the same skill called by the
+/// session reads; and `run_read` gives what that run returned once it ended.
 #[test]
-fn a_wake_answers_with_the_run_it_woke_once_that_settles() -> Result<(), Box<dyn std::error::Error>>
-{
+fn a_wake_answers_at_once_and_its_skill_reads_what_the_loops_run_kept()
+-> Result<(), Box<dyn std::error::Error>> {
     let root = crate::support::temp_root("runx-mcp-session-wakes");
     let workspace = root.join("workspace");
     let ticker = workspace.join("skills/ticker");
     fs::create_dir_all(&ticker)?;
     fs::write(
         ticker.join("SKILL.md"),
-        "---\nname: ticker\ndescription: Digests a word.\n---\n\nTicks.\n",
+        "---\nname: ticker\ndescription: Keeps a tick and counts them.\n---\n\nTicks.\n",
     )?;
+    let script = |method: &str| {
+        format!(
+            "  {method}:\n    steps:\n      - id: {method}\n        script: {{module: tick.mjs, export: {method}}}\n        calls:\n          operations: [store/key.inspect, store/events.append]\n        max_calls: 4\n        outputs:\n          kept: {{type: integer}}\n"
+        )
+    };
     fs::write(
         ticker.join("run.yaml"),
-        "minimum_runx: 0.12.0\nmethods:\n  tick:\n    steps:\n      - id: tick\n        tool: data.digest\n        inputs: {value: tick, encoding: utf8_text}\n",
+        format!(
+            "minimum_runx: 0.12.0\nmethods:\n{}{}",
+            script("tick"),
+            script("count")
+        ),
+    )?;
+    fs::write(
+        ticker.join("tick.mjs"),
+        r#"const kept = async (ctx) => (await ctx.operation("store/key.inspect", { stream: "ticks", key: "kept" }))?.provider_operation?.result?.version ?? 0;
+export async function tick(ctx) {
+  const version = await kept(ctx);
+  const appended = await ctx.operation(
+    "store/events.append",
+    { stream: "ticks", key: "kept", expected_version: version, type: "tick.kept", data: { at: version + 1 } },
+    { idempotency_key: `tick:${version + 1}` },
+  );
+  return { kept: appended?.provider_operation?.result?.version ?? version + 1 };
+}
+export async function count(ctx) {
+  return { kept: await kept(ctx) };
+}
+"#,
     )?;
     fs::create_dir_all(workspace.join("loops"))?;
     fs::write(
@@ -1710,35 +1737,76 @@ fn a_wake_answers_with_the_run_it_woke_once_that_settles() -> Result<(), Box<dyn
     let _on = crate::support::AlwaysOn::of(&root);
     runx(&["start", "hourly"])?;
     runx(&["on", "--not-at-login"])?;
+    // The workspace's own skill reaches the store connector, which the
+    // session's turn doesn't, so the person trusts it once, ahead of it.
+    runx(&["trust", "skills/ticker#count", "--json"])?;
     let mut server = spawn_session_in(&workspace, &root)?;
     write_frame(server.stdin_mut()?, &initialize_request(1))?;
     server.read_response("initialize")?;
     write_frame(server.stdin_mut()?, &initialized_notification())?;
-    write_frame(
-        server.stdin_mut()?,
-        &request(
-            2,
-            "tools/call",
-            json!({"name": "runx__loop_run_now", "arguments": {"loop": "hourly"}}),
-        ),
+    let mut id = 1;
+    let mut call = |name: &str, arguments: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        id += 1;
+        write_frame(
+            server.stdin_mut()?,
+            &request(
+                id,
+                "tools/call",
+                json!({"name": name, "arguments": arguments}),
+            ),
+        )?;
+        let answer = server.read_response(name)?;
+        let text = path_text(&answer, &["result", "content", "0", "text"])?;
+        // The call, on its first line; a refused call's next says what its
+        // method takes.
+        let call = text.lines().next().unwrap_or_default();
+        Ok(serde_json::from_str(call).map_err(|error| format!("{error}: {text}"))?)
+    };
+    // The wake answers once it's put, naming no run and no result.
+    let woke = call("runx__loop_run_now", json!({"loop": "hourly"}))?;
+    let answered = &woke["outcome"]["output"]["provider_operation"]["result"];
+    assert_eq!(answered["said"], "hourly wakes now", "{woke}");
+    assert!(answered.get("result").is_none(), "{woke}");
+    // Its run ends by itself; the session reads the runs until it has.
+    let run = loop {
+        let listed = call("run_list", json!({}))?;
+        let runs = listed["outcome"]["output"]["run_list"]["runs"]
+            .as_array()
+            .ok_or("a run list")?
+            .clone();
+        if let Some(ended) = runs
+            .iter()
+            .find(|run| run["method"] == "tick" && !run["outcome"].is_null())
+        {
+            assert_eq!(ended["outcome"], "completed", "{listed}");
+            break ended["run_id"].as_str().ok_or("a run id")?.to_owned();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    // What the loop's run kept, the same skill called here reads.
+    let counted = call(
+        "skill_call",
+        json!({"skill": "skills/ticker", "method": "count"}),
     )?;
-    let answer = server.read_response("runx__loop_run_now")?;
-    let text = path_text(&answer, &["result", "content", "0", "text"])?;
-    let call: Value = serde_json::from_str(text).map_err(|error| format!("{error}: {text}"))?;
-    let woke = &call["outcome"]["output"]["provider_operation"]["result"];
-    let said = woke["said"].as_str().unwrap_or_default();
-    assert!(
-        said.starts_with("hourly woke as run_") && said.ends_with("which completed"),
-        "{call}"
-    );
+    assert_eq!(counted["outcome"]["status"], "completed", "{counted}");
+    assert_eq!(counted["outcome"]["output"]["kept"], 1, "{counted}");
+    // An input the method doesn't take is refused, naming those it does,
+    // never run as though it applied.
+    let invented = call(
+        "skill_call",
+        json!({"skill": "skills/ticker", "method": "count", "inputs": {"since": "yesterday"}}),
+    )?;
+    assert_eq!(invented["outcome"]["status"], "refused", "{invented}");
     assert_eq!(
-        woke["run"].as_str().map(|run| said.contains(run)),
-        Some(true),
-        "{call}"
+        invented["outcome"]["reason"],
+        "skill skills/ticker#count takes no input since: it takes none",
+        "{invented}"
     );
-    assert!(
-        woke["result"].to_string().contains("sha256:"),
-        "what the run returned: {call}"
+    // And the run's read gives what it returned.
+    let read = call("run_read", json!({"run_id": run, "events": false}))?;
+    assert_eq!(
+        read["outcome"]["output"]["run_read"]["result"]["kept"], 1,
+        "{read}"
     );
     server.close_stdin();
     assert!(server.wait_exit()?.success(), "{}", server.stderr_string()?);

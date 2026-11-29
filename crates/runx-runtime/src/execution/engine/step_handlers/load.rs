@@ -53,6 +53,14 @@ enum Ruling {
 }
 
 /// A package found and bound.
+/// Why a skill is bound: for a call of its methods, which a method only a
+/// loop launches refuses, or for the person's trust in every method.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calling {
+    Call,
+    Trust,
+}
+
 struct Bound {
     package: LoadedPackage,
     /// Who it is, as binding set it.
@@ -95,7 +103,9 @@ where
         reason,
     };
     let bound = match &load.target {
-        LoadTarget::Skill { skill, method } => bind_skill(skill, method.as_deref(), &paths, env),
+        LoadTarget::Skill { skill, method } => {
+            bind_skill(skill, method.as_deref(), &paths, env, Calling::Call)
+        }
         LoadTarget::Connector { name } => {
             bind_connector(name, &paths, &runtime.options, step.effects)
         }
@@ -229,6 +239,7 @@ fn bind_skill(
     method: Option<&str>,
     paths: &RunxPaths,
     env: &BTreeMap<String, String>,
+    calling: Calling,
 ) -> Result<Bound, String> {
     let resolved = resolve_loaded(reference, paths, env)?;
     let directory = canonical(&resolved.runnable_path)?;
@@ -254,14 +265,19 @@ fn bind_skill(
         (Some(method), Some(manifest)) if manifest.methods.contains_key(method) => {
             vec![method.to_owned()]
         }
-        // Named with the methods it has, so the next call names one.
+        // Named with the methods a call of it runs, so the next call names
+        // one: never one its skill offers only to a loop.
         (Some(method), Some(manifest)) => {
             return Err(format!(
                 "{reference} has no method {method}; its methods are {}",
                 manifest
                     .methods
-                    .keys()
-                    .map(String::as_str)
+                    .iter()
+                    .filter(|(_, definition)| {
+                        calling == Calling::Trust
+                            || definition.allows_launch(runx_contracts::views::SkillLaunch::Run)
+                    })
+                    .map(|(name, _)| name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -286,6 +302,17 @@ fn bind_skill(
     let mut identity = None;
     let mut projects = BTreeMap::new();
     for method in &methods {
+        // A method its skill offers only to a loop runs on that loop, which
+        // runx/loop.run starts it on, under the loop's authority: never as a
+        // call of its own.
+        if calling == Calling::Call
+            && let Some(definition) = manifest.and_then(|manifest| manifest.methods.get(method))
+            && !definition.allows_launch(runx_contracts::views::SkillLaunch::Run)
+        {
+            return Err(format!(
+                "{reference}#{method} runs only on a loop: runx/loop.run runs it on its loop"
+            ));
+        }
         let binding = bound
             .bind(
                 method,
@@ -442,14 +469,22 @@ pub fn state_trust(
         );
     }
     let paths = RunxPaths::resolve(env, cwd);
-    let first = bind_skill(reference, method, &paths, env)?;
+    let first = bind_skill(reference, method, &paths, env, Calling::Trust)?;
     // A load of a skill of several methods without one binds none, so the
     // person trusts each method's closure.
     let bound = if first.closures.is_empty() {
         first
             .methods
             .iter()
-            .map(|declared| bind_skill(reference, Some(declared.name.as_str()), &paths, env))
+            .map(|declared| {
+                bind_skill(
+                    reference,
+                    Some(declared.name.as_str()),
+                    &paths,
+                    env,
+                    Calling::Trust,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?
     } else {
         vec![first]

@@ -24,8 +24,8 @@ pub(crate) struct Placed<'a> {
 /// What a commit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Committed {
-    /// Appended: with the inbox event's version, where it put one.
-    Done { inbox: Option<u64> },
+    /// Appended.
+    Done,
     /// An event's identity was in the inbox already: nothing was appended.
     Duplicate,
 }
@@ -291,16 +291,10 @@ impl Loops {
                 });
             }
             if appends.is_empty() {
-                return Ok(Committed::Done { inbox: None });
+                return Ok(Committed::Done);
             }
-            // The inbox's append follows the record's, when there is one.
-            let at = usize::from(!record.is_empty());
             match self.streams.append(appends) {
-                Ok(versions) => {
-                    return Ok(Committed::Done {
-                        inbox: inbox.and_then(|_| versions.get(at).copied()),
-                    });
-                }
+                Ok(_) => return Ok(Committed::Done),
                 Err(HostStreamError::Conflict { key, .. }) if key.contains("/seen/") => {
                     return Ok(Committed::Duplicate);
                 }

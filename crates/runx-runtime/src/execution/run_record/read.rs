@@ -325,11 +325,22 @@ fn read_run_page(
         .into_iter()
         .filter_map(|event| project(read, &paths, &event.key, event.recorded).transpose())
         .collect::<Result<Vec<_>, _>>()?;
+    // What it returned, once it ended, as a model is given it.
+    let (result, result_too_large, result_local_only) =
+        match super::view::returned(read, run_id, super::view::RESULT_MOST)? {
+            Some(super::view::Returned::Whole(result)) => (Some(result), false, false),
+            Some(super::view::Returned::TooLarge) => (None, true, false),
+            Some(super::view::Returned::LocalOnly) => (None, false, true),
+            None => (None, false, false),
+        };
     Ok(RunRead {
         schema: RunReadSchema::V1,
         run: standing.run,
         waiting: standing.waiting,
         turns: standing.turns,
+        result,
+        result_too_large,
+        result_local_only,
         events,
         cursor: Cursor {
             run: run_id.to_owned(),
@@ -411,23 +422,6 @@ pub fn is_session(
 ) -> Result<bool, RunRecordError> {
     let store = KernelStore::for_project(&RunxPaths::resolve(env, cwd))?;
     Ok(readable_start(&store, validate_run_id(run_id)?)?.is_session())
-}
-
-/// The scope run `run_id`'s streams were opened under, as it was started:
-/// for a loop's run, its owner package and the loop that started it.
-///
-/// # Errors
-///
-/// Returns why the run's record can't be read, or that there's no such run.
-pub fn read_run_scope(
-    env: &BTreeMap<String, String>,
-    cwd: &std::path::Path,
-    run_id: &str,
-) -> Result<Option<crate::identity::StreamScope>, RunRecordError> {
-    let paths = RunxPaths::resolve(env, cwd);
-    let store = KernelStore::for_project(&paths)?;
-    let started = readable_start(&store, validate_run_id(run_id)?)?;
-    Ok(started.stream_scope)
 }
 
 /// Compare a retry with the original invocation without reading its history

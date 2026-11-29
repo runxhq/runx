@@ -34,6 +34,21 @@ async function held(call, client) {
   return { version: record?.version ?? 0, state: record?.last_event?.data ?? { items: {}, sent: [] } };
 }
 
+/**
+ * Append `event` to the client's record at the version it was read at, and
+ * whether it landed: committed, or replayed because this same append landed
+ * before. Another call that moved the record first leaves it unlanded.
+ */
+async function record(call, client, version, type, data) {
+  const appended = await call.operation(
+    "store/events.append",
+    { stream: STREAM, key: keyOf(client), expected_version: version, type, data },
+    { idempotency_key: `${keyOf(client)}@${version}` },
+  );
+  const status = (await call.read(appended?.provider_operation))?.result?.status;
+  return status === "committed" || status === "replayed";
+}
+
 /** The client's mail since the record's cursor, oldest first. */
 async function readMail(call, mail, cursor, client) {
   const messages = [];
@@ -195,13 +210,14 @@ export async function cycle(ctx, input) {
   if (agreed && !held_kickoff && !before.kickoff?.agreed) {
     notices.push({ text: `${input.client.name} agreed the kickoff for ${agreed.start}. Put it on the calendar; onboarding is done once it's held.` });
   }
-  const changed = JSON.stringify(state) !== JSON.stringify(before);
-  if (changed) {
-    await call.operation(
-      "store/events.append",
-      { stream: STREAM, key: keyOf(input.client), expected_version: version, type: "onboarding.moved", data: state },
-      { idempotency_key: `${keyOf(input.client)}@${version}` },
-    );
+  let changed = JSON.stringify(state) !== JSON.stringify(before);
+  // What this pass found is kept only if the record is still as it read it:
+  // a send recorded meanwhile wins, and the next pass reads again from it.
+  if (changed && !(await record(call, input.client, version, "onboarding.moved", state))) {
+    return {
+      loop: { changed: false },
+      summary: { as_of, read: messages.length, moved: "the record moved while this pass read it, so nothing was kept; the next pass reads again" },
+    };
   }
   return {
     loop: { changed, ...(notices.length ? { notices } : {}), ...(done ? { done } : {}) },
@@ -236,10 +252,15 @@ export async function send(ctx, input) {
   const sent = (await call.read(result.provider_operation))?.result ?? {};
   const { pending, ...rest } = state;
   const next = { ...rest, sent: [...state.sent, { key, subject: pending.subject, message_id: sent.id ?? null }] };
-  await call.operation(
-    "store/events.append",
-    { stream: STREAM, key: keyOf(input.client), expected_version: version, type: "onboarding.sent", data: next },
-    { idempotency_key: `${keyOf(input.client)}@${version}` },
-  );
-  return { loop: { changed: true }, sent: { key, subject: pending.subject } };
+  // Sent as approved; recorded only if the record is still as it was read.
+  if (!(await record(call, input.client, version, "onboarding.sent", next))) {
+    return {
+      loop: {
+        changed: false,
+        notices: [{ text: `The message to ${input.client.name} was sent, but onboarding's record changed while it waited for approval, so the send isn't recorded. Look at the record before the next message.` }],
+      },
+      sent: { key, subject: pending.subject, recorded: false },
+    };
+  }
+  return { loop: { changed: true }, sent: { key, subject: pending.subject, recorded: true } };
 }

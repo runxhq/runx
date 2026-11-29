@@ -517,6 +517,21 @@ fn skill_calls_words_name_what_the_workspace_holds_within_their_bound()
             "The workspace's own skills, each run by this call as its skill: notify (run: Emails one person a short note); tally (run: Gives the digest of one text)."
         )
     );
+    // A method its skill offers only to a loop is never named: the call
+    // refuses it, and its loop runs it.
+    let keeper = workspace.join("skills/keeper");
+    std::fs::create_dir_all(&keeper)?;
+    std::fs::write(
+        keeper.join("SKILL.md"),
+        "---\nname: keeper\ndescription: Keeps a count.\n---\n# keeper\n",
+    )?;
+    std::fs::write(
+        keeper.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  read:\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs: {value: x}\n  keep:\n    launches: [loop]\n    steps:\n      - id: digest\n        tool: data.digest\n        inputs: {value: x}\n",
+    )?;
+    let held = super::holds(&env, &workspace).ok_or("it holds keeper")?;
+    assert!(held.contains("keeper (read: Keeps a count)"), "{held}");
+    std::fs::remove_dir_all(&keeper)?;
     for n in 0..30 {
         skill(
             &format!("ledger-{n:02}"),
