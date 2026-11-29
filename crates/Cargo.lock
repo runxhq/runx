@@ -3038,7 +3038,6 @@ dependencies = [
  "chrono",
  "ctrlc",
  "fs2",
- "indexmap",
  "ring",
  "rpassword",
  "runx-contracts",

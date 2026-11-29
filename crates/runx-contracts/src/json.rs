@@ -11,6 +11,7 @@ use crate::schema::RunxSchema;
 
 mod deserializer;
 mod object;
+mod schema_order;
 mod serializer;
 
 pub use object::JsonObject;
@@ -121,21 +122,26 @@ impl JsonValue {
         if pointer.is_empty() {
             return Some(self);
         }
-        pointer
-            .strip_prefix('/')?
-            .split('/')
-            .try_fold(self, |at, token| {
-                let token = token.replace("~1", "/").replace("~0", "~");
-                match at {
-                    Self::Object(object) => object.get(&token),
-                    Self::Array(items) => token
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| items.get(index)),
-                    _ => None,
-                }
-            })
+        pointed(self, pointer.strip_prefix('/')?.split('/'))
     }
+}
+
+/// The value `tokens`, a JSON pointer's, reach from `at`.
+fn pointed<'a, 'p>(
+    at: &'a JsonValue,
+    tokens: impl Iterator<Item = &'p str>,
+) -> Option<&'a JsonValue> {
+    tokens.into_iter().try_fold(at, |at, token| {
+        let token = token.replace("~1", "/").replace("~0", "~");
+        match at {
+            JsonValue::Object(object) => object.get(&token),
+            JsonValue::Array(items) => token
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => None,
+        }
+    })
 }
 
 #[must_use]

@@ -3,6 +3,10 @@
 //! `implementation`). A build from a package, outside its workspace, has
 //! the worker's sources to hand no more, and names no worker.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a build script reads what cargo sets for it"
+)]
 // Cargo reads a build script's instructions from its standard output.
 #![allow(clippy::print_stdout)]
 

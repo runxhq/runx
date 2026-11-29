@@ -54,6 +54,10 @@ methods:
           value: $steps.read.provider_operation.result.entry
 "#;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn run(root: &Path, name: &str) -> Result<TestReplayOutput, TestReplayError> {
     std::fs::write(root.join("plugin.json"), r#"{"namespace":"acme"}"#).unwrap();
     std::fs::create_dir_all(root.join("connectors/ledger")).unwrap();

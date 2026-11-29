@@ -2,6 +2,10 @@
 
 // Cargo reads build instructions on stdout.
 #![allow(clippy::print_stdout)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a build script reads what cargo sets for it"
+)]
 
 use std::env;
 use std::path::PathBuf;

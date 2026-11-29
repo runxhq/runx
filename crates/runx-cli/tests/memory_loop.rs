@@ -134,6 +134,10 @@ fn loop_reader(request: &Value) -> Value {
     memory_reader(&filtered)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn relay() -> TestResult<impl FnMut(&Value) -> Value + Send + 'static> {
     let endpoint = std::env::var("RUNX_MEMORY_LOOP_MODEL_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:11434/v1/chat/completions".to_owned());
@@ -410,6 +414,10 @@ fn exercise(memory: &Memory, env: &[(String, String)], real: bool) -> TestResult
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn run_loop(real: bool) -> TestResult {
     let memory = Memory::new("runx-memory-loop")?;
     let reader = if real {

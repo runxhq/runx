@@ -336,7 +336,7 @@ fn instance_parameters(
         };
     };
     let schema = serde_json::to_value(schema).map_err(|error| error.to_string())?;
-    let validator = jsonschema::draft202012::options()
+    let validator = runx_contracts::schema_options()
         .build(&schema)
         .map_err(|error| {
             format!(

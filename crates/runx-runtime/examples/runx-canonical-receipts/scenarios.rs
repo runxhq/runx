@@ -87,6 +87,10 @@ pub(crate) fn render(receipt: &Receipt) -> Result<String, runx_receipts::Receipt
 }
 
 /// The environment a replay sees: only where its tools are found.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an example reads how it was asked to run from the environment it runs in"
+)]
 fn replay_env() -> BTreeMap<String, String> {
     std::env::var("PATH")
         .ok()

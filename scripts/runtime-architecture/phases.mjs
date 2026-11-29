@@ -19,9 +19,8 @@ export function checkServiceBoundary(findings) {
     /\bRuntimeReceiptSignatureConfig::from_env\b/u,
     /\bLocalReceiptStore::new\b/u,
     /\bresolve_receipt_path\s*\(/u,
-    // A read of the environment, however it is spelled or imported.
-    /\benv::(?:var|vars|var_os|vars_os)\s*\(/u,
-    /\buse\s+std::env::(?:\{[^}]*\b)?(?:var|vars|var_os|vars_os)\b/u,
+    // A read of the environment is refused by clippy, by the path it
+    // resolves to, wherever no expectation says why (crates/clippy.toml).
   ];
   for (const root of roots) {
     for (const filePath of productionRustFiles(root)) {

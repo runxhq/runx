@@ -356,10 +356,10 @@ fn a_malformed_verdict_does_not_parse() -> Result<(), String> {
 
 #[test]
 fn the_schemas_accept_and_refuse_what_the_types_do() -> Result<(), String> {
-    let verdict_schema = jsonschema::draft202012::options()
+    let verdict_schema = crate::schema_options()
         .build(&Verdict::json_schema())
         .map_err(|error| error.to_string())?;
-    let criteria_schema = jsonschema::draft202012::options()
+    let criteria_schema = crate::schema_options()
         .build(&Criteria::json_schema())
         .map_err(|error| error.to_string())?;
     let met = verdict(

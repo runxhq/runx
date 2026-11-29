@@ -3154,6 +3154,10 @@ fn a_run_its_driver_let_go_is_shown_driven_by_nobody() {
 /// its error output (the tests' own lines go to the other),
 /// and holds it until it's killed. Run alone, it does nothing.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn another_process_drives_a_run() {
     let (Some(at), Ok(run)) = (
         std::env::var_os("RUNX_HOLD_LOCK_AT"),

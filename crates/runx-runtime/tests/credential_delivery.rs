@@ -268,6 +268,10 @@ fn large_output_process_tool() -> ProcessTool {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn process_env() -> BTreeMap<String, String> {
     let mut env = std::env::vars().collect::<BTreeMap<_, _>>();
     env.insert(

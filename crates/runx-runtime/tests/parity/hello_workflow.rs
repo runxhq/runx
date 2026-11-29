@@ -21,6 +21,10 @@ struct ExpectedSummary {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn hello_workflow_matches_post_cutover_fixture() -> Result<(), Box<dyn std::error::Error>> {
     let expected: ExpectedSummary = serde_json::from_str(include_str!(
         "../../../../fixtures/runtime/hello-workflow/summary.json"

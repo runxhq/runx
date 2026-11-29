@@ -28,6 +28,10 @@ use std::path::{Path, PathBuf};
 const CRASH_AT: &str = "RUNX_CRASH_AT";
 
 /// Abort if `RUNX_CRASH_AT` names `boundary` of `call`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a crash test arms its points through the environment of the process it runs"
+)]
 pub(crate) fn at(boundary: &str, call: &str) {
     let Ok(named) = std::env::var(CRASH_AT) else {
         return;
@@ -77,6 +81,10 @@ const ANOTHER_BUILDS_ACT_KEY: &str = "RUNX_SIMULATE_ANOTHER_BUILDS_ACT_KEY";
 
 /// The request key an act's key is derived from, salted with what
 /// `RUNX_SIMULATE_ANOTHER_BUILDS_ACT_KEY` names, when it names something.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a crash test arms its points through the environment of the process it runs"
+)]
 pub(crate) fn act_key(request_key: &str) -> String {
     match std::env::var(ANOTHER_BUILDS_ACT_KEY) {
         Ok(salt) => format!("{request_key}\0{salt}"),
@@ -90,6 +98,10 @@ const REACHED: &str = "RUNX_REACHED";
 
 /// Say on its pipe that the run reached `point`, if `RUNX_REACHED` names it:
 /// the write waits until the test opens the pipe to read it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a crash test arms its points through the environment of the process it runs"
+)]
 pub(crate) fn reached(point: &str) {
     let Ok(named) = std::env::var(REACHED) else {
         return;
@@ -141,6 +153,10 @@ pub(crate) fn file_synced(path: &Path) {
 /// Keep `path`'s copy in the image, when a test asks for one, and note it
 /// in the manifest as a `kind`. A test that asked for an image and can't
 /// have it has no result, so the process aborts, saying why in the image.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a crash test arms its points through the environment of the process it runs"
+)]
 fn image(path: &Path, kind: &str, copy: impl FnOnce(&Path, &str) -> std::io::Result<()>) {
     let Some(image) = std::env::var_os(POWER_LOSS_IMAGE).map(PathBuf::from) else {
         return;

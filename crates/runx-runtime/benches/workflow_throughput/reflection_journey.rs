@@ -143,6 +143,10 @@ fn lay_out(root: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn environment(root: &Path, endpoint: &str) -> BTreeMap<String, String> {
     let mut env = BTreeMap::from([
         ("RUNX_CWD".to_owned(), root.to_string_lossy().into_owned()),

@@ -55,6 +55,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an example reads how it was asked to run from the environment it runs in"
+)]
 fn process_fixture(cli: &Cli, fixture: &TestFixtureCase) -> Result<FixtureSummary, Box<dyn Error>> {
     let started = Instant::now();
     let fixture_path = cli.repo_root.join(fixture.fixture_path);

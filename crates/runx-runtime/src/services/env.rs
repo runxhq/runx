@@ -53,6 +53,10 @@ impl WorkspaceEnv {
     /// read. The file is parsed as data and only fills missing keys; a file
     /// that sets one of runx's own `RUNX_` variables is refused. This method
     /// never mutates the process environment.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runx reads its process's environment here, once; a run reads it from its runtime's options"
+    )]
     pub fn load_process(cwd: PathBuf) -> Result<Self, WorkspaceEnvError> {
         Self::load(std::env::vars().collect(), cwd)
     }
@@ -64,6 +68,10 @@ impl WorkspaceEnv {
     /// moved or removed is refused before anything is read there, and so is
     /// one that's no longer a workspace of its own, so a host serving it
     /// never makes state where it was.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runx reads its process's environment here, once; a run reads it from its runtime's options"
+    )]
     pub fn load_located(location: &WorkspaceLocation) -> Result<Self, WorkspaceEnvError> {
         let path = &location.workspace;
         let here = match path.canonicalize() {
@@ -576,6 +584,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn workspace_env_loads_optional_file_without_mutating_process_env()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;

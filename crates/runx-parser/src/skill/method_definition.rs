@@ -442,7 +442,7 @@ pub fn validate_input_examples(
         .map_err(|error| {
             FIELDS.validation_error(format!("{field} schema could not be serialized: {error}"))
         })?;
-    let validator = jsonschema::draft202012::options()
+    let validator = runx_contracts::schema_options()
         .build(&schema)
         .map_err(|error| FIELDS.validation_error(format!("{field} schema is invalid: {error}")))?;
     for (index, example) in examples.iter().enumerate() {

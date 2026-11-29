@@ -4281,6 +4281,10 @@ fn second_day_read(wakes: usize) -> TestResult<u64> {
 /// is kept, and nothing moved it. Measured in a process of its own, since
 /// the counts are the process's.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_day_read_again_with_nothing_moved_reads_the_same_however_long_its_history() -> TestResult {
     const MEASURING: &str = "RUNX_LOOPS_DAY_WAKES";
     const OUT: &str = "RUNX_LOOPS_DAY_OUT";

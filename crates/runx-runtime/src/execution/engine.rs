@@ -1498,20 +1498,20 @@ pub(crate) fn workflow_run_result(run: &WorkflowRun) -> Result<JsonValue, Runtim
 }
 
 /// What a method that declares `outputs` returns: its result producers'
-/// outputs narrowed to those fields. Once the method has succeeded, they are
-/// checked against its declaration, so the method returns exactly what its
-/// output schema describes.
+/// outputs narrowed to those fields, in the order the method declares them.
+/// Once the method has succeeded, they are checked against its declaration,
+/// so the method returns exactly what its output schema describes.
 fn declared_method_result(
     run: &WorkflowRun,
     outputs: &JsonObject,
-    produced: JsonObject,
+    mut produced: JsonObject,
 ) -> Result<JsonValue, RuntimeError> {
     let failure = |message: String| RuntimeError::failed(run.workflow.name.clone(), message);
     let fields = runx_contracts::parse_output_contract(outputs)
         .map_err(|error| failure(format!("the method's outputs are invalid: {error}")))?;
-    let result = produced
-        .into_iter()
-        .filter(|(name, _)| fields.contains_key(name))
+    let result = fields
+        .keys()
+        .filter_map(|name| Some((name.clone(), produced.shift_remove(name)?)))
         .collect::<JsonObject>();
     let result = JsonValue::Object(result);
     if run.progress.state == WorkflowState::Succeeded {
@@ -2163,6 +2163,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn a_recorded_run_continues_without_running_its_recorded_steps_again()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::adapters::process_tool::ProcessToolAdapter;

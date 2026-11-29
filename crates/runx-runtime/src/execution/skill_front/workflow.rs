@@ -1837,6 +1837,10 @@ methods:
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn workflow_process_uses_structured_credential_redaction()
     -> Result<(), Box<dyn std::error::Error>> {
         const MARKER: &str = "cli-credential-redaction-sentinel";

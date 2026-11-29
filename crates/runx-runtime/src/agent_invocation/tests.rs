@@ -209,7 +209,7 @@ fn agent_invocation_hydrates_the_exact_declared_packet_schema()
         Some("object")
     );
     let validator =
-        jsonschema::draft202012::options().build(&serde_json::to_value(output_schema)?)?;
+        runx_contracts::schema_options().build(&serde_json::to_value(output_schema)?)?;
     let invalid = JsonValue::Object(JsonObject::from([(
         "plan".to_owned(),
         JsonValue::Object(JsonObject::new()),
@@ -286,7 +286,7 @@ fn agent_invocation_preserves_inline_and_packet_constraints()
         )?;
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"]["plan"].is_object());
-        let validator = jsonschema::draft202012::options().build(&schema)?;
+        let validator = runx_contracts::schema_options().build(&schema)?;
         let turn = runx_contracts::ResolutionRequest::Turn {
             id: "assess".into(),
             invocation: Box::new(resolved),
@@ -374,7 +374,7 @@ fn agent_invocation_applies_a_wrapped_packet_to_the_complete_result()
         Some("object")
     );
     let validator =
-        jsonschema::draft202012::options().build(&serde_json::to_value(output_schema)?)?;
+        runx_contracts::schema_options().build(&serde_json::to_value(output_schema)?)?;
     let invalid = JsonValue::Object(JsonObject::from([(
         "plan".to_owned(),
         JsonValue::Object(JsonObject::new()),

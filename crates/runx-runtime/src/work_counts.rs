@@ -184,6 +184,10 @@ pub(crate) fn counted_spawn<T>(spawned: std::io::Result<T>) -> std::io::Result<T
 }
 
 /// Count one verification of the package whose source digests to `identity`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "work is counted only when the process is run to measure it, as its environment says"
+)]
 pub(crate) fn package_verified(identity: [u8; 32]) {
     PACKAGE_VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
     let tracked = VERIFIED_IDENTITIES.get_or_init(|| {
@@ -359,6 +363,10 @@ static STREAM_READS: Mutex<Option<BTreeMap<String, BTreeMap<u64, u64>>>> = Mutex
 /// Count one read of event `version` of the kernel stream `key` of `kind`,
 /// while a probe tallies them or the process writes its counts.
 #[cfg(feature = "probe-fixtures")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "work is counted only when the process is run to measure it, as its environment says"
+)]
 pub(crate) fn stream_event_read(kind: &str, key: &str, version: u64) {
     let mut reads = STREAM_READS
         .lock()
@@ -400,6 +408,10 @@ pub(crate) fn stream_reads<T>(
 /// # Errors
 ///
 /// Returns why the file couldn't be written.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "work is counted only when the process is run to measure it, as its environment says"
+)]
 pub fn record_from_process_env() -> std::io::Result<()> {
     let Some(path) = std::env::var_os(RUNX_PERF_COUNTS_PATH_ENV) else {
         return Ok(());
@@ -448,6 +460,10 @@ const ALONE_PATH_ENV: &str = "RUNX_WORK_COUNTS_ALONE_PATH";
 /// one that launched it reads it back.
 #[cfg(test)]
 #[allow(clippy::expect_used)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 pub(crate) fn alone<T>(test: &str, measure: impl FnOnce() -> T) -> T
 where
     T: Serialize + serde::de::DeserializeOwned,

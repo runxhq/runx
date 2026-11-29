@@ -670,7 +670,7 @@ pub(crate) fn meant(schema: Option<&JsonObject>, mut input: JsonObject) -> JsonO
         };
         serde_json::to_value(declared)
             .ok()
-            .and_then(|declared| jsonschema::draft202012::options().build(&declared).ok())
+            .and_then(|declared| runx_contracts::schema_options().build(&declared).ok())
             .is_none_or(|validator| validator.is_valid(&serde_json::Value::String(String::new())))
     });
     input

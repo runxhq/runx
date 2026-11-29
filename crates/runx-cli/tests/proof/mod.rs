@@ -93,6 +93,10 @@ pub struct Cell {
 }
 
 impl Cell {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn from_env() -> Result<Self, Error> {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         let bin = PathBuf::from(var("RUNX_PROOF_BIN").ok_or(
@@ -236,6 +240,10 @@ pub struct Trial {
 }
 
 impl Trial {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn new(cell: &Cell, registry: &Registry, task: tasks::Task, n: usize) -> Result<Self, Error> {
         let dir = cell.out.join(format!("{}-{n:02}", task.name()));
         if dir.exists() {
@@ -283,6 +291,10 @@ impl Trial {
 
     /// A trial already worked, as its directory keeps it: its record is
     /// read again, nothing runs.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn kept(cell: &Cell, task: tasks::Task, dir: PathBuf) -> Result<Self, Error> {
         let values: Value = serde_json::from_slice(&fs::read(dir.join("values.json"))?)?;
         let (ws, home) = (dir.join("ws"), dir.join("home"));

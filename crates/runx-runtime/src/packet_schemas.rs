@@ -353,44 +353,9 @@ pub(crate) struct PacketSchemas {
     searched: BTreeMap<PacketId, Vec<PathBuf>>,
 }
 
-/// The schemas runx publishes, served by their `$id` when a package packet
-/// refers to one, as memory's entries refer to `runx.context_entry.v1`. Each
-/// is the published document, whose own references are to the others, so a
-/// reference resolves without anything fetched; any other is refused.
-pub(crate) struct PublishedSchemaRetriever {
-    documents: BTreeMap<String, serde_json::Value>,
-}
-
-impl PublishedSchemaRetriever {
-    pub(crate) fn shared() -> Result<&'static Self, PacketSchemasError> {
-        Ok(&NativeSchemas::shared()?.retriever)
-    }
-
-    /// The published schema whose `$id` is `id`.
-    pub(crate) fn document(&self, id: &str) -> Option<&serde_json::Value> {
-        self.documents.get(id)
-    }
-}
-
-impl jsonschema::Retrieve for &'static PublishedSchemaRetriever {
-    fn retrieve(
-        &self,
-        uri: &jsonschema::Uri<String>,
-    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
-        let id = uri.as_str();
-        self.documents
-            .get(id.split('#').next().unwrap_or(id))
-            .cloned()
-            .ok_or_else(|| {
-                format!("{id} is no schema runx publishes, and nothing else is fetched").into()
-            })
-    }
-}
-
-/// Both validation views come from one publication of the native contracts.
+/// The core packets, from runx's one publication of its contracts.
 struct NativeSchemas {
     packets: PacketSchemas,
-    retriever: PublishedSchemaRetriever,
 }
 
 impl NativeSchemas {
@@ -405,12 +370,11 @@ impl NativeSchemas {
 
     fn build() -> Result<Self, PacketSchemasError> {
         let artifacts = runx_contracts::generated_schema_artifacts();
-        let published = runx_contracts::publish_schema_artifacts(&artifacts).map_err(|error| {
-            PacketSchemasError::Native {
+        let published =
+            runx_contracts::published_schemas().map_err(|error| PacketSchemasError::Native {
                 file_name: runx_contracts::DEFINITIONS_FILE.to_owned(),
                 message: error.to_string(),
-            }
-        })?;
+            })?;
         let mut packets = PacketSchemas::default();
         for artifact in artifacts {
             let Some(packet_id) = artifact.packet_id() else {
@@ -437,17 +401,7 @@ impl NativeSchemas {
                 },
             })?;
         }
-        let documents = published
-            .documents()
-            .filter_map(|(_, document)| {
-                let id = document.get("$id")?.as_str()?;
-                Some((id.to_owned(), document.clone()))
-            })
-            .collect();
-        Ok(Self {
-            packets,
-            retriever: PublishedSchemaRetriever { documents },
-        })
+        Ok(Self { packets })
     }
 }
 

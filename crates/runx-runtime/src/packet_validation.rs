@@ -51,10 +51,7 @@ fn verify_packet_binding(
     };
     let schema_document = serde_json::to_value(&produced)
         .map_err(|source| RuntimeError::json("serializing packet schema for validation", source))?;
-    let published = crate::packet_schemas::PublishedSchemaRetriever::shared()
-        .map_err(|error| packet_error(&binding, error))?;
-    let validator = jsonschema::draft202012::options()
-        .with_retriever(published)
+    let validator = runx_contracts::schema_options()
         .build(&schema_document)
         .map_err(|error| packet_error(&binding, format!("packet schema is invalid: {error}")))?;
     let instance = serde_json::to_value(&binding.value).map_err(|source| {

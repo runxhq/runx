@@ -97,6 +97,10 @@ fn fetch_registry_refs(
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn runtime_options_local_development_uses_live_timestamp() -> Result<(), Box<dyn std::error::Error>>
 {
     let (_root, run) = crate::support::scratch_run("run_live_timestamp")?;
@@ -5052,6 +5056,10 @@ fn array_field<'a>(
 /// Minimal operator environment for tests that spawn real subprocesses: the
 /// runtime passes through only declared and baseline variables, so the tests
 /// forward the host PATH explicitly instead of relying on ambient fallback.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn path_env() -> BTreeMap<String, String> {
     std::env::var("PATH")
         .ok()

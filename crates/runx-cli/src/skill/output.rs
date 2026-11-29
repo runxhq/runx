@@ -317,18 +317,16 @@ fn insert_next_command(object: &mut JsonObject) {
         return;
     }
     if let Some(run_id) = object_string(object, "run_id") {
-        object.insert(
-            "next".to_owned(),
-            JsonValue::String(format!(
-                "runx resume {}{} --json",
-                crate::resume::shell_token(run_id),
-                if status == Some("needs_setup") {
-                    ""
-                } else {
-                    " -"
-                }
-            )),
+        let next = format!(
+            "runx resume {}{} --json",
+            crate::resume::shell_token(run_id),
+            if status == Some("needs_setup") {
+                ""
+            } else {
+                " -"
+            }
         );
+        object.insert("next".to_owned(), JsonValue::String(next));
     }
 }
 

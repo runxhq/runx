@@ -34,6 +34,12 @@ pub enum Kept {
     Three,
 }
 
+pub struct Counted {
+    #[cfg(test)]
+    seen: HashMap<String, Vec<u8>>,
+    pub after_seen: u8,
+}
+
 fn arms(kept: Kept) -> u8 {
     match kept {
         Kept::One => 1,
@@ -51,10 +57,10 @@ const SAID: &str = "#[cfg(test)] mod nothing {";
 
 test("what a test mark stands on is cut whole, wherever it stands, and nothing else", () => {
   const production = productionRustSource(source);
-  for (const kept of ["pub fn kept() {}", "pub struct AfterTests;", "One,", "Three,", "Kept::One => 1,", "Kept::Three => 3,", "const SAID"]) {
+  for (const kept of ["pub fn kept() {}", "pub struct AfterTests;", "One,", "Three,", "Kept::One => 1,", "Kept::Three => 3,", "const SAID", "pub after_seen: u8,"]) {
     assert.ok(production.includes(kept), `keeps ${kept}`);
   }
-  for (const cut of ["braces_in_text", "other_named_tests", "mod declared", "Two {", "Kept::Two", "2\n"]) {
+  for (const cut of ["braces_in_text", "other_named_tests", "mod declared", "Two {", "Kept::Two", "2\n", "seen: HashMap", "Vec<u8>>"]) {
     assert.ok(!production.includes(cut), `cuts ${cut}`);
   }
 });

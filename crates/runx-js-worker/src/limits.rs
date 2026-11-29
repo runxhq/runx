@@ -13,6 +13,10 @@ pub(crate) enum WorkerLimitError {
     Installation(String),
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the worker checks its supervisor started it with no environment"
+)]
 pub(crate) fn install() -> Result<(), WorkerLimitError> {
     if std::env::vars_os().next().is_some() {
         return Err(WorkerLimitError::EnvironmentPresent);

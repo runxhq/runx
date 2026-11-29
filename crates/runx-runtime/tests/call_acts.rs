@@ -77,6 +77,10 @@ struct Case<'a> {
     status: &'a str,
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn run(root: &Path, case: &Case<'_>) -> Result<TestReplayOutput, TestReplayError> {
     crate::support::plugin_with_fixture_connectors(root, &["fixture/chat", "fixture/forge"])
         .unwrap();
@@ -345,6 +349,10 @@ fn an_act_outside_its_shape_refuses_the_call_before_admission() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_turns_operation_call_seals_the_act_it_carries() {
     let root = tempfile::tempdir().unwrap();
     crate::support::plugin_with_fixture_connectors(root.path(), &["fixture/chat", "fixture/forge"])
@@ -462,6 +470,10 @@ expect:
 
 /// A parent whose skill step hands its child run a post, decided by
 /// `approvals`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn delegate(root: &Path, approvals: &str) -> Result<TestReplayOutput, TestReplayError> {
     crate::support::plugin_with_fixture_connectors(root, &["fixture/chat"]).unwrap();
     let parent = root.join("delegating");

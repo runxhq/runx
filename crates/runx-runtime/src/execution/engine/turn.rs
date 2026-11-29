@@ -174,19 +174,19 @@ pub trait Turn {
         Ok(TurnReadPage::of(&named, &text, offset, limit))
     }
 
-    /// Make a new call. `host` answers what the call itself asks; a call it
-    /// cannot answer is pending until it can. A `call_id` the turn already
-    /// records returns that call when its target and input are the same, and
-    /// is refused otherwise, so a call made again after a crash never runs
-    /// twice.
+    /// Make a new call as `tool`, the one the turn offers it as. `host`
+    /// answers what the call itself asks; a call it cannot answer is pending
+    /// until it can. A `call_id` the turn already records returns that call
+    /// when its target and input are the same, and is refused otherwise, so a
+    /// call made again after a crash never runs twice.
     fn call(
         &mut self,
         host: &mut dyn Host,
         call_id: Option<String>,
-        target: CallTarget,
+        tool: &TurnTool,
         input: JsonObject,
     ) -> Result<TurnCallResult, RuntimeError> {
-        match self.admit(host, call_id, target, input)? {
+        match self.admit(host, call_id, tool, input)? {
             Admission::Settled(result) => Ok(*result),
             Admission::Admitted(admitted) => {
                 let executed = self.execute(host, *admitted)?;
@@ -201,12 +201,13 @@ pub trait Turn {
     /// stands claimed, or one that reaches nothing and runs at once) returns
     /// its result; one that reaches the world is claimed in the run's record,
     /// its index reserved, and returned to execute apart from the turn's
-    /// driver.
+    /// driver. Its input is admitted in the order `tool`'s schema writes it,
+    /// whatever order its host sent it in.
     fn admit(
         &mut self,
         host: &mut dyn Host,
         call_id: Option<String>,
-        target: CallTarget,
+        tool: &TurnTool,
         input: JsonObject,
     ) -> Result<Admission, RuntimeError>;
 
@@ -256,8 +257,8 @@ pub(crate) fn call_tool(
     call_id: Option<String>,
     input: JsonObject,
 ) -> Result<TurnCallResult, RuntimeError> {
-    let target = offered_target(turn, tool)?;
-    turn.call(host, call_id, target, input)
+    let tool = offered_tool(turn, tool)?;
+    turn.call(host, call_id, &tool, input)
 }
 
 /// Admit the call the turn offers as `tool`.
@@ -268,12 +269,12 @@ pub(crate) fn admit_tool(
     call_id: Option<String>,
     input: JsonObject,
 ) -> Result<Admission, RuntimeError> {
-    let target = offered_target(turn, tool)?;
-    turn.admit(host, call_id, target, input)
+    let tool = offered_tool(turn, tool)?;
+    turn.admit(host, call_id, &tool, input)
 }
 
-/// What the tool a turn offers as `tool` names.
-fn offered_target(turn: &dyn Turn, tool: &str) -> Result<CallTarget, RuntimeError> {
+/// The tool a turn offers as `tool`.
+fn offered_tool(turn: &dyn Turn, tool: &str) -> Result<TurnTool, RuntimeError> {
     let tools = turn.tools()?;
     let names = tools
         .iter()
@@ -283,7 +284,6 @@ fn offered_target(turn: &dyn Turn, tool: &str) -> Result<CallTarget, RuntimeErro
     tools
         .into_iter()
         .find(|offered| offered.name.as_str() == tool)
-        .map(|offered| offered.target)
         .ok_or_else(|| RuntimeError::ContinuationRejected {
             reason: format!(
                 "turn {} offers no tool {tool}; it offers: {names}",
@@ -4382,9 +4382,11 @@ where
         &mut self,
         host: &mut dyn Host,
         call_id: Option<String>,
-        target: CallTarget,
+        tool: &TurnTool,
         input: JsonObject,
     ) -> Result<Admission, RuntimeError> {
+        let target = tool.target.clone();
+        let input = input.in_schema_order(&tool.input_schema);
         if let Some(call_id) = &call_id {
             if call_id.is_empty()
                 || call_id.len() > CALL_ID_BYTES
@@ -4990,7 +4992,8 @@ fn script_tool(scriptable: &[(String, &str)]) -> Result<TurnTool, RuntimeError> 
     ))
 }
 
-/// One call a turn offers, named for MCP. `reads` says it only reads.
+/// One call a turn offers, named for MCP, its input schema one its model can
+/// read cold. `reads` says it only reads.
 fn offered(
     name: &str,
     description: String,
@@ -5002,7 +5005,7 @@ fn offered(
         name: mcp_name(name).into(),
         description: NonEmptyString::new(description).unwrap_or_else(|| label(&target).into()),
         target,
-        input_schema,
+        input_schema: crate::answer_schema::self_contained(input_schema),
         reads,
     }
 }

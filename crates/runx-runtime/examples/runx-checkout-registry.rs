@@ -37,6 +37,10 @@ fn main() -> ExitCode {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an example reads how it was asked to run from the environment it runs in"
+)]
 fn run() -> Result<(), Box<dyn Error>> {
     let root = root(std::env::args_os().skip(1))?;
     let env: BTreeMap<String, String> = std::env::vars().collect();

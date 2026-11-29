@@ -129,6 +129,10 @@ fn fixture_inputs(fixture: &FixtureCase) -> JsonObject {
     inputs
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn fixture_env(
     fixture_root: &Path,
     temp_dir: &Path,

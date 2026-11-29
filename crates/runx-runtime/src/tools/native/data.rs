@@ -328,7 +328,7 @@ fn validate_batch(input: &ValidateInput) -> Result<DataValidation, RuntimeError>
     let values_digest = validation_digest(&input.values)?;
     let schema = serde_json::to_value(&input.schema)
         .map_err(|source| RuntimeError::json("serializing validation schema", source))?;
-    let validator = jsonschema::draft202012::options()
+    let validator = runx_contracts::schema_options()
         .offline()
         .should_validate_formats(false)
         .build(&schema)

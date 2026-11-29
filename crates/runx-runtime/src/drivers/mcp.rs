@@ -908,6 +908,10 @@ mod tests {
     /// test's stand-in or a server that failed to start, always for one
     /// that started and then failed to open its session.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn a_stdio_session_says_whether_its_server_started() -> Result<(), String> {
         let server = |command: &str, args: &[&str]| StdioServer {
             command: command.to_owned(),
@@ -941,6 +945,10 @@ mod tests {
     /// A stdio server the runtime starts: pinned and called like any other,
     /// with exactly the environment it was started with.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn a_stdio_server_runs_as_a_started_process() -> Result<(), String> {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let fixture = manifest_dir.join("../../fixtures/connectors/mcp-echo/stdio-server.mjs");

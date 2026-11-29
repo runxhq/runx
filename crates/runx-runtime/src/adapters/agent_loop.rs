@@ -917,8 +917,7 @@ where
         *model_calls = model_calls.saturating_add(1);
         let started_at = crate::time::now_iso8601();
         match model.reply(tools, transcript, &ask) {
-            Ok(mut reply) => {
-                in_declared_order(&mut reply, tools);
+            Ok(reply) => {
                 executor.model_called(
                     meter.ended(
                         (started_at, sent),
@@ -1216,19 +1215,11 @@ where
         };
         if reply.schema_response {
             let mixed = !reply.tool_uses.is_empty();
-            let declared = offered
-                .definitions()
-                .iter()
-                .find(|tool| tool.name == config.final_result_tool);
             let submitted = reply
                 .text
                 .as_deref()
                 .and_then(|text| serde_json::from_str::<JsonValue>(text).ok())
-                .filter(|value| matches!(value, JsonValue::Object(_)))
-                .map(|value| match declared {
-                    Some(tool) => in_schema_order(value, &tool.input_schema),
-                    None => value,
-                });
+                .filter(|value| matches!(value, JsonValue::Object(_)));
             transcript.push(AgentTurn::Assistant(Box::new(reply)));
             if mixed || ask.required_tool.as_ref() != Some(&config.final_result_tool) {
                 return Err(AgentLoopFailure::new(
@@ -1650,143 +1641,6 @@ impl CompletionRejection {
     }
 }
 
-/// Put each call of `reply` in the order its tool's schema declares its
-/// fields in. A provider may hand a call's arguments back in any order, and
-/// what a model called or answered is recorded, and read by every step after
-/// it, in the order its schema was written in.
-fn in_declared_order(reply: &mut ModelReply, tools: &AgentToolNameMap) {
-    for use_ in &mut reply.tool_uses {
-        let Some(tool) = tools
-            .definitions()
-            .iter()
-            .find(|tool| tool.name == use_.name)
-        else {
-            continue;
-        };
-        let input = std::mem::replace(&mut use_.input, JsonValue::Null);
-        use_.input = in_schema_order(input, &tool.input_schema);
-    }
-}
-
-/// `value` with each object's fields in the order `schema` names them, at
-/// every depth. An object's fields are named by each schema that stands where
-/// it does: the one there, then each it holds in `allOf`, `anyOf`, `oneOf`,
-/// `then` and `else` and the one a local `$ref` points to, whichever branch
-/// the value takes. A field goes where the first to name it puts it, and one
-/// none names follows those named, as it came. A field's value is put in order
-/// by what each of them says of it, and an array's items by each one's `items`.
-fn in_schema_order(value: JsonValue, schema: &JsonValue) -> JsonValue {
-    put_in_order(value, &[schema], schema)
-}
-
-/// `value` put in order by `schemas`, which stand where it does in `root`.
-fn put_in_order<'a>(value: JsonValue, schemas: &[&'a JsonValue], root: &'a JsonValue) -> JsonValue {
-    let mut standing = Vec::new();
-    for schema in schemas {
-        stand_with(schema, root, &mut standing);
-    }
-    if standing.is_empty() {
-        return value;
-    }
-    match value {
-        JsonValue::Object(fields) => JsonValue::Object(fields_in_order(fields, &standing, root)),
-        JsonValue::Array(items) => {
-            let item = standing
-                .iter()
-                .filter_map(|schema| schema.get("items"))
-                .collect::<Vec<_>>();
-            JsonValue::Array(
-                items
-                    .into_iter()
-                    .map(|value| put_in_order(value, &item, root))
-                    .collect(),
-            )
-        }
-        value => value,
-    }
-}
-
-/// Add to `standing` each schema that stands where `schema` does: it, then
-/// each it holds in `allOf`, `anyOf`, `oneOf`, `then` and `else` and the one a
-/// local `$ref` points to in `root`, in the order they come. Each is added
-/// once, so a reference that recurses ends.
-fn stand_with<'a>(schema: &'a JsonValue, root: &'a JsonValue, standing: &mut Vec<&'a JsonObject>) {
-    let Some(object) = schema.as_object() else {
-        return;
-    };
-    if standing.iter().any(|stood| std::ptr::eq(*stood, object)) {
-        return;
-    }
-    standing.push(object);
-    for (keyword, held) in object {
-        match keyword.as_str() {
-            "allOf" | "anyOf" | "oneOf" => {
-                for branch in held.as_array().into_iter().flatten() {
-                    stand_with(branch, root, standing);
-                }
-            }
-            "then" | "else" => stand_with(held, root, standing),
-            "$ref" => {
-                if let Some(target) = held
-                    .as_str()
-                    .and_then(|reference| reference.strip_prefix('#'))
-                    .and_then(|pointer| root.pointer(pointer))
-                {
-                    stand_with(target, root, standing);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `fields` in the order `standing` names them, each one's value put in order
-/// by what they say of it.
-fn fields_in_order<'a>(
-    mut fields: JsonObject,
-    standing: &[&'a JsonObject],
-    root: &'a JsonValue,
-) -> JsonObject {
-    let mut ordered = JsonObject::with_capacity(fields.len());
-    let named = standing
-        .iter()
-        .filter_map(|schema| schema.get("properties").and_then(JsonValue::as_object))
-        .flat_map(|properties| properties.keys());
-    for name in named {
-        if let Some(field) = fields.shift_remove(name) {
-            ordered.insert(
-                name.clone(),
-                put_in_order(field, &said_of(name, standing), root),
-            );
-        }
-    }
-    for (name, field) in fields {
-        let field = put_in_order(field, &said_of(&name, standing), root);
-        ordered.insert(name, field);
-    }
-    ordered
-}
-
-/// What `standing` says of the field `name`: each one's property for it, or
-/// else its `additionalProperties`, where it has no `patternProperties` that
-/// might name the field instead.
-fn said_of<'a>(name: &str, standing: &[&'a JsonObject]) -> Vec<&'a JsonValue> {
-    standing
-        .iter()
-        .filter_map(|schema| {
-            let own = schema
-                .get("properties")
-                .and_then(JsonValue::as_object)
-                .and_then(|properties| properties.get(name));
-            match own {
-                Some(own) => Some(own),
-                None if schema.contains_key("patternProperties") => None,
-                None => schema.get("additionalProperties"),
-            }
-        })
-        .collect()
-}
-
 /// Resolve the submitted value and apply the same contract in either wire format.
 fn check_completion<T: ToolExecutor + ?Sized>(
     config: &AgentLoopConfig,
@@ -1840,62 +1694,6 @@ mod tests {
             Ok(JsonValue::Object(usage)) => usage,
             _ => JsonObject::new(),
         }
-    }
-
-    /// A provider hands a call's arguments back in any order. What the model
-    /// answered is held in the order its schema names it, at every depth and
-    /// through every schema that stands at a value, so the step after it
-    /// reads it as its skill wrote it.
-    #[test]
-    fn a_reply_is_held_in_the_order_its_schema_declares() -> Result<(), serde_json::Error> {
-        let schema: JsonValue = serde_json::from_value(serde_json::json!({
-            "type": "object",
-            "properties": {
-                "asks": {"type": "array", "items": {"type": "object", "properties": {
-                    "quote": {"type": "string"},
-                    "answered_by": {"type": "array", "items": {"type": "integer"}},
-                    "calls_for": {"type": ["string", "null"]},
-                }}},
-                "by_name": {"type": "object", "additionalProperties": {"type": "object", "properties": {
-                    "first": {"type": "string"},
-                    "second": {"type": "string"},
-                }}},
-                "impact": {"oneOf": [
-                    {"type": "object", "properties": {"status": {"const": "unknown"}}},
-                    {"type": "object", "properties": {
-                        "status": {"const": "known"},
-                        "statement": {"type": "string"},
-                        "scope": {"type": "string"},
-                    }},
-                ]},
-                "current": {"anyOf": [
-                    {"type": "object", "properties": {"schema": {"type": "string"}, "ref": {"type": "string"}}},
-                    {"type": "null"},
-                ]},
-                "pair": {"allOf": [
-                    {"properties": {"left": {"type": "string"}}},
-                    {"properties": {"right": {"type": "string"}}},
-                ]},
-                "tree": {"$ref": "#/$defs/Node"},
-                "again": {"$ref": "#/$defs/Again"},
-                "open": {"type": "object"},
-            },
-            "$defs": {
-                "Node": {"type": "object", "properties": {
-                    "name": {"type": "string"},
-                    "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}},
-                }},
-                "Again": {"allOf": [{"$ref": "#/$defs/Again"}]},
-            },
-        }))?;
-        let came: JsonValue = serde_json::from_str(
-            r#"{"extra":1,"open":{"z":1,"a":2},"again":{"b":1,"a":2},"tree":{"children":[{"children":[],"name":"leaf"}],"name":"root"},"pair":{"right":"r","left":"l"},"current":{"ref":"r","schema":"s"},"impact":{"scope":"s","statement":"t","status":"known"},"by_name":{"k":{"second":"b","first":"a"}},"asks":[{"calls_for":null,"answered_by":[2,1],"quote":"q","more":true}]}"#,
-        )?;
-        assert_eq!(
-            serde_json::to_string(&in_schema_order(came, &schema))?,
-            r#"{"asks":[{"quote":"q","answered_by":[2,1],"calls_for":null,"more":true}],"by_name":{"k":{"first":"a","second":"b"}},"impact":{"status":"known","statement":"t","scope":"s"},"current":{"schema":"s","ref":"r"},"pair":{"left":"l","right":"r"},"tree":{"name":"root","children":[{"name":"leaf","children":[]}]},"again":{"b":1,"a":2},"open":{"z":1,"a":2},"extra":1}"#
-        );
-        Ok(())
     }
 
     #[test]

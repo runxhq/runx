@@ -143,6 +143,10 @@ pub(crate) fn scratch_run(
     Ok((root, log))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 pub(crate) fn signed_runtime_options(
     run: RunLog,
 ) -> Result<RuntimeOptions, RuntimeReceiptSigningError> {

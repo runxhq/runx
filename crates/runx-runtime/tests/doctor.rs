@@ -12,6 +12,10 @@ const DOCTOR_FIXTURES: &[&str] = &[
 ];
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn doctor_runtime_matches_all_fixture_reports() -> Result<(), Box<dyn std::error::Error>> {
     let fixture_root = fixture_root();
     for fixture_name in DOCTOR_FIXTURES {

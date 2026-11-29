@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn a_registry_states_maturity_as_a_tier_with_its_basis_and_never_a_bare_tier()
     -> Result<(), Box<dyn std::error::Error>> {
-        let schema = jsonschema::draft202012::options().build(&Maturity::json_schema())?;
+        let schema = crate::schema_options().build(&Maturity::json_schema())?;
         for (ran_by, tested_by) in [
             ("registry", TestedBy::Registry),
             ("publisher", TestedBy::Publisher),

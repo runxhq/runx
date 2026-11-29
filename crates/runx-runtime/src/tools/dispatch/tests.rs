@@ -231,6 +231,10 @@ fn tool_root_env(root: &Path) -> BTreeMap<String, String> {
     env
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn process_env() -> BTreeMap<String, String> {
     [
         "PATH",

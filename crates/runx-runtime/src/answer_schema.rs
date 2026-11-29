@@ -122,7 +122,36 @@ struct Fills {
     outputs: BTreeMap<String, Vec<(String, JsonValue)>>,
 }
 
-fn shaped(full: &JsonValue) -> (JsonValue, Fills) {
+/// `schema`, a call's input, as its model is offered it: one that refers to
+/// another schema is read cold, as an answer is, with each reference resolved
+/// in place (one that recurses kept once under `$defs`), and runx's keywords
+/// and resource ids left out. One that refers to nothing is offered as it was
+/// written.
+#[must_use]
+pub(crate) fn self_contained(schema: runx_contracts::JsonObject) -> runx_contracts::JsonObject {
+    if !schema.contains_key("$ref") && !schema.values().any(refers) {
+        return schema;
+    }
+    serde_json::to_value(&schema)
+        .ok()
+        .and_then(|full| serde_json::from_value(resolved(&full)).ok())
+        .unwrap_or(schema)
+}
+
+/// Whether `schema` names a `$ref` anywhere in it.
+fn refers(schema: &runx_contracts::JsonValue) -> bool {
+    match schema {
+        runx_contracts::JsonValue::Object(object) => {
+            object.contains_key("$ref") || object.values().any(refers)
+        }
+        runx_contracts::JsonValue::Array(items) => items.iter().any(refers),
+        _ => false,
+    }
+}
+
+/// `full` with each reference resolved in place, one that recurses kept once
+/// under `$defs`, and runx's keywords and resource ids left out.
+fn resolved(full: &JsonValue) -> JsonValue {
     let mut resolver = Resolver::new(full);
     let resolved = resolver.resolve(full, &Base::root());
     let mut schema = clean(&resolved);
@@ -136,6 +165,11 @@ fn shaped(full: &JsonValue) -> (JsonValue, Fills) {
             .collect::<JsonObject>();
         root.insert("$defs".to_owned(), JsonValue::Object(defs));
     }
+    schema
+}
+
+fn shaped(full: &JsonValue) -> (JsonValue, Fills) {
+    let mut schema = resolved(full);
     let mut fills = Fills::default();
     if let JsonValue::Object(root) = &mut schema {
         merge_all_of(root);
@@ -176,7 +210,7 @@ struct Resolver<'a> {
     /// The documents embedded in the answer, by their `$id`.
     documents: BTreeMap<String, JsonValue>,
     /// The schemas runx publishes, for a reference to one by its `$id`.
-    published: Option<&'static crate::packet_schemas::PublishedSchemaRetriever>,
+    published: Option<&'static runx_contracts::PublishedSchemas>,
     /// The references being resolved, outermost first: one met again
     /// recurses.
     open: Vec<String>,
@@ -193,7 +227,7 @@ impl<'a> Resolver<'a> {
         Self {
             root,
             documents,
-            published: crate::packet_schemas::PublishedSchemaRetriever::shared().ok(),
+            published: runx_contracts::published_schemas().ok(),
             open: Vec::new(),
             hoisted: BTreeMap::new(),
             names: BTreeMap::new(),
@@ -299,7 +333,7 @@ impl<'a> Resolver<'a> {
         } else {
             match self.documents.get(document) {
                 Some(root) => root,
-                None => self.published?.document(document)?,
+                None => self.published?.by_id(document)?,
             }
         };
         let target = if pointer.is_empty() {
@@ -543,7 +577,7 @@ fn only_value(schema: &JsonValue) -> Option<JsonValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fill, offered, shown};
+    use super::{fill, offered, self_contained, shown};
     use runx_contracts::JsonValue;
 
     fn json(value: serde_json::Value) -> JsonValue {
@@ -585,6 +619,36 @@ mod tests {
             serde_json::to_string(&offered(&full)).unwrap_or_default(),
             written
         );
+    }
+
+    /// A call's input that refers to a schema runx publishes is offered
+    /// whole, the reference resolved in place with its fields in the order
+    /// its contract declares them; one that refers to nothing is offered as
+    /// it was written.
+    #[test]
+    fn a_call_that_refers_to_a_published_schema_is_offered_it_whole()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schema: runx_contracts::JsonObject = serde_json::from_str(
+            r#"{"type":"object","properties":{"source":{"$ref":"https://schemas.runx.ai/runx/artifact/v1.json"}}}"#,
+        )?;
+        let offered = serde_json::to_value(self_contained(schema))?;
+        let source = offered
+            .pointer("/properties/source")
+            .and_then(serde_json::Value::as_object)
+            .ok_or("the source is offered")?;
+        assert!(!source.contains_key("$ref"), "{source:?}");
+        let fields = source
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .ok_or("the artifact's fields")?;
+        assert_eq!(
+            fields.keys().take(5).collect::<Vec<_>>(),
+            ["schema", "ref", "digest", "size_bytes", "media_type"]
+        );
+        let written = r#"{"title":"Plain","type":"object","properties":{"z":{"type":"string"},"a":{"type":"string"}}}"#;
+        let plain: runx_contracts::JsonObject = serde_json::from_str(written)?;
+        assert_eq!(serde_json::to_string(&self_contained(plain))?, written);
+        Ok(())
     }
 
     #[test]

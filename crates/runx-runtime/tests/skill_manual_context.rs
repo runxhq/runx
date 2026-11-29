@@ -80,6 +80,10 @@ impl Host for MisidentifiedManagedFailureHost {
 
 #[cfg(feature = "agent")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn workflow_execution_binds_managed_failure_to_the_owning_step()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
@@ -116,6 +120,10 @@ fn workflow_execution_binds_managed_failure_to_the_owning_step()
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn skill_manual_context_is_exact_digest_bound_and_progressive()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;

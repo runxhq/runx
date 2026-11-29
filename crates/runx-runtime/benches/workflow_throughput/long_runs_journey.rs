@@ -220,6 +220,10 @@ struct Workspace {
 }
 
 impl Workspace {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bench reads how it was asked to run from the environment it runs in"
+    )]
     fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         for (path, text) in PACKAGE {

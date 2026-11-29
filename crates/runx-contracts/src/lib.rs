@@ -24,6 +24,7 @@ pub mod eval_evidence;
 pub mod execution;
 pub mod execution_boundary;
 pub mod execution_requirements;
+pub mod fields;
 pub mod host_protocol;
 pub mod input_digest;
 pub mod javascript_worker;
@@ -115,6 +116,7 @@ pub use execution_boundary::{ExecutionBoundaryKind, ExecutionBoundaryObservation
 pub use execution_requirements::{
     AgentExecutionRequirements, EnvironmentRequirementStatus, EnvironmentRequirements,
 };
+pub use fields::Fields;
 pub use host_protocol::{
     AllowedOperation, ApprovalGate, BoundClosure, CHANGES_ASKED, CallTarget, DECLINED,
     ExecutionEvent, LoadRule, LoadedMethod, LoadedMethodInput, LoadedPackage, LoadedPackageView,
@@ -245,7 +247,7 @@ pub use schema_artifacts::{
 };
 pub use schema_definitions::{
     DEFINITIONS_FILE, DEFINITIONS_ID, PublishedSchemas, SchemaDefinitionError, document_text,
-    publish_schema_artifacts,
+    publish_schema_artifacts, published_schemas, schema_options,
 };
 pub use schema_reconcile::{SchemaDrift, reconcile_schema_artifacts};
 pub use skill_authoring::{

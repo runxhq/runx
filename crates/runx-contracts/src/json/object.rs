@@ -1,37 +1,27 @@
 //! The JSON object: named fields in the order they were written.
 
 use std::fmt;
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 
-use indexmap::IndexMap;
-use indexmap::map::{IntoIter, IntoKeys, IntoValues, Iter, IterMut, ValuesMut};
+use indexmap::map::{IntoIter, IntoKeys, IntoValues, Iter, IterMut};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::JsonValue;
+use crate::Fields;
 use crate::schema::{NamedSchemas, RunxSchema};
 
-type Fields = IndexMap<String, JsonValue>;
-
-/// A JSON object. Its fields stay in the order they were written in: the
-/// order a skill's YAML, a tool's result, a model's answer or the code that
-/// built it gave them, at every depth, through every parse, store and
-/// serialization. That order is what a model reads, so nothing may sort it.
-///
-/// Two objects are equal when they hold the same fields, in any order, and
+/// A JSON object: its fields as [`Fields`], each kept in the order it was
+/// written at every depth, with no call that moves one. Two objects are equal
+/// when they hold the same fields, in any order, and
 /// [`crate::canonical_json`] writes keys sorted whatever order they are held
 /// in, so a digest, a receipt and a signature never depend on it.
-///
-/// It has no call that moves a field. One set again keeps its place, a new
-/// one goes last, and one taken out leaves the others where they were. Its
-/// fields are read through the map they are kept in, and changed only by its
-/// own calls.
 ///
 /// The fields sit behind one pointer, so a [`JsonValue`] is no larger for
 /// holding an object.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct JsonObject(Box<Fields>);
+pub struct JsonObject(Box<Fields<JsonValue>>);
 
 impl JsonObject {
     #[must_use]
@@ -54,45 +44,14 @@ impl JsonObject {
         self.0.is_empty()
     }
 
-    /// Set a field. One already there keeps its place; a new one goes last.
-    pub fn insert(&mut self, name: String, value: JsonValue) -> Option<JsonValue> {
-        self.0.insert(name, value)
-    }
-
-    /// The field `name`, set first to what `value` gives where it isn't
-    /// there, which puts it last.
-    pub fn get_or_insert_with(
-        &mut self,
-        name: String,
-        value: impl FnOnce() -> JsonValue,
-    ) -> &mut JsonValue {
-        self.0.entry(name).or_insert_with(value)
-    }
-
-    /// Take a field out. The others keep their places.
-    pub fn shift_remove(&mut self, name: &str) -> Option<JsonValue> {
-        self.0.shift_remove(name)
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    /// Keep the fields `keep` holds to, in their places.
-    pub fn retain(&mut self, keep: impl FnMut(&String, &mut JsonValue) -> bool) {
-        self.0.retain(keep);
-    }
-
-    pub fn get_mut(&mut self, name: &str) -> Option<&mut JsonValue> {
-        self.0.get_mut(name)
-    }
-
-    pub fn iter_mut(&mut self) -> IterMut<'_, String, JsonValue> {
-        self.0.iter_mut()
-    }
-
-    pub fn values_mut(&mut self) -> ValuesMut<'_, String, JsonValue> {
-        self.0.values_mut()
+    /// The value at the JSON pointer `pointer` in this object (RFC 6901):
+    /// `/a/0` is the first item of its field `a`. The object is no value it
+    /// holds, so `""` points at nothing.
+    #[must_use]
+    pub fn pointer(&self, pointer: &str) -> Option<&JsonValue> {
+        let mut tokens = pointer.strip_prefix('/')?.split('/');
+        let first = tokens.next()?.replace("~1", "/").replace("~0", "~");
+        super::pointed(self.get(&first)?, tokens)
     }
 
     pub fn into_keys(self) -> IntoKeys<String, JsonValue> {
@@ -105,10 +64,17 @@ impl JsonObject {
 }
 
 impl Deref for JsonObject {
-    type Target = Fields;
+    type Target = Fields<JsonValue>;
 
-    fn deref(&self) -> &Fields {
+    fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+/// Fields have no call that moves one, so changing them can't lose the order.
+impl DerefMut for JsonObject {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
     }
 }
 
@@ -130,7 +96,7 @@ impl FromIterator<(String, JsonValue)> for JsonObject {
     }
 }
 
-/// Each field set as [`JsonObject::insert`] sets it.
+/// Each field set as [`Fields::insert`] sets it.
 impl Extend<(String, JsonValue)> for JsonObject {
     fn extend<I: IntoIterator<Item = (String, JsonValue)>>(&mut self, fields: I) {
         self.0.extend(fields);
@@ -166,14 +132,14 @@ impl<'a> IntoIterator for &'a mut JsonObject {
 
 impl RunxSchema for JsonObject {
     fn json_schema() -> Value {
-        Fields::json_schema()
+        Fields::<JsonValue>::json_schema()
     }
 
     fn accepted_schema() -> Value {
-        Fields::accepted_schema()
+        Fields::<JsonValue>::accepted_schema()
     }
 
     fn named_schemas(named: &mut NamedSchemas) {
-        Fields::named_schemas(named);
+        Fields::<JsonValue>::named_schemas(named);
     }
 }

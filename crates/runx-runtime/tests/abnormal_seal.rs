@@ -192,6 +192,10 @@ impl Drop for TempCase {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn runtime_options() -> Result<TestOptions, runx_runtime::RuntimeError> {
     let mut options = TestOptions::new(std::env::vars().collect())?;
     options.clock = runx_runtime::RunClock::Fixed(FIXTURE_CREATED_AT.to_owned());

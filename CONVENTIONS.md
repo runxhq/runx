@@ -167,12 +167,21 @@ these with broad allows.
 
 A JSON object keeps the order its fields were written in, because that order
 is what a model reads (`AGENTS.md`, "Order Is What a Model Reads"). Use
-`JsonObject`, `DeclaredInputs` and `DeclaredOutputs` for anything a skill
-writes or a model reads, never a sorted map; take a field out with
-`shift_remove`; and take a digest or an identity from
-`runx_contracts::canonical_json`, never from `serde_json::to_vec`.
-`JsonObject` has no call that moves a field, and `crates/clippy.toml` refuses
-each one serde_json's `Map` and a bare `IndexMap` have.
+`JsonObject`, `DeclaredInputs`, `DeclaredOutputs` or another
+`runx_contracts::Fields` for anything a skill writes or a model reads, never a
+sorted map; take a field out with `shift_remove`; and take a digest or an
+identity from `runx_contracts::canonical_json`, never from
+`serde_json::to_vec`. `Fields` has no call that moves an entry, and
+`crates/clippy.toml` refuses the map it is built on anywhere else and each call
+serde_json's `Map` has that would move a field.
+
+A schema is checked with `runx_contracts::schema_options()`, which resolves a
+reference to any schema runx publishes from runx itself and fetches nothing.
+
+The environment is read only where an `#[expect(clippy::disallowed_methods)]`
+says why: a run reads its own from its runtime's options, and runx reads the
+process's once, in `services::env`. `crates/clippy.toml` refuses every read by
+the path it resolves to, so no import or alias gets past it.
 
 ## Tests
 

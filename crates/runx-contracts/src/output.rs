@@ -93,13 +93,13 @@ impl RunxSchema for OutputField {
 /// A step's outputs as it declares them, in the order they were written.
 /// That order is the order the answer's schema lists its properties and its
 /// `required` names in, which is the order a model writes its answer in.
-pub type DeclaredOutputs = indexmap::IndexMap<String, OutputField>;
+pub type DeclaredOutputs = crate::Fields<OutputField>;
 
 /// A step's declared outputs: each output field by name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(transparent)]
 #[runx_schema(id = "runx.output.v1")]
-pub struct Output(pub indexmap::IndexMap<String, OutputField>);
+pub struct Output(pub crate::Fields<OutputField>);
 
 /// A malformed output declaration. Syntax and nested schema validity share one
 /// error because callers must reject either defect at the same contract-load
@@ -122,7 +122,7 @@ pub fn parse_output_contract(
     let schema = serde_json::to_value(output_value_schema(Some(&output)))?;
     jsonschema::draft202012::meta::validate(&schema)
         .map_err(|error| OutputContractParseError::Schema(error.to_string()))?;
-    jsonschema::draft202012::options()
+    crate::schema_options()
         .build(&schema)
         .map_err(|error| OutputContractParseError::Schema(error.to_string()))?;
     Ok(output)
@@ -234,11 +234,9 @@ pub fn validate_output_schema_value(
             format!("declared output schema could not be serialized: {error}"),
         )
     })?;
-    let validator = jsonschema::draft202012::options()
-        .build(&schema)
-        .map_err(|error| {
-            OutputValidationError::new("$", format!("declared output schema is invalid: {error}"))
-        })?;
+    let validator = crate::schema_options().build(&schema).map_err(|error| {
+        OutputValidationError::new("$", format!("declared output schema is invalid: {error}"))
+    })?;
     let instance = serde_json::to_value(value).map_err(|error| {
         OutputValidationError::new(
             "$",
@@ -571,6 +569,32 @@ mod tests {
     /// The answer's schema lists its properties and its required names in
     /// the order the step wrote its outputs, which is the order a model
     /// writes its answer in.
+    #[test]
+    fn an_output_may_refer_to_a_schema_runx_publishes() -> Result<(), Box<dyn std::error::Error>> {
+        // A nested value that is a published schema names it by its `$id`,
+        // and runx checks it against that schema, from runx itself.
+        let raw: JsonObject = serde_json::from_str(
+            r#"{"current":{"type":"object","additionalProperties":false,"properties":{"artifact":{"$ref":"https://schemas.runx.ai/runx/artifact/v1.json"}}}}"#,
+        )?;
+        let output = parse_output_contract(&raw)?;
+        let artifact = serde_json::json!({
+            "schema": "runx.artifact.v1",
+            "ref": "artifact:report",
+            "digest": format!("sha256:{}", "0".repeat(64)),
+            "size_bytes": 3,
+            "media_type": "text/plain",
+            "labels": {"sharing": "local_only"},
+        });
+        let held =
+            JsonValue::from_serialize(&serde_json::json!({"current": {"artifact": artifact}}))?;
+        assert!(validate_output_value(Some(&output), &held).is_ok());
+        let unlabelled = JsonValue::from_serialize(&serde_json::json!({
+            "current": {"artifact": {"schema": "runx.artifact.v1", "ref": "artifact:report"}},
+        }))?;
+        assert!(validate_output_value(Some(&output), &unlabelled).is_err());
+        Ok(())
+    }
+
     #[test]
     fn the_answers_schema_keeps_the_order_its_outputs_were_written_in()
     -> Result<(), Box<dyn std::error::Error>> {

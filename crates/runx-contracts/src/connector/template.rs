@@ -231,7 +231,7 @@ impl Template {
     /// is one `$argument` binding.
     #[must_use]
     pub fn argument_in<'a>(&self, arguments: &'a JsonObject) -> Option<&'a JsonValue> {
-        object_pointer(arguments, self.argument_pointer()?)
+        arguments.pointer(self.argument_pointer()?)
     }
 
     /// Whether the template binds anything runx fills (`$runx`).
@@ -470,7 +470,7 @@ fn render_binding(
             .ok_or_else(unavailable),
         PARAMETER => inputs
             .parameters
-            .and_then(|parameters| object_pointer(parameters, reference))
+            .and_then(|parameters| parameters.pointer(reference))
             .cloned()
             .ok_or_else(unavailable),
         RESPONSE => inputs
@@ -527,18 +527,6 @@ fn render_binding(
             }
             Ok(JsonValue::String(joined))
         }
-    }
-}
-
-fn object_pointer<'a>(object: &'a JsonObject, reference: &str) -> Option<&'a JsonValue> {
-    let (first, rest) = match reference.strip_prefix('/')?.split_once('/') {
-        Some((first, rest)) => (first, Some(rest)),
-        None => (reference.strip_prefix('/')?, None),
-    };
-    let value = object.get(&first.replace("~1", "/").replace("~0", "~"))?;
-    match rest {
-        Some(rest) => value.pointer(&format!("/{rest}")),
-        None => Some(value),
     }
 }
 

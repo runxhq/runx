@@ -221,6 +221,10 @@ operator.
   validation, inspection, export, test, and registry packaging;
 - consumers never copy packet schemas, and a weak canonical packet contract is
   fixed at its producer before downstream adoption;
+- a nested value that is one of runx's published schemas refers to it by its
+  `$id`, as `$ref: https://schemas.runx.ai/runx/artifact/v1.json`, never a
+  copy: runx resolves it from itself wherever it checks a schema, and a model
+  is offered it resolved in place;
 - a method-specific nested value remains an inline schema; `packet` is reserved
   for the complete value at a named reusable skill, runtime, SDK, provider,
   receipt, or registry boundary, never as a way to make inspection richer;

@@ -71,6 +71,20 @@ pub(crate) fn fill_answer(
     Ok(())
 }
 
+/// Put `payload`, a turn's answer, in the order its contract writes it: the
+/// order its model was offered it in, whatever order its host sent it in. A
+/// field runx states for it takes its place there too.
+pub(crate) fn in_written_order(request: &ResolutionRequest, payload: &mut JsonValue) {
+    let ResolutionRequest::Turn { invocation, .. } = request else {
+        return;
+    };
+    let Some(JsonValue::Object(offered)) = invocation.envelope.output_schema.as_ref() else {
+        return;
+    };
+    let answer = std::mem::replace(payload, JsonValue::Null);
+    *payload = answer.in_schema_order(offered);
+}
+
 pub(crate) fn agent_output_contract_payload(payload: &JsonValue) -> JsonValue {
     let JsonValue::Object(fields) = payload else {
         return payload.clone();
@@ -91,7 +105,7 @@ mod tests {
         AgentContextEnvelope, JsonObject, JsonValue, OutputField, ResolutionRequest, TurnInvocation,
     };
 
-    use super::agent_contract_checks;
+    use super::{agent_contract_checks, in_written_order};
 
     fn request() -> Result<ResolutionRequest, serde_json::Error> {
         let envelope: AgentContextEnvelope = serde_json::from_value(serde_json::json!({
@@ -120,6 +134,29 @@ mod tests {
                 context_kinds: Default::default(),
             }),
         })
+    }
+
+    /// A host may send an answer's fields in any order. runx holds it in the
+    /// order its model was offered it, at every depth, with a field runx
+    /// stated for it in its place.
+    #[test]
+    fn an_answer_is_held_in_the_order_its_model_was_offered_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut request = request()?;
+        let ResolutionRequest::Turn { invocation, .. } = &mut request else {
+            return Err("a turn".into());
+        };
+        invocation.envelope.output_schema = Some(serde_json::from_str(
+            r#"{"type":"object","properties":{"schema":{"const":"acme.draft.v1"},"draft":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}}}}}"#,
+        )?);
+        let mut answer: JsonValue =
+            serde_json::from_str(r#"{"draft":{"body":"b","title":"t"},"schema":"acme.draft.v1"}"#)?;
+        in_written_order(&request, &mut answer);
+        assert_eq!(
+            serde_json::to_string(&answer)?,
+            r#"{"schema":"acme.draft.v1","draft":{"title":"t","body":"b"}}"#
+        );
+        Ok(())
     }
 
     #[test]

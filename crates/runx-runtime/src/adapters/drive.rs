@@ -558,8 +558,7 @@ impl TurnCaller for InTurn<'_> {
         // Made under the id its model gave it, a call made again as a pass
         // replays its reply is the call it was: its result, or, claimed and
         // unsettled, taken further by its act's evidence.
-        self.turn
-            .call(&mut *self.host, Some(id), tool.target.clone(), input)
+        self.turn.call(&mut *self.host, Some(id), tool, input)
     }
 
     fn read(

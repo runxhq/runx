@@ -1774,13 +1774,15 @@ where
         });
     };
     // runx states each field its model was never offered, as it can hold
-    // only one value, before the answer is checked.
+    // only one value, and holds the answer in the order its contract writes
+    // it, before the answer is checked.
     crate::agent_contract::fill_answer(
         &request,
         &mut response.payload,
         step.artifacts.as_ref(),
         workflow_dir,
     )?;
+    crate::agent_contract::in_written_order(&request, &mut response.payload);
     // A turn ends only once each of its calls has settled.
     if let Some(index) = turn.ledger().unsettled()? {
         return Err(RuntimeError::ContinuationRejected {

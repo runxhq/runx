@@ -8,8 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{ExportError, MCP_SERVER_NAME, Target, display_path, home_dir, io};
 
@@ -129,15 +128,6 @@ fn claude_settings_file(export: &ServerExport<'_>) -> Result<PathBuf, ExportErro
     Ok(base.join(".claude").join("settings.json"))
 }
 
-/// A JSON value with each object's members in the order its file wrote them.
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum Ordered {
-    Object(IndexMap<String, Ordered>),
-    Array(Vec<Ordered>),
-    Value(serde_json::Value),
-}
-
 /// Allow the server's tools in Claude Code's settings at `path`, unless a
 /// rule there already says how they're approved: allowed, asked or denied.
 fn approve_in_claude(path: &Path) -> Result<ExportedApproval, ExportError> {
@@ -153,29 +143,31 @@ fn approve_in_claude(path: &Path) -> Result<ExportedApproval, ExportError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_owned(),
         Err(source) => return Err(io(format!("reading {}", display_path(path)))(source)),
     };
-    let mut settings: IndexMap<String, Ordered> =
+    // A JSON object keeps its members in the order its file wrote them, so
+    // the file is written back as it was, with one rule added.
+    let mut settings: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&existing).map_err(|_| invalid("is not a JSON object"))?;
-    let Ordered::Object(permissions) = settings
-        .entry("permissions".to_owned())
-        .or_insert_with(|| Ordered::Object(IndexMap::new()))
+    let serde_json::Value::Object(permissions) = settings
+        .entry("permissions")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
     else {
         return Err(invalid("holds permissions that aren't an object"));
     };
-    let names_server = |entry: &Ordered| {
-        matches!(entry, Ordered::Value(serde_json::Value::String(text))
+    let names_server = |entry: &serde_json::Value| {
+        matches!(entry, serde_json::Value::String(text)
             if text == &rule || text.starts_with(&format!("{rule}__")))
     };
     let already = ["allow", "ask", "deny"].iter().any(|kind| {
-        matches!(permissions.get(*kind), Some(Ordered::Array(rules)) if rules.iter().any(names_server))
+        matches!(permissions.get(*kind), Some(serde_json::Value::Array(rules)) if rules.iter().any(names_server))
     });
     if !already {
-        let Ordered::Array(allow) = permissions
+        let serde_json::Value::Array(allow) = permissions
             .entry("allow".to_owned())
-            .or_insert_with(|| Ordered::Array(Vec::new()))
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
         else {
             return Err(invalid("holds permissions.allow that isn't a list"));
         };
-        allow.push(Ordered::Value(serde_json::Value::String(rule.clone())));
+        allow.push(serde_json::Value::String(rule.clone()));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io(format!("creating {}", display_path(parent))))?;
         }

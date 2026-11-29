@@ -225,6 +225,10 @@ fn replay_receipts_match_checked_in_canonical_oracles() -> Result<(), Box<dyn st
 /// A seeded receipt reads through the strict wire reader: one carrying a
 /// member its issuer never writes is refused before it reaches the store.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn test_setup_refuses_a_receipt_not_in_wire_form() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
     let package = workspace.path().join("echo");
@@ -269,6 +273,10 @@ fn test_setup_refuses_a_receipt_not_in_wire_form() -> Result<(), Box<dyn std::er
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_case_whose_run_errors_still_proves_only_the_requests_it_made()
 -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
@@ -312,6 +320,10 @@ fn a_case_whose_run_errors_still_proves_only_the_requests_it_made()
 /// sends anything else is refused, so a case can't pass on the result its
 /// fixture gives alone.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_hosted_operation_sent_another_input_than_its_case_states_is_refused()
 -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
@@ -348,6 +360,10 @@ fn a_hosted_operation_sent_another_input_than_its_case_states_is_refused()
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn run_fixture(
     relative_path: &str,
 ) -> Result<runx_runtime::TestReplayOutput, runx_runtime::TestReplayError> {
@@ -361,6 +377,10 @@ fn fixture_path(relative_path: &str) -> PathBuf {
         .join(relative_path)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn assert_oracle(relative_path: &str, actual: &str) -> Result<(), Box<dyn std::error::Error>> {
     let path = fixture_path(relative_path);
     if std::env::var("RUNX_REGEN_FIXTURES").is_ok() {

@@ -1,10 +1,17 @@
 # A JSON object keeps the order its fields were written in, because that order
-# is what a model reads (docs/composing-skills.md, "Order"). `JsonObject` has no
-# call that moves a field. These are the calls that would on the maps that
-# aren't one: serde_json's `Map`, and a bare `IndexMap`, which a step's
-# declared inputs and outputs are. Take a field out with `shift_remove`; a
-# digest, a receipt or a signature gets sorted keys from
+# is what a model reads (docs/composing-skills.md, "Order"). runx's own maps
+# are `runx_contracts::Fields`, which has no call that moves an entry, so the
+# map it is built on is named nowhere else. serde_json's `Map` is the one other
+# runx uses: these are its calls that would move a field. Take a field out with
+# `shift_remove`; a digest, a receipt or a signature gets sorted keys from
 # `runx_contracts::canonical_json`.
+#
+# The environment is read only where an expectation says why: a run reads its
+# own from its runtime's options, never from the process. These are refused by
+# the path they resolve to, so no import or alias gets past them.
+disallowed-types = [
+    { path = "indexmap::IndexMap", reason = "a map whose order matters is `runx_contracts::Fields`, which has no call that moves an entry" },
+]
 disallowed-methods = [
     { path = "serde_json::Map::remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
     { path = "serde_json::Map::remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
@@ -16,34 +23,8 @@ disallowed-methods = [
     { path = "serde_json::map::OccupiedEntry::swap_remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
     { path = "serde_json::map::OccupiedEntry::swap_remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
     { path = "serde_json::Value::sort_all_objects", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::swap_remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
-    { path = "indexmap::IndexMap::swap_remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
-    { path = "indexmap::IndexMap::swap_remove_full", reason = "it moves the last field into the gap; `shift_remove_full` keeps the written order" },
-    { path = "indexmap::IndexMap::swap_remove_index", reason = "it moves the last field into the gap; `shift_remove_index` keeps the written order" },
-    { path = "indexmap::IndexMap::swap_indices", reason = "it moves two fields; an object reads in the order it was written" },
-    { path = "indexmap::IndexMap::move_index", reason = "it moves a field; an object reads in the order it was written" },
-    { path = "indexmap::IndexMap::reverse", reason = "it reverses the fields; an object reads in the order it was written" },
-    { path = "indexmap::IndexMap::sort_keys", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sort_unstable_keys", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sort_by", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sort_by_key", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sort_by_cached_key", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sort_unstable_by", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sort_unstable_by_key", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sorted_by", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::sorted_unstable_by", reason = "an object reads in the order it was written; sorted bytes come from `canonical_json`" },
-    { path = "indexmap::IndexMap::insert_sorted", reason = "it places a field by sort; `insert` puts a new one last" },
-    { path = "indexmap::IndexMap::insert_sorted_by", reason = "it places a field by sort; `insert` puts a new one last" },
-    { path = "indexmap::IndexMap::insert_sorted_by_key", reason = "it places a field by sort; `insert` puts a new one last" },
-    { path = "indexmap::map::OccupiedEntry::swap_remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
-    { path = "indexmap::map::OccupiedEntry::swap_remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
-    { path = "indexmap::map::OccupiedEntry::swap_indices", reason = "it moves two fields; an object reads in the order it was written" },
-    { path = "indexmap::map::OccupiedEntry::move_index", reason = "it moves a field; an object reads in the order it was written" },
-    { path = "indexmap::map::IndexedEntry::swap_remove", reason = "it moves the last field into the gap; `shift_remove` keeps the written order" },
-    { path = "indexmap::map::IndexedEntry::swap_remove_entry", reason = "it moves the last field into the gap; `shift_remove_entry` keeps the written order" },
-    { path = "indexmap::map::IndexedEntry::swap_indices", reason = "it moves two fields; an object reads in the order it was written" },
-    { path = "indexmap::map::IndexedEntry::move_index", reason = "it moves a field; an object reads in the order it was written" },
-    { path = "indexmap::map::VacantEntry::insert_sorted", reason = "it places a field by sort; `insert` puts a new one last" },
-    { path = "indexmap::map::VacantEntry::insert_sorted_by", reason = "it places a field by sort; `insert` puts a new one last" },
-    { path = "indexmap::map::VacantEntry::insert_sorted_by_key", reason = "it places a field by sort; `insert` puts a new one last" },
+    { path = "std::env::var", reason = "a run reads its environment from its runtime's options; read the process's only where an expectation says why" },
+    { path = "std::env::var_os", reason = "a run reads its environment from its runtime's options; read the process's only where an expectation says why" },
+    { path = "std::env::vars", reason = "a run reads its environment from its runtime's options; read the process's only where an expectation says why" },
+    { path = "std::env::vars_os", reason = "a run reads its environment from its runtime's options; read the process's only where an expectation says why" },
 ]

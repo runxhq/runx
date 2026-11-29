@@ -401,6 +401,10 @@ fn diagnostic_has_repair(report: &serde_json::Value, id: &str) -> bool {
         })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn runx_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_runx"));
     command.env_clear();

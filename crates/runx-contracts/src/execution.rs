@@ -120,7 +120,7 @@ impl InputDefinition {
 /// A method's or a tool's inputs as it declares them, in the order they were
 /// written. That order is the order its input schema lists them in, a run's
 /// input is held in, and a turn given the whole input reads it in.
-pub type DeclaredInputs = indexmap::IndexMap<String, InputDefinition>;
+pub type DeclaredInputs = crate::Fields<InputDefinition>;
 
 /// Build the complete JSON Schema for one method or tool input object. Every
 /// public projection calls this function so required fields, defaults, nested

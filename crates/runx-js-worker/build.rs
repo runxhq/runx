@@ -2,6 +2,10 @@
 //! builds from, which it reports when it starts (reuse contract,
 //! `implementation`).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a build script reads what cargo sets for it"
+)]
 // Cargo reads a build script's instructions from its standard output.
 #![allow(clippy::print_stdout)]
 

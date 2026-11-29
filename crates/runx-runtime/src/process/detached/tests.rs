@@ -356,6 +356,10 @@ mod supervised {
     }
 
     /// A command its driver runs, followed as a process of its call.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn followed_command(
         processes: Processes,
         key: &str,

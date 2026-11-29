@@ -107,10 +107,18 @@ fn session_metric(stats: runx_runtime::adapters::javascript::JavaScriptSessionSt
 
 const RESOURCE_METRICS_PATH: &str = "RUNX_PERF_RESOURCE_METRICS_PATH";
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn resource_metrics_requested() -> bool {
     std::env::var_os(RESOURCE_METRICS_PATH).is_some()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn record_resource_metrics(metrics: &JsonObject) -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = std::env::var_os(RESOURCE_METRICS_PATH) else {
         return Ok(());
@@ -119,6 +127,10 @@ fn record_resource_metrics(metrics: &JsonObject) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn record_resource_metric(name: &str, metric: JsonValue) -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = std::env::var_os(RESOURCE_METRICS_PATH) else {
         return Ok(());
@@ -133,6 +145,10 @@ fn record_resource_metric(name: &str, metric: JsonValue) -> Result<(), Box<dyn s
 }
 
 /// The journeys recorded so far, when a capture asks for them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn recorded_journeys() -> Result<Option<JsonObject>, Box<dyn std::error::Error>> {
     let Some(path) = std::env::var_os(RESOURCE_METRICS_PATH) else {
         return Ok(None);

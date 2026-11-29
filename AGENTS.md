@@ -171,20 +171,23 @@ nothing in runx sorts it: a step's inputs and each object inside them, a
 method's declared inputs, a step's outputs (the order its answer's schema
 lists its properties and `required` names in), a tool's, a script's or a
 provider's result, a context entry, and a model's own answer passed on. A
-provider may hand a model's call back with its arguments in any order, so runx
-puts each call and each answer in the order its schema declares as it receives
-it (`in_declared_order`), and that is the order it is recorded and read in.
-The value itself keeps its order (`runx_contracts::JsonObject`, and serde_json
-with `preserve_order`), through every parse, store and serialization; no list
-of names is kept beside it. Keys are sorted only in bytes a machine checks and
+provider or a host may send a call or an answer with its fields in any order,
+so runx admits each call in the order its tool's schema writes it and each
+answer in the order its model was offered it, whichever host sent it
+(`JsonValue::in_schema_order`, at `Turn::admit` and at a turn's answer);
+that is the order it is recorded and read in, and a model's own reply is
+recorded as it sent it. The value itself keeps its order
+(`runx_contracts::Fields`, which `JsonObject` and a step's declared inputs and
+outputs are, and serde_json with `preserve_order`), through every parse, store
+and serialization; no list of names is kept beside it. Keys are sorted only in bytes a machine checks and
 no model reads: the canonical bytes (`runx_contracts::canonical_json`) every
 digest, receipt, signature and identity over a JSON value is taken from; a
 document stored to be checked against its digest, such as a published schema,
 a contract fixture and a pending request's file; and an HTTP form body, whose
 fields go in name order. Never hash `serde_json::to_vec` of a value. Take a field
-out with `shift_remove`. `JsonObject` has no call that moves a field, and
-`crates/clippy.toml` refuses each one serde_json's `Map` and a bare `IndexMap`
-have. A turn is given only what is its business: its task's own
+out with `shift_remove`. `Fields` has no call that moves an entry, and
+`crates/clippy.toml` refuses the map it is built on anywhere else and each call
+serde_json's `Map` has that would move a field. A turn is given only what is its business: its task's own
 section and the sections its `Uses:` line names, and the workspace's voice
 only when its step says it writes in it (`context.voice: true`). A change to
 what a model is given is read whole in a real request before it lands

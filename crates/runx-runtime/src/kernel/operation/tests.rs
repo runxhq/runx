@@ -3126,6 +3126,10 @@ fn sealed_refs(
 /// call seals the trusted host process boundary.
 #[cfg(feature = "mcp")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_stdio_mcp_server_receives_the_instance_credential_and_no_operator_secret() {
     let root = tempfile::tempdir().unwrap();
     let skill_dir = root.path().join("skills/probe");

@@ -227,6 +227,10 @@ struct Memory {
 }
 
 impl Memory {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bench reads how it was asked to run from the environment it runs in"
+    )]
     fn new() -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/memory");

@@ -376,7 +376,7 @@ fn a_store_file_holds_a_recorded_append_only_as_its_own_event() {
 fn conforms(result: &JsonValue) {
     use runx_contracts::schema::RunxSchema as _;
     let schema = runx_contracts::StoreResult::json_schema();
-    let validator = jsonschema::draft202012::options().build(&schema).unwrap();
+    let validator = runx_contracts::schema_options().build(&schema).unwrap();
     let instance = serde_json::to_value(result).unwrap();
     let errors = validator
         .iter_errors(&instance)
@@ -1522,6 +1522,10 @@ fn a_private_instance_is_configured_only_where_it_can_search() {
 /// database the test may write to, when set.
 #[cfg(feature = "store")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn every_backend_keeps_the_same_streams() {
     let _databases = old::DATABASES
         .lock()
@@ -1545,6 +1549,10 @@ fn every_backend_keeps_the_same_streams() {
 /// `RUNX_TEST_REDIS_URL` when set.
 #[cfg(feature = "store")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_postgres_store_from_before_0_12_refuses_to_open() {
     let Ok(url) = std::env::var("RUNX_TEST_POSTGRES_URL") else {
         return;
@@ -1575,6 +1583,10 @@ fn a_postgres_store_from_before_0_12_refuses_to_open() {
 
 #[cfg(feature = "store")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn a_redis_store_from_before_0_12_refuses_to_open() {
     let Ok(url) = std::env::var("RUNX_TEST_REDIS_URL") else {
         return;

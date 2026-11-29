@@ -410,6 +410,10 @@ setup:
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn unsigned_runx_command() -> TestResult<Command> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_runx"));
     command.env_clear();

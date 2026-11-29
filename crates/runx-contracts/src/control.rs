@@ -1022,6 +1022,10 @@ mod tests {
     /// The published manifest is the one the commands render: each command
     /// a run may give is an operation taking its tool's arguments.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn runx_connector_is_the_commands_a_run_may_give() -> Result<(), Box<dyn std::error::Error>> {
         let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let rendered = connector_manifest();

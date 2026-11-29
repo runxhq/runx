@@ -148,7 +148,7 @@ fn admit_constraints(
             format!("the input constraints could not be serialized: {error}"),
         )
     })?;
-    let validator = jsonschema::draft202012::options()
+    let validator = runx_contracts::schema_options()
         .should_validate_formats(true)
         .build(&schema)
         .map_err(|error| {
@@ -304,7 +304,7 @@ fn validate_schema_value(
             input,
         )
     })?;
-    let validator = jsonschema::draft202012::options()
+    let validator = runx_contracts::schema_options()
         .should_validate_formats(true)
         .build(&schema)
         .map_err(|error| {
@@ -465,7 +465,7 @@ fn apply_profile_inputs(schema: &JsonObject, profile: &JsonValue, inputs: &mut J
                 if let Some(value) = suggested
                     && let (Ok(schema), Ok(candidate)) =
                         (serde_json::to_value(field), serde_json::to_value(value))
-                    && let Ok(validator) = jsonschema::draft202012::options()
+                    && let Ok(validator) = runx_contracts::schema_options()
                         .should_validate_formats(true)
                         .build(&schema)
                     && validator.is_valid(&candidate)

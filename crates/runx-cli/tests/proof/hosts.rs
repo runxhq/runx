@@ -495,6 +495,10 @@ const SERVER: &str = "runx-local";
 /// the person's plan login with every key cleared, under the probe's launch
 /// profile: runx's the only server, the host's own tools and ambient
 /// instructions off.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn harness(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
     let relay = trial.dir.join("relay.py");
     fs::write(&relay, RELAY)?;
@@ -664,6 +668,10 @@ fn harness(cell: &Cell, trial: &Trial, question: &str) -> Result<Ran, Error> {
 /// A Codex home of the cell's own, holding only the person's login, linked
 /// so it stays one login: the probe's clean profile, with no global
 /// `AGENTS.md` and no config of theirs, and its sessions kept with the cell.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn codex_home(cell: &Cell) -> Result<std::path::PathBuf, Error> {
     let home = cell.out.join("codex-home");
     let theirs = std::path::Path::new(&std::env::var("HOME")?).join(".codex");

@@ -111,9 +111,14 @@ function thingAfter(source, code, at) {
 
 function endOf(source, code, at, isItem) {
   let depth = 0;
+  // The generic arguments open: a comma inside `HashMap<K, V>` ends nothing.
+  // rustfmt writes a generic `<` against the name it follows, and a
+  // comparison with a space either side.
+  let generics = 0;
   for (let index = at; index < source.length; index += 1) {
     if (!code[index]) continue;
     const here = source[index];
+    const before = source[index - 1] ?? "";
     if ("([{".includes(here)) depth += 1;
     else if (")]}".includes(here)) {
       depth -= 1;
@@ -123,7 +128,11 @@ function endOf(source, code, at, isItem) {
         // A match arm's pattern is followed by its body.
         if (isItem || !/^\s*=>/u.test(source.slice(index + 1, index + 40))) return index + 1;
       }
-    } else if (depth === 0 && (here === ";" || (!isItem && here === ","))) {
+    } else if (here === "<" && /[\p{L}\p{N}_:]/u.test(before)) {
+      generics += 1;
+    } else if (here === ">" && generics > 0 && before !== "-" && before !== "=") {
+      generics -= 1;
+    } else if (depth === 0 && (here === ";" || (!isItem && generics === 0 && here === ","))) {
       return index + 1;
     }
   }

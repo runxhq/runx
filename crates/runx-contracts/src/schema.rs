@@ -655,15 +655,15 @@ impl<K: SchemaMapKey, T: RunxSchema> RunxSchema for BTreeMap<K, T> {
     }
 }
 
-/// A map that keeps the order its entries were written in says the same
-/// schema as a sorted one: order is not part of what a JSON object accepts.
-impl<K: SchemaMapKey, T: RunxSchema> RunxSchema for indexmap::IndexMap<K, T> {
+/// Entries kept in the order they were written say the same schema as sorted
+/// ones: order is not part of what a JSON object accepts.
+impl<T: RunxSchema> RunxSchema for crate::Fields<T> {
     fn json_schema() -> Value {
-        map_schema::<K>(T::json_schema())
+        map_schema::<String>(T::json_schema())
     }
 
     fn accepted_schema() -> Value {
-        map_schema::<K>(T::accepted_schema())
+        map_schema::<String>(T::accepted_schema())
     }
 
     fn named_schemas(named: &mut NamedSchemas) {

@@ -63,6 +63,10 @@ fn response(request: &Value) -> TestResult<Value> {
 
 /// Forward the complete request unchanged to the actual local model. No
 /// response or verdict is supplied by the test in this optional proof.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn local_response(request: &Value) -> TestResult<Value> {
     let mut child = Command::new("curl")
         .args([
@@ -438,6 +442,10 @@ fn project(root: &Path, reuse: bool) -> TestResult<PathBuf> {
     Ok(skill)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn command(root: &Path, model: &Model) -> Command {
     let mut command = unsigned_runx_command_at(root);
     command

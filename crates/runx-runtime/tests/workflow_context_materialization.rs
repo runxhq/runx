@@ -39,6 +39,10 @@ impl SkillAdapter for RecordingAdapter {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn workflow_context_materialization_reaches_the_target_invocation()
 -> Result<(), Box<dyn std::error::Error>> {
     let adapter = RecordingAdapter::default();

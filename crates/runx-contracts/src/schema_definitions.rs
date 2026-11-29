@@ -76,6 +76,8 @@ pub enum SchemaDefinitionError {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PublishedSchemas {
     documents: BTreeMap<&'static str, Value>,
+    /// Each document's file name, by its `$id`.
+    ids: BTreeMap<String, &'static str>,
 }
 
 impl PublishedSchemas {
@@ -90,6 +92,14 @@ impl PublishedSchemas {
     /// schema anyone can fetch and hash.
     pub fn text(&self, file_name: &str) -> Option<Result<String, serde_json::Error>> {
         self.document(file_name).map(document_text)
+    }
+
+    /// The document published with `id` as its `$id`.
+    #[must_use]
+    pub fn by_id(&self, id: &str) -> Option<&Value> {
+        self.ids
+            .get(id)
+            .and_then(|file_name| self.documents.get(file_name))
     }
 
     /// Every published document, by file name.
@@ -172,7 +182,51 @@ pub fn publish_schema_artifacts(
         }
     }
     documents.insert(DEFINITIONS_FILE, definitions_document(definitions));
-    Ok(PublishedSchemas { documents })
+    let ids = documents
+        .iter()
+        .filter_map(|(file_name, document)| {
+            let id = document.get("$id")?.as_str()?;
+            Some((id.to_owned(), *file_name))
+        })
+        .collect();
+    Ok(PublishedSchemas { documents, ids })
+}
+
+/// The schemas runx publishes, published once from its own contracts.
+pub fn published_schemas() -> Result<&'static PublishedSchemas, &'static SchemaDefinitionError> {
+    static PUBLISHED: std::sync::OnceLock<Result<PublishedSchemas, SchemaDefinitionError>> =
+        std::sync::OnceLock::new();
+    PUBLISHED
+        .get_or_init(|| publish_schema_artifacts(&crate::generated_schema_artifacts()))
+        .as_ref()
+}
+
+/// How runx checks a value against a JSON Schema: draft 2020-12, with a
+/// reference to a schema runx publishes resolved by its `$id` from runx
+/// itself. Nothing is fetched, so a reference to any other is refused. Every
+/// schema a skill, a connector or a contract states is checked this way, so
+/// one may refer to `runx.artifact.v1` as any of runx's own contracts do.
+#[must_use]
+pub fn schema_options<'i>() -> jsonschema::ValidationOptions<'i> {
+    jsonschema::draft202012::options().with_retriever(Published)
+}
+
+/// What resolves a reference for [`schema_options`].
+struct Published;
+
+impl jsonschema::Retrieve for Published {
+    fn retrieve(
+        &self,
+        uri: &jsonschema::Uri<String>,
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        let id = uri.as_str();
+        let id = id.split('#').next().unwrap_or(id);
+        let published = published_schemas()
+            .map_err(|error| format!("runx's own schemas could not be published: {error}"))?;
+        published.by_id(id).cloned().ok_or_else(|| {
+            format!("{id} is no schema runx publishes, and nothing else is fetched").into()
+        })
+    }
 }
 
 /// Every named type any artifact reaches, each with its own schema.

@@ -50,6 +50,10 @@ const LOCAL_MODEL: &str = "http://127.0.0.1:11434/v1/chat/completions";
 const SCRIPTED: &str = "scripted";
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn memory_reports_horizon_results() -> TestResult {
     let horizon: Value = serde_json::from_str(&fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/memory/evals/horizon.json"),
@@ -298,6 +302,10 @@ struct Workspace {
 }
 
 impl Workspace {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test reads the environment it runs in, never a run's"
+    )]
     fn new(endpoint: &str, model: &str) -> TestResult<Self> {
         let directory = if let Ok(root) = std::env::var("RUNX_MEMORY_HORIZON_WORKSPACES") {
             fs::create_dir_all(&root)?;
@@ -672,6 +680,10 @@ struct Replies {
 
 /// A loopback relay to the local model server that counts the replies that
 /// only wrote prose, calling no tool. Test code only.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn relay(replies: Arc<Mutex<Replies>>) -> TestResult<impl FnMut(&Value) -> Value + Send + 'static> {
     let endpoint =
         std::env::var("RUNX_MEMORY_HORIZON_MODEL_URL").unwrap_or_else(|_| LOCAL_MODEL.to_owned());

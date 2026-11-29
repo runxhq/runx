@@ -163,6 +163,10 @@ fn test_project_dir() -> PathBuf {
     PROJECT.with(Clone::clone)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 pub fn unsigned_runx_command_with_inherited_cwd() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_runx"));
     command.env_clear();
@@ -174,6 +178,10 @@ pub fn unsigned_runx_command_with_inherited_cwd() -> Command {
 }
 
 /// The first `program` on the inherited `PATH`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 pub fn find_program(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join(program))

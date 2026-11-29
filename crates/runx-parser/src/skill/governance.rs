@@ -144,7 +144,7 @@ fn validate_input_schema(input: &SkillInput, field: &str) -> Result<(), Validati
     if values.is_empty() {
         return Ok(());
     }
-    let validator = jsonschema::draft202012::options()
+    let validator = runx_contracts::schema_options()
         .build(&schema)
         .map_err(|error| FIELDS.validation_error(format!("{field}.schema is invalid: {error}")))?;
     for (label, value) in values {

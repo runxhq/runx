@@ -108,6 +108,10 @@ fn run(
 
 /// Run one case of the sales skill over `connector`, whose Connect has
 /// the case's grant and answers with `providers`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the environment it runs in, never a run's"
+)]
 fn run_case(
     root: &Path,
     name: &str,

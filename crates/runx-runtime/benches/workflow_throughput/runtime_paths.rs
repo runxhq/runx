@@ -525,6 +525,10 @@ fn provider_calls_workflow(calls: usize) -> String {
     format!("minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n{steps}")
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn runtime_options(run: RunLog) -> RuntimeOptions {
     let mut options =
         RuntimeOptions::new(std::env::vars().collect(), crate::fixture_signature(), run);
@@ -856,6 +860,10 @@ fn write_modules(root: &Path) -> Result<(), std::io::Error> {
     )
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a bench reads how it was asked to run from the environment it runs in"
+)]
 fn javascript_invocation(root: &Path, inputs: JsonObject) -> SkillInvocation {
     SkillInvocation {
         reach: runx_contracts::Reach::Inputs,

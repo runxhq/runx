@@ -706,12 +706,8 @@ fn launch_record_setup(
         })?;
         let document =
             serde_json::to_value(&packet.schema.value).map_err(|cause| error(cause.to_string()))?;
-        let validator = jsonschema::draft202012::options()
+        let validator = runx_contracts::schema_options()
             .should_validate_formats(true)
-            .with_retriever(
-                crate::packet_schemas::PublishedSchemaRetriever::shared()
-                    .map_err(|cause| error(cause.to_string()))?,
-            )
             .build(&document)
             .map_err(|cause| error(format!("invalid setup record schema {schema}: {cause}")))?;
         let (version, present) = admission::observe_setup_record(

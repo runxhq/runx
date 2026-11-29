@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn a_store_result_keeps_store_mds_rules() -> Result<(), String> {
         let schema = StoreResult::json_schema();
-        let validator = jsonschema::draft202012::options()
+        let validator = crate::schema_options()
             .build(&schema)
             .map_err(|error| error.to_string())?;
         let admits = |value: &Value| admits(&validator, value);
