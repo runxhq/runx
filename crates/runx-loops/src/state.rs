@@ -117,6 +117,8 @@ pub struct Answer {
     pub accepted: bool,
     pub by: Actor,
     pub words: Option<String>,
+    /// Whether the words asked what made it to propose it again, changed.
+    pub changes: bool,
     pub at: String,
 }
 
@@ -661,6 +663,7 @@ impl LoopState {
                 accepted,
                 by,
                 words,
+                changes,
                 writes,
                 at,
             } => {
@@ -677,6 +680,7 @@ impl LoopState {
                         accepted: *accepted,
                         by: by.clone(),
                         words: words.clone(),
+                        changes: *changes,
                         at: at.clone(),
                     });
                     let excess = self.answers.len().saturating_sub(NOTICES);

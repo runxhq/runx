@@ -228,6 +228,7 @@ fn call_events(root: &Path, run_id: &str) -> TestResult<Vec<(u32, &'static str)>
                     RunCallOutcome::Completed { .. } => "completed",
                     RunCallOutcome::Refused { .. } => "refused",
                     RunCallOutcome::Declined { .. } => "declined",
+                    RunCallOutcome::ChangesAsked { .. } => "changes_asked",
                     RunCallOutcome::Failed { .. } => "failed",
                     RunCallOutcome::Pending { .. } => "pending",
                     RunCallOutcome::Claimed { .. } => "claimed",

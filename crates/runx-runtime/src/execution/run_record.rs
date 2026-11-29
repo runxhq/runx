@@ -293,6 +293,7 @@ impl SetupRequest {
             id: SETUP_REQUEST_ID.to_owned(),
             value: store.blob_json(&self.request)?,
             digest: self.request.clone(),
+            changes: false,
         })
     }
 }
@@ -443,6 +444,10 @@ struct RecordedStep {
     /// What its turn used, for an agent step, whether it answered or failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage: Option<runx_contracts::TurnUsage>,
+    /// The person's no to a gate that stopped its child run, so every replay
+    /// of the step, a turn's call's included, reads it (control.md 5c).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    declined: Option<NoEvent>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -476,6 +481,11 @@ enum HoldEvent {
         /// alone.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waiting: Vec<WaitingCallEvent>,
+        /// Whether the person may ask for changes to it: the step's own
+        /// approval, in a run whose caller makes it again, before anything
+        /// in the run acted (control.md 5c).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
     },
     /// The step's child run holds the request.
     Child { run_id: String },
@@ -616,6 +626,9 @@ enum WaitingCallEvent {
         /// Blob: the request.
         request: String,
         digest: String,
+        /// Whether the person may ask for changes to it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
     },
     /// What the child run it started waits on.
     Child { index: u32, run_id: String },
@@ -630,8 +643,15 @@ impl WaitingCallEvent {
                 request_id,
                 request,
                 digest,
-            }
-            | CallOutcomeEvent::Claimed {
+                changes,
+            } => Some(Self::Request {
+                index,
+                request_id: request_id.clone(),
+                request: request.clone(),
+                digest: digest.clone(),
+                changes: *changes,
+            }),
+            CallOutcomeEvent::Claimed {
                 request_id,
                 request,
                 digest,
@@ -641,6 +661,7 @@ impl WaitingCallEvent {
                 request_id: request_id.clone(),
                 request: request.clone(),
                 digest: digest.clone(),
+                changes: false,
             }),
             CallOutcomeEvent::Child { run_id } => Some(Self::Child {
                 index,
@@ -651,6 +672,7 @@ impl WaitingCallEvent {
             | CallOutcomeEvent::Completed { .. }
             | CallOutcomeEvent::Refused { .. }
             | CallOutcomeEvent::Declined { .. }
+            | CallOutcomeEvent::ChangesAsked { .. }
             | CallOutcomeEvent::Failed { .. }
             | CallOutcomeEvent::RetryDeclined
             | CallOutcomeEvent::Cancelled
@@ -723,8 +745,15 @@ enum CallOutcomeEvent {
     },
     /// Admission refused the call; nothing ran.
     Refused { reason: String },
-    /// A person declined its approval; nothing ran.
-    Declined { reason: String },
+    /// A person declined its approval; nothing ran. Their words, when they
+    /// gave any; an older record kept runx's account under `reason`.
+    Declined {
+        #[serde(default, alias = "reason", skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
+    /// The person asked for changes before it ran, in their words; nothing
+    /// ran, and its turn's agent makes it again (control.md 5b).
+    ChangesAsked { changes: String },
     /// The call could not run.
     Failed { failure: crate::Failure },
     /// A person answered the call's retry `{"retry": false}`: it failed,
@@ -735,6 +764,9 @@ enum CallOutcomeEvent {
         request_id: String,
         request: String,
         digest: String,
+        /// Whether the person may ask for changes to it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
     },
     /// The call was claimed and has not settled, so its effect may have
     /// happened: it waits on its retry.
@@ -810,6 +842,40 @@ struct AnsweredEvent {
     by: runx_contracts::Actor,
 }
 
+/// The person's no, as a record keeps it: their words, when they gave any,
+/// and whether those words ask for changes. An older record kept a string,
+/// read as the words it was given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum NoEvent {
+    No {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
+    },
+    Words(String),
+}
+
+impl NoEvent {
+    fn of(no: &crate::approval::No) -> Self {
+        Self::No {
+            said: no.said.clone(),
+            changes: no.changes,
+        }
+    }
+
+    fn no(self) -> crate::approval::No {
+        match self {
+            Self::No { said, changes } => crate::approval::No { said, changes },
+            Self::Words(said) => crate::approval::No {
+                said: Some(said),
+                changes: false,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SealedEvent {
@@ -827,8 +893,9 @@ struct SealedEvent {
     /// The same refusal returned to the caller when the run sealed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refusal: Option<JsonObject>,
+    /// The person's no to a gate that stopped it, when they gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    declined: Option<String>,
+    declined: Option<NoEvent>,
     /// Who closed it, for a run its host closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     closed_by: Option<runx_contracts::Actor>,
@@ -888,6 +955,11 @@ pub struct PendingRequest {
     pub id: String,
     pub value: JsonValue,
     pub digest: String,
+    /// Whether the person may answer it by asking for changes: it's the
+    /// approval of one call a turn's agent made itself, which makes it again
+    /// with them (control.md 5b). Only a turn records one so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub changes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -940,12 +1012,32 @@ pub(crate) struct RecordedCall {
     pub links: bool,
 }
 
+impl CallOutcome {
+    /// A person's no to the approval a call waited on: a decline, or, when
+    /// their words ask for changes, those (control.md 5b).
+    /// How a call the person said `no` to settles: asked to change, when
+    /// their words ask it, or declined.
+    pub(crate) fn no(no: crate::approval::No) -> Self {
+        match no {
+            crate::approval::No {
+                said: Some(changes),
+                changes: true,
+            } => Self::ChangesAsked(changes),
+            crate::approval::No { said, .. } => Self::Declined(said),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum CallOutcome {
     Completed(Box<StepRun>),
     Refused(String),
-    /// A person declined its approval; nothing ran.
-    Declined(String),
+    /// A person declined its approval; nothing ran. Their words, when they
+    /// gave any.
+    Declined(Option<String>),
+    /// The person asked for changes before it ran, in their words; nothing
+    /// ran, and its turn's agent makes it again (control.md 5b).
+    ChangesAsked(String),
     Failed(Box<crate::Failure>),
     /// A person answered its retry `{"retry": false}`: it failed with
     /// [`RETRY_DECLINED`], its act left as custody holds it.
@@ -1033,7 +1125,7 @@ pub(crate) struct Sealed {
     pub terminal_result: Option<JsonValue>,
     pub stop: Option<crate::Failure>,
     pub refusal: Option<JsonObject>,
-    pub declined: Option<String>,
+    pub declined: Option<crate::approval::No>,
 }
 
 /// A run rebuilt from its stream.
@@ -1498,24 +1590,51 @@ impl RunLog {
     /// not then settle `cancelled`. A free read leaves nothing and is never
     /// claimed as such; a paid read does, its charge, so its receipt is kept.
     pub(crate) fn claimed_under(&self, step: &str) -> Result<bool, RunRecordError> {
-        let address = format!("{}/{step}", self.0.run_id);
+        self.claimed_at(&format!("{}/{step}", self.0.run_id), None)
+    }
+
+    /// Whether anything in this run's tree acted before attempt `attempt`
+    /// of step `step`, which waits on the person: a claim of work that
+    /// leaves something behind, by [`Self::claimed_under`]'s rule, other than
+    /// that attempt's own, which its gate decides; a model call, which
+    /// charged; or a person's answer, whose yes may have left something, a
+    /// trust among it (control.md 5c).
+    pub(crate) fn acted_before(&self, step: &str, attempt: u32) -> Result<bool, RunRecordError> {
+        self.claimed_at(&self.0.run_id, Some((step, attempt)))
+    }
+
+    /// [`Self::claimed_under`]'s reading of the streams under `address`, or,
+    /// with `waiting`, [`Self::acted_before`]'s.
+    fn claimed_at(
+        &self,
+        address: &str,
+        waiting: Option<(&str, u32)>,
+    ) -> Result<bool, RunRecordError> {
         let under = |key: &str| {
-            key.strip_prefix(&address).is_some_and(|rest| {
+            key.strip_prefix(address).is_some_and(|rest| {
                 rest.is_empty() || rest.starts_with('/') || rest.starts_with('@')
             })
         };
         // Each call under it that was claimed, and whether it has since
         // settled cancelled. Only the streams under its address are read.
         let mut calls = BTreeMap::<(String, u32), bool>::new();
-        for head in self.0.store.heads_from::<RunEvent>(&address)? {
+        for head in self.0.store.heads_from::<RunEvent>(address)? {
             if !under(&head.key) {
                 continue;
             }
             for recorded in self.0.store.read_stream::<RunEvent>(&head.key)? {
                 match &recorded.event {
                     RunEvent::Suspended(suspended)
-                        if matches!(suspended.hold, HoldEvent::Claimed { effect: true, .. }) =>
+                        if matches!(suspended.hold, HoldEvent::Claimed { effect: true, .. })
+                            && waiting.is_none_or(|(step, attempt)| {
+                                head.key != address
+                                    || suspended.step_id != step
+                                    || suspended.attempt != attempt
+                            }) =>
                     {
+                        return Ok(true);
+                    }
+                    RunEvent::ModelCall(_) | RunEvent::Answered(_) if waiting.is_some() => {
                         return Ok(true);
                     }
                     RunEvent::Call(call) => {
@@ -2326,6 +2445,7 @@ impl RunLog {
             input_digest: step.input_digest.clone(),
             operation_read_identity: step.operation_read_identity.clone(),
             usage: step.usage.clone(),
+            declined: step.declined.as_ref().map(NoEvent::of),
         })?;
         let receipt = Blob::json(&step.receipt)?;
         let nested = step
@@ -2377,12 +2497,14 @@ impl RunLog {
         )
     }
 
-    /// The step waits on its own host request.
+    /// The step waits on its own host request, which takes changes when
+    /// `changes` says so.
     pub(crate) fn record_request(
         &self,
         step_id: &str,
         attempt: u32,
         request: &ResolutionRequest,
+        changes: bool,
     ) -> Result<(), RunRecordError> {
         let (request_id, blob, digest) = request_blob(request)?;
         let waiting = self
@@ -2398,6 +2520,7 @@ impl RunLog {
                     request: blob.digest().to_owned(),
                     digest,
                     waiting,
+                    changes,
                 },
                 answers: Vec::new(),
             })),
@@ -2662,6 +2785,7 @@ impl RunLog {
                     input_digest: step.input_digest.clone(),
                     operation_read_identity: step.operation_read_identity.clone(),
                     usage: step.usage.clone(),
+                    declined: step.declined.as_ref().map(NoEvent::of),
                 })?;
                 let receipt = Blob::json(&step.receipt)?;
                 let nested = step
@@ -2692,8 +2816,9 @@ impl RunLog {
             CallOutcome::Refused(reason) => CallOutcomeEvent::Refused {
                 reason: reason.clone(),
             },
-            CallOutcome::Declined(reason) => CallOutcomeEvent::Declined {
-                reason: reason.clone(),
+            CallOutcome::Declined(said) => CallOutcomeEvent::Declined { said: said.clone() },
+            CallOutcome::ChangesAsked(changes) => CallOutcomeEvent::ChangesAsked {
+                changes: changes.clone(),
             },
             CallOutcome::Failed(failure) => CallOutcomeEvent::Failed {
                 failure: failure.as_ref().clone(),
@@ -2705,6 +2830,7 @@ impl RunLog {
                     request_id: pending.id.clone(),
                     request: request.digest().to_owned(),
                     digest: pending.digest.clone(),
+                    changes: pending.changes,
                 };
                 blobs.push(request);
                 outcome
@@ -2859,7 +2985,7 @@ impl RunLog {
         terminal_result: Option<&JsonValue>,
         stop: Option<&crate::Failure>,
         refusal: Option<&JsonObject>,
-        declined: Option<&str>,
+        declined: Option<&crate::approval::No>,
     ) -> Result<(), RunRecordError> {
         self.seal(receipt, terminal_result, stop, refusal, declined, None)
     }
@@ -2880,7 +3006,7 @@ impl RunLog {
         terminal_result: Option<&JsonValue>,
         stop: Option<&crate::Failure>,
         refusal: Option<&JsonObject>,
-        declined: Option<&str>,
+        declined: Option<&crate::approval::No>,
         closed_by: Option<&runx_contracts::Actor>,
     ) -> Result<(), RunRecordError> {
         let receipt_blob = Blob::json(receipt)?;
@@ -2894,7 +3020,7 @@ impl RunLog {
                 .map(|blob| blob.digest().to_owned()),
             stop: stop.cloned(),
             refusal: refusal.cloned(),
-            declined: declined.map(str::to_owned),
+            declined: declined.map(NoEvent::of),
             closed_by: closed_by.cloned(),
         };
         let receipts = self.indexed(receipt, &receipt_blob, &[], &[]);
@@ -3568,11 +3694,13 @@ impl RunRecord {
                         request_id,
                         request,
                         digest,
+                        changes,
                         ..
                     } => Hold::Request(PendingRequest {
                         id: request_id,
                         value: store.blob_json(&request)?,
                         digest,
+                        changes,
                     }),
                     HoldEvent::Child { run_id } => Hold::Child(run_id),
                     HoldEvent::Retry {
@@ -3587,6 +3715,7 @@ impl RunRecord {
                                 id: request_id,
                                 value: store.blob_json(&request)?,
                                 digest,
+                                changes: false,
                             },
                             due_at,
                         }
@@ -3602,6 +3731,7 @@ impl RunRecord {
                         id: request_id,
                         value: store.blob_json(&request)?,
                         digest,
+                        changes: false,
                     }),
                 };
                 record.suspension = Some(Suspension {
@@ -3647,7 +3777,7 @@ impl RunRecord {
                         .transpose()?,
                     stop: sealed.stop,
                     refusal: sealed.refusal,
-                    declined: sealed.declined,
+                    declined: sealed.declined.map(NoEvent::no),
                 });
             }
         }
@@ -3753,17 +3883,20 @@ fn call_outcome(store: &impl Source, call: &CallEvent) -> Result<CallOutcome, Ru
             CallOutcome::Completed(Box::new(run))
         }
         CallOutcomeEvent::Refused { reason } => CallOutcome::Refused(reason.clone()),
-        CallOutcomeEvent::Declined { reason } => CallOutcome::Declined(reason.clone()),
+        CallOutcomeEvent::Declined { said } => CallOutcome::Declined(said.clone()),
+        CallOutcomeEvent::ChangesAsked { changes } => CallOutcome::ChangesAsked(changes.clone()),
         CallOutcomeEvent::Failed { failure } => CallOutcome::Failed(Box::new(failure.clone())),
         CallOutcomeEvent::RetryDeclined => CallOutcome::RetryDeclined,
         CallOutcomeEvent::Pending {
             request_id,
             request,
             digest,
+            changes,
         } => CallOutcome::Pending(PendingRequest {
             id: request_id.clone(),
             value: store.blob_json(request)?,
             digest: digest.clone(),
+            changes: *changes,
         }),
         CallOutcomeEvent::Claimed {
             request_id,
@@ -3774,6 +3907,7 @@ fn call_outcome(store: &impl Source, call: &CallEvent) -> Result<CallOutcome, Ru
             id: request_id.clone(),
             value: store.blob_json(request)?,
             digest: digest.clone(),
+            changes: false,
         }),
         CallOutcomeEvent::Executing => CallOutcome::Executing,
         CallOutcomeEvent::Child { run_id } => CallOutcome::Child(run_id.clone()),
@@ -4035,7 +4169,7 @@ fn step_run(
         nested_receipts,
         recorded_nested,
         refusal: None,
-        declined: None,
+        declined: record.declined.map(NoEvent::no),
         failure: None,
         admission_witness: record.admission_witness,
         settlement: None,
@@ -4083,6 +4217,7 @@ fn collect_waiting(
                 request_id,
                 request,
                 digest,
+                changes,
                 ..
             } => push_waiting(
                 waiting,
@@ -4090,6 +4225,7 @@ fn collect_waiting(
                     id: request_id,
                     value: holds.store().blob_json(&request)?,
                     digest,
+                    changes,
                 },
             ),
             WaitingCallEvent::Child { run_id, .. } => collect_waiting(holds, &run_id, waiting)?,
@@ -4099,10 +4235,12 @@ fn collect_waiting(
 }
 
 /// List `request` once: a step held on one of its calls' requests names it
-/// twice, as its hold and as its call's.
+/// twice, as its hold and as its call's, and the call's says whether it
+/// takes changes.
 fn push_waiting(waiting: &mut Vec<PendingRequest>, request: PendingRequest) {
-    if !waiting.iter().any(|known| known.id == request.id) {
-        waiting.push(request);
+    match waiting.iter_mut().find(|known| known.id == request.id) {
+        Some(known) => known.changes |= request.changes,
+        None => waiting.push(request),
     }
 }
 
@@ -4308,12 +4446,13 @@ fn held_in(holds: &impl Holds, run_id: &str) -> Result<Option<Held>, RunRecordEr
             Stands::Unheld => return Ok(None),
         };
         // A step waiting on a retry or a claim has made no call that waits.
-        let (request_id, request, digest, waiting, retry_due) = match hold {
+        let (request_id, request, digest, waiting, retry_due, changes) = match hold {
             HoldEvent::Request {
                 request_id,
                 request,
                 digest,
                 waiting,
+                changes,
             } => {
                 // A step's calls can move after its hold: a turn's come
                 // after it, and an answer reaches a script between its calls.
@@ -4327,7 +4466,7 @@ fn held_in(holds: &impl Holds, run_id: &str) -> Result<Option<Held>, RunRecordEr
                     },
                     waiting,
                 )?;
-                (request_id, request, digest, waiting, None)
+                (request_id, request, digest, waiting, None, changes)
             }
             HoldEvent::Retry {
                 request_id,
@@ -4340,13 +4479,14 @@ fn held_in(holds: &impl Holds, run_id: &str) -> Result<Option<Held>, RunRecordEr
                 digest,
                 Vec::new(),
                 Some(retry_due(due_at.as_deref())),
+                false,
             ),
             HoldEvent::Claimed {
                 request_id,
                 request,
                 digest,
                 ..
-            } => (request_id, request, digest, Vec::new(), None),
+            } => (request_id, request, digest, Vec::new(), None, false),
             HoldEvent::Child { run_id } => {
                 current = run_id;
                 continue;
@@ -4357,6 +4497,7 @@ fn held_in(holds: &impl Holds, run_id: &str) -> Result<Option<Held>, RunRecordEr
                 id: request_id,
                 value: store.blob_json(&request)?,
                 digest,
+                changes,
             },
             waiting,
             retry_due,

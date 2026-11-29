@@ -112,6 +112,7 @@ impl TestOptions {
             max_receipts,
             receipts: std::sync::Arc::default(),
             pool: std::sync::Arc::default(),
+            caller_remakes: false,
         })
     }
 }

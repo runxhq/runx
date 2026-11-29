@@ -66,6 +66,8 @@ pub struct GivenAnswer {
 pub enum Said {
     Approved,
     Declined,
+    /// A no that asks what made it to make it again, changed (control.md 5b).
+    ChangesAsked,
     /// To send a claimed call again, or not.
     Retry(bool),
     /// An answer to a question or a turn.
@@ -103,6 +105,7 @@ impl Said {
         match self {
             Self::Approved => "The person approved it.",
             Self::Declined => "The person declined it.",
+            Self::ChangesAsked => "The person asked for changes to it.",
             Self::Retry(true) => "The person had it sent again.",
             Self::Retry(false) => "The person chose not to send it again.",
             Self::Answered => "The person answered what it asked.",
@@ -114,6 +117,7 @@ impl Said {
         match self {
             Self::Approved => "approved",
             Self::Declined => "declined",
+            Self::ChangesAsked => "changes asked",
             Self::Retry(true) => "sent again",
             Self::Retry(false) => "not sent again",
             Self::Answered => "answered",
@@ -352,6 +356,7 @@ fn asks(hold: HoldEvent) -> Vec<Ask> {
             request,
             digest,
             waiting,
+            ..
         } => std::iter::once(own(request_id, digest, request))
             .chain(waiting.into_iter().filter_map(|call| match call {
                 WaitingCallEvent::Request {
@@ -359,6 +364,7 @@ fn asks(hold: HoldEvent) -> Vec<Ask> {
                     request_id,
                     request,
                     digest,
+                    ..
                 } => Some(Ask {
                     address: request_id,
                     digest,
@@ -390,6 +396,11 @@ pub(super) fn said(value: &JsonValue) -> Said {
     };
     match (fields.get("approved"), fields.get("retry")) {
         (Some(JsonValue::Bool(true)), _) => Said::Approved,
+        (Some(JsonValue::Bool(false)), _)
+            if fields.get("changes").and_then(JsonValue::as_str).is_some() =>
+        {
+            Said::ChangesAsked
+        }
         (Some(JsonValue::Bool(false)), _) => Said::Declined,
         (_, Some(JsonValue::Bool(retry))) => Said::Retry(*retry),
         _ => Said::Answered,

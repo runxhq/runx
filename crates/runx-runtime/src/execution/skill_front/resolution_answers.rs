@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use runx_contracts::{
     Actor, Answerers, JsonObject, JsonValue, PurchaseMethod, ResolutionRequest, ResumeDocument,
-    StandingApproval,
+    StandingApproval, schema::NonEmptyString,
 };
 
 use super::{SkillRunError, invalid};
@@ -37,6 +37,15 @@ impl Entry {
     /// Whether it's a person's decision, not an agent's answer.
     fn decided(&self) -> bool {
         self.by.is_person()
+    }
+
+    /// The words it asks for changes in, when it does, in either spelling of
+    /// an approval's answer: as given, so words of spaces are refused.
+    fn changes(&self) -> Option<&str> {
+        self.value
+            .as_object()
+            .and_then(|value| value.get("changes"))
+            .and_then(JsonValue::as_str)
     }
 }
 
@@ -74,6 +83,40 @@ impl ResolutionAnswers {
             .collect::<BTreeMap<_, _>>();
         for (address, approval) in document.approvals {
             let value = match (approval.approved, approval.value) {
+                // A no that asks what made it to make it again, in the
+                // person's words, and nothing beside them (control.md 5b).
+                (Some(false), None) if approval.changes.is_some() => {
+                    if approval.reason.is_some()
+                        || approval.choice.is_some()
+                        || approval.revise.is_some()
+                    {
+                        return Err(invalid(format!(
+                            "{address} asks for changes in their words alone: no reason, choice or revision beside them"
+                        )));
+                    }
+                    if approval
+                        .changes
+                        .as_ref()
+                        .is_some_and(|changes| changes.trim().is_empty())
+                    {
+                        return Err(invalid(format!(
+                            "{address} asks for changes in words: say what should change"
+                        )));
+                    }
+                    let changes = approval.changes.map(NonEmptyString::into_string);
+                    JsonValue::Object(JsonObject::from([
+                        ("approved".to_owned(), JsonValue::Bool(false)),
+                        (
+                            "changes".to_owned(),
+                            JsonValue::String(changes.unwrap_or_default()),
+                        ),
+                    ]))
+                }
+                (_, _) if approval.changes.is_some() => {
+                    return Err(invalid(format!(
+                        "{address} asks for changes only with approved: false"
+                    )));
+                }
                 (Some(approved), None) => {
                     let mut decision =
                         JsonObject::from([("approved".to_owned(), JsonValue::Bool(approved))]);
@@ -268,9 +311,27 @@ impl ResolutionAnswers {
                     )));
                 }
             };
+            let takes_changes = request.changes;
             let request: ResolutionRequest = serde_json::to_value(&request.value)
                 .and_then(serde_json::from_value)
                 .map_err(|error| invalid(format!("the request at {address}: {error}")))?;
+            // Changes reach only what can make itself again with them, as
+            // the run recorded its wait, however an approval's answer spells
+            // them. Another request's field of that name is its own.
+            if let ResolutionRequest::Approval { .. } = &request
+                && let Some(changes) = entry.changes()
+            {
+                if !takes_changes {
+                    return Err(invalid(format!(
+                        "{address} can't be asked to change: only a call a model made itself can be. Decline it, or edit it before approving"
+                    )));
+                }
+                if changes.trim().is_empty() {
+                    return Err(invalid(format!(
+                        "{address} asks for changes in words: say what should change"
+                    )));
+                }
+            }
             check_lane(address, entry, &request)?;
         }
         Ok(())
@@ -446,6 +507,7 @@ mod tests {
             value: runx_contracts::JsonValue::from_serialize(&request)
                 .unwrap_or(runx_contracts::JsonValue::Null),
             digest: digest.to_owned(),
+            changes: false,
         }
     }
 
@@ -555,6 +617,44 @@ mod tests {
             bound
                 .check_waiting("run", &[waiting("other", "sha256:a", approval("other"))])
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_approvals_answer_asks_for_changes() -> Result<(), String> {
+        // A question's field named `changes` is its own answer, never an
+        // approval's ask for changes.
+        let question = ResolutionRequest::Input {
+            id: "ask".into(),
+            questions: serde_json::from_value(serde_json::json!([
+                {"id": "changes", "prompt": "What changed?", "required": true, "type": "text",
+                 "free_text": true}
+            ]))
+            .map_err(|error| error.to_string())?,
+            reason: None,
+        };
+        let answered = answers(serde_json::json!({
+            "approvals": {"ask": {"request_digest": "sha256:q", "value": {"changes": {"text": "shorter"}}}}
+        }))?;
+        assert!(
+            answered
+                .check_waiting("run", &[waiting("ask", "sha256:q", question)])
+                .is_ok()
+        );
+        // An approval's changes, in its value's spelling too, come in words.
+        let spaces = answers(serde_json::json!({
+            "approvals": {"send": {"request_digest": "sha256:a", "value": {"approved": false, "changes": "  "}}}
+        }))?;
+        let mut send = waiting("send", "sha256:a", approval("send"));
+        send.changes = true;
+        let refused = spaces
+            .check_waiting("run", std::slice::from_ref(&send))
+            .err()
+            .ok_or("changes of spaces were taken")?;
+        assert!(
+            refused.to_string().contains("say what should change"),
+            "{refused}"
         );
         Ok(())
     }

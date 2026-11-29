@@ -246,9 +246,15 @@ pub(super) fn hold<A>(
         } => Ok(Admitted::Person(
             crate::kernel::custody::ApprovalRecord::new(by, idempotency_key, options.clock.now()),
         )),
-        ApprovalResolution::Declined { reason, .. } => Err(RuntimeError::Declined {
+        ApprovalResolution::Declined {
+            reason, changes, ..
+        } => Err(RuntimeError::Declined {
             step_id: step.id.clone(),
-            reason: reason.unwrap_or_else(|| format!("the person declined {}", gate.reason)),
+            no: crate::approval::No {
+                said: reason,
+                changes,
+            },
+            what: gate.reason.as_str().to_owned(),
         }),
         ApprovalResolution::Pending { .. } => Err(RuntimeError::ResolutionPending {
             step_id: step.id.clone(),

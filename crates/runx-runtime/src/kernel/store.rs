@@ -921,14 +921,17 @@ pub(crate) trait Source {
     /// run's tree.
     fn heads_from<E: StreamEvent>(&self, prefix: &str) -> Result<Vec<Head>, KernelStoreError> {
         let connection = self.connection()?;
+        // Every key that begins with `prefix` sorts before the first key
+        // that doesn't, so the listing reads that range alone.
         let mut statement = connection
             .prepare_cached(
                 "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND key >= ?2 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
+                 WHERE stream = ?1 AND key >= ?2 AND (?3 IS NULL OR key < ?3)
+                   AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
             )
             .map_err(|source| self.store().database("preparing a stream listing", source))?;
         statement
-            .query_map(params![E::KIND, prefix], head_row)
+            .query_map(params![E::KIND, prefix, past_prefix(prefix)], head_row)
             .and_then(Iterator::collect)
             .map_err(|source| self.store().database("listing streams", source))
     }
@@ -1723,6 +1726,23 @@ fn head_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
         updated_at: row.get(3)?,
         sequence: row.get::<_, i64>(4)? as u64,
     })
+}
+
+/// The first key past every key that begins with `prefix`: its last char
+/// stepped up, or none where no key follows them all.
+fn past_prefix(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(last) = chars.pop() {
+        let next = match last {
+            '\u{D7FF}' => Some('\u{E000}'),
+            last => char::from_u32(u32::from(last) + 1),
+        };
+        if let Some(next) = next {
+            chars.push(next);
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
 }
 
 /// The root key of `key`'s stream tree: its key up to the first `/`.

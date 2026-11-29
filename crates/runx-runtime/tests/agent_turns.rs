@@ -292,6 +292,7 @@ fn statuses(status: &TurnStatus) -> Vec<&'static str> {
             runx_contracts::TurnCallViewOutcome::Failed { .. } => "failed",
             runx_contracts::TurnCallViewOutcome::Refused { .. } => "refused",
             runx_contracts::TurnCallViewOutcome::Declined { .. } => "declined",
+            runx_contracts::TurnCallViewOutcome::ChangesAsked { .. } => "changes_asked",
             runx_contracts::TurnCallViewOutcome::Pending { .. } => "pending",
             runx_contracts::TurnCallViewOutcome::Cancelled => "cancelled",
         })
@@ -505,6 +506,22 @@ fn an_agent_turn_records_its_calls_and_seals_them_with_its_answer() -> TestResul
     // The paused run lists what the human must answer beside the act.
     let waiting = paused.resume(serde_json::json!({}))?;
     assert_eq!(requests(&waiting)?, [TURN, "answer/3"]);
+
+    // An ask is answered yes or no: it can't be asked to change, however
+    // the answer spells it, and refusing it leaves the ask waiting.
+    for answer in [
+        serde_json::json!({"approved": false, "changes": "ask me later"}),
+        serde_json::json!({"value": {"approved": false, "changes": "ask me later"}}),
+    ] {
+        let refused = paused
+            .resume(serde_json::json!({"approvals": {"answer/3": answer}}))
+            .err()
+            .ok_or("an ask took changes")?;
+        assert!(
+            refused.to_string().contains("can't be asked to change"),
+            "{refused}"
+        );
+    }
 
     // The human's answer settles the pending call; the turn stays open.
     let settled = paused.resume(serde_json::json!({"approvals": {"answer/3": true}}))?;
@@ -2595,6 +2612,353 @@ fn the_floor_holds_an_agents_edit_until_the_person_approves_its_exact_diff() -> 
     let turn = paused.open()?;
     assert_eq!(statuses(&turn.status(TURN)?), ["completed", "declined"]);
     assert!(!root.join("other.md").exists());
+
+    // Asked to change, the call doesn't run either, and its model reads the
+    // person's words with what to do now (control.md 5b): made again, it
+    // waits on them again.
+    let asked = write(
+        &turn,
+        serde_json::json!({"path": "note.md", "contents": "a long note\n", "create": true}),
+    )?;
+    floor_gate(&asked, "answer/2/tool")?;
+    drop(turn);
+    // Changes come in words: an answer of spaces is refused before anything
+    // is admitted again, so nothing that has changed since stands in for it.
+    let refused = paused
+        .resume(serde_json::json!({"approvals": {"answer/2/tool": {"approved": false, "changes": "   "}}}))
+        .err()
+        .ok_or("changes of spaces were taken")?;
+    assert!(
+        refused.to_string().contains("say what should change"),
+        "{refused}"
+    );
+    paused.resume(serde_json::json!({"approvals": {"answer/2/tool": {"approved": false, "changes": "shorter"}}}))?;
+    let turn = paused.open()?;
+    let status = turn.status(TURN)?;
+    assert_eq!(
+        statuses(&status),
+        ["completed", "declined", "changes_asked"]
+    );
+    match &status.calls[2].outcome {
+        runx_contracts::TurnCallViewOutcome::ChangesAsked { changes, reason } => {
+            assert_eq!(changes.as_str(), "shorter");
+            assert_eq!(reason.as_str(), runx_contracts::CHANGES_ASKED);
+        }
+        other => return Err(format!("{other:?}").into()),
+    }
+    assert!(!root.join("note.md").exists());
+    let again = write(
+        &turn,
+        serde_json::json!({"path": "note.md", "contents": "a note\n", "create": true}),
+    )?;
+    floor_gate(&again, "answer/3/tool")?;
+    drop(turn);
+    paused.resume(serde_json::json!({"approvals": {"answer/3/tool": true}}))?;
+    assert_eq!(std::fs::read_to_string(root.join("note.md"))?, "a note\n");
+    Ok(())
+}
+
+/// An agent that calls three writers: `note` writes note.md from what it's
+/// given, `logged` writes docs/log.md before it writes logged.md so, and
+/// `confirmed` asks the person before it writes docs/confirmed.md.
+fn write_note_skills(root: &Path) -> TestResult<PathBuf> {
+    let writes = |path: &str, contents: &str| {
+        format!(
+            "        tool: fs.write\n        inputs:\n          path: {path}\n          contents: {contents}\n          create: true\n"
+        )
+    };
+    crate::support::write_test_skill_package(
+        &root.join("note"),
+        "---\nname: note\ndescription: Writes the note.\n---\n# Note\n\nWrite it.\n",
+        &format!(
+            "minimum_runx: 0.12.0\nmethods:\n  write:\n    inputs:\n      contents: {{type: string}}\n    steps:\n      - id: write\n{}",
+            writes("note.md", "$input.contents")
+        ),
+    )?;
+    crate::support::write_test_skill_package(
+        &root.join("logged"),
+        "---\nname: logged\ndescription: Logs, then writes the note.\n---\n# Logged\n\nLog, then write it.\n",
+        &format!(
+            "minimum_runx: 0.12.0\nmethods:\n  write:\n    inputs:\n      contents: {{type: string}}\n    steps:\n      - id: log\n{}      - id: write\n{}",
+            writes("docs/log.md", "\"noted\\n\""),
+            writes("logged.md", "$input.contents")
+        ),
+    )?;
+    crate::support::write_test_skill_package(
+        &root.join("confirmed"),
+        "---\nname: confirmed\ndescription: Asks, then writes the note.\n---\n# Confirmed\n\nAsk, then write it.\n",
+        &format!(
+            "minimum_runx: 0.12.0\nmethods:\n  write:\n    inputs:\n      contents: {{type: string}}\n    steps:\n      - id: confirm\n        ask: {{gate: note.confirm, reason: Write the note?}}\n        inputs: {{contents: $input.contents}}\n      - id: write\n        guard:\n          - {{value: $steps.confirm.approval_decision.approved, equals: true}}\n{}",
+            writes("docs/confirmed.md", "$input.contents")
+        ),
+    )?;
+    let skill_dir = root.join("noter");
+    crate::support::write_test_skill_package(
+        &skill_dir,
+        "---\nname: noter\ndescription: Has the note written.\n---\n# Noter\n\n## Agent task: answer\n\nHave the note written, then answer.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  answer:\n    inputs:\n      question: {type: string}\n    steps:\n      - id: answer\n        agent: answer\n        calls:\n          skills: [../note, ../logged, ../confirmed]\n        inputs: $input\n        outputs:\n          answer: {type: string}\n",
+    )?;
+    Ok(skill_dir)
+}
+
+/// The one approval a skill call's child run waits on: its address.
+fn child_approval(call: &impl crate::support::Viewed) -> TestResult<String> {
+    let runx_contracts::TurnCallViewOutcome::Pending { waiting, .. } = &call.viewed().outcome
+    else {
+        return Err(format!("the call waits on its child: {call:?}").into());
+    };
+    match waiting.as_slice() {
+        [ResolutionRequest::Approval { id, .. }] => Ok(id.as_str().to_owned()),
+        _ => Err(format!("one approval: {waiting:?}").into()),
+    }
+}
+
+#[test]
+fn an_agents_skill_call_whose_child_gates_first_can_be_asked_to_change() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    let started = start_bounded(
+        root,
+        write_note_skills(root)?,
+        asking(serde_json::json!([{"edits": {"paths": ["docs"]}}]))?,
+    )?;
+    let paused = Paused {
+        root: root.to_path_buf(),
+        receipts: root.join("receipts"),
+        run_id: text(object(&started.output)?, "run_id")
+            .ok_or("missing run_id")?
+            .to_owned(),
+    };
+    let write = |turn: &TurnSession, skill: &str, contents: &str| -> TestResult<String> {
+        child_approval(&turn.call(
+            TURN,
+            skill,
+            None,
+            input(serde_json::json!({"contents": contents}))?,
+        )?)
+    };
+
+    // A plain no of the child's write reaches its model as declined, never
+    // failed, with the person's words as theirs, on every round after.
+    let turn = opened(root, &started)?;
+    let declined = write(&turn, "skill__note", "a note\n")?;
+    drop(turn);
+    paused.resume(
+        serde_json::json!({"approvals": {&declined: {"approved": false, "reason": "Not yet."}}}),
+    )?;
+    let turn = paused.open()?;
+    let status = turn.status(TURN)?;
+    assert_eq!(statuses(&status), ["declined"]);
+    match &status.calls[0].outcome {
+        runx_contracts::TurnCallViewOutcome::Declined { said, reason } => {
+            assert_eq!(said.as_deref(), Some("Not yet."));
+            assert_eq!(reason.as_str(), runx_contracts::DECLINED);
+        }
+        other => return Err(format!("{other:?}").into()),
+    }
+
+    // The child's write waits on the person before anything in it ran, so
+    // the agent's call takes their changes and its model reads them
+    // (control.md 5c).
+    let asked = write(&turn, "skill__note", "a long note\n")?;
+    drop(turn);
+    paused.resume(
+        serde_json::json!({"approvals": {&asked: {"approved": false, "changes": "shorter"}}}),
+    )?;
+    let turn = paused.open()?;
+    let status = turn.status(TURN)?;
+    assert_eq!(statuses(&status), ["declined", "changes_asked"]);
+    match &status.calls[1].outcome {
+        runx_contracts::TurnCallViewOutcome::ChangesAsked { changes, reason } => {
+            assert_eq!(changes.as_str(), "shorter");
+            assert_eq!(reason.as_str(), runx_contracts::CHANGES_ASKED);
+        }
+        other => return Err(format!("{other:?}").into()),
+    }
+    assert!(!root.join("note.md").exists());
+    // The run's read says the same of each: a no, then one that asks.
+    assert!(
+        matches!(
+            recorded_calls(&paused)?.as_slice(),
+            [
+                (_, RunCallOutcome::Declined { said: Some(said) }),
+                (_, RunCallOutcome::ChangesAsked { changes }),
+            ] if said.as_str() == "Not yet." && changes.as_str() == "shorter"
+        ),
+        "{:?}",
+        recorded_calls(&paused)?
+    );
+    // Made again, it waits on the person again.
+    let again = write(&turn, "skill__note", "a note\n")?;
+    drop(turn);
+    paused.resume(serde_json::json!({"approvals": {&again: true}}))?;
+    assert_eq!(std::fs::read_to_string(root.join("note.md"))?, "a note\n");
+
+    // A child's ask is its gate as much as a write is: asked for changes, the
+    // child goes no further than it, and its caller makes it again.
+    let turn = paused.open()?;
+    let confirm = write(&turn, "skill__confirmed", "a long note\n")?;
+    drop(turn);
+    paused.resume(
+        serde_json::json!({"approvals": {&confirm: {"approved": false, "changes": "shorter"}}}),
+    )?;
+    let turn = paused.open()?;
+    let status = turn.status(TURN)?;
+    assert_eq!(
+        statuses(&status),
+        ["declined", "changes_asked", "completed", "changes_asked"]
+    );
+    assert!(!root.join("docs/confirmed.md").exists());
+
+    // A child that acted before its gate takes no changes: something of it
+    // ran, so the agent can't be told nothing did.
+    let logged = write(&turn, "skill__logged", "logged\n")?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("docs/log.md"))?,
+        "noted\n"
+    );
+    drop(turn);
+    let refused = paused
+        .resume(
+            serde_json::json!({"approvals": {&logged: {"approved": false, "changes": "shorter"}}}),
+        )
+        .err()
+        .ok_or("changes reached a child that had acted")?;
+    assert!(
+        refused.to_string().contains("can't be asked to change"),
+        "{refused}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_persons_no_to_a_childs_write_holds_against_a_standing_approval_sent_with_it() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    let started = start_bounded(
+        root,
+        write_note_skills(root)?,
+        asking(serde_json::json!([]))?,
+    )?;
+    let run_id = text(object(&started.output)?, "run_id")
+        .ok_or("missing run_id")?
+        .to_owned();
+    let paused = Paused {
+        root: root.to_path_buf(),
+        receipts: root.join("receipts"),
+        run_id: run_id.clone(),
+    };
+    let turn = opened(root, &started)?;
+    let asked = child_approval(&turn.call(
+        TURN,
+        "skill__note",
+        None,
+        input(serde_json::json!({"contents": "a long note\n"}))?,
+    )?)?;
+    drop(turn);
+    // Their no is read before anything is admitted again, so a standing
+    // approval brought with it, which covers the write, doesn't stand in
+    // for it.
+    let mut document = crate::support::bind_resume(
+        &env(root),
+        root,
+        &run_id,
+        serde_json::json!({"approvals": {&asked: {"approved": false, "changes": "shorter"}}}),
+    )?;
+    document.standing_approvals = Some(serde_json::from_value(
+        serde_json::json!([{"edits": {"paths": ["note.md"]}}]),
+    )?);
+    resume_document(root, &run_id, document)?;
+    assert!(!root.join("note.md").exists());
+    let turn = paused.open()?;
+    assert_eq!(statuses(&turn.status(TURN)?), ["changes_asked"]);
+    Ok(())
+}
+
+#[test]
+fn a_child_its_own_agent_ended_declined_is_no_persons_no() -> TestResult {
+    let temp = tempdir()?;
+    let paused = Paused::start(temp.path(), write_answer_skills(temp.path())?, TURN)?;
+    let turn = paused.open()?;
+    turn.call(TURN, "skill__answer-child", None, JsonObject::new())?;
+    turn.complete(
+        "answer/0#answer",
+        input(serde_json::json!({
+            "answer": "none",
+            "ending": "declined",
+            "ending_reason": "no source to review",
+        }))?,
+    )?;
+    let [call] = turn
+        .status(TURN)?
+        .calls
+        .try_into()
+        .map_err(|_| "one call")?;
+    // Its agent ended it: nobody said no, so its caller isn't told anyone did.
+    assert!(
+        matches!(
+            &call.outcome,
+            runx_contracts::TurnCallViewOutcome::Failed { .. }
+        ),
+        "{call:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_persons_no_to_a_scripts_write_reaches_the_script() -> TestResult {
+    let temp = tempdir()?;
+    let root = temp.path();
+    let started = start_bounded(
+        root,
+        write_develop_skill(root)?,
+        asking(serde_json::json!([]))?,
+    )?;
+    let run_id = text(object(&started.output)?, "run_id")
+        .ok_or("missing run_id")?
+        .to_owned();
+    let paused = Paused {
+        root: root.to_path_buf(),
+        receipts: root.join("receipts"),
+        run_id,
+    };
+    let turn = opened(root, &started)?;
+    let source = r#"export default async function (ctx) {
+  await ctx.tool("fs.write", { path: "first.txt", contents: "one\n" });
+  const second = await ctx.tool("fs.write", { path: "second.txt", contents: "two\n" }).then(
+    () => "written",
+    (rejected) => rejected.reason,
+  );
+  return { second };
+}
+"#;
+    let script = turn.call(
+        TURN,
+        "script",
+        None,
+        input(serde_json::json!({"source": source}))?,
+    )?;
+    floor_gate(&script, "answer/0/0/tool")?;
+    drop(turn);
+    paused.resume(serde_json::json!({"approvals": {"answer/0/0/tool": true}}))?;
+    let turn = paused.open()?;
+    floor_gate(&turn.status(TURN)?.calls[0], "answer/0/1/tool")?;
+    drop(turn);
+    // The script, not the turn, is told the person's no to its write, and
+    // goes on from it as it says.
+    paused.resume(serde_json::json!({"approvals": {"answer/0/1/tool": {"approved": false, "reason": "Not this one."}}}))?;
+    let turn = paused.open()?;
+    let status = turn.status(TURN)?;
+    let runx_contracts::TurnCallViewOutcome::Completed { output, .. } = &status.calls[0].outcome
+    else {
+        return Err(format!("the script goes on from the no: {status:?}").into());
+    };
+    assert_eq!(
+        serde_json::to_value(output)?,
+        serde_json::json!({"second": "declined"})
+    );
+    assert_eq!(std::fs::read_to_string(root.join("first.txt"))?, "one\n");
+    assert!(!root.join("second.txt").exists());
     Ok(())
 }
 

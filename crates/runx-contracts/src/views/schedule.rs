@@ -236,6 +236,7 @@ pub struct AnswerMark {
     /// The run it answered; absent for a proposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<NonEmptyString>,
-    /// What they said: approved, declined, an option, accepted.
+    /// What they said: approved, declined, changes asked, an option,
+    /// accepted.
     pub said: NonEmptyString,
 }

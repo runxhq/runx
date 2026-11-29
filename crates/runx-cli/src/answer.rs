@@ -14,7 +14,8 @@ use runx_contracts::{
 /// Ask the person about each of `waiting` on `output`, reading their answers
 /// from `input`. A request no person answers here (an agent's turn, a retry or
 /// a wait runx settles itself) is said and left. An empty answer to a yes or
-/// no question is no.
+/// no question is no. An approval that takes changes may be asked to change
+/// instead, in their words (control.md 5b).
 pub(crate) fn answer_at_terminal(
     waiting: &[WaitedRequest],
     input: &mut dyn BufRead,
@@ -37,7 +38,9 @@ pub(crate) fn answer_at_terminal(
         let digest = &waited.request_digest;
         let answer = match &waited.request {
             ResolutionRequest::Setup { .. } => continue,
-            ResolutionRequest::Approval { gate, .. } => Some(terminal.approve(gate, digest)?),
+            ResolutionRequest::Approval { gate, .. } => {
+                Some(terminal.approve(gate, digest, waited.changes)?)
+            }
             ResolutionRequest::Input {
                 questions, reason, ..
             } => {
@@ -88,6 +91,7 @@ fn bound(request_digest: &NonEmptyString) -> BoundApproval {
         choice: None,
         value: None,
         revise: None,
+        changes: None,
     }
 }
 
@@ -238,6 +242,7 @@ impl Terminal<'_> {
         &mut self,
         gate: &ApprovalGate,
         digest: &NonEmptyString,
+        changeable: bool,
     ) -> Result<BoundApproval, String> {
         self.say(&format!("  {}", gate.reason))?;
         if let Some(summary) = &gate.summary {
@@ -271,8 +276,9 @@ impl Terminal<'_> {
             ))?;
         }
         // A gate that offers fields to revise takes them here, each a line,
-        // and the person approves what they revised (control.md §5).
-        if gate.revisable.is_empty() {
+        // and the person approves what they revised (control.md §5). What a
+        // model made may be asked to change instead (control.md 5b).
+        if gate.revisable.is_empty() && !changeable {
             let approved = self.yes("  Approve? [y/N] ")?;
             return Ok(BoundApproval {
                 approved: Some(approved),
@@ -280,13 +286,33 @@ impl Terminal<'_> {
                 ..bound(digest)
             });
         }
-        let choice = self.ask(&format!(
-            "  Approve, edit {} first, or no? [y/e/N] ",
-            gate.revisable.join(", ")
-        ))?;
+        let edits = if gate.revisable.is_empty() {
+            String::new()
+        } else {
+            format!("edit {} first, ", gate.revisable.join(", "))
+        };
+        let (asks, keys) = match (gate.revisable.is_empty(), changeable) {
+            (false, true) => ("ask for changes, ", "y/e/c/N"),
+            (true, true) => ("ask for changes, ", "y/c/N"),
+            _ => ("", "y/e/N"),
+        };
+        let choice = self.ask(&format!("  Approve, {edits}{asks}or no? [{keys}] "))?;
         let (approved, edit) = match choice.to_ascii_lowercase().as_str() {
             "y" | "yes" => (true, false),
-            "e" | "edit" => (true, true),
+            "e" | "edit" if !gate.revisable.is_empty() => (true, true),
+            "c" | "changes" if changeable => {
+                let changes = loop {
+                    let words = self.ask("  What should change? ")?;
+                    if let Some(words) = NonEmptyString::new(words.trim().to_owned()) {
+                        break words;
+                    }
+                };
+                return Ok(BoundApproval {
+                    approved: Some(false),
+                    changes: Some(changes),
+                    ..bound(digest)
+                });
+            }
             _ => (false, false),
         };
         let mut revise = JsonObject::new();
@@ -525,6 +551,43 @@ mod tests {
             )?),
             "a field left as it was isn't revised"
         );
+        Ok(())
+    }
+
+    /// What a model made is asked to change at the terminal too, in the
+    /// person's words, which it asks for until it has them (control.md 5b).
+    #[test]
+    fn a_person_asks_for_changes_to_what_a_model_made() -> Result<(), Box<dyn std::error::Error>> {
+        let asked = |changes: bool| {
+            waited(serde_json::json!({
+                "address": "note",
+                "request_digest": "sha256:note",
+                "request": {"kind": "approval", "id": "note", "gate": {
+                    "id": "note", "type": "tool", "reason": "Write the note",
+                    "payload": {"path": "note.md", "contents": "a long note"}
+                }},
+                "changes": changes,
+            }))
+        };
+        let mut shown = Vec::new();
+        let document = answer_at_terminal(
+            &[asked(true)?],
+            &mut "c\n\nshorter\n".as_bytes(),
+            &mut shown,
+        )?;
+        assert!(String::from_utf8(shown)?.contains("[y/c/N]"));
+        let note = &document.approvals["note"];
+        assert_eq!(note.approved, Some(false));
+        assert_eq!(
+            note.changes.as_ref().map(|words| words.as_str()),
+            Some("shorter")
+        );
+        assert_eq!(note.reason, None);
+        // Where nothing a model made waits, there's no c: it's a plain no.
+        let document =
+            answer_at_terminal(&[asked(false)?], &mut "c\n\n".as_bytes(), &mut Vec::new())?;
+        assert_eq!(document.approvals["note"].approved, Some(false));
+        assert_eq!(document.approvals["note"].changes, None);
         Ok(())
     }
 

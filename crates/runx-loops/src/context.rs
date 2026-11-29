@@ -171,9 +171,19 @@ pub(crate) fn said(
     (from, through): (u64, u64),
     now: &str,
 ) -> Result<ContextEntry, LoopError> {
+    // A message asking for changes to a proposal says so in the entry's
+    // heading, which a model reads before what it holds (control.md 5b).
+    let asks = messages
+        .iter()
+        .any(|message| message.get("changes_to").is_some());
+    let heading = if asks {
+        format!("What the person said to loop {name}, asking for changes to a proposal")
+    } else {
+        format!("What the person said to loop {name}")
+    };
     entry(
         "runx.loop.message",
-        &format!("What the person said to loop {name}"),
+        &heading,
         json!({ "loop": name, "messages": messages }),
         ("mandate", "person_confirmed"),
         &format!("runx:loop:{name}/inbox@{from}..{through}"),

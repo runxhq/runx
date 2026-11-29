@@ -652,12 +652,15 @@ impl WorkflowExecution {
         // whose connectors can serve stops the step there.
         let (floor, passed) = match context.slot {
             Ok(passed) => (
-                self.floor(
-                    context.runtime,
-                    context.workflow_dir,
-                    context.step,
-                    &mut answering,
-                ),
+                match held_no(context.step, held, &mut answering)? {
+                    Some(declined) => Err(declined),
+                    None => self.floor(
+                        context.runtime,
+                        context.workflow_dir,
+                        context.step,
+                        &mut answering,
+                    ),
+                },
                 passed,
             ),
             Err(error) => (Err(error), Vec::new()),
@@ -785,7 +788,32 @@ impl WorkflowExecution {
                         log.record_child_hold(context.plan.step_id, context.plan.attempt, child)?;
                     }
                     None => {
-                        log.record_request(context.plan.step_id, context.plan.attempt, &request)?;
+                        // A run its caller makes again, as the person asks,
+                        // takes changes at a gate of its own, a tool's, an
+                        // operation's or an ask's that isn't questions,
+                        // while nothing in it has acted: then nothing of it
+                        // ran (control.md 5c).
+                        let own_gate = match &context.step.kind {
+                            StepKind::Tool(_) | StepKind::Operation(_) => true,
+                            StepKind::Ask(ask) => {
+                                ask.gate_type.as_deref()
+                                    != Some(super::step_handlers::QUESTIONS_GATE)
+                            }
+                            _ => false,
+                        };
+                        let changes = context.runtime.options.caller_remakes
+                            && own_gate
+                            && matches!(
+                                *request,
+                                runx_contracts::ResolutionRequest::Approval { .. }
+                            )
+                            && !log.acted_before(context.plan.step_id, context.plan.attempt)?;
+                        log.record_request(
+                            context.plan.step_id,
+                            context.plan.attempt,
+                            &request,
+                            changes,
+                        )?;
                     }
                 }
                 self.suspended_step = Some(context.plan.step_id.to_owned());
@@ -794,6 +822,16 @@ impl WorkflowExecution {
                     reason,
                     request,
                     child,
+                });
+            }
+            // The one place a step's no is read for changes: they reach a
+            // gate only through the wait recorded as taking them, and an
+            // answer that came some other way is the no it is.
+            Err(RuntimeError::Declined { step_id, no, what }) => {
+                return Err(RuntimeError::Declined {
+                    step_id,
+                    no: no.at(held.is_some_and(|held| held.changes)),
+                    what,
                 });
             }
             result => result?,
@@ -1186,6 +1224,35 @@ fn terminal_prefix_cursor(state: &SequentialWorkflow, start: usize) -> usize {
     cursor
 }
 
+/// The person's no to the approval tool `step` was held on, when it resumes
+/// with one: it ends the step before anything is admitted again, so a
+/// standing approval brought with it never stands in for it (control.md 5c).
+fn held_no(
+    step: &WorkflowStep,
+    held: Option<&crate::execution::run_record::PendingRequest>,
+    answering: &mut AnsweringHost<'_>,
+) -> Result<Option<RuntimeError>, RuntimeError> {
+    let Some(held) = held.filter(|_| matches!(step.kind, StepKind::Tool(_))) else {
+        return Ok(None);
+    };
+    let request = super::turn::resolution_request(held)?;
+    let runx_contracts::ResolutionRequest::Approval { gate, .. } = &request else {
+        return Ok(None);
+    };
+    let what = gate.reason.as_str().to_owned();
+    let Some(response) = answering.resolve(request)? else {
+        return Ok(None);
+    };
+    let no = crate::approval::declined(&response).map_err(|error| {
+        RuntimeError::effect_state("reading the person's answer", error.to_string())
+    })?;
+    Ok(no.map(|no| RuntimeError::Declined {
+        step_id: step.id.clone(),
+        no,
+        what,
+    }))
+}
+
 /// A step runs only on a condition that holds. One that reads nothing (a
 /// field the earlier step's result does not have) never lets the step run.
 fn enforce_condition(step: &WorkflowStep, runs: &[StepRun]) -> Result<(), RuntimeError> {
@@ -1224,16 +1291,20 @@ pub(super) fn enforce_guards(step: &WorkflowStep, runs: &[StepRun]) -> Result<()
         if let Some(expected) = &gate.equals
             && value != expected
         {
+            // A decision is a person's only where an ask made it: a step's
+            // own output of the same name is not their no.
             if expected == &JsonValue::Bool(true)
                 && value == &JsonValue::Bool(false)
                 && let Some(decided) = approval_decision_of(&gate.value)
-            {
-                // The decline is the person's own reason, when they gave one,
-                // or else the gate they declined, as they saw it.
-                let decision = runs
+                && let Some(asked) = runs
                     .iter()
                     .rev()
                     .find(|run| run.step_id == decided)
+                    .filter(|run| run.skill == super::step_handlers::ASK_SKILL)
+            {
+                // The decline is the person's own reason, when they gave one,
+                // or else the gate they declined, as they saw it.
+                let decision = Some(asked)
                     .and_then(|run| run.output("approval_decision"))
                     .and_then(|decision| match decision {
                         JsonValue::Object(decision) => Some(decision),
@@ -1245,16 +1316,15 @@ pub(super) fn enforce_guards(step: &WorkflowStep, runs: &[StepRun]) -> Result<()
                         .and_then(JsonValue::as_str)
                         .filter(|value| !value.trim().is_empty())
                 };
-                let reason = match (said("reason"), said("gate_id")) {
-                    (Some(reason), _) => reason.to_owned(),
-                    (None, Some(gate)) => {
-                        format!("the person declined the {gate} gate, with no reason given")
-                    }
-                    (None, None) => "the person declined, with no reason given".to_owned(),
-                };
+                // A no without their words names the gate, as they saw it.
                 return Err(crate::RuntimeError::Declined {
                     step_id: step.id.clone(),
-                    reason,
+                    no: crate::approval::No {
+                        said: said("reason").map(str::to_owned),
+                        changes: false,
+                    },
+                    what: said("gate_id")
+                        .map_or_else(|| "it".to_owned(), |gate| format!("the {gate} gate")),
                 });
             }
             return Err(RuntimeError::WorkflowBlocked {

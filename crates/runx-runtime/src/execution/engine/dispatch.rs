@@ -145,6 +145,7 @@ where
         claim,
         reused: None,
         script: None,
+        caller_remakes: false,
     };
     match loaded_skill {
         Some(skill) => super::step_handlers::run_step_with_loaded_skill_inputs(request, skill),

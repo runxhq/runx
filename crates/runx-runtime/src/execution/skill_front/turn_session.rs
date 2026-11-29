@@ -722,6 +722,7 @@ mod tests {
                 id: "answer/0/retry".to_owned(),
                 value: serde_json::from_value(serde_json::to_value(&retry)?)?,
                 digest: request_digest(&retry)?,
+                changes: false,
             }),
             outputs: &[],
             standing: None,

@@ -529,6 +529,7 @@ pub(crate) fn presented(
         TurnCallOutcome::Failed { .. }
         | TurnCallOutcome::Refused { .. }
         | TurnCallOutcome::Declined { .. }
+        | TurnCallOutcome::ChangesAsked { .. }
         | TurnCallOutcome::Cancelled => true,
     };
     let mut view = model_view(result);
@@ -768,7 +769,17 @@ pub(crate) fn call_line(call: &TurnCallView) -> Result<String, RuntimeError> {
         ),
         TurnCallViewOutcome::Failed { reason, .. } => ("failed", reason.as_str().to_owned()),
         TurnCallViewOutcome::Refused { reason } => ("refused", reason.as_str().to_owned()),
-        TurnCallViewOutcome::Declined { reason } => ("declined", reason.as_str().to_owned()),
+        TurnCallViewOutcome::Declined { said, .. } => (
+            "declined",
+            said.as_ref().map_or_else(
+                || "the person declined it".to_owned(),
+                |said| format!("the person declined it: {said}"),
+            ),
+        ),
+        TurnCallViewOutcome::ChangesAsked { changes, .. } => (
+            "changes_asked",
+            format!("the person asked for changes: {changes}"),
+        ),
         TurnCallViewOutcome::Pending { waiting, turns } => (
             "pending",
             format!("waits on {} request(s)", waiting.len() + turns.len()),

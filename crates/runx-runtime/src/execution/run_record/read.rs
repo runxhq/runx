@@ -689,6 +689,7 @@ impl ClaimProjection {
                             // nothing it did is in effect.
                             CallOutcomeEvent::Refused { .. }
                             | CallOutcomeEvent::Declined { .. }
+                            | CallOutcomeEvent::ChangesAsked { .. }
                             | CallOutcomeEvent::Failed { .. }
                             | CallOutcomeEvent::Cancelled => settle(&mut self.claims, at, false),
                             // A retry the person declined leaves its act as
@@ -1111,6 +1112,9 @@ struct CallOutput {
     outcome: StepOutcome,
     contract: JsonObject,
     labels: Option<ArtifactLabels>,
+    /// The person's no to a gate of the child run it started.
+    #[serde(default)]
+    declined: Option<super::NoEvent>,
 }
 
 /// The part of a step's record a read reports beside its outcome: its
@@ -1287,8 +1291,33 @@ fn call_outcome(
                 outcome,
                 mut contract,
                 labels,
+                declined,
             } = store.blob_json(&record)?;
             sharing = completed_labels(labels, &outputs);
+            // A call whose child run the person said no to reads as their
+            // no, as its model reads it (control.md 5c).
+            match declined.map(super::NoEvent::no) {
+                Some(crate::approval::No {
+                    said: Some(changes),
+                    changes: true,
+                }) => {
+                    return Ok((
+                        RunCallOutcome::ChangesAsked {
+                            changes: reason(changes),
+                        },
+                        sharing,
+                    ));
+                }
+                Some(no) => {
+                    return Ok((
+                        RunCallOutcome::Declined {
+                            said: no.said.and_then(NonEmptyString::new),
+                        },
+                        sharing,
+                    ));
+                }
+                None => {}
+            }
             let receipt_id = store.blob_json::<ReceiptId>(&receipt)?.id.into();
             // A field an artifact holds is the artifact's alone.
             for part in &outputs {
@@ -1307,8 +1336,11 @@ fn call_outcome(
         CallOutcomeEvent::Refused { reason: why } => RunCallOutcome::Refused {
             reason: reason(why),
         },
-        CallOutcomeEvent::Declined { reason: why } => RunCallOutcome::Declined {
-            reason: reason(why),
+        CallOutcomeEvent::Declined { said } => RunCallOutcome::Declined {
+            said: said.and_then(NonEmptyString::new),
+        },
+        CallOutcomeEvent::ChangesAsked { changes } => RunCallOutcome::ChangesAsked {
+            changes: reason(changes),
         },
         CallOutcomeEvent::Failed { failure } => RunCallOutcome::Failed {
             reason: reason(failure.to_string()),

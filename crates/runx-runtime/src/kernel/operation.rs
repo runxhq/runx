@@ -3419,9 +3419,14 @@ fn human(
             ApprovalRecord::new(by, idempotency_key, admitted.clock().now()),
             Vec::new(),
         )))),
-        ApprovalResolution::Declined { reason, .. } => Err(RuntimeEffectError::Declined {
+        ApprovalResolution::Declined {
+            reason, changes, ..
+        } => Err(RuntimeEffectError::Declined {
             family: OPERATION_EFFECT_FAMILY.to_owned(),
-            message: reason.unwrap_or_else(|| crate::approval::DECLINED.to_owned()),
+            no: crate::approval::No {
+                said: reason,
+                changes,
+            },
         }),
         ApprovalResolution::Pending { .. } => Ok(Lane::Pending {
             reason: format!("approval {gate_id:?} for step '{}' is pending", step.id),

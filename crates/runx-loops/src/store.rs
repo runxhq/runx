@@ -255,13 +255,26 @@ impl Loops {
         record: &[RecordEvent],
         inbox: Option<&InboxEvent>,
     ) -> Result<Committed, LoopError> {
-        let keys = Keys::of(name);
+        self.commit_to(name, state, record, inbox.map(|event| (name, event)))
+    }
+
+    /// Commit `record` on loop `name` as [`Loops::commit`] does, and `inbox`
+    /// on the inbox of the loop it names, which may be another: both land,
+    /// or neither does.
+    pub(crate) fn commit_to(
+        &self,
+        name: &LoopName,
+        state: &LoopState,
+        record: &[RecordEvent],
+        inbox: Option<(&LoopName, &InboxEvent)>,
+    ) -> Result<Committed, LoopError> {
+        let inbox_keys = inbox.map(|(to, _)| Keys::of(to));
         // A try that loses saw another writer add first: try until this lands.
         loop {
             let mut appends = Self::record_append(name, state, record)?
                 .into_iter()
                 .collect::<Vec<_>>();
-            if let Some(event) = inbox {
+            if let (Some((_, event)), Some(keys)) = (inbox, &inbox_keys) {
                 let (event_type, data) = split(event)
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;
                 appends.push(HostAppend {
@@ -292,7 +305,8 @@ impl Loops {
                     return Ok(Committed::Duplicate);
                 }
                 Err(HostStreamError::Conflict { key, .. })
-                    if key == keys.inbox && record.is_empty() => {}
+                    if inbox_keys.as_ref().is_some_and(|keys| key == keys.inbox)
+                        && record.is_empty() => {}
                 Err(HostStreamError::Conflict { .. }) => {
                     return Err(LoopError::Moved(name.to_string()));
                 }

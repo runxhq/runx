@@ -79,6 +79,9 @@ pub enum LoopAction {
         name: String,
         proposal: String,
         why: Option<String>,
+        /// What the person asks its maker to change, in place of why
+        /// (control.md 5b).
+        changes: Option<String>,
     },
 }
 
@@ -87,6 +90,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
     let mut words = Vec::new();
     let mut json = false;
     let mut why = None;
+    let mut changes = None;
     let mut authority = None;
     let mut inputs = Map::new();
     let mut index = 0;
@@ -105,6 +109,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
         match flag {
             "--json" | "-j" if inline.is_none() => json = true,
             "--why" => why = Some(value("--why")?),
+            "--changes" => changes = Some(value("--changes")?),
             "--authority" => authority = Some(value("--authority")?),
             "--inputs" => {
                 let given: Value = serde_json::from_str(&value("--inputs")?)
@@ -153,6 +158,7 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
             name: owned(name),
             proposal: owned(proposal),
             why,
+            changes: changes.clone(),
         },
         ["start", name] => LoopAction::Start { name: owned(name) },
         ["stop", name] => LoopAction::Stop {
@@ -171,6 +177,13 @@ pub fn parse_loops_plan(args: &[OsString]) -> Result<LoopsPlan, String> {
         },
         _ => return Err(format!("usage: {USAGE}")),
     };
+    // Changes are a no that asks: beside anything but a decline they'd be
+    // dropped while the command did something else.
+    if changes.is_some() && !matches!(action, LoopAction::Decline { .. }) {
+        return Err(
+            "--changes asks for changes to a proposal: it goes with runx loop decline".to_owned(),
+        );
+    }
     Ok(LoopsPlan { action, json })
 }
 
@@ -421,11 +434,19 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             name,
             proposal,
             why,
+            changes,
         } => Some(Command::ProposalDecline(DeclineArgs {
             name: LoopNameText(name.clone()),
             proposal: NonEmptyString::new(proposal.clone())
                 .ok_or("a proposal is named by its id")?,
             why: why.clone(),
+            changes: match changes {
+                Some(words) => Some(
+                    NonEmptyString::new(words.trim().to_owned())
+                        .ok_or("--changes takes what to change, in your words")?,
+                ),
+                None => None,
+            },
         })),
     };
     // Only an act needs its actor: a listing makes no person.
@@ -438,6 +459,12 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
                 let name = match &command {
                     Command::LoopStart(args) => args.name.0.clone(),
                     Command::LoopMessage(args) => args.name.0.clone(),
+                    // Asking for changes told the conversation, whose setup
+                    // this is.
+                    Command::ProposalDecline(args) if args.changes.is_some() => loops
+                        .messages_to(&self::name(&args.name.0)?)
+                        .map_err(|error| error.to_string())?
+                        .to_string(),
                     _ => return Err("the loop command returned setup without a loop".to_owned()),
                 };
                 return Ok(Done::Setup {
@@ -445,7 +472,14 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
                     name,
                     revision: executed.setup_revision.map(|revision| revision.to_string()),
                     requirements: executed.setup,
-                    message_queued: matches!(command, Command::LoopMessage(_)),
+                    message_queued: matches!(
+                        command,
+                        Command::LoopMessage(_)
+                            | Command::ProposalDecline(DeclineArgs {
+                                changes: Some(_),
+                                ..
+                            })
+                    ),
                 });
             }
             Some(executed.said)
@@ -908,5 +942,34 @@ fn taken(name: &LoopName, trigger: &Trigger) -> String {
             webhook.name
         ),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(words: &str) -> Result<LoopsPlan, String> {
+        parse_loops_plan(&words.split(' ').map(OsString::from).collect::<Vec<_>>())
+    }
+
+    /// Changes go with a decline alone: beside an accept they'd be dropped
+    /// while it applied what the person wanted changed.
+    #[test]
+    fn changes_are_refused_beside_anything_but_a_decline() {
+        assert!(matches!(
+            plan("loop decline acme p1 --changes shorter").map(|plan| plan.action),
+            Ok(LoopAction::Decline { changes: Some(words), .. }) if words == "shorter"
+        ));
+        for words in [
+            "loop accept acme p1 --changes shorter",
+            "loop message acme hello --changes shorter",
+        ] {
+            let refused = plan(words).err().unwrap_or_default();
+            assert!(
+                refused.contains("goes with runx loop decline"),
+                "{words}: {refused}"
+            );
+        }
     }
 }

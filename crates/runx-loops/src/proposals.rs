@@ -978,6 +978,7 @@ impl Loops {
                             accepted: true,
                             by: by.clone(),
                             words: None,
+                            changes: false,
                             writes: None,
                             at: stamp(now),
                         },
@@ -1001,6 +1002,7 @@ impl Loops {
             accepted: true,
             by: by.clone(),
             words: None,
+            changes: false,
             writes: Some(writes),
             at: stamp(now),
         }];
@@ -1042,6 +1044,7 @@ impl Loops {
                 accepted: true,
                 by: by.clone(),
                 words: None,
+                changes: false,
                 writes: None,
                 at: stamp(now),
             }],
@@ -1107,17 +1110,101 @@ impl Loops {
         words: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
+        self.answer_no(name, id, by, words, false, now)
+    }
+
+    /// A person asks for changes to proposal `id` of loop `name`, in their
+    /// words (control.md 5b): it's answered as a no that asks, and what
+    /// made it is told, as a message to where loop `name`'s messages go,
+    /// carrying the proposal as it stood. A change or a new loop only: a
+    /// start, a removal or a done holds nothing to change.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the proposal can't take changes, or the answer or the
+    /// message couldn't be kept.
+    pub fn ask_changes(
+        &self,
+        name: &LoopName,
+        id: &str,
+        by: &Actor,
+        words: &str,
+        now: DateTime<Utc>,
+    ) -> Result<crate::conversation::Told, LoopError> {
+        // The words reach what made it as the person's, so only they ask.
+        if !by.is_person() {
+            return Err(LoopError::Refused(
+                "only the person asks for changes to a proposal".to_owned(),
+            ));
+        }
+        if words.trim().is_empty() {
+            return Err(LoopError::at("/changes", "say what to change"));
+        }
+        let state = self.state_now(name)?;
+        let Some(pending) = state.proposals.get(id) else {
+            return Err(LoopError::Refused(format!(
+                "loop {name} has no open proposal {id}"
+            )));
+        };
+        if !matches!(
+            pending.proposal,
+            Proposal::Change { .. } | Proposal::NewLoop { .. }
+        ) {
+            return Err(LoopError::Refused(
+                "only a proposed change or a new loop can be asked to change: accept or decline this one".to_owned(),
+            ));
+        }
+        let changes_to = crate::records::ChangesTo {
+            loop_name: name.as_str().to_owned(),
+            proposal: id.to_owned(),
+            was: pending.proposal.clone(),
+        };
+        // The answer and the message to what made it land together: a
+        // proposal answered so is never left with no one told.
+        let (told, message) = self.routed(name, by, words, Some(Box::new(changes_to)))?;
+        let record = Self::no(&state, id, by, Some(words), true, now);
+        self.commit_to(name, &state, &record, Some((&told.to, &message)))?;
+        Ok(told)
+    }
+
+    /// A person's no to proposal `id` of loop `name`, which may ask for
+    /// changes.
+    fn answer_no(
+        &self,
+        name: &LoopName,
+        id: &str,
+        by: &Actor,
+        words: Option<&str>,
+        changes: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), LoopError> {
         let state = self.state_now(name)?;
         if !state.proposals.contains_key(id) {
             return Err(LoopError::Refused(format!(
                 "loop {name} has no open proposal {id}"
             )));
         }
+        let record = Self::no(&state, id, by, words, changes, now);
+        self.commit(name, &state, &record, None)?;
+        Ok(())
+    }
+
+    /// What a person's no to proposal `id` of a loop standing at `state`
+    /// records.
+    fn no(
+        state: &crate::state::LoopState,
+        id: &str,
+        by: &Actor,
+        words: Option<&str>,
+        changes: bool,
+        now: DateTime<Utc>,
+    ) -> Vec<RecordEvent> {
         let mut record = vec![RecordEvent::Answered {
             id: id.to_owned(),
             accepted: false,
             by: by.clone(),
             words: words.map(str::to_owned),
+            changes,
             writes: None,
             at: stamp(now),
         }];
@@ -1129,8 +1216,7 @@ impl Loops {
                 at: stamp(now),
             });
         }
-        self.commit(name, &state, &record, None)?;
-        Ok(())
+        record
     }
 }
 

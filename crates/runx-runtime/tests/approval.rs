@@ -50,6 +50,54 @@ fn approval_response_denied() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn approval_changes_are_a_no_carrying_the_persons_words() -> Result<(), Box<dyn std::error::Error>>
+{
+    let person = runx_contracts::Actor::person_at_terminal("person".into());
+    let mut host = RecordingHost::with_responses([Some(response(
+        person.clone(),
+        serde_json::from_value(
+            serde_json::json!({"approved": false, "changes": "shorter, and no figures"}),
+        )?,
+    ))]);
+
+    let resolution = request_approval(&mut host, "req_approval", gate())?;
+
+    // Still a no, so whatever can't remake it reads it as one: nothing runs.
+    assert_eq!(resolution.approved(), Some(false));
+    assert_eq!(resolution.reason(), Some("shorter, and no figures"));
+    assert_resolution_events(&host.events, Some(false))?;
+    let Some(ExecutionEvent::ResolutionResolved { data, .. }) = host.events.get(1) else {
+        return Err(std::io::Error::other("missing resolution resolved event").into());
+    };
+    assert_event_key(data, "changes", JsonValue::Bool(true))?;
+    Ok(())
+}
+
+#[test]
+fn approval_changes_come_alone_on_a_no_or_are_refused() {
+    let person = runx_contracts::Actor::person_at_terminal("person".into());
+    for payload in [
+        serde_json::json!({"approved": true, "changes": "shorter"}),
+        serde_json::json!({"approved": false, "changes": "shorter", "reason": "too long"}),
+        serde_json::json!({"approved": false, "changes": "shorter", "revise": {"body": "x"}}),
+        serde_json::json!({"approved": false, "changes": "  "}),
+        serde_json::json!({"approved": false, "changes": 3}),
+    ] {
+        let mut host = RecordingHost::with_responses([Some(response(
+            person.clone(),
+            serde_json::from_value(payload.clone()).unwrap(),
+        ))]);
+        assert!(
+            matches!(
+                request_approval(&mut host, "req_approval", gate()),
+                Err(ApprovalError::NonBooleanPayload { .. })
+            ),
+            "{payload} should be refused"
+        );
+    }
+}
+
+#[test]
 fn approval_response_pending_without_host_resolution() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = RecordingHost::with_responses([None]);
 

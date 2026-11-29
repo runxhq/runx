@@ -198,7 +198,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             "runx loop new <skill> <name> [--inputs <json>]",
             "runx loop show <loop> [-j|--json]",
             "runx loop accept <loop> <proposal> [--authority <name>]",
-            "runx loop decline <loop> <proposal> [--why <words>]",
+            "runx loop decline <loop> <proposal> [--why <words> | --changes <words>]",
             "runx loop retry <loop>",
             "runx loop skip <loop>",
             "runx loop message <loop> <text>",

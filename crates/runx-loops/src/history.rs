@@ -100,6 +100,8 @@ pub(crate) struct Answered {
     pub(crate) id: String,
     pub(crate) accepted: bool,
     pub(crate) words: Option<String>,
+    /// Whether the words asked for the proposal again, changed.
+    pub(crate) changes: bool,
 }
 
 /// What a run told the person: its latest notice or reply, and its reply
@@ -405,6 +407,7 @@ fn fold(
                 accepted,
                 by,
                 words,
+                changes,
                 at: when,
                 ..
             } if keeps(&when) => history.answered.push(Answered {
@@ -414,6 +417,7 @@ fn fold(
                 id,
                 accepted,
                 words,
+                changes,
             }),
             _ => {}
         }
@@ -532,6 +536,7 @@ mod tests {
                     id: format!("proposal_{n}"),
                     accepted: true,
                     words: None,
+                    changes: false,
                 })
                 .collect(),
             ..History::default()

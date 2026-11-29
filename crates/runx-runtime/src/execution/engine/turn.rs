@@ -546,6 +546,7 @@ where
             claim,
             reused: call.reused.clone(),
             script: call.script.as_ref(),
+            caller_remakes: call.remakes,
         };
         let result = match target {
             CallTarget::Skill {
@@ -568,9 +569,7 @@ where
                 RuntimeError::AuthorityDenied { reason, .. }
                 | RuntimeError::CostLimitExceeded { reason, .. },
             ) => Ran::Settled(CallOutcome::Refused(reason)),
-            Err(RuntimeError::Declined { reason, .. }) => {
-                Ran::Settled(CallOutcome::Declined(reason))
-            }
+            Err(RuntimeError::Declined { no, .. }) => Ran::Settled(CallOutcome::no(no)),
             Err(RuntimeError::ReceiptBudgetExceeded { bound, .. }) => Ran::Settled(
                 CallOutcome::Refused(crate::error::receipt_budget_reason(bound)),
             ),
@@ -780,6 +779,47 @@ struct CallStep {
     reused: Option<crate::execution::reuse::Source>,
     /// A script call's script, and the turn whose calls it makes.
     script: Option<TurnScript>,
+    /// Whether the call is a skill call the turn's agent made itself, which
+    /// it makes again as the person asks: its child run's own approval
+    /// takes changes while nothing in it has acted (control.md 5c).
+    remakes: bool,
+}
+
+/// The one rule for which wait of a turn's call takes the person's changes,
+/// as its record keeps it: the approval of a tool or an operation the turn's
+/// agent made itself, whose no means nothing of it ran (control.md 5b). A
+/// script, a skill's child run, an ask or a purchase is answered yes or no.
+/// A call claimed `before` may have run, so the approval its retry asks
+/// takes none, and a wait recorded as taking none never does.
+fn takes_changes(
+    maker: Maker,
+    target: &CallTarget,
+    pending: &PendingRequest,
+    before: Option<&CallOutcome>,
+) -> bool {
+    maker == Maker::Agent
+        && matches!(
+            target,
+            CallTarget::Tool { .. } | CallTarget::Operation { .. }
+        )
+        && pending
+            .value
+            .as_object()
+            .and_then(|request| runx_contracts::json_string_field(request, "kind"))
+            == Some("approval")
+        && match before {
+            Some(CallOutcome::Claimed(_)) => false,
+            Some(CallOutcome::Pending(waiting)) => waiting.changes || waiting.id != pending.id,
+            _ => true,
+        }
+}
+
+/// Whether a no's changes stand at a call recorded `before` as it was: only
+/// a turn's agent makes its call again as the person asked, and only at the
+/// wait that took them.
+fn asked_where_taken(maker: Maker, before: Option<&CallOutcome>) -> bool {
+    maker == Maker::Agent
+        && matches!(before, Some(CallOutcome::Pending(waiting)) if waiting.changes)
 }
 
 /// What a turn's script call runs: its source, the turn whose calls it
@@ -1216,19 +1256,28 @@ where
             // to the approval it waited on settles it first, from the request
             // they answered: a call that won't run is never admitted again,
             // so nothing that has changed since can stand in for their no.
-            // An ask's no is its answer, which it returns.
+            // An ask's no is its answer, which it returns. An answer the
+            // approval rule refuses is refused here, before anything is
+            // admitted again, and changes reach only a wait that takes them.
             CallOutcome::Pending(waiting) => {
                 let mut answering = AnsweringHost::new(host, Some(&waiting));
                 let request = resolution_request(&waiting)?;
+                // The person's no to a call's own approval, a tool's or an
+                // operation's, settles it before anything is admitted again.
+                // A script or a skill gets a no at its own gate, where it
+                // handles it.
                 if matches!(request, ResolutionRequest::Approval { .. })
-                    && !matches!(call.target, CallTarget::Ask)
-                    && let Some(reason) = answering
-                        .resolve(request)?
-                        .as_ref()
-                        .and_then(crate::approval::declined)
+                    && matches!(
+                        call.target,
+                        CallTarget::Tool { .. } | CallTarget::Operation { .. }
+                    )
+                    && let Some(response) = answering.resolve(request)?
+                    && let Some(no) = crate::approval::declined(&response).map_err(|error| {
+                        RuntimeError::effect_state("reading the person's answer", error.to_string())
+                    })?
                 {
                     let answers = answering.answers;
-                    return self.settled(Made::of(&call), CallOutcome::Declined(reason), &answers);
+                    return self.settled(Made::of(&call), CallOutcome::no(no), &answers);
                 }
                 self.run(answering, Made::of(&call))
             }
@@ -1687,6 +1736,7 @@ where
                 CallOutcome::Completed(_)
                 | CallOutcome::Refused(_)
                 | CallOutcome::Declined(_)
+                | CallOutcome::ChangesAsked(_)
                 | CallOutcome::Failed(_)
                 | CallOutcome::RetryDeclined
                 | CallOutcome::Cancelled
@@ -2254,9 +2304,9 @@ where
                 let answers = host.answers.clone();
                 return settled(self, made, CallOutcome::Refused(reason), &answers);
             }
-            Err(RuntimeError::Declined { reason, .. }) => {
+            Err(RuntimeError::Declined { no, .. }) => {
                 let answers = host.answers.clone();
-                return settled(self, made, CallOutcome::Declined(reason), &answers);
+                return settled(self, made, CallOutcome::no(no), &answers);
             }
             Err(error) if error.is_fatal_step_fault() => return Err(error),
             // A call whose effect cannot even be described could not run.
@@ -2662,6 +2712,35 @@ where
         mut outcome: CallOutcome,
         answers: &[Answer],
     ) -> Result<(), RuntimeError> {
+        // How the call stood before this, as its record keeps it, decides
+        // whether the person's changes reach it.
+        let (asked, takes) = {
+            let before = self
+                .find_recorded_call(made.index)?
+                .map(|call| &call.outcome);
+            let takes = match &outcome {
+                CallOutcome::Pending(pending) => {
+                    takes_changes(self.maker, &made.target, pending, before)
+                }
+                _ => false,
+            };
+            (asked_where_taken(self.maker, before), takes)
+        };
+        // The one place a call's no is read for changes: whatever else made
+        // it, and an answer that reached it some other way, reads them as the
+        // no they are.
+        if let CallOutcome::ChangesAsked(changes) = &outcome {
+            outcome = CallOutcome::no(
+                crate::approval::No {
+                    said: Some(changes.clone()),
+                    changes: true,
+                }
+                .at(asked),
+            );
+        }
+        if let CallOutcome::Pending(pending) = &mut outcome {
+            pending.changes = takes;
+        }
         // A script's call holds a field of its result inline only up to the
         // bound, which its record keeps, so replay gives the same references.
         let inline_bound = (self.maker == Maker::Script
@@ -2915,6 +2994,27 @@ where
                     .collect(),
                 person: self.person_did(made)?.into_iter().map(Into::into).collect(),
             },
+            // A skill call whose child run the person declined is declined,
+            // or asked to change when the agent's own call asked for it
+            // (control.md 5c): its run's record keeps their no. A child that
+            // ended declined with no person's no, as an agent may end it,
+            // failed as far as its caller knows, with its own reason.
+            CallOutcome::Completed(run)
+                if run.receipt.seal.outcome == runx_contracts::RunOutcome::Declined
+                    && run.declined.is_some() =>
+            {
+                match run.declined.clone().unwrap_or_default() {
+                    crate::approval::No {
+                        said: Some(changes),
+                        changes: true,
+                    } if self.maker == Maker::Agent => TurnCallOutcome::ChangesAsked {
+                        changes: reason(changes),
+                    },
+                    no => TurnCallOutcome::Declined {
+                        said: no.said.and_then(NonEmptyString::new),
+                    },
+                }
+            }
             CallOutcome::Completed(run) => TurnCallOutcome::Failed {
                 reason: reason(output_error(run)),
                 receipt_id: Some(run.receipt.id.to_string().into()),
@@ -2922,8 +3022,11 @@ where
             CallOutcome::Refused(why) => TurnCallOutcome::Refused {
                 reason: reason(why.clone()),
             },
-            CallOutcome::Declined(why) => TurnCallOutcome::Declined {
-                reason: reason(why.clone()),
+            CallOutcome::Declined(said) => TurnCallOutcome::Declined {
+                said: said.clone().and_then(NonEmptyString::new),
+            },
+            CallOutcome::ChangesAsked(changes) => TurnCallOutcome::ChangesAsked {
+                changes: reason(changes.clone()),
             },
             CallOutcome::Failed(why) => TurnCallOutcome::Failed {
                 reason: reason(why.to_string()),
@@ -3315,6 +3418,7 @@ where
             context,
             reused: None,
             script,
+            remakes: self.maker == Maker::Agent && matches!(target, CallTarget::Skill { .. }),
         })
     }
 
@@ -4986,12 +5090,56 @@ fn pending_request(request: &ResolutionRequest) -> Result<PendingRequest, Runtim
         id,
         value,
         digest: request_digest(request)?,
+        changes: false,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn approval_wait(id: &str, changes: bool) -> Result<PendingRequest, String> {
+        Ok(PendingRequest {
+            id: id.to_owned(),
+            value: serde_json::from_value(serde_json::json!({"kind": "approval", "id": id}))
+                .map_err(|error| error.to_string())?,
+            digest: "sha256:wait".to_owned(),
+            changes,
+        })
+    }
+
+    #[test]
+    fn only_an_agents_own_unclaimed_call_takes_changes_and_only_where_its_wait_did()
+    -> Result<(), String> {
+        let write = CallTarget::Tool {
+            tool: "fs.write".into(),
+        };
+        let wait = approval_wait("answer/0/tool", false)?;
+        // A fresh approval of the agent's own tool call takes them; a
+        // script's, or a skill's, doesn't.
+        assert!(takes_changes(Maker::Agent, &write, &wait, None));
+        assert!(!takes_changes(Maker::Script, &write, &wait, None));
+        let skill = CallTarget::Skill {
+            skill: "../note".into(),
+            method: None,
+            bound: None,
+        };
+        assert!(!takes_changes(Maker::Agent, &skill, &wait, None));
+        // A call claimed before may have run: the approval its retry asks
+        // takes none, and once recorded so, it never takes them.
+        let claimed = CallOutcome::Claimed(approval_wait("answer/0/retry", false)?);
+        assert!(!takes_changes(Maker::Agent, &write, &wait, Some(&claimed)));
+        let refused = CallOutcome::Pending(approval_wait("answer/0/tool", false)?);
+        assert!(!takes_changes(Maker::Agent, &write, &wait, Some(&refused)));
+        let took = CallOutcome::Pending(approval_wait("answer/0/tool", true)?);
+        assert!(takes_changes(Maker::Agent, &write, &wait, Some(&took)));
+        // A no's changes stand only where the wait it answered took them.
+        assert!(asked_where_taken(Maker::Agent, Some(&took)));
+        assert!(!asked_where_taken(Maker::Agent, Some(&refused)));
+        assert!(!asked_where_taken(Maker::Agent, None));
+        assert!(!asked_where_taken(Maker::Script, Some(&took)));
+        Ok(())
+    }
 
     fn tool(name: &str) -> TurnTool {
         offered(

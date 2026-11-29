@@ -182,7 +182,7 @@ fn a_run_replays_its_steps_suspension_and_answers() {
     start(&log, &inputs);
     log.record_step(&step("run_triage_1", "read"), &[]).unwrap();
     log.record_skipped(vec!["notify".to_owned()]).unwrap();
-    log.record_request("send", 1, &approval("send.approval"))
+    log.record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
 
     let record = log.load().unwrap().unwrap();
@@ -419,7 +419,7 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
             })
             .unwrap();
         child
-            .record_request("write", 1, &turn("drafts#write"))
+            .record_request("write", 1, &turn("drafts#write"), false)
             .unwrap();
         parent
             .record_child_hold("drafts", 1, child.run_id())
@@ -555,7 +555,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
             .is_none()
     );
     child
-        .record_request("approve", 1, &approval("review.approval"))
+        .record_request("approve", 1, &approval("review.approval"), false)
         .unwrap();
     parent
         .record_child_hold("review", 1, child.run_id())
@@ -646,7 +646,7 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
     let paused = RunLog::open(Arc::clone(&store), "run_triage_a").unwrap();
     paused.load().unwrap();
     paused
-        .record_request("send", 1, &approval("send.approval"))
+        .record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
     let child = paused.child("review").unwrap();
     child
@@ -894,7 +894,8 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
     let log = RunLog::open(Arc::clone(&store), "run_turn_1").unwrap();
     start(&log, &JsonObject::new());
     let turn_request = turn("answer");
-    log.record_request("answer", 1, &turn_request).unwrap();
+    log.record_request("answer", 1, &turn_request, false)
+        .unwrap();
     let turn = waiting_requests(&store, "run_turn_1").unwrap().remove(0);
     let target = CallTarget::Tool {
         tool: "data.digest".into(),
@@ -905,6 +906,7 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
         id: "answer/1".to_owned(),
         value: serde_json::from_value(serde_json::to_value(approval("answer/1")).unwrap()).unwrap(),
         digest: "sha256:ask".to_owned(),
+        changes: false,
     });
     for (index, outcome) in [(0, &completed), (1, &pending)] {
         log.record_call(&CallRecord {
@@ -1020,7 +1022,8 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_tree_1").unwrap();
     start(&log, &JsonObject::new());
-    log.record_request("answer", 1, &turn("answer")).unwrap();
+    log.record_request("answer", 1, &turn("answer"), false)
+        .unwrap();
     let root_turn = waiting_requests(&store, "run_tree_1").unwrap().remove(0);
 
     // Call 0 runs a child skill: its own turn is open, and its ask waits.
@@ -1046,7 +1049,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
         })
         .unwrap();
     child
-        .record_request("report", 1, &turn(&child.address("report")))
+        .record_request("report", 1, &turn(&child.address("report")), false)
         .unwrap();
     let child_turn = waiting_requests(&store, child.run_id()).unwrap().remove(0);
     let ask = approval(&child.address("report/0"));
@@ -1064,6 +1067,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
                 id: child.address("report/0"),
                 value: serde_json::from_value(serde_json::to_value(&ask).unwrap()).unwrap(),
                 digest: request_digest(&ask).unwrap(),
+                changes: false,
             }),
             outputs: &[],
             standing: None,
@@ -1143,7 +1147,12 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
         })
         .unwrap();
     child
-        .record_request("approve", 1, &approval(&child.address("review.approval")))
+        .record_request(
+            "approve",
+            1,
+            &approval(&child.address("review.approval")),
+            false,
+        )
         .unwrap();
     parent
         .record_child_hold("review", 1, child.run_id())
@@ -1361,7 +1370,8 @@ fn a_retried_steps_claim_carries_the_links_of_the_claim_it_retries() {
         std::slice::from_ref(&sent)
     );
     // A claim made where the run doesn't stand claimed carries nothing.
-    log.record_request("ask", 1, &approval("ask")).unwrap();
+    log.record_request("ask", 1, &approval("ask"), false)
+        .unwrap();
     let fresh = claim();
     assert!(entries(&store, &fresh, Role::Act).unwrap().is_empty());
 }
@@ -1408,11 +1418,75 @@ fn a_claimed_step_no_step_event_settled_waits_on_its_retry() {
 }
 
 #[test]
+fn what_acted_before_a_wait_is_a_claim_a_charge_or_an_answer_never_the_waits_own_claim() {
+    let (_root, store) = store();
+    let claim = |log: &RunLog, step: &str, attempt: u32| {
+        let retry = crate::execution::engine::unsettled_retry(
+            log.address(&format!("{step}/retry")),
+            &format!("step {step}"),
+            runx_contracts::RetryResend::Safe,
+        );
+        log.record_claim(
+            step,
+            attempt,
+            &retry,
+            &[],
+            crate::kernel::store::Durability::Durable,
+            (Leaves::World, false),
+        )
+        .unwrap();
+    };
+    // An operation claims its step before its approval asks: that claim is
+    // the wait's own, and nothing of it has run. An earlier attempt's may
+    // have.
+    let sent = RunLog::open(Arc::clone(&store), "run_sent").unwrap();
+    start(&sent, &JsonObject::new());
+    assert!(!sent.acted_before("send", 1).unwrap());
+    claim(&sent, "send", 1);
+    assert!(!sent.acted_before("send", 1).unwrap());
+    assert!(sent.acted_before("send", 2).unwrap());
+    // A model's call charged.
+    let charged = RunLog::open(Arc::clone(&store), "run_charged").unwrap();
+    start(&charged, &JsonObject::new());
+    let call: runx_contracts::ModelCall = serde_json::from_value(serde_json::json!({
+        "round": 1,
+        "model": "fixture-model",
+        "started_at": "2026-11-21T00:00:00Z",
+        "ended_at": "2026-11-21T00:00:01Z",
+        "outcome": {"as": "replied"},
+    }))
+    .unwrap();
+    charged.record_model_call("draft", 1, &call, None).unwrap();
+    assert!(charged.acted_before("send", 1).unwrap());
+    // A person's answer may have left something, a trust among it.
+    let trusted = RunLog::open(Arc::clone(&store), "run_trusted").unwrap();
+    start(&trusted, &JsonObject::new());
+    trusted
+        .record_answer(&Answer {
+            request_id: "load/trust".to_owned(),
+            request_digest: request_digest(&approval("load/trust")).unwrap(),
+            value: JsonValue::Bool(true),
+            by: runx_contracts::Actor::person_at_terminal("person".into()),
+            input_digest: None,
+            gate: None,
+        })
+        .unwrap();
+    assert!(trusted.acted_before("send", 1).unwrap());
+    // A sibling whose id begins the same is its own.
+    assert!(
+        !RunLog::open(Arc::clone(&store), "run_sen")
+            .unwrap()
+            .acted_before("send", 1)
+            .unwrap()
+    );
+}
+
+#[test]
 fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_triage_10").unwrap();
     start(&log, &JsonObject::new());
-    log.record_request("send", 1, &approval("send.approval"))
+    log.record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
     let digest = request_digest(&approval("send.approval")).unwrap();
     let answer = Answer {
@@ -1493,6 +1567,7 @@ fn pending(request: &ResolutionRequest) -> CallOutcome {
         id: value["id"].as_str().unwrap().to_owned(),
         digest: request_digest(request).unwrap(),
         value: serde_json::from_value(value).unwrap(),
+        changes: false,
     })
 }
 
@@ -1660,7 +1735,7 @@ fn a_read_after_its_cursor_returns_only_new_events_in_every_stream() {
     let parent = RunLog::open(Arc::clone(&store), "run_read_1").unwrap();
     start(&parent, &JsonObject::new());
     parent
-        .record_request("send", 1, &approval("send.approval"))
+        .record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
 
     let first = read_run(&env, workspace.path(), "run_read_1", None).unwrap();
@@ -1823,7 +1898,7 @@ fn a_poll_reads_what_changed_since_its_cursor_not_the_tree() {
             last = Some(child);
         }
         parent
-            .record_request("send", 1, &approval("send.approval"))
+            .record_request("send", 1, &approval("send.approval"), false)
             .unwrap();
         let cursor = read_to_the_end(&env, workspace.path(), "run_poll");
         last.unwrap()
@@ -1854,13 +1929,15 @@ fn a_poll_at_a_turn_reads_what_changed_since_its_cursor_not_the_turn() {
         let (env, store) = project_env(&workspace);
         let log = RunLog::open(Arc::clone(&store), "run_turn_poll").unwrap();
         start(&log, &JsonObject::new());
-        log.record_request("answer", 1, &turn("answer")).unwrap();
+        log.record_request("answer", 1, &turn("answer"), false)
+            .unwrap();
         let turn = waiting_requests(&store, "run_turn_poll").unwrap().remove(0);
         let ask = approval("answer/0");
         let pending = CallOutcome::Pending(PendingRequest {
             id: "answer/0".to_owned(),
             value: serde_json::from_value(serde_json::to_value(&ask).unwrap()).unwrap(),
             digest: request_digest(&ask).unwrap(),
+            changes: false,
         });
         let target = CallTarget::Tool {
             tool: "data.digest".into(),
@@ -1923,7 +2000,8 @@ fn a_poll_at_a_turn_reads_what_changed_since_its_cursor_not_the_turn() {
 fn turn_of_calls(store: &Arc<KernelStore>, run_id: &str, calls: u32) -> (RunLog, impl Fn(u32)) {
     let log = RunLog::open(Arc::clone(store), run_id).unwrap();
     start(&log, &JsonObject::new());
-    log.record_request("answer", 1, &turn("answer")).unwrap();
+    log.record_request("answer", 1, &turn("answer"), false)
+        .unwrap();
     let turn = waiting_requests(store, run_id).unwrap().remove(0);
     let recording = log.clone();
     let run_id = run_id.to_owned();
@@ -2215,7 +2293,8 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
         let read = step("run_synced", "read");
         log.record_step(&read, &[]).unwrap();
         let progress = since();
-        log.record_request("ask", 1, &approval("ask")).unwrap();
+        log.record_request("ask", 1, &approval("ask"), false)
+            .unwrap();
         let held = since();
         let retry = crate::execution::engine::unsettled_retry(
             log.address("send/retry"),
@@ -2253,7 +2332,9 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
                 reach: runx_contracts::Reach::default(),
             })
             .unwrap();
-        child.record_request("ask", 1, &approval("ask")).unwrap();
+        child
+            .record_request("ask", 1, &approval("ask"), false)
+            .unwrap();
         child
             .record_sealed(&read.receipt, None, None, None, None)
             .unwrap();
@@ -2393,7 +2474,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
         }
     );
     // The step went to its gate: what it claimed hadn't reached the world.
-    log.record_request("send", 1, &approval("send.approval"))
+    log.record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
     assert_eq!(read(), RunChanges::default());
     let retry = crate::execution::engine::unsettled_retry(
@@ -2441,15 +2522,17 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
         .unwrap();
     };
     claim("mail");
-    log.record_request("mail", 1, &retry_of("mail")).unwrap();
-    log.record_request("post", 1, &approval("post.approval"))
+    log.record_request("mail", 1, &retry_of("mail"), false)
+        .unwrap();
+    log.record_request("post", 1, &approval("post.approval"), false)
         .unwrap();
     claim("post");
     // Approved at its gate, sent, and its end unknown: a retry waits.
-    log.record_request("ship", 1, &approval("ship.approval"))
+    log.record_request("ship", 1, &approval("ship.approval"), false)
         .unwrap();
     claim("ship");
-    log.record_request("ship", 1, &retry_of("ship")).unwrap();
+    log.record_request("ship", 1, &retry_of("ship"), false)
+        .unwrap();
     // A script's calls claim before admission too. Its approval gate proves
     // nothing was dispatched, even if the run later seals blocked. A new
     // claim after approval, or a retry request, still means an unknown effect.
@@ -2486,6 +2569,7 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
             id: value["id"].as_str().unwrap().to_owned(),
             digest: request_digest(&request).unwrap(),
             value: serde_json::from_value(value).unwrap(),
+            changes: false,
         }
     };
     let retry = CallOutcome::Claimed(pending(retry_of("script")));
@@ -2547,7 +2631,9 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
     let older = RunLog::open(Arc::clone(&store), "run_older").expect("open");
     start(&older, &JsonObject::new());
     let asked = approval("write.approval");
-    older.record_request("write", 1, &asked).expect("request");
+    older
+        .record_request("write", 1, &asked, false)
+        .expect("request");
     // Waiting at a gate with nothing under way, it goes on under this runx.
     assert_eq!(
         stranded(&env, root.path(), "run_older").expect("read"),
@@ -2584,6 +2670,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
                     reason: None,
                     choice: None,
                     revise: None,
+                    changes: None,
                     value: None,
                 },
             )]),
@@ -2665,7 +2752,9 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
         stranded(&env, root.path(), "run_current").expect("read"),
         None
     );
-    current.record_request("write", 1, &asked).expect("request");
+    current
+        .record_request("write", 1, &asked, false)
+        .expect("request");
     let receipt = workflow_receipt(
         RunScope {
             run_id: "run_current",
@@ -3047,7 +3136,7 @@ fn a_run_its_driver_let_go_is_shown_driven_by_nobody() {
     let at = workspace.path();
     let log = RunLog::open(Arc::clone(&store), "run_driven").unwrap();
     start(&log, &JsonObject::new());
-    log.record_request("send", 1, &approval("send.approval"))
+    log.record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
     let paths = crate::paths::RunxPaths::resolve(&env, at);
     let waits = || {
@@ -3097,7 +3186,7 @@ fn a_run_whose_driver_was_killed_is_shown_driven_by_nobody() {
     let at = workspace.path();
     let log = RunLog::open(Arc::clone(&store), "run_killed").unwrap();
     start(&log, &JsonObject::new());
-    log.record_request("send", 1, &approval("send.approval"))
+    log.record_request("send", 1, &approval("send.approval"), false)
         .unwrap();
     let mut driver = std::process::Command::new(std::env::current_exe().unwrap())
         .args([

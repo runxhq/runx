@@ -45,6 +45,32 @@ impl Loops {
     /// Returns why there's no loop `name`, no loop to answer it, or the
     /// message couldn't be kept.
     pub fn message(&self, name: &LoopName, by: &Actor, text: &str) -> Result<Told, LoopError> {
+        self.message_with(name, by, text, None)
+    }
+
+    /// A message from `by` to loop `name`, as [`Loops::message`] sends one,
+    /// carrying the proposal it asks to be changed when it asks for changes.
+    fn message_with(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        text: &str,
+        changes_to: Option<Box<crate::records::ChangesTo>>,
+    ) -> Result<Told, LoopError> {
+        let (told, message) = self.routed(name, by, text, changes_to)?;
+        self.put(&told.to, &message)?;
+        Ok(told)
+    }
+
+    /// Where a message from `by` to loop `name` goes, and the message, not
+    /// yet kept.
+    pub(crate) fn routed(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        text: &str,
+        changes_to: Option<Box<crate::records::ChangesTo>>,
+    ) -> Result<(Told, InboxEvent), LoopError> {
         if text.trim().is_empty() {
             return Err(LoopError::at(
                 "/text",
@@ -64,16 +90,14 @@ impl Loops {
             about: (to != *name).then(|| name.clone()),
             to,
         };
-        self.put(
-            &told.to,
-            &InboxEvent::Message {
-                identity: fresh("message")?,
-                by: by.clone(),
-                text: text.to_owned(),
-                about: told.about.as_ref().map(|about| about.as_str().to_owned()),
-            },
-        )?;
-        Ok(told)
+        let message = InboxEvent::Message {
+            identity: fresh("message")?,
+            by: by.clone(),
+            text: text.to_owned(),
+            about: told.about.as_ref().map(|about| about.as_str().to_owned()),
+            changes_to,
+        };
+        Ok((told, message))
     }
 
     /// The loop whose run answers what the person says to loop `name`: the
@@ -385,10 +409,13 @@ impl Loops {
                 .iter()
                 .find(|(_, sequence)| *sequence > answer.sequence)
                 .map_or(u64::MAX, |(version, _)| *version);
-            all.push((
-                (place, ANSWER),
-                json!({ "at": answer.at, "from": "person", "answered": answer.id, "accepted": answer.accepted, "words": answer.words }),
-            ));
+            let mut said = json!({ "at": answer.at, "from": "person", "answered": answer.id, "accepted": answer.accepted, "words": answer.words });
+            // A no that asked for changes says so: their words are what to
+            // change, never why not (control.md 5b).
+            if answer.changes {
+                said["changes"] = json!(true);
+            }
+            all.push(((place, ANSWER), said));
             answered.insert(answer.id.clone());
         }
         for (_, exchange) in &mut all {

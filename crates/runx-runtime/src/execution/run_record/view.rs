@@ -592,8 +592,14 @@ fn result(outcome: &RunCallOutcome) -> Option<String> {
             ..
         }
         | RunCallOutcome::Refused { reason }
-        | RunCallOutcome::Declined { reason }
         | RunCallOutcome::Failed { reason } => reason.as_str().trim().to_owned(),
+        RunCallOutcome::Declined { said } => said.as_ref().map_or_else(
+            || "Declined".to_owned(),
+            |said| format!("Declined: {}", said.as_str().trim()),
+        ),
+        RunCallOutcome::ChangesAsked { changes } => {
+            format!("Asked for changes: {}", changes.as_str().trim())
+        }
         RunCallOutcome::Completed {
             succeeded: true,
             outputs,

@@ -67,6 +67,7 @@ where
         reused: _,
         script: turn_script,
         claim: _,
+        caller_remakes: _,
     } = request;
     let scope = TurnScope {
         runtime,
@@ -901,6 +902,7 @@ fn settled(outcome: &CallOutcome) -> bool {
         CallOutcome::Completed(_)
             | CallOutcome::Refused(_)
             | CallOutcome::Declined(_)
+            | CallOutcome::ChangesAsked(_)
             | CallOutcome::Failed(_)
             | CallOutcome::RetryDeclined
             | CallOutcome::Cancelled
@@ -1003,7 +1005,9 @@ where
         {
             rejected(
                 ScriptRejection::Declined,
-                run.declined.clone().unwrap_or_else(|| output_error(run)),
+                run.declined
+                    .as_ref()
+                    .map_or_else(|| output_error(run), |no| no.told("the call")),
             )
         }
         CallOutcome::Completed(run) => rejected(ScriptRejection::Failed, output_error(run)),
@@ -1016,7 +1020,17 @@ where
                 .to_owned(),
         },
         CallOutcome::Refused(reason) => rejected(ScriptRejection::Refused, reason.clone()),
-        CallOutcome::Declined(reason) => rejected(ScriptRejection::Declined, reason.clone()),
+        // A script can't make a call again as the person asked: their
+        // changes reach it as the no they are, and its record says so.
+        CallOutcome::Declined(said) => rejected(
+            ScriptRejection::Declined,
+            crate::approval::No {
+                said: said.clone(),
+                changes: false,
+            }
+            .told("the call"),
+        ),
+        CallOutcome::ChangesAsked(changes) => rejected(ScriptRejection::Declined, changes.clone()),
         CallOutcome::Cancelled => rejected(
             ScriptRejection::Cancelled,
             "its host cancelled the call before it settled".to_owned(),

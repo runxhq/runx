@@ -640,6 +640,7 @@ impl BoundRun {
             max_receipts: self.max_receipts,
             receipts: host.receipts.clone().unwrap_or_default(),
             pool: host.pool.clone().unwrap_or_default(),
+            caller_remakes: false,
         };
         let local_artifacts = crate::services::LocalArtifactService::for_run(
             &options.run.store().project_dir(),
@@ -866,7 +867,7 @@ impl Driven<'_> {
             Some(&result),
             run.stop.as_ref(),
             run.refusal.as_ref(),
-            run.declined.as_deref(),
+            run.declined.as_ref(),
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_seal", self.log.run_id());
@@ -911,7 +912,7 @@ impl Driven<'_> {
             Some(&result),
             run.stop.as_ref(),
             run.refusal.as_ref(),
-            run.declined.as_deref(),
+            run.declined.as_ref(),
         )?;
         write_workflow_receipts(
             &bound.request,
@@ -1728,6 +1729,7 @@ methods:
                         retry_after_seconds: 1,
                         resend: runx_contracts::RetryResend::Safe,
                     },
+                    false,
                 )?;
             }
             let mut options = RuntimeOptions::new(env.clone(), signature.clone(), log.clone());
@@ -1789,7 +1791,7 @@ methods:
                 None,
                 run.stop.as_ref(),
                 run.refusal.as_ref(),
-                run.declined.as_deref(),
+                run.declined.as_ref(),
             )?;
             let runs = crate::execution::run_record::test_reads::list_runs(
                 &env,

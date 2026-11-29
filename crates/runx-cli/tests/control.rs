@@ -243,6 +243,7 @@ fn an_answer_no_runx_took_is_driven_on_when_runx_is_on_again() -> TestResult {
                         reason: Some("write it".into()),
                         choice: None,
                         revise: None,
+                        changes: None,
                         value: None,
                     },
                 )]),

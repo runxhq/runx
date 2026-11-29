@@ -244,9 +244,9 @@ pub enum RuntimeError {
         /// Why a guard or an authority refused the child run the step ran,
         /// when one did, which its run returns to its caller.
         refusal: Option<Box<runx_contracts::JsonObject>>,
-        /// Why the person declined a gate that stopped the child run, when
-        /// they did.
-        declined: Option<String>,
+        /// The person's no to a gate that stopped the child run, when they
+        /// gave one.
+        declined: Option<crate::approval::No>,
     },
     ContextEdgeUnresolved(Box<ContextEdgeUnresolvedError>),
     AuthorityDenied {
@@ -255,10 +255,14 @@ pub enum RuntimeError {
         reason: String,
     },
     /// A person declined the approval the step waited on: their no, not a
-    /// refusal of runx's.
+    /// refusal of runx's. When it asks for changes, anything that can't
+    /// remake what it declined reads it as the no it is (control.md 5b).
     Declined {
         step_id: String,
-        reason: String,
+        no: crate::approval::No,
+        /// What the person was asked, as they saw it, which a no without
+        /// their words names when it's shown.
+        what: String,
     },
     /// The run's money limit doesn't cover a call: it would spend more than
     /// is left, its cost can't be counted, or it quotes a charge in a run
@@ -517,8 +521,8 @@ impl RuntimeError {
                 reason,
             } => Failure::new("the run's authority", format!("{verb:?} denied: {reason}"))
                 .at_step(step_id),
-            Self::Declined { step_id, reason } => {
-                Failure::new("a person", format!("declined: {reason}")).at_step(step_id)
+            Self::Declined { step_id, no, what } => {
+                Failure::new("a person", format!("declined: {}", no.told(what))).at_step(step_id)
             }
             Self::CostLimitExceeded { step_id, reason } => {
                 Failure::new("the run's cost limit", reason.clone()).at_step(step_id)
@@ -874,10 +878,10 @@ impl RuntimeError {
                 }
                 projection.insert("reason".to_owned(), JsonValue::String(reason.clone()));
             }
-            Self::Declined { step_id, reason } => {
+            Self::Declined { step_id, no, what } => {
                 projection.insert("code".to_owned(), JsonValue::String("declined".to_owned()));
                 projection.insert("step_id".to_owned(), JsonValue::String(step_id.clone()));
-                projection.insert("reason".to_owned(), JsonValue::String(reason.clone()));
+                projection.insert("reason".to_owned(), JsonValue::String(no.told(what)));
             }
             Self::CostLimitExceeded { step_id, reason } => {
                 projection.insert(
@@ -1009,9 +1013,10 @@ impl RuntimeError {
                 step_id: step_id.to_owned(),
                 reason,
             },
-            Self::Declined { reason, .. } => Self::Declined {
+            Self::Declined { no, what, .. } => Self::Declined {
                 step_id: step_id.to_owned(),
-                reason,
+                no,
+                what,
             },
             Self::CostLimitExceeded { reason, .. } => Self::CostLimitExceeded {
                 step_id: step_id.to_owned(),

@@ -577,6 +577,8 @@ methods:
           before: {type: array, items: {type: string}}
           loops: {type: array, items: {type: string}}
           about: {type: array}
+          changes_to: {type: array}
+          heading: {type: [string, "null"]}
           given: {type: array}
           order: {type: array, items: {type: string}}
 "#,
@@ -599,7 +601,7 @@ methods:
     .map((entry) => ({ loop: entry.data.loop, calls: entry.data.written?.calls ?? null, ran: Boolean(entry.data.last), counted: entry.data.returned?.result?.count ?? null }));
   const said_before = (exchange) => {
     if (exchange.proposed) return `${exchange.from} proposed a ${exchange.proposal.kind} to ${exchange.proposal.loop}${exchange.waits ? ", waiting" : ""}`;
-    if (exchange.answered) return `${exchange.from} ${exchange.accepted ? "accepted" : "declined"} it: ${exchange.words}`;
+    if (exchange.answered) return `${exchange.from} ${exchange.accepted ? "accepted" : exchange.changes ? "asked for changes to" : "declined"} it: ${exchange.words}`;
     return `${exchange.from}: ${exchange.text}`;
   };
   return {
@@ -607,6 +609,8 @@ methods:
     before: before.map(said_before),
     loops: [...loops].sort(),
     about: said.map((message) => message.about ?? null),
+    changes_to: said.map((message) => message.changes_to ?? null),
+    heading: entries.find((entry) => entry.type === "runx.loop.message").summary ?? null,
     given,
     order,
   };
@@ -832,6 +836,134 @@ fn a_message_to_a_loop_that_answers_none_goes_to_the_conversation_its_host_names
         .err()
         .ok_or("an empty message")?;
     assert_eq!(empty.field(), Some("/text"));
+    Ok(())
+}
+
+/// A proposal asked for changes is answered as a no that asks, and what
+/// made it is told: the conversation's next turn reads the person's words
+/// with the proposal as it stood, under a heading that says so, and its
+/// history says they asked for changes, not that they declined (control.md
+/// 5b). A start, a removal or a done holds nothing to change.
+#[test]
+fn a_proposal_asked_for_changes_goes_back_to_what_made_it_with_the_words() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_quiet_and_talker(root)?;
+    write_loop(
+        root,
+        "runx",
+        "calls: ./skills/talker#converse\nbrief: Answer the person.\nmemory: {read: [personal], keep: [said]}\n",
+    )?;
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count Acme's ticks.\ninputs: {label: acme}\n",
+    )?;
+    let (runx, acme) = (LoopName::new("runx")?, LoopName::new("acme")?);
+    let loops = open(root)?.identified("ws".to_owned());
+    let start = runx_loops::now();
+    for name in [&runx, &acme] {
+        loops.start(name, &kam(), start)?;
+    }
+    loops.message(&runx, &kam(), "count acme twice")?;
+    let first = loops
+        .pass(&runx, start + Duration::seconds(1))?
+        .woke
+        .ok_or("the conversation didn't wake")?;
+    let revision = loops
+        .state_now(&acme)?
+        .active
+        .ok_or("acme runs no revision")?;
+    let proposed = loops.propose_change(
+        (&runx, &first),
+        &acme,
+        &revision,
+        &Edit {
+            brief: Some("Count Acme's ticks twice."),
+            ..Edit::default()
+        },
+        "they asked for two counts",
+        start + Duration::seconds(2),
+    )?;
+
+    // Only the person asks: the words would reach what made it as theirs.
+    // Refused, nothing is answered and no one is told.
+    for by in [
+        runx_contracts::Actor::run(first.as_str()),
+        runx_contracts::Actor::mcp_agent(),
+    ] {
+        assert!(
+            loops
+                .ask_changes(&runx, &proposed, &by, "never mind", start)
+                .is_err()
+        );
+    }
+    assert!(loops.state_now(&runx)?.proposals.contains_key(&proposed));
+    assert!(
+        loops
+            .pass(&runx, start + Duration::seconds(2))?
+            .woke
+            .is_none(),
+        "a refused ask told the conversation"
+    );
+
+    let told = loops.ask_changes(
+        &runx,
+        &proposed,
+        &kam(),
+        "three times, not twice",
+        start + Duration::seconds(3),
+    )?;
+    assert_eq!(told.to, runx);
+    // Answered, so it no longer waits on the person.
+    assert!(!loops.state_now(&runx)?.proposals.contains_key(&proposed));
+    let second = loops
+        .pass(&runx, start + Duration::seconds(4))?
+        .woke
+        .ok_or("the conversation didn't wake on the changes")?;
+    let said = sealed(root, &second, "skills/talker", "converse")?;
+    assert_eq!(
+        said["heading"],
+        "What the person said to loop runx, asking for changes to a proposal"
+    );
+    let changes_to = &said["changes_to"][0];
+    assert_eq!(changes_to["loop"], "runx");
+    assert_eq!(changes_to["proposal"], proposed.as_str());
+    assert_eq!(changes_to["was"]["kind"], "change");
+    assert_eq!(changes_to["was"]["brief"], "Count Acme's ticks twice.");
+    let before = said["before"].as_array().ok_or("no before")?;
+    assert!(
+        before.contains(&serde_json::json!(
+            "person asked for changes to it: three times, not twice"
+        )),
+        "{before:?}"
+    );
+
+    // A removal holds nothing to change: it's accepted or declined.
+    let removal = loops.propose_start_or_removal(
+        (&runx, &second),
+        &acme,
+        None,
+        (true, "they're done with it"),
+        start + Duration::seconds(5),
+    )?;
+    let refused = loops
+        .ask_changes(
+            &runx,
+            &removal,
+            &kam(),
+            "keep going",
+            start + Duration::seconds(6),
+        )
+        .err()
+        .ok_or("a removal asked for changes")?;
+    assert!(
+        refused
+            .to_string()
+            .contains("only a proposed change or a new loop"),
+        "{refused}"
+    );
     Ok(())
 }
 
@@ -1220,6 +1352,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         reason: Some("write it".into()),
         choice: None,
         revise: None,
+        changes: None,
         value: None,
     };
     orchestrator()?.deliver(&runx_runtime::orchestrator::ResumeRequest {
@@ -1644,6 +1777,7 @@ fn an_older_proposal_can_t_undo_a_change_accepted_since() -> TestResult {
                 proposal,
                 accepted,
                 words,
+                ..
             } => Ok((proposal.id.to_string(), accepted, words)),
             other => Err(format!("{other:?}")),
         })

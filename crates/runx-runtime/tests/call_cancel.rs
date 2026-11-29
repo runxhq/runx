@@ -213,6 +213,7 @@ fn calls(root: &Path, run_id: &str, stream: &str) -> TestResult<Vec<(u32, &'stat
                     RunCallOutcome::Completed { .. } => "completed",
                     RunCallOutcome::Refused { .. } => "refused",
                     RunCallOutcome::Declined { .. } => "declined",
+                    RunCallOutcome::ChangesAsked { .. } => "changes_asked",
                     RunCallOutcome::Failed { .. } => "failed",
                     RunCallOutcome::Pending { .. } => "pending",
                     RunCallOutcome::Claimed { .. } => "claimed",

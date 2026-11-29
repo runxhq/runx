@@ -241,6 +241,12 @@ pub struct DeclineArgs {
     /// Why, in the person's words.
     #[serde(default)]
     pub why: Option<String>,
+    /// What the person asks the proposal's maker to change, in their words,
+    /// in place of `why` (control.md section 5b): the loop or the
+    /// conversation that made it is told, and proposes again. Only a change
+    /// or a new loop takes changes.
+    #[serde(default)]
+    pub changes: Option<NonEmptyString>,
 }
 
 /// A new loop: its name, and either the loop a skill ships to start as, or

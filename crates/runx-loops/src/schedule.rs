@@ -85,6 +85,8 @@ pub(crate) fn lane(
             run: None,
             said: if answer.accepted {
                 "accepted"
+            } else if answer.changes {
+                "changes asked"
             } else {
                 "declined"
             }
@@ -211,6 +213,7 @@ pub(crate) fn lane(
                 by,
                 text,
                 about,
+                ..
             } = &message.event
                 && (!about_only || about.as_deref() == Some(name.as_str()))
                 && in_range(&message.at)

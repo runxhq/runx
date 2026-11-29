@@ -397,6 +397,7 @@ fn decided(
                         address: answer.address.clone().into(),
                         request_digest: answer.request_digest.clone().into(),
                         request,
+                        changes: false,
                     },
                     said: answer.said.label().into(),
                     value: answer.value.clone(),
@@ -439,6 +440,7 @@ fn decided(
                     },
                     accepted: answer.accepted,
                     words: answer.words.clone(),
+                    changes: answer.changes,
                 },
             });
         }

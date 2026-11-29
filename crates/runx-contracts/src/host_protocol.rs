@@ -991,6 +991,15 @@ pub struct TurnCallResult {
     pub outcome: TurnCallOutcome,
 }
 
+/// What a call the person asked to change tells the model that made it: the
+/// one sentence it acts on, beside their words.
+pub const CHANGES_ASKED: &str =
+    "Nothing ran: the person asked for these changes first. Make this call again with them.";
+
+/// What a call the person declined tells the model that made it, beside
+/// their words when they gave any: their no is its answer.
+pub const DECLINED: &str = "The person said no to this call. Don't make it again or ask them about it again: tell them what didn't happen.";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TurnCallOutcome {
@@ -1019,9 +1028,20 @@ pub enum TurnCallOutcome {
     /// Admission refused the call; nothing ran. A refusal is runx's policy
     /// saying no.
     Refused { reason: NonEmptyString },
-    /// A person declined its approval; nothing ran. It's the person's no,
-    /// not runx's policy, so the agent doesn't route around it.
-    Declined { reason: NonEmptyString },
+    /// A person declined its approval, or a gate of the child run it
+    /// started; what they declined didn't run. It's the person's no, not
+    /// runx's policy, so the agent doesn't route around it. `said` is their
+    /// own words, when they gave any; an older result kept its reason as
+    /// `reason`.
+    Declined {
+        #[serde(default, alias = "reason", skip_serializing_if = "Option::is_none")]
+        said: Option<NonEmptyString>,
+    },
+    /// The person asked for changes before it ran, in their words; nothing
+    /// ran. Its maker makes it again, changed as they asked, and the call
+    /// made again is admitted as any call is (control.md sections 5b and
+    /// 5c).
+    ChangesAsked { changes: NonEmptyString },
     /// The call has not settled. `waiting` is what it waits on, each request
     /// by its address: its own ask or approval, its retry while its effect
     /// is unconfirmed, or what the child run it started waits on, including
@@ -1097,8 +1117,19 @@ pub enum TurnCallViewOutcome {
     },
     /// Admission refused the call; nothing ran.
     Refused { reason: NonEmptyString },
-    /// A person declined its approval; nothing ran.
-    Declined { reason: NonEmptyString },
+    /// A person declined it: their words, when they gave any, and `reason`,
+    /// which tells its model what their no means for it.
+    Declined {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<NonEmptyString>,
+        reason: NonEmptyString,
+    },
+    /// The person asked for changes before it ran, in their words; nothing
+    /// ran. `reason` tells its model what it does now.
+    ChangesAsked {
+        changes: NonEmptyString,
+        reason: NonEmptyString,
+    },
     /// The call has not settled; `waiting` is what it waits on, and `turns`
     /// the turns of a child another driver works, which only that driver
     /// reads in full.
@@ -1171,8 +1202,13 @@ impl From<&TurnCallResult> for TurnCallView {
             TurnCallOutcome::Refused { reason } => TurnCallViewOutcome::Refused {
                 reason: reason.clone(),
             },
-            TurnCallOutcome::Declined { reason } => TurnCallViewOutcome::Declined {
-                reason: reason.clone(),
+            TurnCallOutcome::Declined { said } => TurnCallViewOutcome::Declined {
+                said: said.clone(),
+                reason: DECLINED.into(),
+            },
+            TurnCallOutcome::ChangesAsked { changes } => TurnCallViewOutcome::ChangesAsked {
+                changes: changes.clone(),
+                reason: CHANGES_ASKED.into(),
             },
             TurnCallOutcome::Pending { waiting, turns } => TurnCallViewOutcome::Pending {
                 waiting: waiting

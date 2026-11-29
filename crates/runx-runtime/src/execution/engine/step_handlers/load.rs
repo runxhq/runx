@@ -815,9 +815,15 @@ fn ask_trust<A>(
             }
             Ok(())
         }
-        ApprovalResolution::Declined { reason, .. } => Err(RuntimeError::Declined {
+        ApprovalResolution::Declined {
+            reason, changes, ..
+        } => Err(RuntimeError::Declined {
             step_id: step.id.clone(),
-            reason: reason.unwrap_or_else(|| format!("the person did not trust {what}")),
+            no: crate::approval::No {
+                said: reason,
+                changes,
+            },
+            what: format!("trusting {what}"),
         }),
         ApprovalResolution::Pending { .. } => Err(RuntimeError::ResolutionPending {
             step_id: step.id.clone(),

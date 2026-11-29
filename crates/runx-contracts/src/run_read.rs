@@ -125,6 +125,12 @@ pub struct WaitedRequest {
     pub address: NonEmptyString,
     pub request_digest: NonEmptyString,
     pub request: ResolutionRequest,
+    /// Whether the person may answer it by asking for changes, `{approved:
+    /// false, changes}`: it's the approval of one call a turn's agent made
+    /// itself, which makes it again with them (control.md 5b). Any other
+    /// request is answered as it asks.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub changes: bool,
 }
 
 /// One event of a run's record. It carries references and digests, never
@@ -379,9 +385,16 @@ pub enum RunCallOutcome {
     Refused {
         reason: NonEmptyString,
     },
-    /// A person declined its approval; nothing ran.
+    /// A person declined its approval; nothing ran. Their words, when they
+    /// gave any.
     Declined {
-        reason: NonEmptyString,
+        #[serde(default, alias = "reason", skip_serializing_if = "Option::is_none")]
+        said: Option<NonEmptyString>,
+    },
+    /// The person asked for changes before it ran, in their words; nothing
+    /// ran, and its maker makes it again (control.md section 5b).
+    ChangesAsked {
+        changes: NonEmptyString,
     },
     /// The call could not run.
     Failed {

@@ -155,6 +155,9 @@ pub(super) struct StepRunRequest<'a, A> {
     /// A turn's script call's script, which its script step runs in place of
     /// a package's module, over the turn's own calls.
     pub(super) script: Option<&'a super::turn::TurnScript>,
+    /// Whether a skill step's caller makes it again as the person asks: a
+    /// turn's agent's own skill call (control.md 5c).
+    pub(super) caller_remakes: bool,
 }
 
 struct StepHandlerCtx<'a, A> {
@@ -178,6 +181,7 @@ struct StepHandlerCtx<'a, A> {
     /// The run's claim the step reaches the world under: a purchase's is the
     /// claim its attempt links to.
     claim: Option<crate::execution::run_record::ClaimId>,
+    caller_remakes: bool,
 }
 
 struct RegularSkillSeal<'a, A> {
@@ -200,7 +204,7 @@ struct RegularSkillSeal<'a, A> {
     refusal: Option<JsonObject>,
     /// Why the person declined a gate that stopped the step's child run,
     /// when they did.
-    declined: Option<String>,
+    declined: Option<crate::approval::No>,
 }
 
 pub(super) fn output_error(run: &StepRun) -> String {
@@ -263,6 +267,7 @@ where
         claim,
         reused,
         script,
+        caller_remakes,
     } = request;
     // What the step was given, as reuse compares it (D32).
     let input_digest = super::input_digest::of(
@@ -349,6 +354,7 @@ where
         reused,
         script,
         claim,
+        caller_remakes,
     })?;
     drop(place);
     // What the step made is labelled by everything it was given, everything
@@ -586,6 +592,7 @@ where
                     chain,
                     current_context,
                     historical_context,
+                    caller_remakes: request.caller_remakes,
                 },
             )?
         }
@@ -736,6 +743,8 @@ struct NestedWorkflow<'a> {
     /// The context the child run starts with ([`child_context`]).
     current_context: Vec<ContextEntry>,
     historical_context: Vec<ContextEntry>,
+    /// Whether its caller makes it again as the person asks.
+    caller_remakes: bool,
 }
 
 /// The context a child run starts with (D31, D48): its parent's, when it
@@ -877,6 +886,7 @@ where
         max_receipts: parent.max_receipts,
         receipts: parent.receipts.clone(),
         pool: parent.pool.clone(),
+        caller_remakes: nested.caller_remakes,
     };
     let child_adapter: Box<dyn SkillAdapter + '_> =
         Box::new(BorrowedSkillAdapter::new(&runtime.configured_adapter));
@@ -961,7 +971,7 @@ where
                 None,
                 run.stop.as_ref(),
                 run.refusal.as_ref(),
-                run.declined.as_deref(),
+                run.declined.as_ref(),
             )?;
             Ok(run)
         }
@@ -986,7 +996,7 @@ where
                 Some(&stopped.result),
                 stopped.run.stop.as_ref(),
                 stopped.run.refusal.as_ref(),
-                stopped.run.declined.as_deref(),
+                stopped.run.declined.as_ref(),
             )?;
             Ok(stopped.run)
         }
@@ -1296,6 +1306,7 @@ where
         reused: _,
         script: _,
         claim: _,
+        caller_remakes: _,
     } = request;
     let executable = match &step.kind {
         StepKind::Tool(ToolTarget::Worker(worker)) => Executable::Worker(worker.clone()),
@@ -1698,6 +1709,7 @@ where
         reused: _,
         script: _,
         claim: _,
+        caller_remakes: _,
     } = request;
     let StepKind::Agent(agent) = &step.kind else {
         return Err(RuntimeError::step_failed(
@@ -1857,6 +1869,7 @@ where
         reused: _,
         script: _,
         claim: _,
+        caller_remakes: _,
     } = request;
     let tool = step.named_tool().ok_or_else(|| {
         RuntimeError::step_failed(step.id.clone(), "tool step missing tool name".to_owned())
@@ -2488,6 +2501,24 @@ where
         &request_id,
         resolve_step_approval(step, host, request_id.clone(), gate.clone())?,
     )?;
+    // Asked for changes, a run its caller makes again goes no further than
+    // its ask: its caller makes it again with their words (control.md 5c).
+    if runtime.options.caller_remakes
+        && let ApprovalResolution::Declined {
+            reason: Some(said),
+            changes: true,
+            ..
+        } = &resolution
+    {
+        return Err(RuntimeError::Declined {
+            step_id: step.id.clone(),
+            no: crate::approval::No {
+                said: Some(said.clone()),
+                changes: true,
+            },
+            what: format!("the {} gate", gate.id.as_str()),
+        });
+    }
     let outputs = approval_outputs(step, &gate, &resolution)?;
     let output = InvocationOutput::runtime_success(JsonValue::Object(outputs.clone()), 0);
     let projection = project_step_claim(outputs, step.artifacts.as_ref());
@@ -2513,7 +2544,7 @@ where
     Ok(StepRun {
         step_id: step.id.clone(),
         attempt,
-        skill: "ask".to_owned(),
+        skill: ASK_SKILL.to_owned(),
         method: step_method(step),
         contract: projection.outputs,
         artifact_outputs: projection.artifact_outputs,
@@ -2536,6 +2567,9 @@ where
 
 /// The gate type of an ask that puts questions to the person.
 pub(super) const QUESTIONS_GATE: &str = "questions";
+
+/// What an ask step's run names as its skill: the person, asked at a gate.
+pub(super) const ASK_SKILL: &str = "ask";
 
 /// The most options a question offers: what a person reads at a glance, a
 /// week's days among it.
@@ -2685,7 +2719,7 @@ where
     Ok(StepRun {
         step_id: step.id.clone(),
         attempt,
-        skill: "ask".to_owned(),
+        skill: ASK_SKILL.to_owned(),
         method: step_method(step),
         contract: projection.outputs,
         artifact_outputs: projection.artifact_outputs,

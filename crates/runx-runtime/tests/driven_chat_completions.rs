@@ -3887,6 +3887,7 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
             reason: None,
             choice: None,
             revise: None,
+            changes: None,
             value: Some(serde_json::from_value(
                 json!({question: {"option": option}}),
             )?),

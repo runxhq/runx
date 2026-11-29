@@ -169,8 +169,8 @@ pub struct BoundAnswer {
 
 /// A person's decision, validated against the request it answers: an
 /// approval takes `approved` and `reason`, and a purchase's also the
-/// `choice` of method it pays with; a claimed call's retry takes
-/// `value: {"retry": true}`.
+/// `choice` of method it pays with; a no may instead ask for `changes`; a
+/// claimed call's retry takes `value: {"retry": true}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoundApproval {
@@ -187,6 +187,12 @@ pub struct BoundApproval {
     /// what executes is the revised payload, admitted again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revise: Option<crate::JsonObject>,
+    /// What the person asks to be changed before it runs, in their words,
+    /// with `approved: false` and nothing else (control.md section 5b):
+    /// nothing runs, and what made it makes it again, admitted as any call
+    /// is. Only a request that takes changes is answered so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<NonEmptyString>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<JsonValue>,
 }

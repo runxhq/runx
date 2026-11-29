@@ -270,7 +270,9 @@ fn refused(call: &impl crate::support::Viewed) -> TestResult<String> {
 
 fn declined(call: &impl crate::support::Viewed) -> TestResult<String> {
     match &call.viewed().outcome {
-        runx_contracts::TurnCallViewOutcome::Declined { reason } => Ok(reason.as_str().to_owned()),
+        runx_contracts::TurnCallViewOutcome::Declined { said, .. } => Ok(said
+            .as_ref()
+            .map_or_else(String::new, |said| said.as_str().to_owned())),
         _ => Err(format!("the person declined the call: {call:?}").into()),
     }
 }

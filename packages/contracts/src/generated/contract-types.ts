@@ -133,7 +133,7 @@ export type AnswerMarkContract = {
   readonly by: ActorContract;
   /** The run it answered; absent for a proposal. */
   readonly run?: string;
-  /** What they said: approved, declined, an option, accepted. */
+  /** What they said: approved, declined, changes asked, an option, accepted. */
   readonly said: string;
 };
 
@@ -376,9 +376,11 @@ export type BoundAnswerContract = {
   readonly value: JsonValue;
 };
 
-/** A person's decision, validated against the request it answers: an approval takes `approved` and `reason`, and a purchase's also the `choice` of method it pays with; a claimed call's retry takes `value: {"retry": true}`. */
+/** A person's decision, validated against the request it answers: an approval takes `approved` and `reason`, and a purchase's also the `choice` of method it pays with; a no may instead ask for `changes`; a claimed call's retry takes `value: {"retry": true}`. */
 export type BoundApprovalContract = {
   readonly approved?: boolean;
+  /** What the person asks to be changed before it runs, in their words, with `approved: false` and nothing else (control.md section 5b): nothing runs, and what made it makes it again, admitted as any call is. Only a request that takes changes is answered so. */
+  readonly changes?: string;
   /** The instance of the purchase request's method the person pays with. */
   readonly choice?: string;
   readonly reason?: string;
@@ -1075,6 +1077,8 @@ export type DecidedWhatContract = {
   readonly waited: WaitedRequestContract;
 } | {
   readonly accepted: boolean;
+  /** Whether those words asked what made it to propose it again, changed (control.md section 5b). */
+  readonly changes?: true;
   readonly kind: "proposal";
   readonly proposal: LoopProposalContract;
   /** The person's words with it. */
@@ -3856,8 +3860,11 @@ export type RunCallOutcomeContract = {
   readonly reason: string;
   readonly status: "refused";
 } | {
-  readonly reason: string;
+  readonly said?: string;
   readonly status: "declined";
+} | {
+  readonly changes: string;
+  readonly status: "changes_asked";
 } | {
   readonly reason: string;
   readonly status: "failed";
@@ -5541,8 +5548,11 @@ export type TurnCallOutcomeContract = {
   readonly reason: string;
   readonly status: "refused";
 } | {
-  readonly reason: string;
+  readonly said?: string;
   readonly status: "declined";
+} | {
+  readonly changes: string;
+  readonly status: "changes_asked";
 } | {
   readonly status: "pending";
   readonly turns?: readonly WaitedTurnContract[];
@@ -5593,7 +5603,12 @@ export type TurnCallViewOutcomeContract = {
   readonly status: "refused";
 } | {
   readonly reason: string;
+  readonly said?: string;
   readonly status: "declined";
+} | {
+  readonly changes: string;
+  readonly reason: string;
+  readonly status: "changes_asked";
 } | {
   readonly status: "pending";
   readonly turns?: readonly WaitedTurnContract[];
@@ -5821,6 +5836,8 @@ export type VisibilityContract = "public" | "internal";
 /** A request the run waits on: its address, the digest an answer binds to, and the request itself. */
 export type WaitedRequestContract = {
   readonly address: string;
+  /** Whether the person may answer it by asking for changes, `{approved: false, changes}`: it's the approval of one call a turn's agent made itself, which makes it again with them (control.md 5b). Any other request is answered as it asks. */
+  readonly changes?: true;
   readonly request: ResolutionRequestContract;
   readonly request_digest: string;
 };

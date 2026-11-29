@@ -714,10 +714,75 @@ pub(crate) fn execute(
                 }
             }
         }
+        // A no that asks for changes: the proposal is answered so, and what
+        // made it is told where the proposing loop's messages go, Talk to
+        // runx made the first time as a message makes it (control.md 5b).
         Command::ProposalDecline(DeclineArgs {
             name,
             proposal,
             why,
+            changes: Some(changes),
+        }) => {
+            if why.is_some() {
+                return Err(ControlRefusal {
+                    why: "a proposal is asked for changes in their words alone: give changes or why, not both".to_owned(),
+                    field: Some("/why".to_owned()),
+                });
+            }
+            if changes.trim().is_empty() {
+                return Err(ControlRefusal {
+                    why: "changes come in words: say what should change".to_owned(),
+                    field: Some("/changes".to_owned()),
+                });
+            }
+            let name = loop_name(name)?;
+            let proposed = proposed(&loops, &name, proposal.as_str());
+            // Refused before the conversation is made or started for it.
+            match &proposed {
+                Some(
+                    runx_loops::Proposal::Change { .. } | runx_loops::Proposal::NewLoop { .. },
+                ) => {}
+                Some(_) => {
+                    return Err(ControlRefusal {
+                        why: "only a proposed change or a new loop can be asked to change: accept or decline this one".to_owned(),
+                        field: Some("/changes".to_owned()),
+                    });
+                }
+                None => {
+                    return Err(ControlRefusal {
+                        why: format!("loop {name} has no open proposal {proposal}"),
+                        field: Some("/proposal".to_owned()),
+                    });
+                }
+            }
+            let to = loops.messages_to(&name).map_err(fail)?;
+            if let Giver::Person(person) | Giver::Agent(person) = &giver
+                && let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
+            {
+                setup_revision = Some(plan.revision);
+                setup = plan.requirements;
+            }
+            loops
+                .ask_changes(
+                    &name,
+                    proposal.as_str(),
+                    &giver.actor(),
+                    changes.as_str(),
+                    now,
+                )
+                .map_err(fail)?;
+            match proposed {
+                Some(runx_loops::Proposal::NewLoop { name: made, .. }) => {
+                    format!("asked {to} to propose the new loop {made} again, changed as you said")
+                }
+                _ => format!("asked {to} to propose {name}'s change again, changed as you said"),
+            }
+        }
+        Command::ProposalDecline(DeclineArgs {
+            name,
+            proposal,
+            why,
+            changes: None,
         }) => {
             let name = loop_name(name)?;
             let proposed = proposed(&loops, &name, proposal.as_str());
@@ -984,6 +1049,10 @@ pub(crate) fn execute(
             | Command::LoopRetry(_)
             | Command::LoopSkip(_)
             | Command::LoopMessage(_)
+            | Command::ProposalDecline(DeclineArgs {
+                changes: Some(_),
+                ..
+            })
     );
     Ok(Executed {
         said,

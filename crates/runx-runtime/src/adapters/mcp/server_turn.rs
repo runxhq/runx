@@ -203,6 +203,7 @@ pub(super) fn execute_mcp_turn_tool(
                         TurnCallOutcome::Failed { .. }
                             | TurnCallOutcome::Refused { .. }
                             | TurnCallOutcome::Declined { .. }
+                            | TurnCallOutcome::ChangesAsked { .. }
                     );
                     // Its agent reads the call as a turn's agent does,
                     // without what runx keeps for itself.

@@ -583,7 +583,8 @@ fn a_persons_no_to_a_runs_install_is_theirs_and_never_asked_again() -> TestResul
         &["resume", &run, &answers.display().to_string(), "--json"],
     )?;
     // After their answer, the install's next and last event is their no:
-    // no claim, so it was never admitted again.
+    // no claim, so it was never admitted again. They gave no words, so it
+    // carries none of runx's in their place.
     let ended = read(&root)?;
     assert_eq!(ended["run"]["outcome"], "failed", "{ended}");
     let events = ended["events"].as_array().ok_or("the run has events")?;
@@ -599,9 +600,7 @@ fn a_persons_no_to_a_runs_install_is_theirs_and_never_asked_again() -> TestResul
         .collect();
     assert_eq!(
         after,
-        [
-            serde_json::json!({"status": "declined", "reason": "the person declined it, so it didn't run"})
-        ],
+        [serde_json::json!({"status": "declined"})],
         "{ended}"
     );
     // The loop settles the failed run past the message it took, and a pass

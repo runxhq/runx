@@ -326,6 +326,7 @@ fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecor
                 address: pending.id.into(),
                 request_digest: pending.digest.into(),
                 request,
+                changes: pending.changes,
             })
         })
         .collect::<Result<Vec<_>, RunRecordError>>()?;

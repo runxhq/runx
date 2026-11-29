@@ -116,16 +116,16 @@ pub use execution_requirements::{
     AgentExecutionRequirements, EnvironmentRequirementStatus, EnvironmentRequirements,
 };
 pub use host_protocol::{
-    AllowedOperation, ApprovalGate, BoundClosure, CallTarget, ExecutionEvent, LoadRule,
-    LoadedMethod, LoadedMethodInput, LoadedPackage, LoadedPackageView, ModelCall, ModelCallOutcome,
-    ModelCallSent, ModelCallUsage, PURCHASE_BALANCE_CHOICE, ProjectBinding, PurchaseMethod,
-    PurchasePaymentOption, PurchaseQuote, PurchaseRequest, Question, QuestionOption,
-    RESERVED_ANSWER_FIELDS, RegistryTrust, ResolutionRequest, ResolutionResponse, RetryResend,
-    SkillAllowance, SkillManual, TURN_READ_PAGE_CHARS, TurnAllowance, TurnArtifactView,
-    TurnCallOutcome, TurnCallResult, TurnCallView, TurnCallViewOutcome, TurnContextLine, TurnFile,
-    TurnInvocation, TurnLoad, TurnLoadView, TurnLocator, TurnOutput, TurnProfiles, TurnReadPage,
-    TurnRequirement, TurnStatus, TurnTool, TurnUsage, TurnUsageCall, TurnView, TurnViewEnvelope,
-    WaitedTurn, check_answer,
+    AllowedOperation, ApprovalGate, BoundClosure, CHANGES_ASKED, CallTarget, DECLINED,
+    ExecutionEvent, LoadRule, LoadedMethod, LoadedMethodInput, LoadedPackage, LoadedPackageView,
+    ModelCall, ModelCallOutcome, ModelCallSent, ModelCallUsage, PURCHASE_BALANCE_CHOICE,
+    ProjectBinding, PurchaseMethod, PurchasePaymentOption, PurchaseQuote, PurchaseRequest,
+    Question, QuestionOption, RESERVED_ANSWER_FIELDS, RegistryTrust, ResolutionRequest,
+    ResolutionResponse, RetryResend, SkillAllowance, SkillManual, TURN_READ_PAGE_CHARS,
+    TurnAllowance, TurnArtifactView, TurnCallOutcome, TurnCallResult, TurnCallView,
+    TurnCallViewOutcome, TurnContextLine, TurnFile, TurnInvocation, TurnLoad, TurnLoadView,
+    TurnLocator, TurnOutput, TurnProfiles, TurnReadPage, TurnRequirement, TurnStatus, TurnTool,
+    TurnUsage, TurnUsageCall, TurnView, TurnViewEnvelope, WaitedTurn, check_answer,
 };
 pub use json::{JsonNumber, JsonObject, JsonValue, MAX_PORTABLE_INTEGER, json_string_field};
 pub use list::{

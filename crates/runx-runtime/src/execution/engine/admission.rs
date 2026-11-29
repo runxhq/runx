@@ -378,9 +378,10 @@ fn runtime_effect_error(step: &WorkflowStep, source: RuntimeEffectError) -> Runt
             child: None,
         },
         RuntimeEffectError::Denied { verb, message, .. } => authority_denied(step, verb, message),
-        RuntimeEffectError::Declined { message, .. } => RuntimeError::Declined {
+        RuntimeEffectError::Declined { no, .. } => RuntimeError::Declined {
             step_id: step.id.clone(),
-            reason: message,
+            no,
+            what: format!("step {}", step.id),
         },
         // Held by another intent's unsettled attempt, the call's act is as
         // unknown as that attempt's outcome: it waits on its retry.

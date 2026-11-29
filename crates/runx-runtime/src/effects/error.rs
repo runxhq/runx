@@ -26,8 +26,11 @@ pub enum RuntimeEffectError {
         requirement: Box<runx_contracts::SetupRequirement>,
     },
     /// A person declined the approval the call waited on.
-    #[error("effect family {family}: a person declined: {message}")]
-    Declined { family: String, message: String },
+    #[error("effect family {family}: {}", no.told("the call"))]
+    Declined {
+        family: String,
+        no: crate::approval::No,
+    },
     /// An unsettled attempt of the act, of another intent, holds the call:
     /// it waits on its retry while that attempt, `plan_digest`, settles.
     #[error("effect family {family}: the call is held: {message}")]

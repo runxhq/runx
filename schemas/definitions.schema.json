@@ -342,7 +342,7 @@
           "type": "string"
         },
         "said": {
-          "description": "What they said: approved, declined, an option, accepted.",
+          "description": "What they said: approved, declined, changes asked, an option, accepted.",
           "minLength": 1,
           "type": "string"
         }
@@ -852,10 +852,15 @@
     },
     "BoundApproval": {
       "additionalProperties": false,
-      "description": "A person's decision, validated against the request it answers: an approval takes `approved` and `reason`, and a purchase's also the `choice` of method it pays with; a claimed call's retry takes `value: {\"retry\": true}`.",
+      "description": "A person's decision, validated against the request it answers: an approval takes `approved` and `reason`, and a purchase's also the `choice` of method it pays with; a no may instead ask for `changes`; a claimed call's retry takes `value: {\"retry\": true}`.",
       "properties": {
         "approved": {
           "type": "boolean"
+        },
+        "changes": {
+          "description": "What the person asks to be changed before it runs, in their words, with `approved: false` and nothing else (control.md section 5b): nothing runs, and what made it makes it again, admitted as any call is. Only a request that takes changes is answered so.",
+          "minLength": 1,
+          "type": "string"
         },
         "choice": {
           "description": "The instance of the purchase request's method the person pays with.",
@@ -2752,6 +2757,11 @@
           "description": "An answer to a change or a new loop a run proposed.",
           "properties": {
             "accepted": {
+              "type": "boolean"
+            },
+            "changes": {
+              "const": true,
+              "description": "Whether those words asked what made it to propose it again, changed (control.md section 5b).",
               "type": "boolean"
             },
             "kind": {
@@ -10778,9 +10788,9 @@
         },
         {
           "additionalProperties": false,
-          "description": "A person declined its approval; nothing ran.",
+          "description": "A person declined its approval; nothing ran. Their words, when they gave any.",
           "properties": {
-            "reason": {
+            "said": {
               "minLength": 1,
               "type": "string"
             },
@@ -10790,8 +10800,26 @@
             }
           },
           "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The person asked for changes before it ran, in their words; nothing ran, and its maker makes it again (control.md section 5b).",
+          "properties": {
+            "changes": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "const": "changes_asked",
+              "type": "string"
+            }
+          },
+          "required": [
             "status",
-            "reason"
+            "changes"
           ],
           "type": "object"
         },
@@ -15404,9 +15432,9 @@
         },
         {
           "additionalProperties": false,
-          "description": "A person declined its approval; nothing ran. It's the person's no, not runx's policy, so the agent doesn't route around it.",
+          "description": "A person declined its approval, or a gate of the child run it started; what they declined didn't run. It's the person's no, not runx's policy, so the agent doesn't route around it. `said` is their own words, when they gave any; an older result kept its reason as `reason`.",
           "properties": {
-            "reason": {
+            "said": {
               "minLength": 1,
               "type": "string"
             },
@@ -15416,8 +15444,26 @@
             }
           },
           "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The person asked for changes before it ran, in their words; nothing ran. Its maker makes it again, changed as they asked, and the call made again is admitted as any call is (control.md sections 5b and 5c).",
+          "properties": {
+            "changes": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "const": "changes_asked",
+              "type": "string"
+            }
+          },
+          "required": [
             "status",
-            "reason"
+            "changes"
           ],
           "type": "object"
         },
@@ -15582,9 +15628,13 @@
         },
         {
           "additionalProperties": false,
-          "description": "A person declined its approval; nothing ran.",
+          "description": "A person declined it: their words, when they gave any, and `reason`, which tells its model what their no means for it.",
           "properties": {
             "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "said": {
               "minLength": 1,
               "type": "string"
             },
@@ -15595,6 +15645,30 @@
           },
           "required": [
             "status",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The person asked for changes before it ran, in their words; nothing ran. `reason` tells its model what it does now.",
+          "properties": {
+            "changes": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "reason": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "const": "changes_asked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "changes",
             "reason"
           ],
           "type": "object"
@@ -16151,6 +16225,11 @@
         "address": {
           "minLength": 1,
           "type": "string"
+        },
+        "changes": {
+          "const": true,
+          "description": "Whether the person may answer it by asking for changes, `{approved: false, changes}`: it's the approval of one call a turn's agent made itself, which makes it again with them (control.md 5b). Any other request is answered as it asks.",
+          "type": "boolean"
         },
         "request": {
           "$ref": "https://schemas.runx.ai/runx/resolution-request/v1.json"

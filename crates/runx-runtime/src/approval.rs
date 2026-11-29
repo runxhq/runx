@@ -13,7 +13,7 @@ pub enum ApprovalError {
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
     #[error(
-        "approval response payload from {by} must be a boolean or {{approved: bool, reason?: string}}, got {payload_type}"
+        "approval response payload from {by} must be a boolean, {{approved: bool, reason?: string}} or {{approved: false, changes: string}}, got {payload_type}"
     )]
     NonBooleanPayload {
         by: Actor,
@@ -39,11 +39,14 @@ pub enum ApprovalResolution {
         /// offered to revise (control.md §5).
         revise: Option<JsonObject>,
     },
-    /// A person said no.
+    /// A person said no. With `changes`, their `reason` is what they ask
+    /// what made it to change, which makes it again (control.md 5b): still a
+    /// no, so whatever can't remake it reads it as one.
     Declined {
         by: Actor,
         idempotency_key: String,
         reason: Option<String>,
+        changes: bool,
     },
     Pending {
         idempotency_key: String,
@@ -164,14 +167,64 @@ pub fn request_approval(
     LocalApprovalGateResolver::new().request_approval(host, id, gate)
 }
 
-/// What a declined approval says when the person gave no reason.
-pub(crate) const DECLINED: &str = "the person declined it, so it didn't run";
+/// The person's no: their own words, when they gave any, and whether those
+/// words ask what made it for changes (control.md 5b). runx's account of a
+/// no is written where it's shown, never kept in place of their words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct No {
+    pub said: Option<String>,
+    pub changes: bool,
+}
 
-/// The person's no, in their words or [`DECLINED`], when `response` is one:
-/// read by the same rule every approval is.
-pub(crate) fn declined(response: &ResolutionResponse) -> Option<String> {
-    let decision = CachedApproval::from_response(response.clone()).ok()?;
-    (!decision.approved).then(|| decision.reason.unwrap_or_else(|| DECLINED.to_owned()))
+impl No {
+    /// The no as the wait it answers takes it: asking for changes only where
+    /// that wait, as the run recorded it, takes them; anywhere else the plain
+    /// no it is, with its words kept (control.md 5b and 5c). Each layer reads
+    /// a no through this once: a turn's call where it records it, a step
+    /// where it ends.
+    #[must_use]
+    pub fn at(self, takes_changes: bool) -> Self {
+        Self {
+            changes: self.changes && takes_changes,
+            ..self
+        }
+    }
+
+    /// The no `resolution` is, when it is one.
+    #[must_use]
+    pub fn of(resolution: &ApprovalResolution) -> Option<Self> {
+        match resolution {
+            ApprovalResolution::Declined {
+                reason, changes, ..
+            } => Some(Self {
+                said: reason.clone(),
+                changes: *changes,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The no as a person reads it: the changes they asked for, their words,
+    /// or that they declined `what` without any.
+    #[must_use]
+    pub fn told(&self, what: &str) -> String {
+        match &self.said {
+            Some(said) if self.changes => format!("the person asked for changes: {said}"),
+            Some(said) => said.clone(),
+            None => format!("the person declined {what}, with no reason given"),
+        }
+    }
+}
+
+/// The person's no, when `response` is one, read by the same rule every
+/// approval is: an answer that rule refuses is refused here too, never taken
+/// for a yes or for no answer.
+pub(crate) fn declined(response: &ResolutionResponse) -> Result<Option<No>, ApprovalError> {
+    let decision = CachedApproval::from_response(response.clone())?;
+    Ok((!decision.approved).then_some(No {
+        said: decision.reason,
+        changes: decision.changes,
+    }))
 }
 
 pub fn approval_idempotency_key(gate: &ApprovalGate) -> Result<String, ApprovalError> {
@@ -228,6 +281,8 @@ struct CachedApproval {
     approved: bool,
     reason: Option<String>,
     revise: Option<JsonObject>,
+    /// Whether `reason` asks for changes: a no's alone.
+    changes: bool,
 }
 
 impl CachedApproval {
@@ -252,6 +307,7 @@ impl CachedApproval {
                 approved,
                 reason: None,
                 revise: None,
+                changes: false,
             }),
             JsonValue::Object(object) => {
                 let Some(JsonValue::Bool(approved)) = object.get("approved") else {
@@ -272,12 +328,32 @@ impl CachedApproval {
                     }
                     Some(_) => return Err(reject()),
                 };
-                Ok(Self {
-                    by,
-                    approved: *approved,
-                    reason,
-                    revise,
-                })
+                // A no may ask for changes instead of giving a reason, in the
+                // person's words and nothing else (control.md 5b).
+                match object.get("changes") {
+                    None | Some(JsonValue::Null) => Ok(Self {
+                        by,
+                        approved: *approved,
+                        reason,
+                        revise,
+                        changes: false,
+                    }),
+                    Some(JsonValue::String(changes))
+                        if !*approved
+                            && !changes.trim().is_empty()
+                            && reason.is_none()
+                            && revise.is_none() =>
+                    {
+                        Ok(Self {
+                            by,
+                            approved: false,
+                            reason: Some(changes.clone()),
+                            revise: None,
+                            changes: true,
+                        })
+                    }
+                    Some(_) => Err(reject()),
+                }
             }
             _ => Err(reject()),
         }
@@ -296,6 +372,7 @@ impl CachedApproval {
                 by: self.by.clone(),
                 idempotency_key,
                 reason: self.reason.clone(),
+                changes: self.changes,
             }
         }
     }
@@ -320,8 +397,13 @@ fn resolved_event(
     if let Some(reason) = &approval.reason {
         data.insert("reason".to_owned(), JsonValue::String(reason.clone()));
     }
+    if approval.changes {
+        data.insert("changes".to_owned(), JsonValue::Bool(true));
+    }
     let decision = if approval.approved {
         "approved"
+    } else if approval.changes {
+        "asked to change"
     } else {
         "declined"
     };

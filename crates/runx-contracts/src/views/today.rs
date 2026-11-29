@@ -142,6 +142,10 @@ pub enum DecidedWhat {
         /// The person's words with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
+        /// Whether those words asked what made it to propose it again,
+        /// changed (control.md section 5b).
+        #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+        changes: bool,
     },
     /// A run they closed where it stood: nothing more of it ran, and what
     /// it had changed stays changed.

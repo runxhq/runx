@@ -8,6 +8,17 @@ use serde_json::Value;
 use runx_contracts::Actor;
 pub use runx_contracts::loops::{Action, Away, Ending, Proposal};
 
+/// A proposal the person asks to be changed, as its message carries it:
+/// whose it was, its id, and the proposal as it stood when they asked.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangesTo {
+    #[serde(rename = "loop")]
+    pub loop_name: String,
+    pub proposal: String,
+    pub was: Proposal,
+}
+
 use crate::file::{LoopName, digest};
 
 /// The host the loop layer's streams are kept under.
@@ -66,6 +77,10 @@ pub enum InboxEvent {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<String>,
+        /// The proposal the person asks to be changed, as it stood: their
+        /// words are what to change in it (control.md 5b).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changes_to: Option<Box<ChangesTo>>,
     },
     /// An event from a connector's feed (E4).
     Feed {
@@ -293,6 +308,10 @@ pub enum RecordEvent {
         by: Actor,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
+        /// A no whose words ask what made it to propose it again, changed
+        /// (control.md 5b).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
         /// The file an accepted proposal writes, kept with the answer so
         /// it's written even when the process stops between the two.
         #[serde(default, skip_serializing_if = "Option::is_none")]

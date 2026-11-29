@@ -387,6 +387,10 @@ pub struct RuntimeOptions {
     /// What the root run's tree has executing at once, which its child runs
     /// draw from too, within its `max_concurrency`.
     pub(crate) pool: std::sync::Arc<call_pool::CallPool>,
+    /// Whether this run's caller makes it again as the person asks: a child
+    /// run of a skill call a turn's agent made itself. Its own approval then
+    /// takes changes while nothing in it has acted (control.md 5c).
+    pub(crate) caller_remakes: bool,
 }
 
 /// The resource policy of a host whose environment is `env`, as its operator
@@ -597,6 +601,7 @@ impl RuntimeOptions {
             max_receipts: None,
             receipts: std::sync::Arc::default(),
             pool: std::sync::Arc::default(),
+            caller_remakes: false,
         }
     }
 
@@ -724,11 +729,11 @@ pub struct StepRun {
     /// ran the step; its run returns it to its caller.
     #[doc(hidden)]
     pub refusal: Option<JsonObject>,
-    /// Why the person declined a gate that stopped the child run this step
-    /// ran, when they did: their own reason when they gave one. Like the
-    /// refusal it lives only in the process that ran the step.
+    /// The person's no to a gate that stopped the child run this step ran,
+    /// when they gave one. A turn's call keeps it in its own record, so a
+    /// later round reads it again (control.md 5c).
     #[doc(hidden)]
-    pub declined: Option<String>,
+    pub declined: Option<crate::approval::No>,
     /// The record of the failure this step's call met, when it states one,
     /// such as a provider's answer that contradicts the call. Like the
     /// refusal it lives only in the process that ran the step; its run
@@ -804,9 +809,9 @@ pub struct WorkflowRun {
     /// child run's, when one did: the refusal's public projection, which its
     /// caller reads beside the receipt and which no receipt holds.
     pub refusal: Option<JsonObject>,
-    /// Why the person declined a gate that stopped the run, or a child
-    /// run's, when they did: their own reason when they gave one.
-    pub declined: Option<String>,
+    /// The person's no to a gate that stopped the run, or a child run's,
+    /// when they gave one.
+    pub declined: Option<crate::approval::No>,
 }
 
 pub struct Runtime<A> {
@@ -1269,7 +1274,7 @@ where
         };
         // A gate the person declined, here or in a child run, says why.
         let declined = match &error {
-            RuntimeError::Declined { reason, .. } => Some(reason.clone()),
+            RuntimeError::Declined { no, .. } => Some(no.clone()),
             RuntimeError::StepClosed { declined, .. } => declined.clone(),
             _ => None,
         };
