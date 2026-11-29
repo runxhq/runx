@@ -97,12 +97,14 @@ describe("reflection's observations", () => {
   });
 });
 
-it("reads the loop shape, memory and selected documents without exposing input values", async () => {
+it("reads each loop's shape and memory, never an input's value, and grounds no recommendation on memory alone", async () => {
   const loop = { name: "support", state: "running", calls: "./skills/support#triage" };
   const memory = { handle: "memory:observed:workspace:ws#support@1", subject: "support/queue", text: "The queue grew." };
-  const rule = { change: "Measure oldest open request.", reason: "The queue grew.", measure: "Compare weekly median age." };
+  const rule = { change: "Measure the oldest open request.", reason: "The queue grew.", measure: "Compare the weekly median age." };
+  const asked: Array<{ name: string; input: unknown }> = [];
   const ctx = {
-    async operation(name: string) {
+    async operation(name: string, input: unknown) {
+      asked.push({ name, input });
       const result = name === "runx/loop.list" ? { loops: { loops: [loop] } } : {
         loop: {
           file: { brief: "Triage support", inputs: { queue: "private input" }, wakes_on: [{ every: "5m" }] },
@@ -111,19 +113,26 @@ it("reads the loop shape, memory and selected documents without exposing input v
       };
       return { provider_operation: { result } };
     },
-    async skill(name: string) {
-      return name === "runx/memory#index"
-        ? { entries: [{ data: { entries: [memory] } }] }
-        : { entries: [{ data: { subject: "docs/handbook.md", sources: ["handbook.md"], matching_lines: ["Escalate overdue cases."] } }] };
+    async skill(name: string, input: unknown) {
+      asked.push({ name, input });
+      return { entries: [{ data: { entries: [memory] } }] };
     },
     async read(value: unknown) { return value; },
   };
   const { context } = await reviewContext(ctx);
-  expect(context.coverage).toEqual({ loops_seen: 1, loop_definitions_read: 1, memory_entries_read: 1, documents_read: 1 });
-  expect(context.loops[0]).toMatchObject({ input_names: ["queue"], triggers: [{ every: "5m" }] });
+  expect(context.coverage).toEqual({ loops_seen: 1, loop_definitions_read: 1, memory_entries_read: 1 });
+  expect(context.loops[0]).toMatchObject({ ref: "runx://loops/support", input_names: ["queue"], triggers: [{ every: "5m" }] });
   expect(JSON.stringify(context)).not.toContain("private input");
-  expect(groundedRecommendations({ context, findings: [], recommendations: [
-    { ...rule, evidence: [memory.handle, "handbook.md"] },
-    { ...rule, evidence: ["another workspace"] },
-  ] }).recommendations).toEqual([{ ...rule, evidence: [memory.handle, "handbook.md"] }]);
+  // Memory is asked for as it stands, chosen by no words of reflect's own.
+  expect(asked.find(({ name }) => name === "runx/memory#index")?.input).toEqual({ levels: [{ level: "workspace" }] });
+  const findings = [{ finding: { evidence: ["run_a#events/3"] } }];
+  expect(groundedRecommendations({ context, findings, recommendations: [
+    { ...rule, evidence: [memory.handle] },
+    { ...rule, evidence: [memory.handle, "runx://loops/support"] },
+    { ...rule, evidence: ["run_a#events/3"] },
+    { ...rule, evidence: ["another workspace", "runx://loops/support"] },
+  ] }).recommendations).toEqual([
+    { ...rule, evidence: [memory.handle, "runx://loops/support"] },
+    { ...rule, evidence: ["run_a#events/3"] },
+  ]);
 });

@@ -16,8 +16,21 @@ function said(ctx) {
     .map((message) => ({ text: message.text, about: message.about ?? null }));
 }
 
-/** The longest focus memory's index takes. */
+/** The most bytes of UTF-8 memory's index takes as its focus. */
 const FOCUS_BYTES = 512;
+
+/** `text` cut to the whole characters that fit in `bytes` of UTF-8. */
+function within(text, bytes) {
+  let used = 0;
+  let cut = "";
+  for (const character of text) {
+    const point = character.codePointAt(0);
+    used += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    if (used > bytes) break;
+    cut += character;
+  }
+  return cut;
+}
 
 /** The levels a turn reads: where its run works, `place`, and where each
  * loop a message is about works, as its view says, so what was kept for
@@ -48,17 +61,20 @@ const INDEX_LEVELS = 8;
 /** Their memory for this turn: the index of what the run may read, the
  * entries that match what they said now first. */
 export async function recall(ctx, { place } = {}) {
-  const message = said(ctx).map(({ text, about }) => about ? `${text} (about ${about})` : text).join(" / ").replace(/\s+/g, " ").trim();
-  let bytes = 0;
-  let focus = "";
-  for (const character of message) {
-    const point = character.codePointAt(0);
-    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
-    if (bytes > FOCUS_BYTES) break;
-    focus += character;
+  // Memory's description of the workspace's documents is current before the
+  // turn reads it: one pass, where one pass covers the workspace, which
+  // takes under a second for one that hasn't changed. A larger workspace is
+  // reflection's to keep current, and search reads its files where they are
+  // either way. A run with no workspace, or no memory to write, describes
+  // nothing, and the turn reads what memory holds.
+  try {
+    await ctx.skill("runx/memory#describe", { only_whole: true });
+  } catch (error) {
+    if (error?.code !== "failed" && error?.code !== "refused") throw error;
   }
-  focus = focus.trimEnd();
-  if (!/[\p{L}\p{N}]/u.test(focus)) focus = "";
+  // What they said, with the loop each thing was said about, as much as
+  // the focus holds, cut between characters.
+  const focus = within(said(ctx).map((message) => (message.about ? `${message.text} (about ${message.about})` : message.text)).join(" / ").replace(/\s+/g, " ").trim(), FOCUS_BYTES).trimEnd();
   const levels = levelsOf(ctx, place);
   const index = await ctx.skill("runx/memory#index", {
     ...(levels.length ? { levels } : {}),

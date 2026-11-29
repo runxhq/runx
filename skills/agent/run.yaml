@@ -26,8 +26,8 @@ methods:
         script: {module: converse.mjs, export: recall}
         inputs: {place: $run.memory}
         calls:
-          skills: [runx/memory#index]
-        max_calls: 1
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
         effects: none
         outputs:
           entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
@@ -62,8 +62,8 @@ methods:
         script: {module: converse.mjs, export: recall}
         inputs: {place: $run.memory}
         calls:
-          skills: [runx/memory#index]
-        max_calls: 1
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
         effects: none
         outputs:
           entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values."}
@@ -113,8 +113,8 @@ methods:
         script: {module: converse.mjs, export: recall}
         inputs: {place: $run.memory}
         calls:
-          skills: [runx/memory#index]
-        max_calls: 1
+          skills: [runx/memory#index, runx/memory#describe]
+        max_calls: 2
         effects: none
         outputs:
           entries: {type: array, items: {type: object}, description: "Memory's index for this turn, runx.context_entry.v1 values, its facts that match what the person said now first."}

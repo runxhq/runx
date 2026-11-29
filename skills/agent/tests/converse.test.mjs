@@ -50,16 +50,36 @@ test("recall reads where the run works and where each loop it's told about works
 });
 
 
-test("a long Unicode chat message recalls within the store's byte limit without indexing documents", async () => {
+/** Recall's calls for a turn on `question`, each with its inputs. */
+async function recalled(question) {
   const calls = [];
-  const ctx = {
-    ...context("Queue status " + "’".repeat(400)),
+  await recall({
+    ...context(question),
     async skill(ref, inputs) { calls.push({ref, inputs}); return {entries: []}; },
     async read(entries) { return entries; },
-  };
-  await recall(ctx);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].ref, "runx/memory#index");
-  assert.ok(Buffer.byteLength(calls[0].inputs.focus, "utf8") <= 512);
-  assert.ok(!calls[0].inputs.focus.includes("�"));
+  });
+  return calls;
+}
+
+test("a turn describes the workspace's documents before it reads memory's index", async () => {
+  const calls = await recalled("What changed in the plan?");
+  assert.deepEqual(calls.map(({ref}) => ref), ["runx/memory#describe", "runx/memory#index"],
+    "a document added since the last turn is described before the turn reads what memory holds");
+  assert.deepEqual(calls[0].inputs, {only_whole: true});
+});
+
+test("a long message is cut to the focus's bytes between characters", async () => {
+  const focus = (await recalled("Queue status " + "’".repeat(400))).at(-1).inputs.focus;
+  assert.ok(Buffer.byteLength(focus, "utf8") <= 512);
+  assert.equal(Buffer.from(focus, "utf8").toString("utf8"), focus, "no character is cut in two");
+  const wide = (await recalled("😀".repeat(200))).at(-1).inputs.focus;
+  assert.ok(Buffer.byteLength(wide, "utf8") <= 512);
+  assert.deepEqual([...wide], Array(128).fill("😀"), "four bytes each, whole");
+});
+
+test("a message of only punctuation or emoji keeps its focus", async () => {
+  for (const question of ["?!", "👍🎉"]) {
+    const focus = (await recalled(question)).at(-1).inputs.focus;
+    assert.ok(focus?.startsWith(question), `${question} is its own focus`);
+  }
 });
