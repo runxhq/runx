@@ -30,6 +30,6 @@ export function WakeLine({ workspace, wake, now }: { readonly workspace: string;
   return <li class="wake"><time>{when(instant(wake.started), now)}</time><span class="who" title={retried ? `retried by ${RETRIER[retried.kind]}` : undefined}>{who}</span>
     <a href={runHref(workspace, wake.run)} title={wake.run}>
       <b class={cls}>{OUTCOME[wakeWord(wake)] ?? OUTCOME[cls]}</b><em class="n took">{tookAll([wake])}</em><em class="n">{tokensIn([wake])}</em>
-      <span class="said">{method ? <code class="nm">{method}</code> : null}{line && !shortenedReason ? <span class="line">{inline(line)}</span> : null}{why && why !== line ? <em class="bad">{why}</em> : null}</span>
+      <span class="said">{method ? <code class="nm">{method}</code> : null}{line && !shortenedReason ? <span class="line">{inline(line)}</span> : null}{why && why !== line ? <em class="bad">{inline(why)}</em> : null}</span>
     </a></li>;
 }

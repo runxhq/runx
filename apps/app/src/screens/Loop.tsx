@@ -12,7 +12,8 @@ import { pickToday } from "../store/ui.js";
 import { uri, type LoopView, type ScheduleLane } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
 import { answered } from "../runx/source.js";
-import { Block, Btn, Chip, Confirm, Facts, Seg, StateDot, Unread } from "../ui/kit.js";
+import { Block, Btn, Chip, Confirm, Facts, Reading, Seg, StateDot, Unread } from "../ui/kit.js";
+import { inline } from "../ui/inline.js";
 import { goalFacts } from "../ui/goal.js";
 import { KIND, OUTCOME, PAUSED, SAID, STATE, TALK } from "../ui/labels.js";
 import { qid, Track, Usage, waitingSel } from "../ui/marks.js";
@@ -46,8 +47,20 @@ function LoopChart({ lane }: { readonly lane: ScheduleLane | undefined }) {
   </div>;
 }
 
+/** A loop's page before anything of it is read, as when the app opens at its address: the page as it will stand, its
+    name and where it lives, and quiet bars where the rest goes. */
+function LoopReading({ workspace, name }: { readonly workspace: string; readonly name: string }) {
+  const { wsName } = useCore();
+  return <section class="page loop reading" aria-busy="true">
+    <header class="lhead2">
+      <nav class="loop-path" aria-label="Breadcrumb"><a href="#loops">Loops</a><Icon name="chevron" /><span>{wsName(workspace)}</span></nav>
+      <div class="loop-heading"><div class="loop-identity"><LoopTile workspace={workspace} name={name} cls="xl" /><h1>{name}</h1></div><p class="brief"><Reading w="min(32em, 100%)" /></p></div>
+    </header>
+  </section>;
+}
+
 export function Loop({ workspace, name, resume = false }: { readonly workspace: string; readonly name: string; readonly resume?: boolean }) {
-  const { now, ui, commands, draftScope } = useApp(), { today, skills, wsName, skillNamed, isConversation } = useCore(), month = useMonth();
+  const { now, ui, commands, draftScope } = useApp(), { today, skills, wsName, skillNamed, isConversation, loopAt } = useCore(), month = useMonth();
   const { data: view, error } = useView<LoopView>(uri.loop(workspace, name));
   const runAction = useTool("loop_run");
   const inspect = useLoopSetup();
@@ -79,12 +92,17 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
   useEffect(() => {
     if (view?.written && inspect && !sheetOpen && !setupOpen && (resume || resumeLoopSetup(at))) void check();
   }, [!!view?.written, !!inspect, sheetOpen, setupOpen, resume]);
-  if (!view) return <Unread title={name} error={error} />;
-  const currentSetup = setup?.loop === name ? setup : view.setup;
-  const loop = view.summary, file = view.file, skill = skillOf(loop.calls), held = skillNamed(skill);
+  // Until its own view is read, the page stands on what the app already holds of it: its summary, as Loops lists it,
+  // and its days. What only its file and its record say comes in place when the view does.
+  const loop = view?.summary ?? loopAt(workspace, name);
+  // A view that couldn't be read says why, in place of a page still waiting on it.
+  if (error && !view) return <Unread title={name} error={error} />;
+  if (!loop) return <LoopReading workspace={workspace} name={name} />;
+  const currentSetup = setup?.loop === name ? setup : view?.setup;
+  const file = view?.file, skill = skillOf(loop.calls), held = skillNamed(skill), brief = file?.brief ?? loop.brief;
   // A way its runs ended, as their receipts name it; and how many of its latest ended the way its last did.
   const ended = (outcome: string) => OUTCOME[outcome === "completed" ? "done" : outcome] ?? outcome, holds = loop.runs?.holding?.count ?? 0;
-  const bound = loopSkill(skills?.skills ?? [], workspace, file?.calls ?? view.written?.calls ?? loop.calls);
+  const bound = loopSkill(skills?.skills ?? [], workspace, file?.calls ?? view?.written?.calls ?? loop.calls);
   const calledSkill = held ?? bound;
   const actionMethods = runAction ? bound?.methods.filter((method) => method.launches?.includes("loop_action")) ?? [] : [];
   const showAction = (method: string, inputs?: Readonly<Record<string, unknown>>) =>
@@ -103,7 +121,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
     setChecking(true);
     setSetupError(undefined);
     try {
-      const expected_revision = setupOpen ? currentSetup?.revision ?? view.written?.revision : view.written?.revision;
+      const expected_revision = setupOpen ? currentSetup?.revision ?? view?.written?.revision : view?.written?.revision;
       const done = await commands.attempt("loop_start", { workspace, loop: name, ...(expected_revision ? { expected_revision } : {}) });
       if (done.setup?.length && done.setup_revision) {
         setSetup({ loop: name, revision: done.setup_revision, requirements: done.setup });
@@ -158,22 +176,22 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
           <h1>{name}</h1>
           <span class="loop-status"><StateDot loop={loop} />{loop.state === "new" ? "Not started" : STATE[loop.state]}</span>
         </div>
-        {file?.brief || loop.why ? <p class="brief">{file?.brief ?? loop.why}</p> : null}
+        {brief || loop.why ? <p class="brief">{brief ?? inline(loop.why ?? "")}</p> : null}
         <div class="lacts" role="group" aria-label="Loop actions">
-          {loop.can.includes("start") ? <Btn cls={loop.state === "new" || view.pending_revision ? "go" : ""} disabled={checking || !!currentSetup?.requirements.length} onClick={() => void start()}>Start</Btn> : null}
+          {loop.can.includes("start") ? <Btn cls={loop.state === "new" || view?.pending_revision ? "go" : ""} disabled={!view || checking || !!currentSetup?.requirements.length} onClick={() => void start()}>Start</Btn> : null}
           {loop.can.includes("run_now") ? <Btn cls={loop.state === "new" ? "" : "ink"} onClick={act("loop_run_now")}><Icon name="run" />Run now</Btn> : null}
           {loop.can.includes("stop") ? <Btn onClick={act("loop_stop")}><Icon name="stop" />Stop</Btn> : null}
-          {inspect && view.written && !currentSetup?.requirements.length ? <Btn disabled={checking} onClick={() => void check()}>{checking ? "Checking setup…" : "Check setup"}</Btn> : null}
+          {inspect && view?.written && !currentSetup?.requirements.length ? <Btn disabled={checking} onClick={() => void check()}>{checking ? "Checking setup…" : "Check setup"}</Btn> : null}
           {loop.can.includes("retry") ? <Btn title={PAUSED.retry} onClick={act("loop_retry")}>Retry</Btn> : null}
           {loop.can.includes("skip") ? <Btn title={PAUSED.skip} onClick={act("loop_skip")}>Resume</Btn> : null}
-          {view.written ? <Btn onClick={() => { ui.sheet.value = { mode: "edit", workspace, loop: name }; }}>Edit</Btn>
+          {!view ? null : view.written ? <Btn onClick={() => { ui.sheet.value = { mode: "edit", workspace, loop: name }; }}>Edit</Btn>
             : <Confirm label="Remove" ask={`Remove ${name}`} says="It has no file, only its record. It stops and leaves your loops; its record and its runs' receipts stay." act={async () => { const done = await commands.attempt("loop_remove", { workspace, loop: name }); commands.toast([done.said]); location.hash = "#loops"; }} />}
           {currentSetup?.requirements.length && !setupOpen ? <button class="btn setup-notice" type="button" onClick={() => void check()}><Icon name="key" />Finish setup</button> : null}
         </div>
       </div>
       <div class="loop-details">
         {loop.calls && <span class="loop-source">Skill {calledSkill ? <a href={skillHref(calledSkill.package)} title={loop.calls}><code>{loop.calls.replace(/^\.\/skills\//, "")}</code></a> : <code>{loop.calls}</code>}</span>}
-        {view.pending_revision && <span>Start to apply changes</span>}
+        {view?.pending_revision && <span>Start to apply changes</span>}
         {waitingIn(loop) > 0 && <span>{waitingIn(loop)} waiting on you</span>}
       </div>
     </header>
@@ -188,12 +206,12 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
           ...waiting.flatMap((run) => run.requests.map((q) => { const r = q.waited.request; return { at: instant(q.since), node: <button type="button" class={`row request ${exhibitOf(r)}`} onClick={toToday(run.requests.length > 1 ? waitingSel(run) : qid(run, q))}><span class="ri"><Icon name={exhibitOf(r)} /></span><span class="rm"><b>{titleOf(r, q.trail)}</b><em>{subOf(r) ?? kindOf(r)}</em></span><span class="rr"><b>{ago(t - instant(q.since))}</b><em>{kindOf(r)}</em></span></button> }; })),
           ...proposals.map((p) => ({ at: instant(p.proposal.at), node: <button type="button" class="row request proposal" onClick={toToday(`p:${p.proposal.id}`)}><span class="ri"><Icon name="proposal" /></span><span class="rm"><b>{proposalTitle(p.loop, p.proposal.proposal)}</b><em>{p.proposal.proposal.kind === "new_loop" ? p.proposal.proposal.brief : changedFields(p).join(", ")}</em></span><span class="rr"><b>{ago(t - instant(p.proposal.at))}</b><em>{KIND.proposal}</em></span></button> })),
         ].sort((a, b) => a.at - b.at).map((entry) => entry.node)}</Block> : null}
-        {view.notices?.length ? <Block label="Notices"><ol class="log">{view.notices.slice().reverse().map((notice) => {
+        {view?.notices?.length ? <Block label="Notices"><ol class="log">{view.notices.slice().reverse().map((notice) => {
           const action = notice.action;
           const available = action && runAction && bound?.methods.some((method) => method.name === action.method && isLoopAction(method));
           return <li class="msg" key={notice.id}>
             <time>{when(instant(notice.at), t)}</time><span class="who">runx</span>
-            <span class="ntext">{notice.run ? <a href={runHref(workspace, notice.run)} title={notice.run}>{notice.text}</a> : notice.text}
+            <span class="ntext">{notice.run ? <a href={runHref(workspace, notice.run)} title={notice.run}>{inline(notice.text)}</a> : inline(notice.text)}
               {available && action ? <Btn onClick={showAction(action.method, action.inputs)}>{action.label ?? `Run ${action.method}`}</Btn> : null}
             </span>
           </li>;
@@ -201,7 +219,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
         {/* What the person tells the loop is its own box, over the history its words and their answers land in. Who
             answers is said where runx says it: the loop itself, or runx about it. */}
         {loop.can.includes("message") ? <Composer workspace={workspace} loop={name} placeholder={`Talk to ${name}`}
-          who={view.messages_to === undefined ? null : view.messages_to === name ? <><code>{name}</code> answers</> : <>runx answers, about <code>{name}</code></>} /> : null}
+          who={view?.messages_to === undefined ? null : view.messages_to === name ? <><code>{name}</code> answers</> : <>runx answers, about <code>{name}</code></>} /> : null}
         <Block label="History"><ol class="log">{history}</ol></Block>
       </div>
       <aside class="lside">
@@ -215,7 +233,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
           ...Object.entries(loop.runs.ended).sort(([, a], [, b]) => b.count - a.count).map(([outcome, { count, last }]) => [ended(outcome), `${count} · ${when(instant(last), t)}`, outcome === "completed" ? undefined : "bad"] as const),
           ["Since", when(instant(loop.runs.since), t)] as const]} /></Block> : null}
         {loop.goal || loop.ends ? <Block label="What it's for"><Facts rows={goalFacts(loop.goal, loop.ends?.written)} /></Block> : null}
-        <Block label="Wakes on"><ul class="plain">{(file?.wakes_on ?? []).map((on) => <li><code>{on.feed ? "feed" : on.webhook ? "webhook" : "clock"}</code>{on.trigger}</li>)}</ul></Block>
+        <Block label="Wakes on">{view ? <ul class="plain">{(file?.wakes_on ?? []).map((on) => <li><code>{on.feed ? "feed" : on.webhook ? "webhook" : "clock"}</code>{on.trigger}</li>)}</ul> : <Reading w="14em" />}</Block>
         {file?.inputs && Object.keys(file.inputs).length ? <Block label="Inputs"><Facts rows={Object.entries(file.inputs).map(([key, value]) => [<code>{key}</code>, typeof value === "string" ? value : JSON.stringify(value)] as const)} /></Block> : null}
         {file && (file.authority || file.per_day_usd !== undefined) ? <Block label="Authority"><Facts rows={[
           ["Acts under", file.authority ?? "Workspace default"],

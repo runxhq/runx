@@ -10,14 +10,14 @@ import { asked } from "../screens/today/requests.js";
 import { Icon } from "../ui/icons.js";
 import { StateDot } from "../ui/kit.js";
 import { DOWN_SHORT, TALK } from "../ui/labels.js";
-import { Spin } from "../ui/live.js";
 import { loopHref } from "../ui/runs.js";
 import { clock, dayLabel, instant, soon, when } from "../ui/time.js";
 
 export function Side({ at }: { readonly at: string }) {
   const { ui, now } = useApp(), { today, loops, loopsDocs, skills, memory, settings: s, served } = useCore(), link = ui.link.value, t = now.value;
-  // Whether a conversation's turn is at work now, or waits on the person: said on the way to it, from every screen.
-  const turns = (loopsDocs ?? []).flatMap((doc) => (doc.conversation.live ? [doc.conversation.live.waits_on] : [])), talking = turns.includes("person") ? "you" : turns.includes("nothing") ? "live" : "";
+  // Whether a conversation's turn is at work now, or waits on the person: said quietly on the way to it from every other
+  // screen, as a loop at work says it, since the conversation shows the turn itself as it goes.
+  const turns = (loopsDocs ?? []).flatMap((doc) => (doc.conversation.live ? [doc.conversation.live.waits_on] : [])), talking = at === "talk" ? "" : turns.includes("person") ? "you" : turns.includes("nothing") ? "live" : "";
   const nav: [string, string, number | undefined, string?][] = [["today", "Today", today && asked(today), "you"], ["loops", "Loops", served ? loops.length : undefined], ["skills", "Skills", skills?.skills.length], ["memory", "Memory", memory?.entries.length], ["settings", "Settings", undefined]];
   const route = ui.route.value, model = s?.model, state = model && modelState(model, t);
   return <aside class="side">
@@ -26,7 +26,7 @@ export function Side({ at }: { readonly at: string }) {
       <button type="button" title="Light or dark (T)" aria-label="Light or dark" onClick={() => toggleTheme(ui)}><Icon name="moon" /></button>
     </div>
     <nav>{nav.map(([id, label, n, cls]) => <a href={`#${id}`} class={at === id ? "on" : ""}><Icon name={id} />{label}{n ? <i class={cls}>{n}</i> : null}</a>)}
-      <a href="#talk" class={`phone${at === "talk" ? " on" : ""}`}><Icon name="command" />Talk{talking === "live" ? <Spin /> : talking ? <i class="dot you" /> : null}</a></nav>
+      <a href="#talk" class={`phone${at === "talk" ? " on" : ""}`}><Icon name="command" />Talk{talking ? <i class={`dot ${talking}`} /> : null}</a></nav>
     <div class="sl"><span>Loops</span><button type="button" title="New loop" onClick={() => { ui.sheet.value = { mode: "new" }; }}><Icon name="plus" /></button></div>
     <div class="sloops">{loops.map((loop) => <a href={loopHref(loop.workspace, loop.name)} class={route.name === "loop" && route.workspace === loop.workspace && route.id === loop.name ? "on" : ""}>
       <StateDot loop={loop} /><span>{loop.name}</span>{waitingIn(loop) ? <i class="you">{waitingIn(loop)}</i> : loop.next_wake ? <em title={when(instant(loop.next_wake), t)}>{soon(instant(loop.next_wake), t)}</em> : null}
@@ -34,7 +34,7 @@ export function Side({ at }: { readonly at: string }) {
     <div class="sfoot">
       <a class={`stat ${link.ok ? "" : "bad"}`} href="#settings"><i class={`dot ${!link.ok ? "failing" : s?.runx.on ? "ok" : "stopped"}`} /><span>{s ? `runx ${s.runx.version}` : "runx"}</span><em>{!link.ok ? DOWN_SHORT[link.why] : s?.runx.sim ? `sim · ${dayLabel(instant(s.runx.sim.at))} ${clock(instant(s.runx.sim.at))}` : s?.runx.port ? `:${s.runx.port}` : ""}</em></a>
       {model && state && <a class={`stat ${state.bad ? "bad" : ""}`} href={state.run ?? "#settings"}><i class={`dot ${state.dot}`} /><span>{model.model}</span><em>{state.short}</em></a>}
-      <a class={`cmd${at === "talk" ? " on" : ""}`} href="#talk" title={talking === "live" ? "runx is answering" : talking ? "runx waits on you" : undefined}><Icon name="command" /><span class="button-label">{TALK}</span>{talking === "live" ? <Spin /> : talking ? <i class="dot you" /> : null}<kbd>⌘K</kbd></a>
+      <a class={`cmd${at === "talk" ? " on" : ""}`} href="#talk" title={talking === "live" ? "runx is answering" : talking ? "runx waits on you" : undefined}><Icon name="command" /><span class="button-label">{TALK}</span>{talking ? <i class={`dot ${talking}`} /> : null}<kbd>⌘K</kbd></a>
     </div>
   </aside>;
 }

@@ -7,7 +7,7 @@
    the day's decisions. */
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useMemo } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
 
 import { rememberLoopSetup, SetupWait } from "../../forms/SetupConnections.js";
 import { ConnectorChip } from "../../ui/connector.js";
@@ -30,7 +30,7 @@ import { LoopName, LoopTile } from "../../ui/tiles.js";
 import { tokensIn, tookAll, WakeLine, wakeLine } from "../../ui/wakes.js";
 import { ago, clock, dayAfter, dayStart, instant, tok, took, when } from "../../ui/time.js";
 import { Aside, besides, EditedBit, Exhibit, LimitBar } from "./Exhibit.js";
-import { afterWords, answerOf, answersGiven, byChoice, exhibitOf, kindOf, laidAt, options, questionsOf, saidNo, titleOf, todayItems, waits, wentWrong, type Item, type Option } from "./requests.js";
+import { afterWords, answerOf, answersGiven, askedChanges, byChoice, exhibitOf, kindOf, laidAt, options, questionsOf, saidNo, titleOf, todayItems, waits, wentWrong, type Item, type Option } from "./requests.js";
 import { inline } from "../../ui/inline.js";
 
 /** Rows answered and on their way out, by answer: the person can answer the next while the last is on its way. An
@@ -57,8 +57,15 @@ function InspHead({ kind, cls, children }: { readonly kind: ComponentChildren; r
   return <header class="ih"><button type="button" class="back" aria-label="Back" onClick={() => { ui.picked.value = false; }}><Icon name="arrow" /></button><span class={`ik ${cls}`}>{kind}</span><span class="im">{children}</span></header>;
 }
 const LoopLink = ({ workspace, name }: { readonly workspace: string; readonly name: string }) => <a class="ll" href={useCore().hrefOf(workspace, name)}><LoopTile workspace={workspace} name={name} /><LoopName workspace={workspace} name={name} tag="span" /></a>;
-/** The run behind an item, by the method it runs: its id is the link's, and its title's. */
-const RunLink = ({ run }: { readonly run: { readonly workspace: string; readonly run: string; readonly skill: string; readonly method: string } }) => <a href={runHref(run.workspace, run.run)} title={run.run}>{`${run.skill}#${run.method}`}</a>;
+/** Where an item came from, as its head says it: the loop whose run made it. Talk to runx is none of the person's loops,
+    and what it makes says why in its own words, so a head leaves it out. */
+function From({ workspace, loop }: { readonly workspace: string; readonly loop?: string }) {
+  const { isConversation } = useCore();
+  return loop && !isConversation(workspace, loop) ? <LoopLink workspace={workspace} name={loop} /> : null;
+}
+/** The way from an item to the record of the run behind it, at the head's end: what the run ran, said on hover. */
+const Record = ({ workspace, run, calls }: { readonly workspace: string; readonly run: string; readonly calls?: string }) =>
+  <a class="rec" href={runHref(workspace, run)} title={calls ? `The record of ${calls}'s run` : "The record of the run behind it"}>Record<Icon name="arrow" /></a>;
 const Age = ({ since }: { readonly since: string }) => { const { now } = useApp(); return <span class="age"><b>{ago(now.value - instant(since))}</b><i>{` since ${when(instant(since), now.value)}`}</i></span>; };
 
 /** After an answer, the next item that waits on the person, past a group's own requests: the one below, else the first
@@ -95,24 +102,41 @@ function useSend() {
   };
 }
 
-/** The reason a person gives with an answer, as the command's schema has it, kept as their words. */
-function useReason(tool: string, pointer: string) {
+/** The reason a person gives with an answer, as the command's schema has it, kept as their words; or, once they've
+    pressed to ask for changes with nothing in it, what they want changed. */
+function useReason(tool: string, pointer: string, asking = false) {
   const command = useTool(tool), field: Schema = (command && at(command, pointer)) ?? { type: "string" };
-  return useForm<{ reason: string }>({ type: "object", properties: { reason: field } }, { reason: "" }, { "/reason": { placeholder: "Reason, kept as your words", cls: "reason" } });
+  return useForm<{ reason: string }>({ type: "object", properties: { reason: field } }, { reason: "" }, { "/reason": { placeholder: asking ? "What should change?" : "Reason, kept as your words", cls: "reason" } });
 }
+
+/** Asking for changes takes the person's words: pressed with none, it puts them in the box and says what it wants. */
+function useAsking() {
+  const [asking, setAsking] = useState(false), foot = useRef<HTMLElement>(null);
+  const ask = () => { setAsking(true); requestAnimationFrame(() => foot.current?.querySelector<HTMLElement>(".reason")?.focus()); };
+  return { asking, ask, foot };
+}
+
+/** The press that asks for changes, beside the answers. */
+const AskChanges = ({ onClick }: { readonly onClick: () => void }) => <Btn cls="asks" onClick={onClick}>Ask for changes</Btn>;
 
 /** Whether an answer to a request carries the person's reason: a decision does, and a question's answer or a retry is
     its value alone, which runx refuses with anything beside it. */
 const takesReason = (r: Request) => r.kind === "approval" || r.kind === "purchase";
 
 function Foot({ run, qs }: { readonly run: WaitingRun; readonly qs: readonly WaitingRequest[] }) {
-  const { ui } = useApp(), advance = useAdvance(), send = useSend(), reason = useReason("answer", "/answers/approvals/each/reason");
+  const { asking, ask, foot } = useAsking();
+  const { ui } = useApp(), advance = useAdvance(), send = useSend(), reason = useReason("answer", "/answers/approvals/each/reason", asking);
   // The rows that go with the answer: each request's, and the run's own once every request of it is answered.
   const first = qs[0].waited.request, n = qs.length, ids = [...(n === run.requests.length ? [waitingSel(run)] : []), ...qs.map((q) => qid(run, q))];
   const answer = (option: Option) => {
     if (ids.some(isGoing)) return;
-    const why = (takesReason(first) && reason.value.reason.trim()) || undefined, edits = ui.edits.peek();
-    const answers: Resume = option.close ? { close: { outcome: "declined" } } : { approvals: Object.fromEntries(qs.map((q) => {
+    const words = reason.value.reason.trim();
+    // Changes are asked in the person's words: with none yet, the box is put before them.
+    if (option.changes && !words) { ask(); return; }
+    const why = (takesReason(first) && words) || undefined, edits = ui.edits.peek();
+    const answers: Resume = option.close ? { close: { outcome: "declined" } }
+      : option.changes ? { approvals: Object.fromEntries(qs.map((q) => [q.waited.address, { request_digest: q.waited.request_digest, approved: false, changes: words }])) }
+      : { approvals: Object.fromEntries(qs.map((q) => {
       const given = option.approval!(why), revise = edits.get(qid(run, q));
       return [q.waited.address, { request_digest: q.waited.request_digest, ...given, ...(revise && given.approved ? { revise } : {}) }];
     })) };
@@ -120,7 +144,7 @@ function Foot({ run, qs }: { readonly run: WaitingRun; readonly qs: readonly Wai
     const rest = new Map(edits); for (const q of qs) rest.delete(qid(run, q)); ui.edits.value = rest;
     const landed = goes(ids);
     // What the person did, in a word: a decision as runx will record it, a choice as they chose it.
-    const given = option.approval?.(), did = option.close ? "Stopped the run" : given?.approved === true ? SAID.approved : given?.approved === false ? SAID.declined : first.kind === "retry" ? SAID["sent again"] : option.label;
+    const given = option.approval?.(), did = option.close ? "Stopped the run" : option.changes ? SAID["changes asked"] : given?.approved === true ? SAID.approved : given?.approved === false ? SAID.declined : first.kind === "retry" ? SAID["sent again"] : option.label;
     // The rows go first, then the pick moves on and the answer is sent.
     setTimeout(() => {
       // What it was done to, as the list names it: one request by its title, several by how many and whose.
@@ -133,8 +157,11 @@ function Foot({ run, qs }: { readonly run: WaitingRun; readonly qs: readonly Wai
   // Questions answered by a form are answered one request at a time.
   if (!options(first).length) return <footer class="if"><em class="dim">{n > 1 ? "Each is answered on its own: open it by its number." : ""}</em></footer>;
   if (ids.some(isGoing)) return <footer class="if"><em class="dim">Sending your answer…</em></footer>;
-  return <footer class="if">
+  // What a model made can be asked to change, in the person's words, and comes back to them made again.
+  const changes: Option | null = takesReason(first) && qs.every((q) => q.waited.changes) ? { label: "Ask for changes", changes: true } : null;
+  return <footer class="if" ref={foot}>
     {options(first).map((option, i) => <Btn cls={option.primary ? "go" : ""} kbd={i === 0 ? "A" : undefined} onClick={() => answer(option)}>{n > 1 ? `${option.label} ×${n}` : option.label}</Btn>)}
+    {changes ? <AskChanges onClick={() => answer(changes)} /> : null}
     {takesReason(first) ? <Bare form={reason} pointer="/reason" /> : null}
   </footer>;
 }
@@ -187,7 +214,7 @@ function QuestionsInsp({ run, q }: { readonly run: WaitingRun; readonly q: Waiti
   const { r, paper, foot } = useQuestions(run, q);
   return <article class="insp">
     <InspHead kind={[<Icon name="question" />, kindOf(r)]} cls="you">
-      {run.loop && <LoopLink workspace={run.workspace} name={run.loop} />}<RunLink run={run} /><Age since={q.since} />
+      <From workspace={run.workspace} loop={run.loop} /><Age since={q.since} /><Record workspace={run.workspace} run={run.run} calls={`${run.skill}#${run.method}`} />
     </InspHead>
     <div tabIndex={0} aria-label="The item" class={`ib${besides(q) ? "" : " lone"}`}><div class="ex"><LiveTab workspace={run.workspace} run={run.run} />{paper}</div><Aside q={q} run={run} /></div>
     {foot}
@@ -198,14 +225,14 @@ function RequestInsp({ run, q }: { readonly run: WaitingRun; readonly q: Waiting
   const r = q.waited.request, kind = exhibitOf(r), key = qid(run, q);
   if (r.kind === "setup") return <article class="insp">
     <InspHead kind="Setup required" cls="you">
-      {run.loop && <LoopLink workspace={run.workspace} name={run.loop} />}<RunLink run={run} /><Age since={q.since} />
+      <From workspace={run.workspace} loop={run.loop} /><Age since={q.since} /><Record workspace={run.workspace} run={run.run} calls={`${run.skill}#${run.method}`} />
     </InspHead>
     <div class="ib lone"><div class="ex"><SetupWait workspace={run.workspace} run={run.run} waited={q.waited} /></div></div>
   </article>;
   if (r.kind === "input" && !byChoice(r)) return <QuestionsInsp key={key} run={run} q={q} />;
   return <article class="insp">
     <InspHead kind={[<Icon name={kind} />, kindOf(r), r.kind === "approval" && kind !== "purchase" && <em>{kind}</em>]} cls="you">
-      <EditedBit keys={[key]} />{run.loop && <LoopLink workspace={run.workspace} name={run.loop} />}<RunLink run={run} /><Age since={q.since} />
+      <EditedBit keys={[key]} /><From workspace={run.workspace} loop={run.loop} /><Age since={q.since} /><Record workspace={run.workspace} run={run.run} calls={`${run.skill}#${run.method}`} />
     </InspHead>
     <div tabIndex={0} aria-label="The item" class={`ib${besides(q) ? "" : " lone"}`}><div class="ex"><LiveTab workspace={run.workspace} run={run.run} /><Exhibit r={r} rkey={key} run={run} /></div><Aside q={q} run={run} /></div>
     <Foot run={run} qs={[q]} />
@@ -218,7 +245,7 @@ function GroupInsp({ run }: { readonly run: WaitingRun }) {
   const labels = [...new Set(run.requests.flatMap((q) => (q.limits ?? []).map((limit) => limit.label)))];
   return <article class="insp">
     <InspHead kind={[<Icon name={kind} />, kindOf(first.waited.request), <em>{`${run.requests.length} ${MANY[kind]}`}</em>]} cls="you">
-      <EditedBit keys={keys} />{run.loop && <LoopLink workspace={run.workspace} name={run.loop} />}<RunLink run={run} /><Age since={first.since} />
+      <EditedBit keys={keys} /><From workspace={run.workspace} loop={run.loop} /><Age since={first.since} /><Record workspace={run.workspace} run={run.run} calls={`${run.skill}#${run.method}`} />
     </InspHead>
     <div tabIndex={0} aria-label="The item" class={`ib stack${labels.length || first.through ? "" : " lone"}`}>
       <div class="ex">{run.requests.map((q, i) => <div class="one"><button type="button" class="n" title={KIND[q.waited.request.kind]} onClick={() => { ui.today.sel.value = qid(run, q); ui.picked.value = true; }}>{i + 1}</button><Exhibit r={q.waited.request} rkey={qid(run, q)} run={run} /></div>)}</div>
@@ -276,11 +303,16 @@ function Proposed({ workspace, loop: by, proposal }: { readonly workspace: strin
       ...Object.entries(pr.inputs ?? {}).map(([key, value]) => [<code>{key}</code>, typeof value === "string" ? value : JSON.stringify(value)] as const)]} /> : null}
   </div>;
 }
-const whyProposed = (pr: LoopProposal["proposal"]) => ("why" in pr && pr.why?.trim() ? <Block label="Why the run proposes it"><p class="msaid">{pr.why}</p></Block> : null);
+/** Why a run proposed what it did, in its words, under who proposed it: its loop, or runx for Talk to runx. */
+function WhyProposed({ pr, workspace, by }: { readonly pr: LoopProposal["proposal"]; readonly workspace: string; readonly by?: string }) {
+  const { isConversation } = useCore();
+  return "why" in pr && pr.why?.trim() ? <Block label={`Why ${!by || isConversation(workspace, by) ? "runx" : by} proposes it`}><p class="msaid">{inline(pr.why)}</p></Block> : null;
+}
 
 /** A proposal's answers: accept it into its loop's file, or decline it, with the person's reason if they give one. */
 function ProposalFoot({ p }: { readonly p: WaitingProposal }) {
-  const { draftScope } = useApp(), advance = useAdvance(), send = useSend(), reason = useReason("proposal_decline", "/why");
+  const { asking, ask, foot } = useAsking();
+  const { draftScope } = useApp(), advance = useAdvance(), send = useSend(), reason = useReason("proposal_decline", "/why", asking);
   const pr = p.proposal.proposal, id = `p:${p.proposal.id}`, words = proposedWords(pr.kind), target = proposedFor(p.loop, pr);
   // An accepted removal forgets the loop's drafts, as the person's own removal does; an accepted start that needs setup
   // first goes on to it at the loop it starts, as a loop the person makes does.
@@ -299,10 +331,21 @@ function ProposalFoot({ p }: { readonly p: WaitingProposal }) {
     advance();
     void sending;
   };
+  // A change or a new loop holds what its maker wrote, which it proposes again changed as the person asks.
+  const changeable = pr.kind === "change" || pr.kind === "new_loop";
+  const askChanges = () => {
+    if (isGoing(id)) return;
+    const changes = reason.value.reason.trim();
+    if (!changes) { ask(); return; }
+    const sending = send([id], "proposal_decline", { workspace: p.workspace, loop: p.loop, proposal: p.proposal.id, changes }, [SAID["changes asked"], proposalTitle(p.loop, pr)]);
+    advance();
+    void sending;
+  };
   if (isGoing(id)) return <footer class="if"><em class="dim">Sending your answer…</em></footer>;
-  return <footer class="if">
+  return <footer class="if" ref={foot}>
     {p.proposal.outdated ? null : <Btn cls="go" kbd="A" onClick={decide("proposal_accept", words.accepted)}>{words.accept}</Btn>}
     <Btn onClick={decide("proposal_decline", words.declined)}>{words.decline}</Btn>
+    {changeable ? <AskChanges onClick={askChanges} /> : null}
     <Bare form={reason} pointer="/reason" />
   </footer>;
 }
@@ -311,11 +354,11 @@ function ProposalInsp({ p }: { readonly p: WaitingProposal }) {
   const pr = p.proposal.proposal;
   return <article class="insp">
     <InspHead kind={[<Icon name="proposal" />, KIND.proposal, p.proposal.outdated && <em>outdated</em>]} cls="you">
-      <LoopLink workspace={p.workspace} name={p.loop} /><a href={runHref(p.workspace, p.proposal.run)} title={p.proposal.run}>its run</a><Age since={p.proposal.at} />
+      <From workspace={p.workspace} loop={p.loop} /><Age since={p.proposal.at} /><Record workspace={p.workspace} run={p.proposal.run} />
     </InspHead>
     <div tabIndex={0} aria-label="The item" class="ib">
       <div class="ex"><Proposed workspace={p.workspace} loop={p.loop} proposal={p.proposal} /></div>
-      <aside class="as">{whyProposed(pr)}</aside>
+      <aside class="as"><WhyProposed pr={pr} workspace={p.workspace} by={p.loop} /></aside>
     </div>
     <ProposalFoot p={p} />
   </article>;
@@ -359,17 +402,17 @@ function After({ d, w }: { readonly d: Decided; readonly w: DecidedAnswer }) {
   return <Block label="What happened next">
     <p class={`then${bad ? " bad" : ""}`}>{a.as === "running" ? <i class="dot live" /> : null}{head}</p>
     {a.as === "ended" && a.line && w.said !== "declined" ? <p class="msaid">{inline(a.line)}</p> : null}
-    {a.as === "ended" && bad && a.why && a.why !== a.line ? <p class="msaid bad">{a.why}</p> : null}
+    {a.as === "ended" && bad && a.why && a.why !== a.line ? <p class="msaid bad">{inline(a.why)}</p> : null}
   </Block>;
 }
 
 /** Something the person decided today: what was asked, as they answered it, and what came of it. */
 function DecidedInsp({ d }: { readonly d: Decided }) {
-  const { now, ui, commands } = useApp(), { today, loopAt, hrefOf, isConversation } = useCore(), t = now.value, no = saidNo(d);
-  const head = (kind: string, run: string, calls?: string) => <InspHead kind={[<Icon name={no ? "cross" : "check"} />, kind]} cls={no ? "" : "ok"}>
-    {d.loop && <LoopLink workspace={d.workspace} name={d.loop} />}<a href={runHref(d.workspace, run)} title={run}>{calls ?? "its run"}</a><span class="age">{`you, ${when(instant(d.at), t)}`}</span>
+  const { now, ui, commands } = useApp(), { today, loopAt, hrefOf, isConversation } = useCore(), t = now.value, no = saidNo(d), asked = askedChanges(d);
+  const head = (kind: string, run: string, calls?: string) => <InspHead kind={[<Icon name={asked ? "proposal" : no ? "cross" : "check"} />, kind]} cls={no || asked ? "" : "ok"}>
+    <From workspace={d.workspace} loop={d.loop} /><span class="age">{`you, ${when(instant(d.at), t)}`}</span><Record workspace={d.workspace} run={run} calls={calls} />
   </InspHead>;
-  const openLoop = d.loop ? <Btn onClick={() => { location.hash = hrefOf(d.workspace, d.loop!); }}>{isConversation(d.workspace, d.loop) ? `Open ${TALK}` : "Manage loop"}</Btn> : null;
+  const openLoop = d.loop ? <Btn href={hrefOf(d.workspace, d.loop)}>{isConversation(d.workspace, d.loop) ? `Open ${TALK}` : "Manage loop"}</Btn> : null;
   if (d.what.kind === "proposal") {
     const w: DecidedProposal = d.what, pr = w.proposal.proposal, words = proposedWords(pr.kind), target = proposedFor(d.loop ?? "Its loop", pr);
     // A change, a start or a removal acts on the loop it names, as it stands now: gone once removed.
@@ -377,21 +420,22 @@ function DecidedInsp({ d }: { readonly d: Decided }) {
     const made = pr.kind === "new_loop" && w.accepted ? loopAt(d.workspace, pr.name) : undefined;
     // What it acted on is the loop it names, not the conversation that proposed it.
     const then = pr.kind === "done" ? (w.accepted ? `${d.loop ?? "Its loop"} stopped.` : `${d.loop ?? "Its loop"} went on.`)
+      : w.changes ? "Your words went back to what proposed it, to propose it again with them."
       : !w.accepted ? "Nothing changed."
       : pr.kind === "start" ? (!acted ? `${target} is removed now.` : `${target} ${STATE_NOW[acted.state]}${acted.state === "running" ? "" : " now"}.`)
       : pr.kind === "remove" ? `${target} was removed. Its record stays.`
       : pr.kind !== "new_loop" ? `${target}'s file has it, from its next wake.`
       : !made ? `${pr.name} was made.` : made.state === "new" ? `${pr.name} is made and not started: it wakes once you start it.` : made.state === "running" ? `${pr.name} is made and started.` : `${pr.name} is made, and ${STATE[made.state].toLowerCase()}.`;
     return <article class="insp">
-      {head(w.accepted ? words.accepted : words.declined, w.proposal.run)}
+      {head(w.accepted ? words.accepted : w.changes ? SAID["changes asked"] : words.declined, w.proposal.run)}
       <div tabIndex={0} aria-label="The item" class="ib">
         <div class="ex"><Proposed workspace={d.workspace} loop={d.loop ?? ""} proposal={w.proposal} /></div>
-        <aside class="as">{whyProposed(pr)}{w.words?.trim() ? <Block label="Your words"><p class="msaid">{w.words}</p></Block> : null}<Block label="What happened next"><p class="then">{then}</p></Block></aside>
+        <aside class="as"><WhyProposed pr={pr} workspace={d.workspace} by={d.loop} />{w.words?.trim() ? <Block label={w.changes ? "What you asked to change" : "Your words"}><p class="msaid">{w.words}</p></Block> : null}<Block label="What happened next"><p class="then">{then}</p></Block></aside>
       </div>
       <footer class="if">
         {made?.can.includes("start") ? <Btn cls="go" kbd="A" onClick={() => void commands.run("loop_start", { workspace: d.workspace, loop: made.name })}>{`Start ${made.name}`}</Btn> : null}
-        {made ? <Btn onClick={() => { location.hash = loopHref(d.workspace, made.name); }}>{`Manage ${made.name}`}</Btn>
-          : acted ? <Btn onClick={() => { location.hash = loopHref(d.workspace, acted.name); }}>{`Manage ${acted.name}`}</Btn> : names ? null : openLoop}
+        {made ? <Btn href={loopHref(d.workspace, made.name)}>{`Manage ${made.name}`}</Btn>
+          : acted ? <Btn href={loopHref(d.workspace, acted.name)}>{`Manage ${acted.name}`}</Btn> : names ? null : openLoop}
       </footer>
     </article>;
   }
@@ -403,10 +447,10 @@ function DecidedInsp({ d }: { readonly d: Decided }) {
         <div class="about"><Facts rows={[["Run", <code>{`${w.skill}#${w.method}`}</code>], ["Stopped", when(instant(d.at), t)], ["Since", "Nothing more of it ran. What it had already changed stays changed."]]} />
           {d.loop && <Glance workspace={d.workspace} name={d.loop} />}</div>
       </div></div>
-      <footer class="if"><Btn kbd="↵" onClick={() => { location.hash = runHref(d.workspace, w.run); }}>Open run</Btn>{openLoop}</footer>
+      <footer class="if"><Btn kbd="↵" href={runHref(d.workspace, w.run)}>Open run</Btn>{openLoop}</footer>
     </article>;
   }
-  const w: DecidedAnswer = d.what, r = w.waited.request, value = (w.value && typeof w.value === "object" ? w.value : {}) as { readonly reason?: unknown; readonly revise?: Readonly<Record<string, unknown>> };
+  const w: DecidedAnswer = d.what, r = w.waited.request, value = (w.value && typeof w.value === "object" ? w.value : {}) as { readonly reason?: unknown; readonly changes?: unknown; readonly revise?: Readonly<Record<string, unknown>> };
   const again = w.after.as === "waiting" ? today?.waiting.find((run) => run.run === w.run) : undefined;
   return <article class="insp">
     {head(SAID[w.said] ?? w.said, w.run, `${w.skill}#${w.method}`)}
@@ -415,12 +459,13 @@ function DecidedInsp({ d }: { readonly d: Decided }) {
       <aside class="as">
         <After d={d} w={w} />
         {typeof value.reason === "string" && value.reason ? <Block label="Your reason"><p class="msaid">{value.reason}</p></Block> : null}
+        {typeof value.changes === "string" && value.changes ? <Block label="What you asked to change"><p class="msaid">{value.changes}</p></Block> : null}
         {value.revise && Object.keys(value.revise).length ? <Block label="You changed"><p class="dim">{Object.keys(value.revise).join(", ")}</p></Block> : null}
       </aside>
     </div>
     <footer class="if">
       {again ? <Btn cls="go" kbd="A" onClick={() => pickToday(ui, waitingSel(again))}>See what it asks</Btn> : null}
-      <Btn kbd={again ? undefined : "↵"} onClick={() => { location.hash = runHref(d.workspace, w.run); }}>Open run</Btn>{openLoop}
+      <Btn kbd={again ? undefined : "↵"} href={runHref(d.workspace, w.run)}>Open run</Btn>{openLoop}
     </footer>
   </article>;
 }
@@ -485,7 +530,7 @@ function unsettled(wakes: readonly Wake[]): [string, number][] {
 export function Inspector({ item }: { readonly item: Item | undefined }) {
   const { now, commands } = useApp(), { loopAt, hrefOf, isConversation, nameOf } = useCore(), t = now.value;
   if (!item) return <Ran />;
-  const open = (at: At) => <Btn onClick={() => { location.hash = hrefOf(at.workspace, at.loop); }}>{isConversation(at.workspace, at.loop) ? `Open ${TALK}` : "Manage loop"}</Btn>;
+  const open = (at: At) => <Btn href={hrefOf(at.workspace, at.loop)}>{isConversation(at.workspace, at.loop) ? `Open ${TALK}` : "Manage loop"}</Btn>;
   const runNow = (at: At) => { const loop = loopAt(at.workspace, at.loop); return loop?.can.includes("run_now") ? <Btn kbd="R" onClick={() => void commands.run("loop_run_now", { workspace: at.workspace, loop: at.loop })}>Run now</Btn> : null; };
   switch (item.type) {
     case "request": return <RequestInsp run={item.run} q={item.q} />;
@@ -500,29 +545,29 @@ export function Inspector({ item }: { readonly item: Item | undefined }) {
       // them has a page while it doesn't.
       if (u.what === "store" || u.what === "workspace") return <FactsInsp icon="failing" kind="Not ready" cls="bad" at={null} rows={[["Why", inline(u.why), "bad"], path ? ["Where", <code>{path}</code>] : ["Workspace", <code>{u.name}</code>],
         u.loops.length > 0 && ["Loops", <span class="cl">{u.loops.map((full) => { const cut = full.lastIndexOf("/"); return <i>{nameOf(full.slice(0, cut), full.slice(cut + 1))}</i>; })}</span>]]} />;
-      return <FactsInsp icon="failing" kind="Not ready" cls="bad" at={null} rows={[["Why", u.why, "bad"], [UNREADY[u.what], u.name], ["Since", when(instant(u.since), t)], ["Loops", <span class="cl">{u.loops.map((full) => { const cut = full.indexOf("/"), name = full.slice(cut + 1); return <a href={hrefOf(full.slice(0, cut), name)}>{nameOf(full.slice(0, cut), name)}</a>; })}</span>]]}><Btn onClick={() => { location.hash = "#settings"; }}>Open settings</Btn></FactsInsp>; }
+      return <FactsInsp icon="failing" kind="Not ready" cls="bad" at={null} rows={[["Why", inline(u.why), "bad"], [UNREADY[u.what], u.name], ["Since", when(instant(u.since), t)], ["Loops", <span class="cl">{u.loops.map((full) => { const cut = full.indexOf("/"), name = full.slice(cut + 1); return <a href={hrefOf(full.slice(0, cut), name)}>{nameOf(full.slice(0, cut), name)}</a>; })}</span>]]}><Btn href="#settings">Open settings</Btn></FactsInsp>; }
     case "failing": {
       const f = item.f, loop = loopAt(f.workspace, f.loop), at = { workspace: f.workspace, loop: f.loop };
       // A loop runx paused waits on the person: it runs again when they retry, or moves past its batch when they skip.
-      if (f.paused) return <FactsInsp icon="failing" kind={STATE.paused} cls="bad" at={f} rows={[["Reason", f.why, "bad"], ["Since", when(instant(f.since), t)], ["In a row", `${f.in_a_row}×`]]}>
+      if (f.paused) return <FactsInsp icon="failing" kind={STATE.paused} cls="bad" at={f} rows={[["Reason", inline(f.why), "bad"], ["Since", when(instant(f.since), t)], ["In a row", `${f.in_a_row}×`]]}>
         {loop?.can.includes("retry") ? <Btn cls="go" kbd="A" title={PAUSED.retry} onClick={() => void commands.run("loop_retry", at)}>Retry</Btn> : null}
         {loop?.can.includes("skip") ? <Btn title={PAUSED.skip} onClick={() => void commands.run("loop_skip", at)}>Resume</Btn> : null}{open(f)}
       </FactsInsp>;
-      return <FactsInsp icon="failing" kind="Failing" cls="bad" at={f} rows={[["Reason", f.why, "bad"], ["Since", when(instant(f.since), t)], ["In a row", `${f.in_a_row}×`], f.retry_at && ["Next", when(instant(f.retry_at), t)]]}>{runNow(f)}{open(f)}{loop?.can.includes("stop") ? <Btn onClick={() => void commands.run("loop_stop", at)}>Stop loop</Btn> : null}</FactsInsp>;
+      return <FactsInsp icon="failing" kind="Failing" cls="bad" at={f} rows={[["Reason", inline(f.why), "bad"], ["Since", when(instant(f.since), t)], ["In a row", `${f.in_a_row}×`], f.retry_at && ["Next", when(instant(f.retry_at), t)]]}>{runNow(f)}{open(f)}{loop?.can.includes("stop") ? <Btn onClick={() => void commands.run("loop_stop", at)}>Stop loop</Btn> : null}</FactsInsp>;
     }
-    case "overdue": { const o = item.o; return <FactsInsp icon="overdue" kind="Overdue" cls="late" at={o} rows={[["Why", o.why, "late"], ["Due", when(instant(o.due), t)], ["Late by", ago(t - instant(o.due))], o.queued ? ["Queued", `${o.queued}×`] : null]}>{open(o)}</FactsInsp>; }
+    case "overdue": { const o = item.o; return <FactsInsp icon="overdue" kind="Overdue" cls="late" at={o} rows={[["Why", inline(o.why), "late"], ["Due", when(instant(o.due), t)], ["Late by", ago(t - instant(o.due))], o.queued ? ["Queued", `${o.queued}×`] : null]}>{open(o)}</FactsInsp>; }
     case "changed": {
       const c = item.c, run = c.run;
-      return <FactsInsp icon="changed" kind="Told you" cls="" at={c} rows={[["What", c.text], ["At", when(instant(c.at), t)]]}>
-        {run ? <Btn kbd="↵" onClick={() => { location.hash = runHref(c.workspace, run); }}>Open run</Btn> : null}{open(c)}
+      return <FactsInsp icon="changed" kind="Told you" cls="" at={c} rows={[["What", inline(c.text)], ["At", when(instant(c.at), t)]]}>
+        {run ? <Btn kbd="↵" href={runHref(c.workspace, run)}>Open run</Btn> : null}{open(c)}
       </FactsInsp>;
     }
     case "next": { const e = item.e; return <FactsInsp icon="next" kind="Scheduled" cls="" at={e} rows={[["At", when(instant(e.at), t)], ["In", ago(instant(e.at) - t)], ["On", e.what]]}>{runNow(e)}{open(e)}</FactsInsp>; }
     default: {
       const { lane, wake } = item, cls = wakeClass(wake), start = instant(wake.started), end = wake.ended ? instant(wake.ended.at) : null, why = whyOf(wake.ended?.ending), at = { workspace: lane.workspace, loop: lane.name };
       return <FactsInsp icon="run" kind={OUTCOME[cls]} cls={cls === "failed" || cls === "couldnt_run" ? "bad" : cls === "waiting" ? "you" : ""} at={at}
-        rows={[wake.line && ["What", wake.line], ["Run", <code>{wake.run}</code>], ["Method", <code>{lane.calls ?? ""}</code>], ["Woken by", wokenWords(wake.woken_by)], wake.late && ["Due", `${clock(instant(wake.late.due))}${wake.late.away ? ` · runx was off until ${clock(instant(wake.late.away.until))}` : ""}`, "late"], ["Started", when(start, t)], end && ["Took", took((end - start) / 1000)], why && ["Reason", why, "bad"], wake.usage && ["Model", `${tok(wake.usage.tokens.input_tokens)} in · ${tok(wake.usage.tokens.output_tokens)} out · ${tok(wake.usage.tokens.cached_input_tokens ?? 0)} cached`]]}>
-        <Btn kbd="↵" onClick={() => { location.hash = runHref(lane.workspace, wake.run); }}>Open run</Btn>{open(at)}
+        rows={[wake.line && ["What", inline(wake.line)], ["Run", <code>{wake.run}</code>], ["Method", <code>{lane.calls ?? ""}</code>], ["Woken by", wokenWords(wake.woken_by)], wake.late && ["Due", `${clock(instant(wake.late.due))}${wake.late.away ? ` · runx was off until ${clock(instant(wake.late.away.until))}` : ""}`, "late"], ["Started", when(start, t)], end && ["Took", took((end - start) / 1000)], why && ["Reason", inline(why), "bad"], wake.usage && ["Model", `${tok(wake.usage.tokens.input_tokens)} in · ${tok(wake.usage.tokens.output_tokens)} out · ${tok(wake.usage.tokens.cached_input_tokens ?? 0)} cached`]]}>
+        <Btn kbd="↵" href={runHref(lane.workspace, wake.run)}>Open run</Btn>{open(at)}
       </FactsInsp>;
     }
   }

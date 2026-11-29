@@ -15,7 +15,7 @@ export const ASKS: Record<string, string> = { message: "Send", command: "Run", p
 export const MANY: Record<string, string> = { message: "messages", change: "changes", command: "commands", purchase: "purchases", document: "documents", table: "tables", question: "questions", retry: "retries", proposal: "proposals" };
 export const OUTCOME: Record<string, string> = { done: "Done", failed: "Failed", couldnt_run: "Couldn't run", running: "Running", stopped: "Stopped", paused: "Paused", waiting: "Waiting on you", stranded: "Waiting on an older runx", declined: "Declined", superseded: "Superseded", blocked: "Blocked", killed: "Killed", timed_out: "Timed out", deferred: "Deferred" };
 /** What the person said to a request, by runx's word for it. */
-export const SAID: Record<string, string> = { approved: "Approved", declined: "Declined", answered: "Answered", "sent again": "Sent again", "not sent again": "Not sent again" };
+export const SAID: Record<string, string> = { approved: "Approved", declined: "Declined", "changes asked": "Asked for changes", answered: "Answered", "sent again": "Sent again", "not sent again": "Not sent again" };
 export const SERVING: Record<string, string> = { answers: "answers", busy: "busy", starting: "starting", fails: "fails", waiting: "waiting" };
 /** How a loop stands now, as a sentence says it after the loop's name: one phrase for each of runx's states. */
 export const STATE_NOW: Record<LoopSummary["state"], string> = { running: "started", new: "is new", not_ready: "isn't ready", stopped: "is stopped", paused: "is paused", failing: "is failing", couldnt_run: "couldn't run" };

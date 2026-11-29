@@ -1,7 +1,7 @@
 import { render } from "preact-render-to-string";
 import { describe, expect, it } from "vitest";
 
-import { Said } from "./Thread.js";
+import { Said } from "./inline.js";
 
 describe("what runx said back", () => {
   it("draws paragraphs, lists, bold, code and a fenced command, never their markup", () => {

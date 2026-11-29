@@ -126,14 +126,16 @@ export function afterWords(after: RunAfter): string {
 /** Whether a run ended short of completing after the person said yes to it. */
 export const wentWrong = (d: Decided) => d.what.kind === "answer" && d.what.after.as === "ended" && d.what.after.outcome !== "completed" && d.what.said !== "declined";
 /** Whether the person said no: declined, not sent again, or stopped the run. */
-export const saidNo = (d: Decided) => (d.what.kind === "answer" ? d.what.said === "declined" || d.what.said === "not sent again" : d.what.kind === "close" || !d.what.accepted);
+export const saidNo = (d: Decided) => (d.what.kind === "answer" ? d.what.said === "declined" || d.what.said === "not sent again" : d.what.kind === "close" || (!d.what.accepted && !d.what.changes));
+/** Whether the person asked for what was decided to be made again, changed: neither a yes nor a no. */
+export const askedChanges = (d: Decided) => (d.what.kind === "answer" ? d.what.said === "changes asked" : d.what.kind === "proposal" && !!d.what.changes);
 /** A decision as its row reads: what it was, then what the person said and what came of it. */
 export function decidedText(d: Decided): readonly [string, string] {
   if (d.what.kind === "close") return [`${d.what.skill}#${d.what.method}`, "Stopped the run"];
   if (d.what.kind === "proposal") {
     const pr = d.what.proposal.proposal;
     const said = proposedWords(pr.kind);
-    return [proposalTitle(d.loop ?? "", pr), d.what.accepted ? said.accepted : said.declined];
+    return [proposalTitle(d.loop ?? "", pr), d.what.accepted ? said.accepted : d.what.changes ? SAID["changes asked"] : said.declined];
   }
   const r = d.what.waited.request, given = answersGiven(r, d.what.value).join(", ");
   const said = [SAID[d.what.said] ?? d.what.said, given].filter(Boolean).join(": ");
@@ -237,7 +239,7 @@ export const answerOf = (value: Record<string, { option?: string; text?: string 
   Object.fromEntries(Object.entries(value).filter(([, given]) => given && (given.option || given.text?.trim())).map(([id, given]) => [id, { ...(given.option ? { option: given.option } : {}), ...(given.text?.trim() ? { text: given.text.trim() } : {}) }]));
 
 /** The answers a request takes: each binds an approval in runx.resume.v1, or closes the run. The first is the one A answers. */
-export type Option = { readonly label: string; readonly primary?: boolean; readonly close?: true; readonly approval?: (reason?: string) => Omit<Approval, "request_digest"> };
+export type Option = { readonly label: string; readonly primary?: boolean; readonly close?: true; readonly changes?: true; readonly approval?: (reason?: string) => Omit<Approval, "request_digest"> };
 /** The connector an approval asks to connect, where its payload names one. */
 export const connectorOf = (r: Request): string | undefined => {
   const given = r.kind === "approval" ? r.gate.payload : undefined;

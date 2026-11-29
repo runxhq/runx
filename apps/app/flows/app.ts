@@ -5,7 +5,7 @@ import { expect, test as base, type Locator, type Page } from "@playwright/test"
 export type Situation = "mixed" | "quiet" | "trouble" | "heavy" | "fresh";
 export const SITUATIONS: readonly Situation[] = ["mixed", "quiet", "trouble", "heavy", "fresh"];
 
-/** `takes` draws the fixture as a runx reached over its relay answers: each command that long on its way, in ms. */
+/** `takes` draws the fixture as a runx reached over its relay answers: each read and command that long on its way, in ms. */
 export const test = base.extend<{ open: (situation: Situation, hash?: string, takes?: number) => Promise<void> }>({
   page: async ({ page }, use) => {
     const said: string[] = [];

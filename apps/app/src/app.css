@@ -3,15 +3,13 @@
 
 
 :root {
-  /* The gutter, one for every screen: each column starts and ends its words this far from its edges, a screen's title,
-     a chart's labels, a table's rows, a list's lines and a page's words alike. A line that lights under the pointer
+  /* The gutter: each column starts and ends its words this far from its edges. One for the page, where a screen's
+     title, a chart's labels, a loop's head and a table's rows all start; a sheet laid over the page sets its own,
+     tighter, so what's on it sits nearer its edge and reads as nearer the eye. A line that lights under the pointer
      reaches `--inset` from the edges, and keeps its words on the gutter. */
-  --gut: 22px; --inset: calc(var(--gut) - 10px);
-  /* The ground of what holds rows, the chart's lanes and the list under its heading: white at a fifth of its strength
-     on the page's own. A shade, never a solid fill: white is for headings and for paper. */
-  --body: color-mix(in oklch, var(--panel) 20%, var(--bg));
+  --gut: 28px; --inset: calc(var(--gut) - 10px);
   color-scheme: light;
-  --bg: oklch(97.4% 0.003 85); --side: oklch(95.2% 0.004 85); --panel: oklch(100% 0 0); --raise: oklch(96.4% 0.003 85); --desk: oklch(96.2% 0.004 85);
+  --bg: oklch(97.4% 0.003 85); --side: oklch(95.2% 0.004 85); --panel: oklch(100% 0 0); --raise: oklch(96.4% 0.003 85); --desk: oklch(98.8% 0.002 85);
   --line: oklch(89% 0.004 85); --hair: oklch(93.4% 0.003 85);
   --text: oklch(21% 0.006 70); --sec: oklch(41% 0.006 70); --mut: oklch(53% 0.006 70); --faint: oklch(76% 0.005 70); --mark: oklch(66% 0.006 70);
   --orange: oklch(70% 0.19 46); --orange-ink: oklch(52% 0.18 40); --orange-soft: oklch(95.5% 0.032 62); --wait: oklch(89.5% 0.075 64); --waited: oklch(94.5% 0.034 66); --on-orange: oklch(21% 0.03 50);
@@ -19,6 +17,8 @@
   --paper: oklch(100% 0 0); --paper-line: oklch(88.5% 0.004 85); --term: oklch(21% 0.006 70); --term-ink: oklch(94% 0.004 85);
   --pop: oklch(21% 0.006 70); --pop-ink: oklch(96% 0.004 85); --pop-line: transparent;
   --shadow: 0 1px 2px oklch(20% 0.01 70 / 0.05), 0 10px 24px -14px oklch(20% 0.01 70 / 0.2);
+  /* What a sheet or a bar casts upward onto what it lies over. */
+  --lift: 0 -1px 2px oklch(20% 0.01 70 / 0.05), 0 -10px 24px -12px oklch(20% 0.01 70 / 0.24);
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --lab: 188px; --under: var(--panel);
@@ -26,7 +26,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: oklch(16.4% 0.004 70); --side: oklch(13.6% 0.004 70); --panel: oklch(19.6% 0.004 70); --raise: oklch(23% 0.005 70); --desk: oklch(15% 0.004 70);
+    --bg: oklch(16.4% 0.004 70); --side: oklch(13.6% 0.004 70); --panel: oklch(19.6% 0.004 70); --raise: oklch(23% 0.005 70); --desk: oklch(18% 0.004 70);
     --line: oklch(28% 0.005 70); --hair: oklch(24% 0.005 70);
     --text: oklch(95% 0.004 85); --sec: oklch(77% 0.006 85); --mut: oklch(64% 0.006 85); --faint: oklch(41% 0.006 85); --mark: oklch(54% 0.006 85);
     --orange: oklch(72% 0.18 47); --orange-ink: oklch(79% 0.15 54); --orange-soft: oklch(29% 0.055 50); --wait: oklch(41% 0.09 52); --waited: oklch(29% 0.045 52); --on-orange: oklch(18% 0.03 50);
@@ -34,11 +34,12 @@
     --paper: oklch(23% 0.005 70); --paper-line: oklch(31% 0.005 70); --term: oklch(12% 0.004 70); --term-ink: oklch(91% 0.004 85);
     --pop: oklch(27% 0.005 70); --pop-ink: oklch(96% 0.004 85); --pop-line: oklch(36% 0.005 70);
     --shadow: 0 12px 28px -14px oklch(0% 0 0 / 0.7);
+    --lift: 0 -10px 24px -12px oklch(0% 0 0 / 0.75);
   }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: oklch(16.4% 0.004 70); --side: oklch(13.6% 0.004 70); --panel: oklch(19.6% 0.004 70); --raise: oklch(23% 0.005 70); --desk: oklch(15% 0.004 70);
+  --bg: oklch(16.4% 0.004 70); --side: oklch(13.6% 0.004 70); --panel: oklch(19.6% 0.004 70); --raise: oklch(23% 0.005 70); --desk: oklch(18% 0.004 70);
   --line: oklch(28% 0.005 70); --hair: oklch(24% 0.005 70);
   --text: oklch(95% 0.004 85); --sec: oklch(77% 0.006 85); --mut: oklch(64% 0.006 85); --faint: oklch(41% 0.006 85); --mark: oklch(54% 0.006 85);
   --orange: oklch(72% 0.18 47); --orange-ink: oklch(79% 0.15 54); --orange-soft: oklch(29% 0.055 50); --wait: oklch(41% 0.09 52); --waited: oklch(29% 0.045 52); --on-orange: oklch(18% 0.03 50);
@@ -46,6 +47,7 @@
   --paper: oklch(23% 0.005 70); --paper-line: oklch(31% 0.005 70); --term: oklch(12% 0.004 70); --term-ink: oklch(91% 0.004 85);
   --pop: oklch(27% 0.005 70); --pop-ink: oklch(96% 0.004 85); --pop-line: oklch(36% 0.005 70);
   --shadow: 0 12px 28px -14px oklch(0% 0 0 / 0.7);
+  --lift: 0 -10px 24px -12px oklch(0% 0 0 / 0.75);
 }
 
 * { box-sizing: border-box; }
@@ -80,6 +82,12 @@ kbd { font: 500 10.5px var(--mono); padding: 1px 5px; border-radius: 4px; backgr
 @keyframes spin { to { rotate: 360deg; } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-top-color: color-mix(in oklch, var(--text) 18%, transparent); border-right-color: var(--text); } .shim { animation: none; background: none; color: var(--sec); } }
 @keyframes pulse { 50% { opacity: 0.3; } }
+/* Where words come once they're read: a quiet bar about their size, which breathes only once the read has taken a
+   moment, so a quick one never flickers. */
+.reading { display: inline-block; max-width: 100%; height: 0.75em; border-radius: 4px; vertical-align: -0.04em; background: color-mix(in oklch, var(--text) 7%, transparent); animation: pulse 1.6s ease-in-out 0.5s infinite; }
+:is(.facts, .legend, .crumbs) > .reading { margin-block: 0.35em; }
+.reading.tile.xl { width: 40px; height: 40px; border-radius: 10.5px; vertical-align: 0; }
+@media (prefers-reduced-motion: reduce) { .reading { animation: none; } }
 span.tile, img.tile { width: 16px; height: 16px; border-radius: 4.5px; flex: none; display: inline-grid; place-items: center; min-width: auto; background: oklch(54% 0.075 var(--hue, 60)); color: #fff; font: 600 8.5px/1 var(--mono); letter-spacing: -0.02em; }
 span.tile.md, img.tile.md, .row > .tile, .mlist .tile { width: 28px; height: 28px; border-radius: 7.5px; font-size: 11.5px; }
 span.tile.lg, img.tile.lg { width: 34px; height: 34px; border-radius: 9px; font-size: 13px; }
@@ -115,6 +123,8 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .facts dd.bad { color: var(--bad); }
 .facts dd.late { color: var(--amber); }
 .facts code { font-size: 11.5px; }
+/* A word of runx's marked as code is still its sentence's: a reason in red stays red throughout. */
+.facts dd:is(.bad, .late) code { color: inherit; }
 .blk { padding-top: 18px; }
 .blk > h3 { font-size: 11.5px; font-weight: 500; color: var(--mut); margin-bottom: 9px; }
 .conn-setup { display: grid; gap: 14px; container-type: inline-size; }
@@ -264,9 +274,16 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .ruler::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / calc(100% / var(--ticks, 24)) 100%; }
 .week .ruler { --ticks: 28; }
 .lane:not(.use):hover { background: color-mix(in oklch, var(--text) 3%, transparent); }
-.lanes { max-height: 300px; overflow: auto; }
-.lane { position: relative; z-index: 1; height: 29px; border-top: 1px solid var(--hair); }
-.dense .lane { height: 21px; }
+/* A chart shows whole lanes, never part of one: `--rows` of them, each `--lh` high. More than that scroll, and the
+   edge fades where more are: at the foot while any are below, at the head once any have gone above. */
+.lanes { max-height: calc(var(--lh) * var(--rows)); overflow: auto; }
+@property --fade-head { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-foot { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes lanes-edge { from { --fade-head: 0px; --fade-foot: 28px; } 8% { --fade-head: 28px; } 92% { --fade-foot: 28px; } to { --fade-head: 28px; --fade-foot: 0px; } }
+@supports (animation-timeline: scroll()) {
+  .lanes { mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-head), #000 calc(100% - var(--fade-foot)), transparent); animation: lanes-edge auto linear both; animation-timeline: scroll(self); }
+}
+.lane { position: relative; z-index: 1; height: var(--lh); border-top: 1px solid var(--hair); }
 .ll { display: flex; align-items: center; gap: 8px; min-width: 0; height: 100%; padding: 0 11px 0 12px; }
 .lane .ll .chip { height: 17px; padding: 0 5px; font-size: 10.5px; }
 .lane .ll .dot { width: 6px; height: 6px; }
@@ -299,12 +316,18 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .lane.use em { font: 400 10.5px var(--mono); color: var(--mut); }
 .area { position: absolute; inset: 7px 0 0; width: 100%; height: calc(100% - 7px); fill: color-mix(in oklch, var(--text) 30%, transparent); }
 
-.work { display: grid; grid-template-columns: 404px minmax(0, 1fr); min-height: 0; margin-top: var(--gut); border-top: 1px solid var(--line); }
+.work { display: grid; grid-template-columns: 404px minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--line); }
+/* A sheet's own gutter: Today's work and the item beside it, and a loop's work. */
+.work, .page.loop .lbody { --gut: 18px; --inset: calc(var(--gut) - 10px); }
 .list { overflow: auto; border-right: 1px solid var(--line); padding: 2px 0 40px; }
 .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 11px; align-items: center; width: calc(100% - 2 * var(--inset)); margin: 0 var(--inset); padding: 8px 10px; border-radius: 9px; }
 .row:hover { background: color-mix(in oklch, var(--text) 4%, transparent); }
 .row.gone { opacity: 0; translate: 14px 0; transition: opacity 0.16s ease, translate 0.16s ease; }
 .row, .btn, .side nav a, .sloops a, .seg button, a.tr, .entry, .mlist a, .levels button, .cmd, .round, .tpl button { transition: background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease; }
+/* A press answers the moment it lands, before what it asked for has: what's pressed goes a shade deeper at once. */
+:is(.row, .btn, .side nav a, .sloops a, .seg button, a.tr, .entry, .mlist a, .levels button, .cmd, .tpl button, .lane a.ll, .tally button, .step button, .lhd button, .im a.rec):active:not(:disabled) { background: color-mix(in oklch, var(--text) 9%, transparent); transition-duration: 0s; }
+.btn.go:active:not(:disabled) { background: color-mix(in oklch, var(--orange) 80%, var(--text)); }
+.btn.ink:active:not(:disabled) { background: color-mix(in oklch, var(--text) 76%, var(--panel)); }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 input:focus-visible { outline: 0; }
 .row.on { background: var(--panel); box-shadow: 0 0 0 1px var(--line), var(--shadow); }
@@ -332,16 +355,13 @@ input:focus-visible { outline: 0; }
 .row.child .ic { width: 13px; height: 13px; }
 .row.child::before { content: ""; position: absolute; left: -17px; top: -3px; bottom: -3px; border-left: 1px solid var(--line); }
 
-/* The window: its head, and under it only the item. What the person can do with the item is in the head, at its
-   end, the answer they'd most likely give last. The head keeps room for what the item is before what can be done
-   with it; a reason's field gives way first. */
-.insp { container: insp / inline-size; display: grid; grid-template-columns: minmax(280px, 1fr) minmax(0, auto); grid-template-rows: var(--hd) minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--panel); }
+/* The window: its head, the item, and at its foot what the person can do with it. */
+.insp { container: insp / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--hd) minmax(0, 1fr) auto; min-width: 0; min-height: 0; background: var(--panel); }
 .insp.none { place-items: center; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }
 .insp.none::before { content: ""; grid-area: 1 / 1; place-self: start stretch; box-sizing: border-box; height: var(--hd); border-bottom: 1px solid var(--hair); }
 .nil { grid-area: 1 / 1; }
 .nil img { width: 44px; opacity: 0.1; filter: grayscale(1); }
 .ih { grid-area: 1 / 1; display: flex; align-items: center; gap: 18px; min-width: 0; height: var(--hd); padding: 0 var(--gut); border-bottom: 1px solid var(--hair); }
-@media (min-width: 1440px) { @container insp (max-width: 900px) { .im > a:not(.ll) { display: none; } .age i { display: none; } } }
 .ih .back { display: none; }
 .ik { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
 .ik.you { color: var(--orange-ink); }
@@ -354,6 +374,10 @@ input:focus-visible { outline: 0; }
 .im a.ll > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .im a:hover { color: var(--text); text-decoration: underline; }
 .age { flex: none; margin-left: auto; }
+/* The way to the record of the run behind an item: a quiet press at the head's end, in words a person knows. */
+.im a.rec { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 26px; margin-right: -8px; padding: 0 8px 0 9px; border-radius: 7px; color: var(--sec); font-weight: 500; }
+.im a.rec:hover { background: var(--raise); color: var(--text); text-decoration: none; }
+.im a.rec .ic { width: 12px; height: 12px; }
 .age i { font-style: normal; }
 .age b { font: 600 12px var(--mono); color: var(--orange-ink); }
 /* A long item scrolls; what's beside it keeps its place while it does, and scrolls by itself when it's the longer. */
@@ -406,8 +430,13 @@ input:focus-visible { outline: 0; }
 /* The person's answer among a round's calls: theirs by its colour, as in a loop's history. */
 .trail li.said code { color: var(--orange-ink); font-weight: 600; }
 .trail li.said em { color: var(--text); }
-.if { grid-area: 1 / 2; display: flex; flex-direction: row-reverse; align-items: center; gap: 8px; min-width: 0; padding-right: var(--gut); border-bottom: 1px solid var(--hair); }
-.if .reason { flex: 0 1 260px; min-width: 0; }
+/* The window's foot: a white bar along its bottom edge, a layer over the item, which scrolls under it. The answer
+   most likely given is at the right end, where the eye finishes and `A` gives it, the others before it; a reason's
+   field takes the room left of them, as a reply's box does, and on a narrow window takes a line of its own over them.
+   Words the foot says in place of answers start at its left. */
+.if { grid-area: 3 / 1; position: relative; z-index: 1; display: flex; flex-direction: row-reverse; flex-wrap: wrap-reverse; align-items: center; gap: 8px; min-width: 0; min-height: 60px; padding: 12px var(--gut); background: var(--panel); border-top: 1px solid var(--paper-line); box-shadow: var(--lift); }
+.if .reason { flex: 1 1 220px; min-width: 0; }
+.if > em { margin-right: auto; }
 .reason { flex: 1; min-width: 180px; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; outline: 0; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
 .reason:focus { box-shadow: inset 0 0 0 1.5px var(--text); }
 
@@ -503,7 +532,7 @@ input:focus-visible { outline: 0; }
 .brief { color: var(--sec); line-height: 1.55; white-space: pre-line; text-wrap: pretty; }
 .gt { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; height: 22px; font-size: 11.5px; color: var(--mut); --n: 8; }
 .gt .hist { max-width: none; }
-.start { margin-top: var(--gut); padding: 2px 20px 40px; border-top: 1px solid var(--line); overflow: auto; }
+.start { padding: 2px 20px 40px; border-top: 1px solid var(--line); overflow: auto; }
 .start .sh { padding-left: 8px; }
 .tpl { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; padding: 4px 8px; }
 .tpl button { display: grid; gap: 8px; align-content: start; padding: 16px; border-radius: 12px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
@@ -514,12 +543,13 @@ input:focus-visible { outline: 0; }
 .tpl .ms .ic { margin-left: auto; }
 
 /* The day, drawn straight on the page: no card, lines edge to edge. */
-.tl { margin: 0; background: none; border-radius: 0; box-shadow: none; overflow: visible; --pad: 14px; --lab: calc(188px + var(--pad)); --end: 0px; --under: var(--body); }
+.tl { margin: 0; background: none; border-radius: 0; box-shadow: none; overflow: visible; --pad: var(--gut); --lab: calc(188px + var(--pad)); --end: var(--gut); --under: var(--bg); }
 .tl-head, .lane { padding-right: var(--end); }
 .tl-head { height: 24px; }
 .tl .ll { padding-left: var(--pad); }
 .tl .ruler span { border-left: 0; padding-left: 5px; }
 .tl.week .ruler span { border-left: 1px solid var(--line); }
+.tl .lane { border-top-color: var(--line); }
 .tl .track { background-image: linear-gradient(to right, color-mix(in oklch, var(--line) 72%, transparent) 1px, transparent 1px); }
 .tl .now { left: calc(var(--lab) + (100% - var(--lab) - var(--end)) * var(--p)); }
 .tl .now b { top: 3px; }
@@ -540,16 +570,17 @@ input:focus-visible { outline: 0; }
 /* The counts keep to one line: one with no room on it is left off whole, the last of them first. */
 .dayline .tally { max-height: 26px; overflow: hidden; justify-content: flex-end; font-size: 12.5px; }
 .dayline .seg { flex: none; }
-/* The chart is one rounded piece set in from the page's edges by the gutter, with the same air under it: its ground
-   is a shade of the page's, so it's told from the page by its line and its corners and never stands as a white slab
-   over the sheet. Its foot, what the model read and wrote, is a shade deeper: the chart's own sum, not an empty lane. */
-.chart { position: relative; margin: 0 var(--gut); border-radius: 12px; background: var(--body); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
+/* The chart is drawn straight on the page, as round 9 draws it: no card, its lanes edge to edge, its labels on the
+   page's gutter with the title. Its foot, what the model read and wrote, is a shade deeper, the chart's own sum, and
+   the sheet starts right under it. */
+.chart { position: relative; }
 .tl-head { height: var(--head); }
 .tl .ruler span { align-items: center; padding-bottom: 0; }
 .tl .now { top: 0; }
 .tl .now b { top: 3px; translate: calc(-100% * var(--p)) 0; }
 .tl .future { top: var(--head); }
-.tl:not(.dense) .lane:not(.use) { height: 32px; }
+.tl { --lh: 32px; --rows: 9; }
+.tl.dense { --lh: 21px; --rows: 14; }
 .tl:not(.dense) .track > .mk:not(.you):not(.flag):not(.lead) { height: 14px; margin-top: -7px; }
 .lane.use { height: 42px; }
 .lane.use .ll b { display: flex; align-items: baseline; gap: 8px; }
@@ -557,13 +588,15 @@ input:focus-visible { outline: 0; }
 /* The model's use has a taller row than a loop's lane, so its bars have room over them: they stand on the chart's
    foot, and the hours' lines run down through the row as they do through every lane. Its words sit in the row's
    middle, a touch above it, since the sheet's edge under the row reads closer than the lane's line over it. */
-.tl .lane.use { height: 64px; border-top-color: var(--line); background: color-mix(in oklch, var(--text) 2.5%, transparent); }
+.tl .lane.use { height: 64px; border-top-color: var(--line); background: color-mix(in oklch, var(--side) 70%, var(--bg)); }
 .tl .lane.use .ll { gap: 2px; padding-bottom: 4px; }
 .tl .lane.use .area { inset: 18px 0 0; height: calc(100% - 18px); }
-/* The sheet is one piece: what waits on the person and, beside it, the item picked from it, under one head. The head
-   is a band of one height with one line under it from edge to edge: the list's heading before the divide and the
-   item's own after it, on one centre line and in one hand. */
-.work { --hd: 48px; background: var(--panel); border-top-color: var(--line); position: relative; z-index: 2; }
+/* The sheet is one piece: what waits on the person and, beside it, the item picked from it, under one head. It lies
+   over the chart, on the white of what's theirs to act on and casting up onto the chart, as a loop's page lies over
+   its days: the work comes forward and the day stays behind it. The head is a band of one height with one line under
+   it from edge to edge: the list's heading before the divide and the item's own after it, on one centre line and in
+   one hand. */
+.work { --hd: 48px; background: var(--panel); border-top-color: var(--line); box-shadow: var(--lift); position: relative; z-index: 2; }
 .list { padding-top: 0; }
 /* The list's heading: what waits on the person and, beside it, their history. Each is a press, and the one open is
    in ink. It stays at the list's top, each section's own heading under it. */
@@ -582,11 +615,7 @@ input:focus-visible { outline: 0; }
 .lhd .past:hover { background: var(--raise); color: var(--text); }
 .lhd .past.on { background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); }
 .lhd button.none b { background: color-mix(in oklch, var(--text) 8%, transparent); color: var(--mut); }
-/* Only the list's heading is white. Everything under it, the work and the news alike, is on one ground, the same the
-   chart is on. That lands it halfway between the heading over it and the window's canvas beside it, light and dark,
-   so the list reads as neither. */
-.work .list { background: var(--body); }
-.list .sh { position: sticky; top: var(--hd); z-index: 2; padding: 14px var(--gut) 8px; background: var(--body); }
+.list .sh { position: sticky; top: var(--hd); z-index: 2; padding: 14px var(--gut) 8px; background: var(--panel); }
 .quiet { padding: 8px var(--gut); font-size: 12.5px; color: var(--mut); }
 .quiet.bad { color: var(--bad); }
 .list .more { display: flex; align-items: center; gap: 6px; margin: 10px var(--inset) 0; padding: 7px 10px; font-size: 12px; color: var(--mut); }
@@ -667,8 +696,10 @@ input:focus-visible { outline: 0; }
 }
 .lc { --head: 38px; }
 .lc .tl-head .seg button { height: 22px; padding: 0 8px; font-size: 11.5px; }
-.lc .lanes { max-height: 336px; }
-.lc.mid .lane:not(.use) { height: 26px; }
+/* A loop's 7 and 14 days are shown whole; its 28 scroll, 16 at a time. */
+.lc { --rows: 14; }
+.lc.mid { --lh: 26px; }
+.lc.dense { --rows: 16; }
 .lc.mid .track > .mk:not(.you):not(.flag):not(.lead) { height: 12px; margin-top: -6px; }
 .lc .lane .ll b { color: var(--sec); font-weight: 400; font-variant-numeric: tabular-nums; }
 .lc .lane.is-today .ll b { color: var(--text); font-weight: 600; }
@@ -678,10 +709,8 @@ input:focus-visible { outline: 0; }
 .lc .now b { top: 10px; }
 .lc .lane.is-today .track::before { content: ""; position: absolute; top: 0; bottom: 0; right: 0; left: calc(var(--p) * 100%); background: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in oklch, var(--text) 4.5%, transparent) 5px 6px); pointer-events: none; }
 .lc .lane.is-today .track::after { content: ""; position: absolute; top: -1px; bottom: -1px; left: calc(var(--p) * 100%); margin-left: -0.25px; border-left: 1.5px solid var(--text); pointer-events: none; }
-.page.loop .lbody { position: relative; z-index: 2; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 16px -12px oklch(20% 0.01 70 / 0.25); }
+.page.loop .lbody { position: relative; z-index: 2; background: var(--panel); border-top: 1px solid var(--line); box-shadow: var(--lift); }
 .page.loop .lmain .blk:first-child, .page.loop .lside .blk:first-child { padding-top: 16px; }
-/* Under the chart, a step clear of it, what the loop asks and its history on a sheet as Today's work is. */
-.page.loop .lbody { margin-top: var(--gut); border-top: 1px solid var(--line); }
 
 /* Text that can be edited where it stands. */
 [hidden] { display: none !important; }
@@ -932,7 +961,7 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 .t-dec.bad .ic, .t-dec.bad span { color: var(--bad); }
 /* What a run asks, drawn where it asks: the paper it has in Today's window, and under it the same answers. */
 .asked { display: grid; gap: 12px; width: 100%; max-width: 700px; }
-.asked .if { grid-area: auto; flex-direction: row; flex-wrap: wrap; padding: 0; border: 0; }
+.asked .if { grid-area: auto; flex-direction: row; flex-wrap: wrap; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 .asked .propose { padding: 18px 20px; }
 .asked .propose .who { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-weight: 600; }
 .asked .propose .who .tile { width: 18px; height: 18px; }
@@ -991,6 +1020,7 @@ ul.plain li { display: flex; align-items: baseline; gap: 8px; min-width: 0; colo
 .round header em { font: 400 11px var(--mono); color: var(--mut); }
 .round header em:first-of-type { margin-left: auto; }
 .round .text { max-width: 720px; margin: 10px 0 6px 32px; font-size: 14px; line-height: 1.55; text-wrap: pretty; }
+.round .text .t-says { max-width: none; gap: 8px; font-size: inherit; line-height: inherit; }
 .round .trail { margin: 8px 0 0 32px; }
 .round .btn { margin: 10px 0 2px 32px; }
 .trail li.view { display: block; padding: 0 0 8px; border-top: 0; }
@@ -1179,13 +1209,6 @@ u.seen { background: var(--mark); }
 #tip .waiting { color: oklch(76% 0.17 50); font-weight: 600; }
 
 /* ---- narrower ---- */
-/* A window too narrow to hold an item's answers in its head keeps them under the item, as a phone does. */
-@media (max-width: 1439px) {
-  .insp { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--hd) minmax(0, 1fr) auto; }
-  .if { grid-area: 3 / 1; flex-direction: row; flex-wrap: wrap; padding: 12px var(--gut); border-bottom: 0; border-top: 1px solid var(--line); }
-  .if .reason { flex: 1; min-width: 180px; }
-  .ib { grid-area: 2 / 1; }
-}
 @media (max-width: 1360px) {
   /* One column: what's beside the item follows it at once, and takes what room is left. */
   .ib { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
@@ -1197,7 +1220,7 @@ u.seen { background: var(--mark); }
   .tr { grid-template-columns: minmax(220px, 1.5fr) minmax(150px, 0.9fr) minmax(180px, 1.2fr) 130px 96px 96px 34px; gap: 0 16px; }
 }
 @media (max-width: 900px) {
-  :root { --gut: 16px; }
+  :root, .work, .page.loop .lbody { --gut: 16px; }
   body { overflow: auto; }
   #app { display: block; height: auto; padding-bottom: 64px; }
   .side { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; flex-direction: row; padding: 6px max(8px, env(safe-area-inset-left, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)); border-right: 0; border-top: 1px solid var(--line); }
@@ -1218,7 +1241,7 @@ u.seen { background: var(--mark); }
   .page.talk { display: grid; height: calc(100dvh - 64px); }
   .ph { flex-wrap: wrap; height: auto; gap: 8px 14px; padding: 16px 16px 12px; }
   .clock { display: none; }
-  .tl { --pad: 10px; --lab: 44px; }
+  .tl { --lab: 50px; }
   .dayline { flex-wrap: wrap; height: auto; gap: 8px 10px; padding: 12px 16px 8px; }
   .lhead2 { padding: 14px 16px 18px; }
   .loop-path { margin-bottom: 12px; }
@@ -1227,7 +1250,7 @@ u.seen { background: var(--mark); }
   .lc .tl-head .ll { display: none; }
   .lc .tl-head { grid-template-columns: minmax(0, 1fr); padding-left: var(--lab); }
   .lc .lane .ll b { display: block; font-size: 10px; }
-  .lc { --lab: 60px; }
+  .lc { --lab: 66px; }
   .lc .lane .ll em, .lc .lane .ll .mon { display: none; }
   /* A loop's history on a phone: when and who, then what it was; how long and what it used are on the run's page. */
   .log li { grid-template-columns: 68px 54px minmax(0, 1fr); gap: 8px; }

@@ -106,7 +106,7 @@ test("a start the conversation proposes is the person's to accept, and its decis
   await t.history.click();
   await t.row("Start weekly-digest").click();
   await expect(t.panel).toContainText("weekly-digest started.");
-  await expect(t.foot.getByRole("button", { name: "Manage weekly-digest" })).toBeVisible();
+  await expect(t.foot.getByRole("link", { name: "Manage weekly-digest" })).toBeVisible();
 });
 
 test("a removal the conversation proposes is the person's to accept, and its decision names the loop it removed", async ({ page, open }) => {
@@ -241,4 +241,75 @@ test("a count of the day is there while it counts something, and pressed narrows
   await ran.click();
   await expect(lanes).toHaveCount(every);
   await expect(rows).toHaveCount(all);
+});
+
+test("runx's words keep their marks in the window as in the row, and ↵ opens the run the window offers", async ({ page, open }) => {
+  await open("mixed");
+  const t = today(page);
+  await t.row("deps-audit").click();
+  await expect(t.picked.locator(".rm em code")).toHaveText("api.osv.dev");
+  await expect(t.panel.locator(".facts dd.bad code")).toHaveText("api.osv.dev");
+  const told = t.row("pull request #480");
+  await told.click();
+  await expect(told.locator("em b")).toHaveText("#480");
+  await expect(t.panel.locator(".facts dd b")).toHaveText("#480");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#run\//);
+});
+
+test("what a model made is asked to change in the person's words, never without them, and History keeps them", async ({ page, open }) => {
+  await open("mixed");
+  const t = today(page), ask = t.foot.getByRole("button", { name: "Ask for changes" }), box = t.foot.locator(".reason");
+  // A payment and a batch's send are no model's draft: only a yes or a no.
+  await t.row("AUD 1,240.00").click();
+  await expect(t.head).toContainText("Purchase");
+  await expect(ask).toHaveCount(0);
+  await t.row("Dana Whitlock").click();
+  await expect(ask).toHaveCount(0);
+  // The pull request an issue's turn opened is.
+  await t.row("Reject overlapping dock windows").click();
+  await ask.click();
+  // With no words yet, nothing is sent: the box asks for them.
+  await expect(box).toBeFocused();
+  await expect(box).toHaveAttribute("placeholder", "What should change?");
+  await expect(t.row("Reject overlapping dock windows")).toHaveCount(1);
+  await box.fill("Keep the 5-minute buffer between windows");
+  await ask.click();
+  await expect(t.toast).toContainText("Asked for changes");
+  // What made it makes it again with their words, and it waits on them again.
+  const again = t.row("Reject overlapping dock windows");
+  await expect(again).toHaveCount(1);
+  await again.click();
+  await expect(t.panel).toContainText("I made it again as you asked: Keep the 5-minute buffer between windows");
+  await t.history.click();
+  const decided = t.row("Reject overlapping dock windows");
+  await expect(decided).toContainText("Asked for changes");
+  await decided.click();
+  await expect(t.head).toContainText("Asked for changes");
+  await expect(t.panel).toContainText("What you asked to change");
+  await expect(t.panel).toContainText("Keep the 5-minute buffer between windows");
+});
+
+test("a proposed change is asked to change in the person's words, and goes back to what made it", async ({ page, open }) => {
+  await open("mixed");
+  const t = today(page);
+  await t.row("Change support").click();
+  await t.foot.locator(".reason").fill("Make it AUD 1,000, not 500");
+  await t.foot.getByRole("button", { name: "Ask for changes" }).click();
+  await expect(t.toast).toContainText("Asked for changes");
+  // What proposed it proposes it again with their words.
+  const again = t.row("Change support");
+  await expect(again).toHaveCount(1);
+  await again.click();
+  await expect(t.panel).toContainText("I proposed it again as you asked: Make it AUD 1,000, not 500");
+  await t.history.click();
+  await t.row("Change support").click();
+  await expect(t.head).toContainText("Asked for changes");
+  await expect(t.panel).toContainText("Your words went back to what proposed it, to propose it again with them.");
+  await expect(t.panel).toContainText("Make it AUD 1,000, not 500");
+  // They went back: runx has them, and the turn of its that took them is the one that proposed it again.
+  await page.locator("a.cmd").click();
+  const turn = page.locator(".thread .t-turn").last();
+  await expect(turn).toContainText("Make it AUD 1,000, not 500");
 });

@@ -24,19 +24,21 @@ export function Tile({ name, mark, src, cls = "" }: { readonly name: string; rea
 
 export const Chip = ({ text, cls = "" }: { readonly text: string; readonly cls?: string }) => <span class={`chip ${cls}`}>{text}</span>;
 
-/** A row of Facts: a label, its value, and the value's class; a falsy row is left out. */
+/** A row of Facts: a label, its value, and the value's class; a falsy row is left out. A value in pieces, as runx's
+    words with their marks are, reads as one line. */
 export type Fact = readonly [ComponentChildren, ComponentChildren, string?] | false | null | undefined | "" | 0;
 export function Facts({ rows }: { readonly rows: readonly Fact[] }) {
-  return <dl class="facts">{rows.filter((row): row is Exclude<Fact, false | null | undefined | "" | 0> => !!row).map(([label, value, cls]) => [<dt>{label}</dt>, <dd class={cls}>{value}</dd>])}</dl>;
+  return <dl class="facts">{rows.filter((row): row is Exclude<Fact, false | null | undefined | "" | 0> => !!row).map(([label, value, cls]) => [<dt>{label}</dt>, <dd class={cls}>{Array.isArray(value) ? <span>{value}</span> : value}</dd>])}</dl>;
 }
 
 export const Block = ({ label, children }: { readonly label: ComponentChildren; readonly children?: ComponentChildren }) => <section class="blk"><h3>{label}</h3>{children}</section>;
 
-export function Btn({ children, onClick, cls = "", kbd, title, disabled, type = "button" }: { readonly children: ComponentChildren; readonly onClick?: () => void; readonly cls?: string; readonly kbd?: string; readonly title?: string; readonly disabled?: boolean; readonly type?: "button" | "submit" }) {
-  return <button type={type} class={`btn ${cls}`} title={title} disabled={disabled} onClick={onClick}>
-    {toChildArray(children).map((child, index) => typeof child === "string" || typeof child === "number" ? <span class="button-label" key={index}>{child}</span> : child)}
-    {kbd && <kbd>{kbd}</kbd>}
-  </button>;
+/** A button, or with `href` a link drawn as one: what goes somewhere is a link, so it opens in a new tab as any link
+    does and what it leads to is read the moment the pointer is on it. */
+export function Btn({ children, onClick, href, cls = "", kbd, title, disabled, type = "button" }: { readonly children: ComponentChildren; readonly onClick?: () => void; readonly href?: string; readonly cls?: string; readonly kbd?: string; readonly title?: string; readonly disabled?: boolean; readonly type?: "button" | "submit" }) {
+  const inside = [toChildArray(children).map((child, index) => typeof child === "string" || typeof child === "number" ? <span class="button-label" key={index}>{child}</span> : child), kbd && <kbd>{kbd}</kbd>];
+  if (href) return <a class={`btn ${cls}`} href={href} title={title}>{inside}</a>;
+  return <button type={type} class={`btn ${cls}`} title={title} disabled={disabled} onClick={onClick}>{inside}</button>;
 }
 
 /** A button that asks once before it acts: the first press says what it will do, the second does it. A refusal
@@ -65,3 +67,6 @@ export const StateDot = ({ loop }: { readonly loop?: LoopSummary }) => <i class=
 /** A screen whose view couldn't be read and has nothing kept: its title, and runx's words for why. */
 export const Unread = ({ title, error, cls = "" }: { readonly title: string; readonly error?: string; readonly cls?: string }) =>
   <section class={`page ${cls}`}><header class="ph"><h1>{title}</h1></header>{error ? <p class="unread">{error}</p> : null}</section>;
+
+/** Where words will be once they're read: a quiet bar of about their width, so nothing moves when they come. */
+export const Reading = ({ w = "8em", cls = "" }: { readonly w?: string; readonly cls?: string }) => <i class={`reading ${cls}`} style={w ? { width: w } : undefined} aria-hidden="true" />;

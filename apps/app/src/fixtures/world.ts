@@ -168,9 +168,9 @@ const STRANDED = "an earlier runx started it while an act of its was under way, 
     of its question or, where it takes them, words of the person's own, and every required one answered. */
 /** What an answer said, in runx's word for it (`Said::label`): a decision approved or declined, a retry sent again or
     not, anything else answered. */
-function saidOf(asked: Request, entry: { readonly approved?: boolean; readonly value?: unknown }): string {
+function saidOf(asked: Request, entry: { readonly approved?: boolean; readonly changes?: string; readonly value?: unknown }): string {
   if (entry.approved === true) return "approved";
-  if (entry.approved === false) return "declined";
+  if (entry.approved === false) return entry.changes ? "changes asked" : "declined";
   const retry = (entry.value as { retry?: unknown } | undefined)?.retry;
   if (asked.kind === "retry" || typeof retry === "boolean") return retry === false ? "not sent again" : "sent again";
   return "answered";
@@ -328,6 +328,15 @@ export class World {
       if (open.length) Object.assign(run, { outcome: "waiting", waitFrom: Math.min(...open.map((q) => q.since)), end: null, waited: undefined });
       else { const last = Math.max(...run.requests.map((q) => q.decided!.at)); Object.assign(run, { outcome: "done", waited: [Math.min(...run.requests.map((q) => q.since)), last], end: last + 0.4 }); }
     }
+  }
+  /** A request made again in `run` after the person asked `q` for changes: what it asks, as the model says it made it
+      again, waiting on them from now. */
+  private again(run: (typeof this.runs)[number], q: RawRequest, said: string) {
+    const again = { ...q, id: `${q.id}.again`, digest: hex(prng(q.digest + said), 16), since: this.now, said, decided: undefined } as RawRequest & { runId?: string };
+    again.runId = run.id;
+    run.requests.push(again);
+    this.raw.requests.push(again);
+    this.settle();
   }
   /** Where a run's request sits, as runx addresses it: the step that asked, and its place among the run's requests. */
   private addressOf(q: RawRequest): string {
@@ -629,7 +638,9 @@ export class World {
   private waitingRequest(q: RawRequest): WaitingRequest {
     return {
       since: this.iso(q.since), ...(q.said ? { said: q.said } : {}), trail: this.trail(q),
-      waited: { address: this.addressOf(q), request: this.request(q), request_digest: `sha256:${q.digest}` },
+      // What a model's turn made can be asked to change: the pull request an issue's turn opened and the line reflect
+      // would remember. A batch's sends are its script's, and a payment or a command is no model's draft.
+      waited: { address: this.addressOf(q), request: this.request(q), request_digest: `sha256:${q.digest}`, ...(q.what.type === "change" || q.what.type === "memory" ? { changes: true } : {}) },
       notice: noticeOf("waits", this.wsOf(q.loop ?? ""), this.runOf(q)?.id, this.addressOf(q), q.digest),
       ...(q.limits ? { limits: q.limits.map(({ label, used, add, of, unit }): Limit => ({ label, used, adds: add ?? 0, of, ...(unit ? { unit } : {}) })) } : {}),
       ...(q.uses ? { through: { connector: q.uses.connector, operation: ({ message: "message.send", change: "pull.create", purchase: "pay", retry: "message.send" } as Record<string, string>)[q.what.type] ?? q.what.type } } : {}),
@@ -683,7 +694,7 @@ export class World {
       if (!d || !entry) continue;
       if (q.kind === "proposal") {
         const { by, proposal } = this.proposed(q);
-        out.push({ workspace: this.wsOf(by), loop: by, at: this.iso(d.at), by: PERSON, what: { kind: "proposal", accepted: entry.approved === true, ...(d.reason ? { words: d.reason } : {}), proposal } });
+        out.push({ workspace: this.wsOf(by), loop: by, at: this.iso(d.at), by: PERSON, what: { kind: "proposal", accepted: entry.approved === true, ...(d.reason ? { words: d.reason } : {}), ...(entry.changes ? { changes: true } : {}), proposal } });
         continue;
       }
       const run = this.runOf(q);
@@ -1076,10 +1087,13 @@ export class World {
         const words: string[] = [];
         for (const [q, entry] of entries) {
           const first = Object.values((entry?.value ?? {}) as Record<string, { option?: string; text?: string }>)[0];
-          const label = !entry ? "Stopped" : entry.approved === true ? q.options[0].label : entry.approved === false ? q.options.find((o) => o.id === "decline")?.label ?? "Declined"
+          if (entry?.changes && !this.waitingRequest(q).waited.changes) throw new Refused(`${this.addressOf(q)} can't be asked to change: only a call a model made itself can be. Decline it, or edit it before approving`);
+          const label = !entry ? "Stopped" : entry.changes ? "Asked for changes" : entry.approved === true ? q.options[0].label : entry.approved === false ? q.options.find((o) => o.id === "decline")?.label ?? "Declined"
             : q.what.type === "retry" ? q.options[0].label : first?.option ?? first?.text ?? q.options[0].label;
           q.decided = { at: this.now, label, ...(entry?.reason ? { reason: entry.reason } : {}), entry };
           if (entry?.approved === true && q.what.type === "memory") this.remember(q.what, entry.revise, q.digest);
+          // Asked for changes, what made it makes it again in the same run, and it waits on the person again.
+          if (entry?.changes) this.again(run, q, `I made it again as you asked: ${entry.changes}`);
           // runx keeps an answer, never a close: a run the person stopped has no mark of an answer.
           if (entry) words.push(saidOf(this.request(q), entry));
         }
@@ -1163,8 +1177,21 @@ export class World {
           : proposed.kind === "start" ? (tool === "proposal_accept" ? `started ${proposed.loop} as ${proposal.loop}'s run proposed` : `declined starting ${proposed.loop}: it stays as it is`)
           : proposed.kind === "remove" ? (tool === "proposal_accept" ? `removed ${proposed.loop} as ${proposal.loop}'s run proposed; its record stays` : `declined removing ${proposed.loop}: it stays`)
           : tool === "proposal_accept" ? `changed ${changes?.name} as proposed` : `declined the change to ${changes?.name}`;
-        q.decided = { at: this.now, label: tool === "proposal_accept" ? q.options[0].label : "Declined", entry: { approved: tool === "proposal_accept", ...(a.why ? { reason: a.why } : {}) } };
-        this.raw.decisions.push({ loop: loop!.name, at: this.now, said: tool === "proposal_accept" ? "accepted" : "declined", n: 1 });
+        // Changes asked of a change or a new loop answer it so, and go back to what made it, which proposes it again.
+        const asks = tool === "proposal_decline" && typeof a.changes === "string" && a.changes.trim() ? a.changes.trim() : undefined;
+        if (asks && proposed.kind !== "change" && proposed.kind !== "new_loop") throw new Refused("only a proposed change or a new loop can be asked to change: accept or decline this one");
+        if (asks) {
+          // The answer and the message to what made it land together: the person's words go where the proposing
+          // loop's messages go, and its turn proposes it again.
+          const to = proposal.loop === CONVERSATION ? CONVERSATION : proposal.loop, m = { loop: to, who: "you", text: asks, at: this.now + this.raw.messages.filter((x) => x.at >= this.now).length / 600 };
+          this.raw.messages.push(m); this.take(m);
+          said = proposed.kind === "new_loop" ? `asked runx to propose the new loop ${proposed.name} again, changed as you said` : `asked runx to propose ${proposal.loop}'s change again, changed as you said`;
+          // The turn the words started proposes it again, as a new proposal.
+          const turn = this.runs.filter((r) => r.loop === to).at(-1);
+          if (turn) this.again(turn, q, `I proposed it again as you asked: ${asks}`);
+        }
+        q.decided = { at: this.now, label: tool === "proposal_accept" ? q.options[0].label : asks ? "Asked for changes" : "Declined", ...(asks ? { reason: asks } : {}), entry: { approved: tool === "proposal_accept", ...(a.why ? { reason: a.why } : {}), ...(asks ? { changes: asks } : {}) } };
+        this.raw.decisions.push({ loop: loop!.name, at: this.now, said: tool === "proposal_accept" ? "accepted" : asks ? "changes asked" : "declined", n: 1 });
         break;
       }
       case "seen": this.raw.seen_through = this.minutes(a.through); said = `seen through ${a.through}`; break;
@@ -1187,8 +1214,8 @@ export class World {
 
 /** The fixtures as a Source: reads fold the world, commands change it, and
     every command moves every view. */
-/** `takes` is how long a command is on its way there and back, in milliseconds: a runx reached over its relay answers
-    in a moment, never at once, and what a screen shows meanwhile is drawn only when there's a meanwhile. */
+/** `takes` is how long a read or a command is on its way there and back, in milliseconds: a runx reached over its relay
+    answers in a moment, never at once, and what a screen shows meanwhile is drawn only when there's a meanwhile. */
 export function fixtureSource(key: string, today?: Date, takes = 0): Source & { world: World } {
   const world = new World(key, today);
   const watchers = new Map<string, Set<() => void>>();
@@ -1196,6 +1223,7 @@ export function fixtureSource(key: string, today?: Date, takes = 0): Source & { 
     kind: "fixtures",
     world,
     async read<T>(address: string): Promise<readonly T[]> {
+      if (takes) await new Promise((arrived) => setTimeout(arrived, takes));
       const url = new URL(address.replace(/^runx:\/\//, "http://runx/"));
       const [kind, ...rest] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
       const view = url.host !== "runx" ? null

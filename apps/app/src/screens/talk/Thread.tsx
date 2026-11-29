@@ -22,31 +22,9 @@ import { CallRow, Nested } from "../today/Exhibit.js";
 import { useHistory } from "../today/history.js";
 import { Asked, AskedProposal } from "../today/Inspector.js";
 import { decidedText, saidNo, wentWrong, type DecidedItem } from "../today/requests.js";
-import { inline } from "../../ui/inline.js";
+import { inline, Said } from "../../ui/inline.js";
 
 type Of = { readonly workspace: string; readonly lanes: readonly ScheduleLane[] };
-
-/** What runx said back: paragraphs, lists, **bold** and `code`, which is all a reply carries, and a command set apart
-    between ``` fences. Never markup of its own. A fence closes at a line of backticks alone, so one a model closed
-    with fewer still ends. */
-export function Said({ text }: { readonly text: string }) {
-  // Lines gather into paragraphs, and lines that start as a list's do into lists; a blank line ends either.
-  const blocks: ({ readonly list?: "ul" | "ol"; readonly code?: true; readonly lines: string[] })[] = [];
-  let fenced = false;
-  for (const line of text.trim().split("\n")) {
-    if (fenced) { if (/^\s*`+\s*$/.test(line)) fenced = false; else blocks.at(-1)!.lines.push(line); continue; }
-    if (/^\s*```/.test(line)) { fenced = true; blocks.push({ code: true, lines: [] }); continue; }
-    const item = /^\s*(?:([-*])|\d+[.)])\s+(.*)$/.exec(line), list = item ? (item[1] ? "ul" : "ol") : undefined, last = blocks.at(-1);
-    if (!line.trim()) blocks.push({ lines: [] });
-    else if (last && !last.code && last.list === list && (list || last.lines.length || !blocks.at(-2))) last.lines.push(item ? item[2] : line);
-    else blocks.push({ list, lines: [item ? item[2] : line] });
-  }
-  return <div class="t-says">{blocks.filter((block) => block.lines.length).map((block) => {
-    if (block.code) return <pre><code>{block.lines.join("\n")}</code></pre>;
-    if (block.list) { const items = block.lines.map((line) => <li>{inline(line)}</li>); return block.list === "ul" ? <ul>{items}</ul> : <ol>{items}</ol>; }
-    return <p>{block.lines.flatMap((line, i) => (i ? [<br />, ...inline(line)] : inline(line)))}</p>;
-  })}</div>;
-}
 
 /** A step of a turn's progress that isn't a call: what happened, in words, beside what came of it and when. How it
     stands (`cls`) marks it: done, `going`, `wait` on the person, or `bad`. */
@@ -226,7 +204,7 @@ export function Answer({ workspace, lanes, message, decided }: Of & { readonly m
     <Work workspace={workspace} loop={a.loop} run={a.run} wake={wake} said={instant(message.at)} answering={answering} reply={a.as === "replied" ? a.text : undefined} replied={a.as === "replied" ? a.at : undefined} />
     <Woke workspace={workspace} lanes={lanes} run={a.run} />
     {/* A run the person stopped ended as they meant it to: only one that failed reads as trouble. */}
-    {a.as === "replied" ? <Said text={a.text} /> : a.as === "unanswered" ? <p class={`t-none${wake && wakeClass(wake) === "done" ? "" : " bad"}`}>{a.why}</p> : null}
+    {a.as === "replied" ? <Said text={a.text} /> : a.as === "unanswered" ? <p class={`t-none${wake && wakeClass(wake) === "done" ? "" : " bad"}`}>{inline(a.why)}</p> : null}
     <Decisions items={decided} />
     <Asks workspace={workspace} run={a.run} />
   </div>;
@@ -299,5 +277,5 @@ export function Thread({ workspace, lanes, messages, sending, asks }: Of & { rea
     it's the last of them (`answered`), which carries the run's one answer. */
 export function Told({ workspace, lanes, message, answered = true }: Of & { readonly message: LoopMessage; readonly answered?: boolean }) {
   const { now } = useApp(), by = message.by.kind;
-  return <li class="msg told"><time>{when(instant(message.at), now.value)}</time><span class="who">{by === "person" ? "you" : by === "run" ? "runx" : by}</span><div><p>{message.text}</p>{answered ? <Answer workspace={workspace} lanes={lanes} message={message} /> : null}</div></li>;
+  return <li class="msg told"><time>{when(instant(message.at), now.value)}</time><span class="who">{by === "person" ? "you" : by === "run" ? "runx" : by}</span><div><p>{by === "person" ? message.text : inline(message.text)}</p>{answered ? <Answer workspace={workspace} lanes={lanes} message={message} /> : null}</div></li>;
 }

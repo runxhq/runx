@@ -4,6 +4,9 @@ import type { Page } from "@playwright/test";
 
 import { expect, test, to } from "./app.js";
 
+/** A loop's row on Loops, pressed on its name as a person does: a mark in the row's day opens that run on Today. */
+const openLoop = (page: Page, name: string) => page.locator("a.tr").filter({ hasText: name }).locator(".lname").click();
+
 /** The Loop setup from Reflect's page, with its brief and reader filled. */
 async function aNewLoop(page: Page) {
   await page.locator(".mlist .row").filter({ hasText: "reflect" }).click();
@@ -26,7 +29,7 @@ async function aNewLoop(page: Page) {
 
 test("a loop's page says what it's for, how it's checked and revised, and when its job is over", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   const goal = page.locator(".lside .blk").filter({ has: page.getByRole("heading", { name: "What it's for" }) });
   await expect(goal).toContainText("Five positive replies a fortnight, from people who fit.");
   await expect(goal).toContainText("cold-outreach#measure over 14d");
@@ -36,7 +39,7 @@ test("a loop's page says what it's for, how it's checked and revised, and when i
 
 test("what's told to a loop is in its History at once, in the person's words, with the run that takes it", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   const log = page.locator("section.page.loop .log").last(), box = page.getByPlaceholder("Talk to outreach");
   // The box says who answers, as runx says it: this loop's method answers no message, so runx does, about it.
   await expect(page.locator(".lmain .composer .c-who")).toHaveText("runx answers, about outreach");
@@ -52,19 +55,19 @@ test("what's told to a loop is in its History at once, in the person's words, wi
 
 test("a loop's latest runs say how they've ended since one ended otherwise, and a run of another method names it", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "deps-audit" }).click();
+  await openLoop(page, "deps-audit");
   const runs = page.locator("section.page.loop .blk").filter({ hasText: "Its last 10 runs" });
   await expect(runs.locator("dt").first()).toHaveText("Last 3");
   await expect(runs.locator("dd.bad").first()).toContainText(/^Failed · since /);
   // outreach's history has the run of its prepare method a turn of the conversation started.
   await page.evaluate(() => { location.hash = "#loops"; });
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   await expect(page.locator("section.page.loop .log .wake code").filter({ hasText: "prepare" })).toHaveCount(1);
 });
 
 test("a run's page draws the run each skill call started under that call, two of one skill apart", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   await page.locator("section.page.loop .log .wake a").filter({ hasText: "Done" }).last().click();
   const qualify = page.locator(".rounds .round").filter({ hasText: "qualify" });
   // Memory read twice in one step: each read's run under its own call, never merged into one.
@@ -77,7 +80,7 @@ test("a run's page draws the run each skill call started under that call, two of
 
 test("with nothing typed there's nothing to send", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   await expect(page.locator("section.page.loop .log li").first()).toBeVisible();
   const before = await page.locator("section.page.loop .log li.told").count();
   await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
@@ -87,7 +90,7 @@ test("with nothing typed there's nothing to send", async ({ page, open }) => {
 
 test("Run now starts a run the loop's History shows running", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "inbox-brief" }).click();
+  await openLoop(page, "inbox-brief");
   const log = page.locator("section.page.loop .log").last(), runs = log.locator("li:not(.msg):not(.dec)");
   await expect(runs.first()).toBeVisible();
   const before = await runs.count();
@@ -201,7 +204,7 @@ test("a draft survives a reload, resumes from Loops and can be discarded", async
 
 test("an edit to a loop's brief is on its page once saved", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "weekly-digest" }).click();
+  await openLoop(page, "weekly-digest");
   await page.locator(".lacts").getByRole("button", { name: "Edit" }).click();
   const sheet = page.locator(".pal.sheet"), brief = sheet.getByPlaceholder(/What it's for/);
   await expect(brief).not.toHaveValue("");
@@ -213,7 +216,7 @@ test("an edit to a loop's brief is on its page once saved", async ({ page, open 
 
 test("a notice opens its named action with the loop and notice inputs", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   await page.getByRole("button", { name: "Draft for Jordan" }).click();
   const sheet = page.getByRole("dialog", { name: "Run prepare on outreach" });
   await expect(sheet.getByRole("textbox", { name: /^Lead\b/i })).toHaveValue("Jordan Example");
@@ -226,7 +229,7 @@ test("a notice opens its named action with the loop and notice inputs", async ({
 
 test("a loop keeps the active authority and budget until the person starts the saved revision", async ({ page, open }) => {
   await open("mixed", "#loops");
-  await page.locator("a.tr").filter({ hasText: "outreach" }).click();
+  await openLoop(page, "outreach");
   const buttons = page.locator(".lacts");
   await buttons.getByRole("button", { name: "Edit", exact: true }).click();
   const sheet = page.locator(".pal.sheet");

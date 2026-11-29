@@ -46,8 +46,12 @@ test("a turn at work says what it's doing now, and lists its work as it does it"
   await expect(steps.nth(1)).toContainText("Its run started");
   await expect(steps.nth(2)).toContainText("runx/memory#index");
   await expect(steps.last()).toContainText("Thinking");
-  // The way to Talk to runx says a turn is at work, from every screen.
-  await expect(page.locator(".side .cmd .spin")).toBeVisible();
+  // The way to Talk to runx says a turn is at work from every other screen, quietly, as a loop at work says it. In the
+  // conversation the turn says it itself.
+  await expect(page.locator(".side .cmd .dot")).toHaveCount(0);
+  await page.getByRole("link", { name: /^Today/ }).click();
+  await expect(page.locator(".side .cmd .dot.live")).toBeVisible();
+  await expect(page.locator(".side .cmd .spin")).toHaveCount(0);
   // On a call, the line names the call the turn made and what it acts on; what that call's own run does is listed under
   // it.
   await open("heavy", "#talk");
@@ -137,6 +141,8 @@ test("what's said is in the thread the moment it's sent, and the box is clear fo
   // A runx reached over its relay takes a moment to say it has the words.
   await open("quiet", "#talk", 900);
   const box = page.getByPlaceholder("Talk to runx"), turns = page.locator(".thread .t-turn");
+  // The thread is read over the relay too: what's been said comes first.
+  await expect(turns.first()).toBeVisible();
   const before = await turns.count();
   await box.fill("how did deps-audit go?");
   await page.keyboard.press("Enter");

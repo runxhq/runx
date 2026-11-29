@@ -4,7 +4,7 @@
    beside the list's heading: each decision with what they said and how its
    run stands since, by day. A runx with no loops yet offers the skills that
    ship one. */
-import type { RefObject } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { useApp, useCore } from "../../store/app.js";
@@ -22,7 +22,7 @@ import { ago, clock, dayAfter, dayDate, dayLabel, dayStart, hour, instant, longD
 import { behind } from "../../store/views.js";
 import { useHistory } from "./history.js";
 import { Inspector, isGoing, leaving } from "./Inspector.js";
-import { asked, asks, changedFields, counted, decidedOf, decidedText, exhibitOf, loopsOf, noticesOf, rowText, runOf, saidNo, setupConnectors, todayItems, unreadyTitle, waits, wentWrong, type DecidedItem, type Item, type Listed } from "./requests.js";
+import { asked, askedChanges, asks, changedFields, counted, decidedOf, decidedText, exhibitOf, loopsOf, noticesOf, rowText, runOf, saidNo, setupConnectors, todayItems, unreadyTitle, waits, wentWrong, type DecidedItem, type Item, type Listed } from "./requests.js";
 import { SetupMarks } from "../../ui/connector.js";
 import { inline } from "../../ui/inline.js";
 
@@ -112,14 +112,14 @@ function Row({ item }: { readonly item: Listed }) {
   }
   // A loop's name, as its title or under its time, is drawn as the person knows it: a code name, or Talk to runx.
   const { nameOf } = useCore(), loopName = (workspace: string, name: string, tag?: "em") => <LoopName workspace={workspace} name={name} tag={tag} />;
-  let ic: preact.JSX.Element, title: preact.JSX.Element, sub: string | null | undefined, right: string, under: preact.JSX.Element | string | null | undefined = null, cls: string = item.type;
+  let ic: preact.JSX.Element, title: preact.JSX.Element, sub: ComponentChildren, right: string, under: preact.JSX.Element | string | null | undefined = null, cls: string = item.type;
   if (item.type === "group") { const run = item.run; ic = <LoopTile workspace={run.workspace} name={run.loop ?? skillOf(run.skill)} />; title = run.loop ? loopName(run.workspace, run.loop) : <b class="nm">{run.skill}</b>; const kind = exhibitOf(run.requests[0].waited.request); sub = `${ASKS[kind]} ${run.requests.length} ${MANY[kind]} · ${run.skill}#${run.method}`; right = ago(t - instant(run.requests[0].since)); }
   else if (item.type === "request") { const r = item.q.waited.request, [words, what] = rowText(r, !!item.group, item.q.trail); const named = setupConnectors(r); ic = named.length ? <span class="ri cri"><SetupMarks names={named} /></span> : <span class="ri"><Icon name={exhibitOf(r)} /></span>; title = <b>{words}</b>; sub = what; right = ago(t - instant(item.q.since)); under = item.group || !item.run.loop ? null : loopName(item.run.workspace, item.run.loop, "em"); cls = `request ${exhibitOf(r)}${item.group ? " child" : ""}`; }
   else if (item.type === "proposal") { const p = item.p, pr = p.proposal.proposal; ic = <span class="ri"><Icon name="proposal" /></span>; title = <b>{proposalTitle(p.loop, pr)}</b>; sub = [ASKS.proposal, pr.kind === "new_loop" ? `from ${nameOf(p.workspace, p.loop)}` : changedFields(p).join(", ")].filter(Boolean).join(" · "); right = ago(t - instant(p.proposal.at)); cls = "request proposal"; }
-  else if (item.type === "decided") { const d = item.d, no = saidNo(d), [words, what] = decidedText(d); ic = <span class="ri"><Icon name={no ? "cross" : "check"} /></span>; title = <b>{words}</b>; sub = what; right = clock(instant(d.at)); under = d.loop ? loopName(d.workspace, d.loop, "em") : null; cls = `decided${no ? " no" : ""}${wentWrong(d) ? " bad" : ""}${d.what.kind === "answer" && d.what.after.as === "running" ? " live" : ""}`; }
-  else if (item.type === "unready") { const u = item.u, n = u.loops.length; ic = <span class="ri"><Icon name="failing" /></span>; title = <b>{unreadyTitle(u)}</b>; sub = u.why; right = UNREADY[u.what]; under = !n ? null : n === 1 ? "1 loop" : `${n} loops`; cls = "failing"; }
-  else if (item.type === "failing") { ic = <span class="ri"><Icon name="failing" /></span>; title = loopName(item.f.workspace, item.f.loop); sub = item.f.why; right = `${item.f.in_a_row}×`; under = item.f.paused ? STATE.paused : when(instant(item.f.since), t); }
-  else { ic = <span class="ri"><Icon name="overdue" /></span>; title = loopName(item.o.workspace, item.o.loop); sub = item.o.why; right = clock(instant(item.o.due)); under = item.o.queued ? `${item.o.queued}×` : null; }
+  else if (item.type === "decided") { const d = item.d, no = saidNo(d), [words, what] = decidedText(d); ic = <span class="ri"><Icon name={askedChanges(d) ? "proposal" : no ? "cross" : "check"} /></span>; title = <b>{words}</b>; sub = what; right = clock(instant(d.at)); under = d.loop ? loopName(d.workspace, d.loop, "em") : null; cls = `decided${no ? " no" : ""}${wentWrong(d) ? " bad" : ""}${d.what.kind === "answer" && d.what.after.as === "running" ? " live" : ""}`; }
+  else if (item.type === "unready") { const u = item.u, n = u.loops.length; ic = <span class="ri"><Icon name="failing" /></span>; title = <b>{unreadyTitle(u)}</b>; sub = inline(u.why); right = UNREADY[u.what]; under = !n ? null : n === 1 ? "1 loop" : `${n} loops`; cls = "failing"; }
+  else if (item.type === "failing") { ic = <span class="ri"><Icon name="failing" /></span>; title = loopName(item.f.workspace, item.f.loop); sub = inline(item.f.why); right = `${item.f.in_a_row}×`; under = item.f.paused ? STATE.paused : when(instant(item.f.since), t); }
+  else { ic = <span class="ri"><Icon name="overdue" /></span>; title = loopName(item.o.workspace, item.o.loop); sub = inline(item.o.why); right = clock(instant(item.o.due)); under = item.o.queued ? `${item.o.queued}×` : null; }
   const going = isGoing(item.id);
   return <button type="button" class={`row ${cls}${on ? " on" : ""}${going ? " gone" : ""}`} data-id={item.id} onClick={pick}>
     {ic}<span class="rm">{title}{sub && <em>{sub}</em>}</span><span class="rr"><b>{right}</b>{typeof under === "string" ? <em>{under}</em> : under}</span>
@@ -294,8 +294,9 @@ function Day({ today, month, bare }: { readonly today: TodayView; readonly month
   // drawing settles. With nothing asked of them, nothing is picked: what runs told them and what's next are theirs to
   // open, never put before them as work.
   const first = history ? past[0] : rows.find(asks);
-  // A pick that names a run or an answer waits for it to be read, and is never swapped for another item meanwhile.
-  const held = !!ran || !!sel?.startsWith("r:") || (!!named && reading);
+  // A pick that names a run or an answer waits for it to be read, and is never swapped for another item meanwhile:
+  // a decision picked in History, too, while the weeks that may hold it are read.
+  const held = !!ran || !!sel?.startsWith("r:") || (!!named && reading) || (history && reading && !!sel && !item);
   if (!item && first && sel !== first.id && !held) queueMicrotask(() => { if (ui.today.sel.peek() === sel) ui.today.sel.value = first.id; });
   if (!held) item ??= first;
   // A pick made from outside the list, a mark on the chart or another screen, may be a row out of sight: the list

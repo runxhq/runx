@@ -16,6 +16,7 @@ import { ConnectorChip, ConnectorRow } from "../../ui/connector.js";
 import { Elapsed } from "../../ui/live.js";
 import { callBad, callGoing, callMs, callWait, stepAddressOf, stepCalls, targetOf } from "../../ui/runs.js";
 import { instant, ms, num, took, when } from "../../ui/time.js";
+import { inline } from "../../ui/inline.js";
 import { content, diffLines, money, unmapped } from "./requests.js";
 
 /** Bumped when the person resets their edits, so each edited field starts again from the request's own words. */
@@ -131,8 +132,8 @@ export function Nested({ under, address, row = (c) => <CallRow c={c} /> }: { rea
     still going (`live`), one under way counts its time as it goes: in a run that ended, a call that never settled
     stopped with it. */
 export const CallRow = ({ c, live = false }: { readonly c: Call; readonly live?: boolean }) => <>
-  <li class={callBad(c) ? "bad" : callWait(c) ? "wait" : live && callGoing(c) ? "going" : ""}><code>{targetOf(c)}</code><span>{c.subject ?? ""}</span><em>{c.served ? <ConnectorChip name={c.served.connector} cls="sm" /> : null}{c.result ?? ("reason" in c.outcome ? c.outcome.reason : "")}</em><i>{live && callGoing(c) ? <Elapsed since={instant(c.started)} /> : ms(callMs(c))}</i></li>
-  {c.served?.passed?.map((passed) => <li key={passed.connector} class="passed"><span><ConnectorChip name={passed.connector} cls="sm" />passed over: {passed.why}</span></li>)}
+  <li class={callBad(c) ? "bad" : callWait(c) ? "wait" : live && callGoing(c) ? "going" : ""}><code>{targetOf(c)}</code><span>{c.subject ?? ""}</span><em>{c.served ? <ConnectorChip name={c.served.connector} cls="sm" /> : null}{c.result ?? ("reason" in c.outcome ? c.outcome.reason : "changes" in c.outcome ? `Asked for changes: ${c.outcome.changes}` : "")}</em><i>{live && callGoing(c) ? <Elapsed since={instant(c.started)} /> : ms(callMs(c))}</i></li>
+  {c.served?.passed?.map((passed) => <li key={passed.connector} class="passed"><span><ConnectorChip name={passed.connector} cls="sm" />passed over: {inline(passed.why)}</span></li>)}
 </>;
 
 /** What a call returned, where its record keeps it: rows as a table, anything else as it is. */

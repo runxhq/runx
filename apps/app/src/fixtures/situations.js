@@ -168,7 +168,7 @@ const LOOPS = [
     inputs: { lockfile: "~/work/quaywise/api/pnpm-lock.yaml" },
     authority: ["files: pnpm-lock.yaml, read", "http: api.osv.dev"],
     limits: [], watches: [],
-    fails: { from: D(-2, 2), told: D(-1, 8, 10), failure: { decided_by: "runx", reason: "api.osv.dev answered 503 three times in 40 s", next: "tomorrow 02:00" } },
+    fails: { from: D(-2, 2), told: D(-1, 8, 10), failure: { decided_by: "runx", reason: "`api.osv.dev` answered 503 three times in 40 s", next: "tomorrow 02:00" } },
     records: [{ view: "table", name: "findings", rows: 3 }] },
   { name: "weekly-digest", calls: "content-package#draft", state: "running",
     brief: "A Friday note to customers: what shipped this week, from the changelog and merged pull requests.",
@@ -460,7 +460,7 @@ const base = {
     { loop: "runx", who: "you", text: "what's overdue, and why", at: H(16, 39) }],
   changed: [
     { loop: "outreach", what: "4 messages sent, each read back from gmail", at: H(9, 14) },
-    { loop: "issues", what: "pull request #480 merged by jchen", at: H(10, 48) },
+    { loop: "issues", what: "pull request **#480** merged by jchen", at: H(10, 48) },
     { loop: "payables", what: "INV-2288 paid, AUD 310.00, read back from link", at: H(8, 45) },
     { loop: "support", what: "31 requests answered, 2 routed to you", at: H(16, 20) },
     { loop: "releases", what: "started by your message", at: H(12, 40) },

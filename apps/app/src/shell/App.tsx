@@ -48,6 +48,7 @@ function Guard({ children }: { readonly children: ComponentChildren }) {
 function Shell() {
   const { ui } = useApp(), { today, isConversation, homeOf } = useCore(), route = ui.route.value;
   useAddress();
+  useReadAhead();
   useKeys();
   // The conversation isn't one of the person's loops: an address of it as one opens Talk to runx.
   const talking = (route.name === "loop" || route.name === "setup") && isConversation(route.workspace, route.id);
@@ -91,31 +92,118 @@ function Shell() {
   </>;
 }
 
-/** The address bar and the screen in step; the theme and a phone's open detail on the page itself. */
+/** What the app keeps of a place in the person's history: which it is, and on a phone the item open over its list,
+    by what the screen picks it by, with Today's tab it was open on, so a decision opens again in History. */
+type Place = { readonly place?: string; readonly picked?: string | true; readonly tab?: "now" | "history" };
+const placeHere = () => (history.state ?? {}) as Place;
+/** Where a phone draws a picked item over its list, as the page's layout does below 900 px. */
+const phone = () => matchMedia("(max-width: 900px)").matches;
+
+/** Each scrolled part of the screen drawn now, by where it is in the screen, and how far it's scrolled. */
+function scrolled(): [string, number][] {
+  const pathOf = (el: Element) => {
+    const steps: string[] = [];
+    for (let at: Element | null = el; at?.parentElement && at.tagName !== "MAIN"; at = at.parentElement) steps.unshift(`:nth-child(${[...at.parentElement.children].indexOf(at) + 1})`);
+    return `main > ${steps.join(" > ")}`;
+  };
+  return [...document.querySelectorAll("main *")].filter((el) => el.scrollTop > 0).map((el) => [pathOf(el), el.scrollTop]);
+}
+/** Scrolls the screen as it was kept, again each time more of what it scrolls over is drawn, however long that takes to
+    be read, until each part is where it was. The person scrolling, pressing or going elsewhere first ends it: where
+    they are then is theirs. */
+function rescroll(kept: readonly [string, number][]) {
+  let left = kept;
+  const ends = ["wheel", "touchstart", "pointerdown", "keydown", "hashchange"] as const;
+  const drawn = new MutationObserver(() => apply());
+  const stop = () => { drawn.disconnect(); for (const end of ends) removeEventListener(end, stop, true); };
+  const apply = () => {
+    left = left.filter(([path, top]) => { const el = document.querySelector(path); if (el) el.scrollTop = top; return !el || Math.abs(el.scrollTop - top) > 1; });
+    if (!left.length) stop();
+  };
+  const main = document.querySelector("main");
+  if (main) drawn.observe(main, { childList: true, subtree: true, characterData: true });
+  for (const end of ends) addEventListener(end, stop, { capture: true, passive: true });
+  requestAnimationFrame(apply);
+}
+
+/** The address bar and the screen in step; the theme and a phone's open detail on the page itself. Each place in the
+    person's history keeps where they were in it: Back and Forward return them there, scrolled as they left it, with a
+    phone's item still open, and a place newly opened starts at its top. On a phone an open item is a place of its own,
+    so Back closes it before it leaves the screen. Talk to runx keeps its own place, at its newest turn. */
 function useAddress() {
   const { ui } = useApp();
+  // What a phone's open item is picked by, on the screen it's open on: Memory's entry, else Today's item.
+  const picking = () => (ui.route.peek().name === "memory" ? ui.memory.entry : ui.today.sel);
   useEffect(() => {
+    const places = new Map<string, [string, number][]>();
+    // A place in history where a phone's item was open opens that item again.
+    const reopen = () => {
+      const { picked, tab } = placeHere(), open = phone() && !!picked;
+      if (open && tab && ui.route.peek().name !== "memory") ui.today.tab.value = tab;
+      if (open && typeof picked === "string") picking().value = picked;
+      ui.picked.value = open;
+    };
+    reopen();
+    const name = () => { const here = placeHere(); if (here.place) return here.place; const place = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`; history.replaceState({ ...here, place }, ""); return place; };
+    let at = name();
     // Where the person was when they went to talk to runx is where Esc takes them back.
     let last = location.hash;
     const moved = () => {
+      // The screen drawn is still the one left: what the new address draws comes after this.
+      places.set(at, scrolled());
+      at = name();
       const next = parseRoute(location.hash);
       if (next.name === "talk" && parseRoute(last).name !== "talk") ui.talk.from.value = last;
       last = location.hash;
-      ui.route.value = next; ui.run.round.value = 0; ui.picked.value = false;
+      ui.route.value = next; ui.run.round.value = 0; reopen();
+      const kept = places.get(at);
+      if (kept?.length && next.name !== "talk") rescroll(kept);
     };
+    // Back or Forward within a screen: a phone's item closed or opened again.
+    const stepped = reopen;
     addEventListener("hashchange", moved);
+    addEventListener("popstate", stepped);
     // A notification clicked while the app is open says where to go.
     const told = (event: MessageEvent) => { const open = (event.data as { open?: string } | null)?.open; if (open) location.hash = open; };
     navigator.serviceWorker?.addEventListener("message", told);
-    return () => { removeEventListener("hashchange", moved); navigator.serviceWorker?.removeEventListener("message", told); };
+    return () => { removeEventListener("hashchange", moved); removeEventListener("popstate", stepped); navigator.serviceWorker?.removeEventListener("message", told); };
   }, []);
   const theme = ui.theme.value, picked = ui.picked.value;
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
-  useEffect(() => { document.body.classList.toggle("picked", picked); }, [picked]);
+  const was = useRef(picked);
+  useEffect(() => {
+    document.body.classList.toggle("picked", picked);
+    const changed = was.current !== picked;
+    was.current = picked;
+    if (!changed || !phone()) return;
+    const here = placeHere();
+    if (picked && !here.picked) {
+      const tab = ui.route.peek().name === "memory" ? undefined : ui.today.tab.peek();
+      history.pushState({ ...here, picked: picking().peek() ?? true, ...(tab ? { tab } : {}) }, "");
+    }
+    else if (!picked && here.picked) history.back();
+  }, [picked]);
+}
+
+/** What a link leads to is read the moment the person points at it, presses it or tabs to it, so by the time the press
+    lands its page is usually there to draw. It's held a moment, as anything drawn is, and let go. */
+function useReadAhead() {
+  const { views } = useApp();
+  useEffect(() => {
+    const ahead = (event: Event) => {
+      const href = (event.target as Element | null)?.closest?.("a[href^='#']")?.getAttribute("href");
+      if (!href) return;
+      const to = parseRoute(href), address = to.name === "loop" || to.name === "setup" ? uri.loop(to.workspace, to.id) : to.name === "run" ? uri.run(to.workspace, to.id) : null;
+      if (address) views.hold(address)();
+    };
+    const kinds = ["pointerover", "pointerdown", "focusin"] as const;
+    for (const kind of kinds) document.addEventListener(kind, ahead, { passive: true });
+    return () => { for (const kind of kinds) document.removeEventListener(kind, ahead); };
+  }, [views]);
 }
 
 /** The keyboard: ⌘K or / goes to Talk to runx, the box ready; T turns the lights; on Today, J and K walk the list, A
-    answers, R runs now. While a fixture is drawn, a digit draws the fixture of that place. */
+    answers, R runs now, ↵ opens the item's run. While a fixture is drawn, a digit draws the fixture of that place. */
 function useKeys() {
   const { ui, fixtures } = useApp(), { today } = useCore();
   useEffect(() => {
@@ -135,7 +223,11 @@ function useKeys() {
       else if (k === "k" || k === "arrowup") go(Math.max(i - 1, 0));
       else if (k === "arrowleft" || k === "arrowright") ui.today.at.value += k === "arrowleft" ? -1 : 1;
       else if (k === "a") (document.querySelector(".if .btn.go") as HTMLElement | null)?.click();
-      else if (k === "r") { const button = [...document.querySelectorAll(".if .btn")].find((b) => b.querySelector("kbd")?.textContent === "R"); (button as HTMLElement | undefined)?.click(); }
+      else if (k === "r" || (k === "enter" && !(event.target as Element).closest?.("button, a"))) {
+        // A press the window's foot offers by its key: R runs now, ↵ opens what the item leads to.
+        const button = [...document.querySelectorAll<HTMLElement>(".if .btn")].find((b) => b.querySelector("kbd")?.textContent === (k === "r" ? "R" : "↵"));
+        if (button) { event.preventDefault(); button.click(); }
+      }
       else if (k === "escape") ui.picked.value = false;
     };
     document.addEventListener("keydown", key);

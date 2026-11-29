@@ -130,12 +130,12 @@ function tipOf(tip: Tip, t: number, nameOf: Runx["nameOf"]) {
       <div>{`${clock(start)}${end && clock(end) !== clock(start) ? ` to ${clock(end)}` : ""} · ${wokenWords(wake.woken_by)}`}</div>,
       wake.late && <div class="late">{`due ${clock(instant(wake.late.due))}${wake.late.away ? ` · runx was off until ${clock(instant(wake.late.away.until))}` : ""}`}</div>,
       <div class={cls}>{OUTCOME[cls]}{cls === "waiting" && wake.waiting_since ? ` · ${ago(t - instant(wake.waiting_since))}` : end ? ` · ${took((end - start) / 1000)}` : ""}</div>,
-      why && <div class="bad">{why}</div>,
+      why && <div class="bad">{inline(why)}</div>,
       wake.usage && <div class="dim">{`${tok(wake.usage.tokens.input_tokens)} in · ${tok(wake.usage.tokens.output_tokens)} out`}</div>,
     ];
   }
   if (tip.coming) return [<b>{tip.coming.name}</b>, <div>{`${when(instant(tip.coming.at), t)} · ${tip.coming.what}`}</div>];
-  if (tip.couldnt) return [<b>{tip.couldnt.name}<span>{clock(instant(tip.couldnt.at))}</span></b>, <div class="couldnt_run">{OUTCOME.couldnt_run}</div>, <div class="bad">{tip.couldnt.why}</div>];
+  if (tip.couldnt) return [<b>{tip.couldnt.name}<span>{clock(instant(tip.couldnt.at))}</span></b>, <div class="couldnt_run">{OUTCOME.couldnt_run}</div>, <div class="bad">{inline(tip.couldnt.why)}</div>];
   if (tip.answer) return [<b>You<span>{clock(instant(tip.answer.at))}</span></b>, <div>{SAID[tip.answer.said] ?? tip.answer.said}{tip.answer.n > 1 ? ` ×${tip.answer.n}` : ""}</div>];
   if (tip.proposal) return [<b>{KIND.proposal}<span>{clock(instant(tip.proposal.proposal.at))}</span></b>, <div>{proposalTitle(tip.proposal.loop, tip.proposal.proposal.proposal)}</div>, <div class="waiting">Waits on you</div>];
   return null;

@@ -81,7 +81,7 @@ export type Args = {
   loop_retry: LoopRef;
   loop_skip: LoopRef;
   proposal_accept: LoopRef & { readonly proposal: string; readonly authority?: string };
-  proposal_decline: LoopRef & { readonly proposal: string; readonly why?: string };
+  proposal_decline: LoopRef & { readonly proposal: string; readonly why?: string; readonly changes?: string };
   seen: { readonly through: string; readonly workspace?: string };
   /** Ends an open run where it stands, as the person: what it already changed stays changed, and its loop wakes again. */
   run_close: { readonly workspace: string; readonly run: string };

@@ -1,28 +1,32 @@
 /* One run: where it came from, how long its model and calls took and what
    it waited on the person, each round's calls and what the model wrote, what
    each round sent the model and the receipt. */
+import type { ComponentChildren } from "preact";
+
 import { SetupWait } from "../forms/SetupConnections.js";
 import { useApp, useCore, useView } from "../store/app.js";
 import { pickToday } from "../store/ui.js";
 import { uri, type Call, type Finding, type RunView, type Sent, type Step } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
-import { Block, Btn, Chip, Facts, Unread } from "../ui/kit.js";
+import { Block, Btn, Chip, Facts, Reading, Unread } from "../ui/kit.js";
 import { KIND, OUTCOME, PART, PART_CLASS, SAID, TALK } from "../ui/labels.js";
 import { waitingSel } from "../ui/marks.js";
 import { callBad, callMs, callWait, loopHref, runHref, skillOf, stepAddressOf, stepCalls, targetOf, underOf, wokenWords } from "../ui/runs.js";
+import { useKeptMonth } from "../ui/schedule.js";
 import { LoopTile } from "../ui/tiles.js";
 import { ago, clock, instant, ms, num, tok, when } from "../ui/time.js";
 import { CallRow, Nested, Result } from "./today/Exhibit.js";
 import { answersGiven, titleOf } from "./today/requests.js";
-import { inline } from "../ui/inline.js";
+import { inline, Said } from "../ui/inline.js";
 
 /** A call's output, drawn by its shape: rows as a table, text as lines. */
 type Part = { readonly step: Step; readonly round?: number; readonly calls: readonly Call[]; readonly mc: NonNullable<Step["rounds"]>[number]["model_calls"] };
 
 export function Run({ workspace, id }: { readonly workspace: string; readonly id: string }) {
   const { now, ui } = useApp(), { today, homeOf } = useCore(), { data: view, error } = useView<RunView>(uri.run(workspace, id));
-  // A run is named by its skill and method, which only its view says: until then it's a run, never its id.
-  if (!view) return <Unread title="Run" error={error} />;
+  // A run is named by its skill and method, which only its view says: until then it's a run, never its id, and its
+  // page stands as it will while it's read.
+  if (!view) return error ? <Unread title="Run" error={error} /> : <RunReading workspace={workspace} id={id} />;
   const run = view.run, loop = view.wake?.loop, home = homeOf(workspace, loop), t = now.value;
   const waiting = view.waiting.length > 0 && run.state !== "sealed";
   const cls = waiting ? "waiting" : run.outcome === "completed" ? "done" : run.outcome ?? run.state;
@@ -54,13 +58,12 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   const go = () => { const w = (today?.waiting ?? []).find((x) => x.run === run.run_id); if (w) { pickToday(ui, waitingSel(w)); location.hash = "#today"; } };
   return <section class="page run">
     <header class="rhead">
-      <div class="crumbs">{home === "talk" ? <a class="crumb" href="#talk">{TALK}</a>
-        : <><a class="crumb" href={`#${home}`}>{home === "loops" ? "Loops" : "Skills"}</a>{loop && <a class="crumb" href={loopHref(workspace, loop)}>{loop}</a>}</>}<span class="crumb line" title={run.run_id}>{when(started, t)}</span></div>
+      <Crumbs workspace={workspace} loop={loop} home={home}><span class="crumb line" title={run.run_id}>{when(started, t)}</span></Crumbs>
       <div class="rt"><LoopTile workspace={workspace} name={loop ?? skillOf(run.skill)} cls="xl" /><h1><code>{`${run.skill}#${run.method}`}</code></h1><Chip text={OUTCOME[cls] ?? cls} cls={cls} /></div>
       {view.line ? <p class={`brief${failed && run.why?.trim() === view.line ? " bad" : ""}`}>{inline(view.line)}</p> : null}
       <Facts rows={[view.wake && ["Woken by", view.wake.woken_by.by?.kind === "run" ? <a href={runHref(workspace, view.wake.woken_by.by.id)}>{wokenWords(view.wake.woken_by)}</a> : wokenWords(view.wake.woken_by)], view.wake?.late && ["Due", `${clock(instant(view.wake.late.due))}${view.wake.late.away ? ` · runx was off until ${clock(instant(view.wake.late.away.until))}` : ""}`, "late"], [waiting && view.waiting.some(({ request }) => request.kind === "setup") ? "Requested" : "Started", when(started, t)],
         [sealed ? "Ended" : waiting ? "Waiting since" : run.state === "running" ? "Running for" : "Last active", sealed ? when(sealed, t) : waiting ? when(waitFrom, t) : run.state === "running" ? ago(t - started) : when(instant(run.updated_at), t)], ["Rounds", parts.filter((p) => p.round != null).length],
-        ["Model", view.usage ? `${tok(view.usage.tokens.input_tokens)} in · ${tok(view.usage.tokens.output_tokens)} out · ${tok(view.usage.tokens.cached_input_tokens ?? 0)} cached` : "–"], run.why?.trim() && run.why.trim() !== view.line && ["Reason", run.why, failed ? "bad" : ""]]} />
+        ["Model", view.usage ? `${tok(view.usage.tokens.input_tokens)} in · ${tok(view.usage.tokens.output_tokens)} out · ${tok(view.usage.tokens.cached_input_tokens ?? 0)} cached` : "–"], run.why?.trim() && run.why.trim() !== view.line && ["Reason", inline(run.why), failed ? "bad" : ""]]} />
       <div class="strip">
         {parts.flatMap((p, i) => [modelMs(p) ? <i class="m" title={`${i + 1} · model · ${ms(modelMs(p))}`} style={{ width: `${(modelMs(p) / total) * scale * 100}%` }} /> : null, ...p.calls.filter((c) => own(c)).map((c) => <i class={callBad(c) ? "bad" : "c"} title={`${targetOf(c)} · ${ms(own(c))}`} style={{ width: `${(own(c) / total) * scale * 100}%` }} />)])}
         {waiting ? <i class="w" style={{ width: "20%" }}>{ago(t - waitFrom)}</i> : waited ? <i class="w" style={{ width: "20%" }}>{ms(waited)}</i> : null}
@@ -78,7 +81,7 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
           const nested = (c: Call) => [<CallRow c={c} live={!sealed} />, answersAt(c.address).map(said)];
           return <article class={`round ${i + 1 === pick ? "on" : ""}${wait ? " wait" : ""}`} onClick={() => { ui.run.round.value = i + 1; }}>
             <header><span class="rn">{i + 1}</span><code>{p.step.step}</code>{modelMs(p) ? <em>{ms(modelMs(p))}</em> : null}{use.inp ? <em>{`${tok(use.inp)} in · ${tok(use.out)} out`}</em> : null}</header>
-            {p.mc.map((mc) => mc.text && <p class="text">{mc.text}</p>)}
+            {p.mc.map((mc) => (mc.text?.trim() ? <div class="text"><Said text={mc.text} /></div> : null))}
             <ol class="trail">{p.calls.map((c) => { const given = answersAt(c.address); return [<CallRow c={c} live={!sealed} />, i + 1 === pick && !(c.target.kind === "ask" && given.length) ? <Result c={c} /> : null, given.map(said), <Nested under={under} address={c.address} row={nested} />]; })}
               {last ? [<Nested under={under} address={p.step.address} row={nested} />, answersOf(p.step.address).map(said)] : null}</ol>
             {wait ? <Btn cls="go" onClick={go}>{`${KIND[view.waiting[0].request.kind]} · ${view.waiting.length}`}<Icon name="arrow" /></Btn> : null}
@@ -95,6 +98,29 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
         <Block label="Receipt"><Facts rows={[["Run", <code>{run.run_id}</code>], ["State", run.state], ["Receipt", <code>{run.receipt_id ?? "–"}</code>]]} /></Block>
       </aside>
     </div>
+  </section>;
+}
+
+/** Where a run belongs, as its page's head leads back: Talk to runx, or Loops and its loop, or Skills. */
+function Crumbs({ workspace, loop, home, children }: { readonly workspace: string; readonly loop?: string; readonly home: "talk" | "loops" | "skills"; readonly children?: ComponentChildren }) {
+  return <div class="crumbs">{home === "talk" ? <a class="crumb" href="#talk">{TALK}</a>
+    : <><a class="crumb" href={`#${home}`}>{home === "loops" ? "Loops" : "Skills"}</a>{loop && <a class="crumb" href={loopHref(workspace, loop)}>{loop}</a>}</>}{children}</div>;
+}
+
+/** A run's page while its record is read: the page as it will stand, with what the wake that started it already says,
+    its loop and when, and quiet bars where the rest goes. A run the app holds no wake of waits with bars alone. */
+function RunReading({ workspace, id }: { readonly workspace: string; readonly id: string }) {
+  const { now } = useApp(), { homeOf } = useCore(), month = useKeptMonth();
+  const lane = month?.lanes.find((l) => l.workspace === workspace && l.wakes.some((w) => w.run === id)), wake = lane?.wakes.find((w) => w.run === id);
+  return <section class="page run reading" aria-busy="true">
+    <header class="rhead">
+      {wake && lane ? <Crumbs workspace={workspace} loop={lane.name} home={homeOf(workspace, lane.name)}><span class="crumb line">{when(instant(wake.started), now.value)}</span></Crumbs> : <div class="crumbs"><Reading w="9em" /></div>}
+      <div class="rt">{lane ? <LoopTile workspace={workspace} name={lane.name} cls="xl" /> : <Reading cls="tile xl" w="" />}<h1><Reading w="10em" /></h1></div>
+      <div class="facts"><Reading w="min(36em, 100%)" /></div>
+      <div class="strip" />
+      <div class="legend"><Reading w="15em" /></div>
+    </header>
+    <div class="rbody"><div class="rounds" /><aside class="sent" /></div>
   </section>;
 }
 
