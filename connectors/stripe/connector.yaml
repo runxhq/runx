@@ -30,6 +30,8 @@ operations:
   account.read:
     description: Read the account this credential belongs to.
     verb: read
+    # Stripe charges nothing for an API read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes:
     - payment.account.read
     credentials:
@@ -227,6 +229,8 @@ operations:
   payment.stripe.read:
     description: Read one PaymentIntent without exposing its client secret or customer payment details.
     verb: read
+    # Stripe charges nothing for an API read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes:
     - payment.stripe.read
     credentials:
@@ -310,6 +314,8 @@ operations:
   payment.stripe.lookup:
     description: 'Find one PaymentIntent by the native effect key recorded for the attempted collection. Search is eventually consistent: absence never proves a payment was not submitted. Multiple matches refuse.'
     verb: read
+    # Stripe charges nothing for an API read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes:
     - payment.stripe.read
     credentials:
@@ -571,6 +577,8 @@ operations:
   payment.stripe.refund.read:
     description: Read a Stripe refund and its actual processor status.
     verb: read
+    # Stripe charges nothing for an API read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes:
     - payment.stripe.refund.read
     credentials:
@@ -651,6 +659,8 @@ operations:
   payment.stripe.charge.read:
     description: Read the original charge and its cumulative refunded amount before planning another partial refund.
     verb: read
+    # Stripe charges nothing for an API read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes:
     - payment.stripe.read
     credentials:
@@ -732,6 +742,8 @@ operations:
   dispute.read:
     description: Read one exact dispute on the selected Stripe merchant account, including bank response state, deadline, evidence and submission count. Reading does not file evidence or concede liability.
     verb: read
+    # Stripe charges nothing for an API read.
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes:
     - dispute.read
     credentials:
