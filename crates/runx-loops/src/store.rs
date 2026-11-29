@@ -86,7 +86,9 @@ enum Landed {
     /// Appended, with the version the record's facts were appended at, when
     /// it had any.
     Done(Option<u64>),
-    Duplicate,
+    /// The inbox event's identity was there already: the record's facts
+    /// were appended without it, at the version given when it had any.
+    Duplicate(Option<u64>),
     /// Another writer committed to the record first.
     Overtaken,
 }
@@ -330,18 +332,21 @@ impl Loops {
                     record,
                     inbox,
                     answer,
-                } => match self.land(name, state, &record, inbox.as_deref())? {
-                    Landed::Done(version) => {
+                } => {
+                    let landed = match self.land(name, state, &record, inbox.as_deref())? {
+                        Landed::Done(version) => Some((version, Committed::Done)),
+                        Landed::Duplicate(version) => Some((version, Committed::Duplicate)),
+                        Landed::Overtaken => None,
+                    };
+                    if let Some((version, committed)) = landed {
                         if let Some(version) = version {
                             for fact in &record {
                                 state.apply(version, fact);
                             }
                         }
-                        return Ok((answer, Committed::Done));
+                        return Ok((answer, committed));
                     }
-                    Landed::Duplicate => return Ok((answer, Committed::Duplicate)),
-                    Landed::Overtaken => {}
-                },
+                }
                 Decision::Claimed { after, answer } => {
                     *state = *after;
                     return Ok((answer, Committed::Done));
@@ -404,10 +409,12 @@ impl Loops {
     }
 
     /// How a run's start that committed its claim with it went, `started`
-    /// on the record `name` held at version `version`: landed when `ours`
-    /// holds of the record read after it, overtaken when the record moved
-    /// before the claim could commit, and failed otherwise. The record read
-    /// after beside it.
+    /// on the record `name` held at version `version`: landed when a fact
+    /// the record holds after that version is the claim (`ours`), overtaken
+    /// when the record moved before the claim could commit, and failed
+    /// otherwise. A record is only appended to, so a claim that landed is
+    /// there whatever settled its run since. The record read after beside
+    /// it.
     ///
     /// # Errors
     ///
@@ -417,12 +424,21 @@ impl Loops {
         name: &LoopName,
         version: u64,
         started: Result<R, String>,
-        ours: impl FnOnce(&LoopState) -> bool,
+        ours: impl Fn(&RecordEvent) -> bool,
     ) -> Result<(Claim<R>, Box<LoopState>), LoopError> {
-        let after = Box::new(self.state_now(name)?);
-        let ours = ours(&after);
+        let (landed, after) = self.moment(|read| {
+            let mut landed = false;
+            self.each_fact_after(read, name, version, |_, fact| {
+                landed |= ours(&fact);
+                Ok(())
+            })?;
+            Ok((
+                landed,
+                Box::new(std::sync::Arc::unwrap_or_clone(self.state(read, name)?)),
+            ))
+        })?;
         let claim = match started {
-            started if ours => Claim::Landed(started),
+            started if landed => Claim::Landed(started),
             Ok(started) => Claim::Landed(Ok(started)),
             Err(_) if after.version != version => Claim::Overtaken,
             Err(why) => Claim::Failed(why),
@@ -432,17 +448,19 @@ impl Loops {
 
     /// Commit `record` after the version `state` read, and `inbox` after the
     /// version of the inbox of the loop it names, which may be another, once
-    /// for its identity: both land, or neither does. An inbox another writer
-    /// added to first is read again when nothing goes on the record; a
-    /// record that moved is overtaken.
+    /// for its identity: both land, or neither does, but an event whose
+    /// identity is there already leaves the record's facts to land alone.
+    /// An inbox another writer added to first is read again when nothing
+    /// goes on the record; a record that moved is overtaken.
     fn land(
         &self,
         name: &LoopName,
         state: &LoopState,
         record: &[RecordEvent],
-        inbox: Option<&(LoopName, InboxEvent)>,
+        mut inbox: Option<&(LoopName, InboxEvent)>,
     ) -> Result<Landed, LoopError> {
         let inbox_keys = inbox.map(|(to, _)| Keys::of(to));
+        let mut duplicate = false;
         // A try that loses saw another writer add first: try until this lands.
         loop {
             let mut appends = Self::record_append(name, state, record)?
@@ -464,18 +482,27 @@ impl Loops {
                     data: to_store(serde_json::json!({ "identity": event.identity() }))?,
                 });
             }
+            let landed = |version| {
+                if duplicate {
+                    Landed::Duplicate(version)
+                } else {
+                    Landed::Done(version)
+                }
+            };
             if appends.is_empty() {
-                return Ok(Landed::Done(None));
+                return Ok(landed(None));
             }
             match self.streams.append(appends) {
                 // The record's facts are its first append, when it has any.
                 Ok(versions) => {
-                    return Ok(Landed::Done(
+                    return Ok(landed(
                         versions.first().copied().filter(|_| !record.is_empty()),
                     ));
                 }
+                // Its facts land without the event that's there already.
                 Err(HostStreamError::Conflict { key, .. }) if key.contains("/seen/") => {
-                    return Ok(Landed::Duplicate);
+                    duplicate = true;
+                    inbox = None;
                 }
                 Err(HostStreamError::Conflict { key, .. })
                     if inbox_keys.as_ref().is_some_and(|keys| key == keys.inbox)

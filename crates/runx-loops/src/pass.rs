@@ -384,6 +384,10 @@ impl Loops {
         for trigger in file.on.iter().filter(|trigger| trigger.is_clock()) {
             let id = trigger.id();
             self.decide(name, state, |state| {
+                // One stopped or paused meanwhile puts nothing in its inbox.
+                if state.status != Status::Running {
+                    return Ok(Decision::answer(()));
+                }
                 let Some(frontier) = state.frontiers.get(&id) else {
                     // A trigger's times count from the revision that
                     // activated it: none before now.
@@ -440,8 +444,14 @@ impl Loops {
             .collect::<Vec<_>>();
         for identity in due_wakes {
             self.decide(name, state, |state| {
-                // One another writer fired or took back meanwhile is gone.
-                let Some(wake) = state.wakes.values().find(|wake| wake.identity == identity) else {
+                // One another writer fired or took back meanwhile is gone,
+                // and one stopped or paused meanwhile fires none.
+                let Some(wake) = state
+                    .wakes
+                    .values()
+                    .find(|wake| wake.identity == identity)
+                    .filter(|_| state.status == Status::Running)
+                else {
                     return Ok(Decision::answer(()));
                 };
                 Ok(Decision::Commit {
@@ -797,9 +807,12 @@ impl Loops {
         // pass ends when it did, not when the pass began.
         let ran = since(began);
         Ok(
-            match self.claim(name, state.version, started, |after| {
-                after.live.as_ref().is_some_and(|live| live.run == run)
-            })? {
+            match self.claim(
+                name,
+                state.version,
+                started,
+                |fact| matches!(fact, RecordEvent::Woke { run: woke, .. } if *woke == run),
+            )? {
                 (Claim::Landed(_), after) => Decision::Claimed {
                     after,
                     answer: Waking::Woke { run, ran },
@@ -2021,11 +2034,15 @@ impl Loops {
         now: DateTime<Utc>,
         driven: Driven,
     ) -> Result<(PersonRunStart, Option<RunResult>), LoopError> {
-        self.start_person_run_for(name, method, given, by, now, driven, (Vec::new(), None))
+        // Only a revise its goal owes is held back: the person's own starts.
+        self.start_person_run_for(name, method, given, by, now, driven, (Vec::new(), None))?
+            .ok_or_else(|| LoopError::Runtime(format!("{name}'s {method} didn't start")))
     }
 
     /// The person's run of `method`, started or opened, told `told` beside
-    /// the loop and marked `goal` when its goal started it (§19).
+    /// the loop and marked `goal` when its goal started it (§19); none when
+    /// it's a revise its goal no longer owes as the record stands, or its
+    /// loop no longer runs.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_person_run_for(
         &self,
@@ -2039,7 +2056,7 @@ impl Loops {
             Vec<runx_contracts::ContextEntry>,
             Option<crate::records::GoalRun>,
         ),
-    ) -> Result<(PersonRunStart, Option<RunResult>), LoopError> {
+    ) -> Result<Option<(PersonRunStart, Option<RunResult>)>, LoopError> {
         let here = driven == Driven::Here;
         let mut state = self.state_now(name)?;
         // One that ended since is settled first, so it isn't taken as open.
@@ -2057,20 +2074,21 @@ impl Loops {
             self.person_run_at(name, state, method, given, by, now, driven, (&told, &goal))
         })?;
         match started {
-            PersonRun::Open { run, .. } if !here => Ok((PersonRunStart::Opened(run), None)),
+            PersonRun::Held => Ok(None),
+            PersonRun::Open { run, .. } if !here => Ok(Some((PersonRunStart::Opened(run), None))),
             PersonRun::Open { run, bound } => self
                 .orchestrator
                 .run_skill_with_binding(&self.continuation(&bound, &run)?, Some(method), None, None)
-                .map(|result| (PersonRunStart::Opened(run), Some(result)))
+                .map(|result| Some((PersonRunStart::Opened(run), Some(result))))
                 .map_err(|error| LoopError::Runtime(error.to_string())),
             PersonRun::Started { run, result } => {
                 let result = result.map_err(LoopError::Runtime)?;
                 if !here {
                     // Its host's pass takes it from here.
-                    return Ok((PersonRunStart::Started(run), None));
+                    return Ok(Some((PersonRunStart::Started(run), None)));
                 }
                 self.settle_people(name, &mut state, now, &mut Passed::default(), true)?;
-                Ok((PersonRunStart::Started(run), Some(result)))
+                Ok(Some((PersonRunStart::Started(run), Some(result))))
             }
         }
     }
@@ -2094,6 +2112,18 @@ impl Loops {
         ),
     ) -> Result<Decision<PersonRun>, LoopError> {
         let here = driven == Driven::Here;
+        // A revise its goal owes starts only while its loop runs and the
+        // miss still owes it, as the record stands.
+        if let Some(crate::records::GoalRun::Revise { window }) = goal
+            && (state.status != Status::Running
+                || state
+                    .goal
+                    .revise_owed
+                    .as_ref()
+                    .is_none_or(|owed| owed.window != *window))
+        {
+            return Ok(Decision::answer(PersonRun::Held));
+        }
         let file = match state.active_file() {
             Some(file) => file?,
             None => {
@@ -2228,9 +2258,12 @@ impl Loops {
         }
         .map_err(|error| error.to_string());
         Ok(
-            match self.claim(name, state.version, started, |after| {
-                after.people.get(method).is_some_and(|live| live.run == run)
-            })? {
+            match self.claim(
+                name,
+                state.version,
+                started,
+                |fact| matches!(fact, RecordEvent::Ran { run: ran, .. } if *ran == run),
+            )? {
                 (Claim::Landed(result), after) => Decision::Claimed {
                     after,
                     answer: PersonRun::Started { run, result },
@@ -2255,6 +2288,9 @@ impl Loops {
 
 /// What a person's start of a method decided.
 enum PersonRun {
+    /// Nothing: a revise its goal no longer owes, or whose loop no longer
+    /// runs.
+    Held,
     /// The method's live run, to open, by the binding that drives it.
     Open { run: String, bound: Bound },
     /// Run `run` started, and how its start ended.
@@ -2613,6 +2649,119 @@ mod tests {
         assert_eq!(state.version, read + 2);
         assert_eq!(state, loops.state_now(&name)?);
         assert!(state.tokens.contains_key("first") && state.tokens.contains_key("second"));
+        Ok(())
+    }
+
+    /// A loop the person stops after its pass read it puts no clock time in
+    /// its inbox: the fire the stop overtook decides again on the stopped
+    /// record.
+    #[test]
+    fn a_loop_stopped_after_its_pass_read_it_fires_no_clock_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let loops = counter_loops(root)?;
+        std::fs::write(
+            root.join("loops/acme.yaml"),
+            "calls: ./skills/counter#tick\nbrief: Digest a value.\non: [{every: 1h}]\n",
+        )?;
+        let name = LoopName::new("acme")?;
+        let began = Utc::now() - chrono::Duration::hours(3);
+        loops.start(&name, &kam(), began)?;
+        let mut state = loops.state_now(&name)?;
+        let file = state.active_file().ok_or("no active file")??;
+        // Its clock counts from its first fire.
+        loops.fire(&name, &mut state, &file, began)?;
+        let fired = loops.inbox_version(loops.store(), &name)?;
+        loops.stop(&name, &kam(), "wait", Utc::now())?;
+        loops.fire(&name, &mut state, &file, Utc::now())?;
+        assert_eq!(loops.inbox_version(loops.store(), &name)?, fired);
+        assert_eq!(state, loops.state_now(&name)?);
+        Ok(())
+    }
+
+    /// A start whose claim landed is the one that started, however the
+    /// record moved after: one whose run settled before its start read the
+    /// record isn't taken as overtaken, and nothing starts again.
+    #[test]
+    fn a_claim_that_landed_stands_though_its_run_settled_since()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let now = Utc::now();
+        loops.start(&name, &kam(), now)?;
+        let state = loops.state_now(&name)?;
+        let read = state.version;
+        loops.note(
+            &name,
+            vec![RecordEvent::Ran {
+                run: "run_a".to_owned(),
+                method: "tick".to_owned(),
+                by: kam(),
+                revision: state.active.clone().ok_or("no revision")?,
+                reserved_micro_usd: 0,
+                day: "2026-11-29".to_owned(),
+                at: stamp(now),
+                goal: None,
+            }],
+        )?;
+        let settled = loops.note(
+            &name,
+            vec![RecordEvent::Settled {
+                run: "run_a".to_owned(),
+                ending: Ending::Failed {
+                    outcome: "failed".to_owned(),
+                    why: None,
+                },
+                through: None,
+                changed: false,
+                spent_micro_usd: 0,
+                retry_at: None,
+                at: stamp(now),
+            }],
+        )?;
+        assert!(settled.people.is_empty(), "its run is settled");
+        let ran = |run: &'static str| move |fact: &RecordEvent| matches!(fact, RecordEvent::Ran { run: ran, .. } if ran == run);
+        let failed = || Err::<(), _>("its drive failed".to_owned());
+        let (landed, _) = loops.claim(&name, read, failed(), ran("run_a"))?;
+        assert!(matches!(landed, Claim::Landed(Err(_))));
+        let (other, _) = loops.claim(&name, read, failed(), ran("run_b"))?;
+        assert!(matches!(other, Claim::Overtaken));
+        Ok(())
+    }
+
+    /// An inbox event whose identity is there already leaves the facts
+    /// committed with it to land alone, as a clock's frontier moves though
+    /// its time is in the inbox.
+    #[test]
+    fn the_facts_beside_an_event_there_already_land_alone() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let now = Utc::now();
+        loops.start(&name, &kam(), now)?;
+        let event = InboxEvent::Manual {
+            identity: "manual/once".to_owned(),
+            by: kam(),
+        };
+        loops.put(&name, &event)?;
+        let mut state = loops.state_now(&name)?;
+        let ((), committed) = loops.decide(&name, &mut state, |_| {
+            Ok(Decision::Commit {
+                record: vec![RecordEvent::Token {
+                    name: "beside".to_owned(),
+                    digest: "sha256:beside".to_owned(),
+                    at: stamp(now),
+                }],
+                inbox: Some(Box::new((name.clone(), event.clone()))),
+                answer: (),
+            })
+        })?;
+        assert_eq!(committed, crate::store::Committed::Duplicate);
+        assert!(state.tokens.contains_key("beside"));
+        assert_eq!(state, loops.state_now(&name)?);
         Ok(())
     }
 }

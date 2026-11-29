@@ -366,10 +366,14 @@ impl Loops {
         passed: &mut Passed,
     ) -> Result<bool, LoopError> {
         let (started, _) = self.decide(name, state, |state| {
+            // None starts while one is under way, or on a loop running no
+            // revision; and runx's own starts none on a loop stopped or
+            // paused meanwhile, as a person's may.
             let Some(revision) = state
                 .active
                 .clone()
                 .filter(|_| state.goal.checking.is_none())
+                .filter(|_| by.is_person() || state.status == Status::Running)
             else {
                 return Ok(Decision::answer(false));
             };
@@ -443,13 +447,12 @@ impl Loops {
                     .map_err(|error| error.to_string())
             });
             Ok(
-                match self.claim(name, state.version, started, |after| {
-                    after
-                        .goal
-                        .checking
-                        .as_ref()
-                        .is_some_and(|checking| checking.run == run)
-                })? {
+                match self.claim(
+                    name,
+                    state.version,
+                    started,
+                    |fact| matches!(fact, RecordEvent::Ran { run: ran, .. } if *ran == run),
+                )? {
                     (Claim::Landed(_), after) => Decision::Claimed {
                         after,
                         answer: true,
