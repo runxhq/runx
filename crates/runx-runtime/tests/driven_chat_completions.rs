@@ -563,6 +563,103 @@ fn a_driven_turn_executes_a_governed_tool_round_trip() -> Result<(), Box<dyn std
     Ok(())
 }
 
+/// A turn its model's window can't hold, even at the fewest tokens its bytes
+/// could be, asks its model's server nothing, not even to count it: its run
+/// waits on a model setup request that says what the turn needs and what
+/// would let it be worked. Once the window holds it, the same run goes on
+/// and answers.
+#[test]
+fn a_turn_its_window_cant_hold_waits_on_its_model_setup_and_goes_on_once_it_can()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill_dir = temp.path().join("skill");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: fixture-agent\ndescription: fixture-agent fixture.\n---\n# Fixture\n\n## Agent task: proof\n\nFinish with status done.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  proof:\n    steps:\n      - id: verify\n        agent: proof\n        calls:\n          tools: [data.digest]\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint),
+        ("RUNX_AGENT_CONTEXT_TOKENS".to_owned(), "1024".to_owned()),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    let drive = DrivePolicy::inline(Some(3))?;
+    let run = |env: &BTreeMap<String, String>, run_id: Option<String>| {
+        LocalOrchestrator::default()
+            .run_skill_with_binding(
+                &SkillRunRequest {
+                    current_context: Vec::new(),
+                    historical_context: Vec::new(),
+                    run_authority: None,
+                    act: None,
+                    skill_path: skill_dir.clone(),
+                    receipt_dir: Some(temp.path().join("receipts")),
+                    run_id,
+                    answers: None,
+                    inputs: JsonObject::new(),
+                    env: env.clone(),
+                    cwd: temp.path().to_path_buf(),
+                    drive: drive.clone(),
+                },
+                None,
+                None,
+                None,
+            )
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+    };
+    let waiting = serde_json::to_value(&run(&env, None)?.output)?;
+    assert_eq!(waiting["status"], "needs_setup", "{waiting}");
+    let said = waiting.to_string();
+    assert!(
+        said.contains("\"kind\":\"model\"")
+            && said.contains("needs at least")
+            && said.contains("runx config set agent.context_tokens"),
+        "{waiting}"
+    );
+    let run_id = waiting["run_id"].as_str().ok_or("a run id")?.to_owned();
+    listener.set_nonblocking(true)?;
+    assert!(
+        listener
+            .accept()
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock),
+        "nothing was asked of the model's server"
+    );
+
+    listener.set_nonblocking(false)?;
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
+            ],
+        )
+    });
+    env.insert("RUNX_AGENT_CONTEXT_TOKENS".to_owned(), "1048576".to_owned());
+    let answered = serde_json::to_value(&run(&env, Some(run_id.clone()))?.output)?;
+    assert_eq!(answered["status"], "sealed", "{answered}");
+    assert_eq!(answered["run_id"], run_id.as_str(), "the same run goes on");
+    assert_eq!(answered["result"]["status"], "done", "{answered}");
+    assert_eq!(finish_server(server)?.len(), 1);
+    Ok(())
+}
+
 /// A one-turn skill whose turn requires `requirement` of its agent harness,
 /// driven by runx with the model at `endpoint`.
 fn run_requiring(

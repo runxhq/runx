@@ -264,6 +264,17 @@ impl Drive {
             let bytes = sent.total();
             (prompt, bytes, can_work, sent)
         };
+        // A turn its model's window can't hold waits on the person to give
+        // the model more room, or another model, and goes on from where it
+        // stood; a session's child, which nothing would take further, ends
+        // failed saying so.
+        let too_small = |why: String, next: String| {
+            if self.ends_unworkable {
+                fail(DriveError::sanitized(why).next(next))
+            } else {
+                window_setup(&step_id, &request_id, sentences(&[&why, &next]))
+            }
+        };
         let mut counted = None;
         // A pass that takes its model's recorded replies again sends nothing
         // until they run out, and the loop holds each request it does send
@@ -271,20 +282,24 @@ impl Drive {
         if let Some(window) = window
             && calls.replaying.is_empty()
         {
-            // Its server is asked to count only where the bound alone says
-            // the opening doesn't fit: elsewhere nothing more is sent.
-            if !fits_first_call(window, can_work, bytes, None) {
+            // Its server is asked to count only where the opening's bytes
+            // leave it unsure: nothing more is sent for one that fits, or one
+            // no count could let in.
+            let mut fit = window.opening(can_work, bytes, None);
+            if let super::window::Fit::Unsure { needs } = fit {
                 counted = opening_count(&config, window, &calls, &prompt, single_round);
-            }
-            if !fits_first_call(window, can_work, bytes, counted) {
-                let needs = super::window::needs(bytes, counted);
-                let (reason, next) = if can_work {
-                    window.opening_refusal(needs)
-                } else {
-                    window.refusal(needs)
+                fit = match counted {
+                    Some(_) => window.opening(can_work, bytes, counted),
+                    None => super::window::Fit::Over {
+                        needs,
+                        least: false,
+                    },
                 };
-                let reason = format!("{reason}. {}", opening_parts(&sent));
-                return Err(fail(DriveError::sanitized(reason).next(next)));
+            }
+            if let super::window::Fit::Over { needs, least } = fit {
+                let (why, next) = window.opening_refusal(can_work, needs, least);
+                let parts = super::window::opening_parts(&sent, needs, least);
+                return Err(too_small(format!("{why}. {parts}"), next));
             }
         }
         let loop_config = AgentLoopConfig {
@@ -311,6 +326,14 @@ impl Drive {
             return Err(fault);
         }
         let end = end.map_err(|error| {
+            // A later request its window couldn't hold, or one its server
+            // cut, is the model's room too.
+            if error.reason() == super::agent_loop::AgentLoopFailureReason::ModelWindow {
+                return too_small(
+                    error.sanitized_message().to_owned(),
+                    error.next_step().unwrap_or_default().to_owned(),
+                );
+            }
             let failure = DriveError::bounded_failure(
                 error.reason().seal_reason(),
                 error.sanitized_message(),
@@ -880,20 +903,6 @@ fn counts_free(config: &DriveConfig) -> bool {
         && local_endpoint(config)
 }
 
-fn fits_first_call(
-    window: super::window::ModelWindow,
-    can_work: bool,
-    bytes: u64,
-    counted: Option<(u64, u64)>,
-) -> bool {
-    let tokens = super::window::needs(bytes, counted);
-    if can_work {
-        window.fits_opening(tokens)
-    } else {
-        window.fits(tokens)
-    }
-}
-
 /// What the turn's model's server counts of its opening before any context
 /// is given, with that request's bytes: the opening is sized from the
 /// server's own count, and only its context is counted as densely as any
@@ -901,8 +910,9 @@ fn fits_first_call(
 /// instructions and tools), with nothing asked of the model, and kept while
 /// this runx runs; the server keeps what it counted, so the turn's own request
 /// reuses that work. A server that doesn't count leaves the bound in its place.
-/// Asked only where the bound alone leaves the turn's context out, and only
-/// of a model this machine serves at no price (`counts_free`).
+/// Asked only where the opening's bytes leave unsure whether it fits, never
+/// for one no count could let in, and only of a model this machine serves at
+/// no price (`counts_free`).
 fn opening_count(
     config: &DriveConfig,
     window: super::window::ModelWindow,
@@ -980,24 +990,48 @@ fn opening_count(
     Some((tokens, bytes))
 }
 
-/// What a turn's opening is made of, in tokens by the bound, largest first,
-/// for a refusal to say what didn't fit.
-fn opening_parts(sent: &runx_contracts::ModelCallSent) -> String {
-    let mut parts = [
-        ("runx's own words", sent.policy),
-        ("its instructions", sent.instructions),
-        ("the manuals it loaded", sent.manuals),
-        ("its inputs and context", sent.context),
-        ("the calls it made", sent.calls),
-        ("its tools", sent.tools),
-    ];
-    parts.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
-    let said = parts
-        .iter()
-        .filter(|(_, bytes)| *bytes > 0)
-        .map(|(part, bytes)| format!("{part} about {}", super::window::needs(*bytes, None)))
-        .collect::<Vec<_>>();
-    format!("Its opening is {} tokens", said.join(", "))
+/// `said`, each part a sentence of its own: its first letter a capital and
+/// its end a full stop, where it has none.
+fn sentences(said: &[&str]) -> String {
+    said.iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut letters = part.chars();
+            let first = letters
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>());
+            let part = format!("{}{}", first.unwrap_or_default(), letters.as_str());
+            if part.ends_with(['.', '!', '?']) {
+                part
+            } else {
+                format!("{part}.")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The setup request a turn waits on when its model's window can't hold it,
+/// named as a step's setup is, under its run's path where it's nested: the
+/// model's, saying what the turn needs and what would let it be worked.
+/// Answered, the run goes on from where it stood.
+fn window_setup(step_id: &str, address: &str, guidance: String) -> RuntimeError {
+    let id = match address.rsplit_once('#') {
+        Some((path, _)) => format!("{path}#setup/{step_id}"),
+        None => format!("setup/{step_id}"),
+    };
+    RuntimeError::ResolutionPending {
+        step_id: step_id.to_owned(),
+        reason: "its model's window can't hold this turn".to_owned(),
+        request: Box::new(runx_contracts::ResolutionRequest::Setup {
+            id: id.into(),
+            requirements: vec![runx_contracts::SetupRequirement::Model {
+                guidance: guidance.into(),
+            }],
+        }),
+        child: None,
+    }
 }
 
 /// Whether `tool` is a call on memory: one of its methods, offered to the
@@ -1176,33 +1210,16 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn an_opening_too_large_says_what_its_made_of_largest_first() {
-        let sent = runx_contracts::ModelCallSent {
-            policy: 400,
-            instructions: 8_000,
-            manuals: 0,
-            context: 40_000,
-            calls: 0,
-            tools: 2_000,
-            transcript: 0,
-        };
-        let said = opening_parts(&sent);
-        let context = said.find("its inputs and context").unwrap_or(usize::MAX);
-        let instructions = said.find("its instructions").unwrap_or(usize::MAX);
-        let tools = said.find("its tools").unwrap_or(usize::MAX);
-        assert!(context < instructions && instructions < tools, "{said}");
-        assert!(!said.contains("manuals"), "{said}");
-    }
-
     /// The conversation's opening on qwen3-8b at its 40,960 tokens, as walked
     /// on 25 November: its instructions and 53 tools make 68 KB, which the
-    /// densest bound alone counts as filling the opening's two thirds, so its
-    /// context went unsaid; its server counted that fixed part at 16,067
-    /// tokens, which leaves the context room.
+    /// densest bound alone counts as filling the opening's two thirds, while
+    /// the fewest its bytes could be fit, so only a count can say; its server
+    /// counted that fixed part at 16,067 tokens, which leaves the context
+    /// room. On an 8,192-token window, as Talk's 82 KB opening was walked on
+    /// 30 November, even the fewest are past the room: no count is asked.
     #[test]
-    fn an_opening_its_server_counted_gives_its_context_what_the_bound_alone_would_not() {
-        use super::super::window::{ModelWindow, WindowFrom};
+    fn an_opening_is_counted_only_where_a_count_can_say_whether_it_fits() {
+        use super::super::window::{Fit, ModelWindow, WindowFrom};
         let window = ModelWindow {
             tokens: 40_960,
             from: WindowFrom::Ollama,
@@ -1210,10 +1227,27 @@ mod tests {
         let fixed = 68_159;
         let counted = Some((16_067, fixed));
         let context = 12_000;
-        assert!(!fits_first_call(window, true, fixed + context, None));
-        assert!(fits_first_call(window, true, fixed + context, counted));
+        assert!(matches!(
+            window.opening(true, fixed + context, None),
+            Fit::Unsure { .. }
+        ));
+        assert_eq!(window.opening(true, fixed + context, counted), Fit::Fits);
         // Context past what the count leaves is still kept out.
-        assert!(!fits_first_call(window, true, fixed + 40_000, counted));
+        assert!(matches!(
+            window.opening(true, fixed + 40_000, counted),
+            Fit::Over { least: false, .. }
+        ));
+        let small = ModelWindow {
+            tokens: 8_192,
+            from: WindowFrom::Setting,
+        };
+        assert_eq!(
+            small.opening(true, 82_190 + 1_900, None),
+            Fit::Over {
+                needs: 14_015,
+                least: true
+            }
+        );
     }
 
     #[test]

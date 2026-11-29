@@ -733,6 +733,16 @@ the operator's settings (above), read from `RUNX_AGENT_<KEY>` over
   answers, fails or is stopped; with a limit, the final round is reserved for
   completion. A turn that offers only `turn_complete` requests its result from
   the first round;
+- `agent.context_tokens` (none by default): the tokens the model is served
+  with, for a server that doesn't say. Ollama on its own port says what it
+  loaded the model with, and Gemini and Anthropic report their models'. A
+  request that wouldn't fit is never sent, and a turn's opening may take two
+  thirds of the window, leaving the rest for its rounds. Where the opening's
+  bytes leave unsure whether it fits, a model this machine serves at no price
+  is asked to count it first; one that couldn't fit at the fewest tokens its
+  bytes could be isn't counted. A turn the window can't hold waits on a model
+  setup request that says what it needs and what to set, and once it's set,
+  continuing the run takes the turn on from where it stood;
 - `agent.thinking` (`on` or `off`, default `on`): `off` asks a
   chat-completions model whose chat template takes it, such as Qwen and other
   local models, not to reason before it answers

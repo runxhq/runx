@@ -49,6 +49,21 @@ pub struct ModelWindow {
     pub(crate) from: WindowFrom,
 }
 
+/// How a turn's opening stands against its model's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// It fits.
+    Fits,
+    /// It doesn't: it needs `needs` tokens, as its server counted or its
+    /// bytes say, or at least that many, `least`, where even the fewest its
+    /// bytes could be is past the room. No count could let in one that is.
+    Over { needs: u64, least: bool },
+    /// Uncounted, the most its bytes could be is past the room and the
+    /// fewest isn't: only its server's count can say, and `needs` is the
+    /// most where no count is made.
+    Unsure { needs: u64 },
+}
+
 impl ModelWindow {
     /// Whether a request of about `needs` tokens, with room for its reply,
     /// fits.
@@ -67,8 +82,39 @@ impl ModelWindow {
         }
     }
 
-    pub(crate) const fn fits_opening(&self, needs: u64) -> bool {
-        needs <= self.opening_tokens()
+    /// The tokens a turn's opening may take: for one that works in rounds,
+    /// what leaves room for them; for one answered in one, all but its
+    /// reply's room.
+    const fn opening_room(&self, works: bool) -> u64 {
+        if works {
+            self.opening_tokens()
+        } else {
+            self.tokens.saturating_sub(REPLY_ROOM)
+        }
+    }
+
+    /// How a turn's opening of `bytes` stands, `works` for one that works
+    /// in rounds: from its server's count, `counted`, where there is one,
+    /// else from its bytes, the most and the fewest they could be.
+    pub(crate) fn opening(&self, works: bool, bytes: u64, counted: Option<(u64, u64)>) -> Fit {
+        let room = self.opening_room(works);
+        let needs = needs(bytes, counted);
+        if needs <= room {
+            return Fit::Fits;
+        }
+        if counted.is_some() {
+            return Fit::Over {
+                needs,
+                least: false,
+            };
+        }
+        match fewest(bytes) {
+            fewest if fewest > room => Fit::Over {
+                needs: fewest,
+                least: true,
+            },
+            _ => Fit::Unsure { needs },
+        }
     }
 
     pub(crate) fn opening_bytes(&self) -> usize {
@@ -76,16 +122,25 @@ impl ModelWindow {
             .unwrap_or(usize::MAX)
     }
 
-    pub(crate) fn opening_refusal(&self, needs: u64) -> (String, String) {
-        (
+    /// Why an opening of `needs` tokens, or at least that many, `least`,
+    /// isn't sent to the model, and what would let it be.
+    pub(crate) fn opening_refusal(&self, works: bool, needs: u64, least: bool) -> (String, String) {
+        let about = if least { "at least" } else { "about" };
+        let said = if works {
             format!(
-                "this turn's opening needs about {} tokens, and the {}-token model has room for {} while reserving space for the rest of the turn",
+                "this turn's opening needs {about} {} tokens, and the {}-token model has room for {} while reserving space for the rest of the turn",
                 thousands(needs),
                 thousands(self.tokens),
                 thousands(self.opening_tokens())
-            ),
-            self.room(needs),
-        )
+            )
+        } else {
+            format!(
+                "your model is served with a {}-token context, and this turn needs {about} {}",
+                thousands(self.tokens),
+                thousands(needs)
+            )
+        };
+        (said, self.room(needs))
     }
 
     /// Whether a reply to a request of `bytes` came from a request its
@@ -99,14 +154,7 @@ impl ModelWindow {
     /// Why a request of about `needs` tokens isn't sent, and what would let
     /// it be.
     pub(crate) fn refusal(&self, needs: u64) -> (String, String) {
-        (
-            format!(
-                "your model is served with a {}-token context, and this turn needs about {}",
-                thousands(self.tokens),
-                thousands(needs)
-            ),
-            self.room(needs),
-        )
+        self.opening_refusal(false, needs, false)
     }
 
     /// Why a reply its server answered from a cut request isn't used.
@@ -150,6 +198,51 @@ const DENSEST: (u64, u64) = (5, 2);
 /// The most bytes a token takes: no request runs sparser than this, so a
 /// server that counts fewer tokens than a sixth of its bytes cut it.
 const SPARSEST: u64 = 6;
+
+/// The fewest tokens a request of `bytes` could take, whatever its model's
+/// tokenizer: none runs sparser than `SPARSEST` bytes a token.
+pub(crate) const fn fewest(bytes: u64) -> u64 {
+    bytes / SPARSEST
+}
+
+/// What a turn's opening is made of, in tokens at the density of the whole,
+/// `needs` or at least that many, `least`, largest first, for a refusal to
+/// say what didn't fit: its parts add up to it.
+pub(crate) fn opening_parts(
+    sent: &runx_contracts::ModelCallSent,
+    needs: u64,
+    least: bool,
+) -> String {
+    let mut parts = [
+        ("runx's own words", sent.policy),
+        ("its instructions", sent.instructions),
+        ("the manuals it loaded", sent.manuals),
+        ("its inputs and context", sent.context),
+        ("the calls it made", sent.calls),
+        ("its tools", sent.tools),
+    ];
+    parts.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    let total = u128::from(sent.total().max(1));
+    let tokens = |bytes: u64| {
+        u64::try_from(u128::from(needs).saturating_mul(u128::from(bytes)) / total)
+            .unwrap_or(u64::MAX)
+    };
+    let about = if least { "at least" } else { "about" };
+    let said = parts
+        .iter()
+        .filter(|(_, bytes)| *bytes > 0)
+        .enumerate()
+        .map(|(at, (part, bytes))| {
+            let take = if at == 0 { " take" } else { "" };
+            format!("{part}{take} {about} {}", thousands(tokens(*bytes)))
+        })
+        .collect::<Vec<_>>();
+    match said.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!("Of those, {last}."),
+        Some((last, rest)) => format!("Of those, {}, and {last}.", rest.join(", ")),
+    }
+}
 
 /// About how many tokens a request of `bytes` takes, counted high: from the
 /// server's own count of the last request it answered, `counted`, with that
@@ -376,6 +469,37 @@ mod tests {
         assert_eq!(ollama_window(&running, "qwen3:8b"), Some(4096));
         assert_eq!(ollama_window(&running, "llama3"), Some(8192));
         assert_eq!(ollama_window(&running, "gemma3"), None);
+    }
+
+    /// What a refused opening is made of, largest first, in tokens at the
+    /// whole's density, so its parts add up to what it needs; an estimate
+    /// that is the fewest it could be says "at least".
+    #[test]
+    fn a_refused_opening_says_what_its_made_of_in_the_tokens_it_needs() {
+        let sent = runx_contracts::ModelCallSent {
+            policy: 222 * 5 / 2,
+            instructions: 14_448,
+            manuals: 0,
+            context: 1_900,
+            calls: 0,
+            tools: 67_742,
+            transcript: 0,
+        };
+        assert_eq!(
+            opening_parts(&sent, 20_377, false),
+            "Of those, its tools take about 16,307, its instructions about 3,478, its inputs and context about 457, and runx's own words about 133."
+        );
+        assert!(
+            opening_parts(&sent, 14_015, true).starts_with("Of those, its tools take at least ")
+        );
+        let window = ModelWindow {
+            tokens: 8_192,
+            from: WindowFrom::Setting,
+        };
+        assert_eq!(
+            window.opening_refusal(true, 14_015, true).0,
+            "this turn's opening needs at least 14,015 tokens, and the 8,192-token model has room for 5,461 while reserving space for the rest of the turn"
+        );
     }
 
     /// A request that wouldn't fit says so in the person's words, with
