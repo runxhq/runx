@@ -60,8 +60,11 @@ function Awaited({ workspace, run, answer }: { readonly workspace: string; reado
   const sealed = view?.run.state === "sealed";
   useEffect(() => {
     if (!view || !sealed) return;
-    if (view.result !== undefined && view.result !== null) answer({ runx: "result", result: view.result });
-    else answer({ runx: "error", message: view.result_too_large ? "Its result is too large to hand to a page." : view.run.why?.trim() || "It returned nothing." });
+    // Only a run that completed returned what its page asked for; any other is handed back as why.
+    const completed = view.run.outcome === "completed";
+    if (completed && view.result !== undefined && view.result !== null) return answer({ runx: "result", result: view.result });
+    const said = (view.result as { message?: unknown } | null | undefined)?.message;
+    answer({ runx: "error", message: view.result_too_large ? "Its result is too large to hand to a page." : view.run.why?.trim() || (typeof said === "string" && said.trim()) || "It returned nothing." });
   }, [sealed]);
   return null;
 }
