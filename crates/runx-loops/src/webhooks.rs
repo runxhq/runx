@@ -8,7 +8,7 @@ use crate::file::{LoopFile, LoopName, Trigger, digest};
 use crate::pass::stamp;
 use crate::records::{InboxEvent, RecordEvent};
 use crate::state::{LoopState, Status};
-use crate::store::Committed;
+use crate::store::{Committed, Decision};
 use crate::{LoopError, Loops};
 
 /// The names of the webhooks `file` takes requests on.
@@ -56,9 +56,9 @@ impl Loops {
         webhook: Option<&str>,
         token_digest: &str,
     ) -> Result<String, LoopError> {
-        let state = self.state_now(name)?;
+        self.decide_now(name, |state| {
         let file = self
-            .file(name, &state)?
+            .file(name, state)?
             .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
         let named = webhooks(&file);
         let webhook = match (webhook, named.as_slice()) {
@@ -82,8 +82,9 @@ impl Loops {
             digest: token_digest.to_owned(),
             at: stamp(crate::now()),
         };
-        self.commit(name, &state, std::slice::from_ref(&token), None)?;
-        Ok(webhook)
+        Ok(Decision::commit(vec![token], webhook))
+        })
+        .map(|(_, webhook)| webhook)
     }
 
     /// The loop and webhook whose token digests to `token_digest`, among the

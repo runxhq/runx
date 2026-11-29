@@ -14,7 +14,7 @@ use crate::file::{LoopFile, LoopName, Trigger};
 use crate::pass::stamp;
 use crate::records::{InboxEvent, RecordEvent};
 use crate::state::Status;
-use crate::store::Committed;
+use crate::store::{Committed, Decision};
 use crate::{LoopError, Loops};
 
 /// One of a loop's feeds, as its file names it.
@@ -140,27 +140,30 @@ impl Loops {
         let polled = self.read_page(name, feed, wait);
         let key = feed.key();
         let at = stamp(crate::now());
-        let said = self.state_now(name).ok().and_then(|state| {
-            state
-                .feeds_failing
-                .get(&key)
-                .map(|failing| failing.why.clone())
+        // Whether it reads is kept as it changes, once. Saying it is best
+        // effort: a record that can't be written is the host's to show, with
+        // this same reason, and a read that worked stays one.
+        let _ = self.decide_now(name, |state| {
+            let said = state.feeds_failing.get(&key).map(|failing| &failing.why);
+            Ok(match &polled {
+                Ok(_) if said.is_some() => Decision::commit(
+                    vec![RecordEvent::FeedReads {
+                        feed: key.clone(),
+                        at: at.clone(),
+                    }],
+                    (),
+                ),
+                Err(error) if said != Some(&error.to_string()) => Decision::commit(
+                    vec![RecordEvent::FeedFailing {
+                        feed: key.clone(),
+                        why: error.to_string(),
+                        at: at.clone(),
+                    }],
+                    (),
+                ),
+                _ => Decision::answer(()),
+            })
         });
-        match &polled {
-            // Unsaying it is best effort too: a read that worked stays one.
-            Ok(_) if said.is_some() => {
-                let _ = self.note(name, RecordEvent::FeedReads { feed: key, at });
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let why = error.to_string();
-                if said.as_ref() != Some(&why) {
-                    // Saying it is best effort: a record that can't be
-                    // written is the host's to show, with this same reason.
-                    let _ = self.note(name, RecordEvent::FeedFailing { feed: key, why, at });
-                }
-            }
-        }
         polled
     }
 
@@ -247,25 +250,12 @@ impl Loops {
     fn move_cursor(&self, name: &LoopName, key: String, cursor: String) -> Result<(), LoopError> {
         self.note(
             name,
-            RecordEvent::Cursor {
+            vec![RecordEvent::Cursor {
                 feed: key,
                 cursor,
                 at: stamp(crate::now()),
-            },
+            }],
         )
-    }
-
-    /// Record `event` on loop `name`'s record as it stands when it's
-    /// written, tried again while the record moves.
-    fn note(&self, name: &LoopName, event: RecordEvent) -> Result<(), LoopError> {
-        // A try that loses saw the record move: read it again and try until
-        // this lands.
-        loop {
-            let state = self.state_now(name)?;
-            match self.commit(name, &state, std::slice::from_ref(&event), None) {
-                Err(LoopError::Moved(_)) => {}
-                committed => return committed.map(|_| ()),
-            }
-        }
+        .map(drop)
     }
 }

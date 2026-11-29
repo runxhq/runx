@@ -12,6 +12,7 @@ use crate::file::digest;
 use crate::proposals::{NewLoop, check_new_loop, input_refusal, new_loop_bytes};
 use crate::records::RecordEvent;
 use crate::state::Status;
+use crate::store::Decision;
 use crate::{LoopError, LoopFile, LoopName, Loops};
 
 /// A loop's file as written now: the revision an edit names, and the
@@ -252,9 +253,9 @@ impl Loops {
         Ok((next, file))
     }
 
-    /// A person removes loop `name`: stopped first when it runs, then its
-    /// file deleted. Its record stays, so its runs and what they did can
-    /// still be read.
+    /// A person removes loop `name`: its file deleted, and one that runs
+    /// stopped in the commit that removes it. Its record stays, so its runs
+    /// and what they did can still be read.
     ///
     /// # Errors
     ///
@@ -279,80 +280,76 @@ impl Loops {
         }
         let _change = self.lock_file_change(name)?;
         let path = name.path(self.cwd());
-        let mut file_deleted = false;
+        let mut state = self.state_now(name)?;
+        if draft_only && !state.removed && state.status != Status::New {
+            return Err(LoopError::Refused(
+                "this loop has already started; discard only removes a draft".to_owned(),
+            ));
+        }
+        if let Some(expected) = expected
+            && self
+                .written_file_for(name, &state)?
+                .is_none_or(|file| file.revision != expected)
+        {
+            return Err(LoopError::Moved(name.to_string()));
+        }
+        // A check of its goal under way changed nothing and judges a loop
+        // that's going: it's closed, and its record says so, since no pass
+        // takes a removed loop's runs further.
+        if let Some(checking) = state.goal.checking.clone() {
+            self.close_check(&checking.run)?;
+            self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
+        }
         // The file as it goes, when it validates: its record keeps it, so
         // what was removed stays said, a file written moments ago or while
         // runx was off included.
-        let mut going: Option<(String, String)> = None;
-        let removed = RecordEvent::Removed {
-            by: by.clone(),
-            at: crate::pass::stamp(now),
-        };
-        // A try that loses saw the record move: read it again and try until
-        // this lands.
-        loop {
-            let mut state = self.state_now(name)?;
-            if draft_only && !state.removed && state.status != Status::New {
-                return Err(LoopError::Refused(
-                    "this loop has already started; discard only removes a draft".to_owned(),
-                ));
-            }
-            if !file_deleted
-                && let Some(expected) = expected
-                && self
-                    .written_file_for(name, &state)?
-                    .is_none_or(|file| file.revision != expected)
-            {
-                return Err(LoopError::Moved(name.to_string()));
-            }
-            if matches!(state.status, Status::Running | Status::Paused { .. }) {
-                state = match self.stop(name, by, "the person removed it", now) {
-                    Err(LoopError::Moved(_)) => continue,
-                    stopped => stopped?,
-                };
-            }
-            // A check of its goal under way changed nothing and judges a loop
-            // that's going: it's closed, and its record says so, since no pass
-            // takes a removed loop's runs further.
-            if let Some(checking) = state.goal.checking.clone() {
-                self.close_check(&checking.run)?;
-                self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
-            }
-            if !file_deleted {
-                going = std::fs::read(&path)
-                    .ok()
-                    .filter(|bytes| LoopFile::parse(bytes).is_ok())
-                    .and_then(|bytes| {
-                        let digest = digest(&bytes);
-                        String::from_utf8(bytes).ok().map(|bytes| (digest, bytes))
-                    });
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(LoopError::io(format!("deleting {}", path.display()), error));
-                    }
-                }
-                file_deleted = true;
-            }
-            // The scheduler may have observed the last written revision
-            // while it still existed. Retry the record, without unlinking again.
-            let events = going
-                .as_ref()
-                .filter(|(digest, _)| !state.revisions.contains_key(digest))
-                .map(|(digest, bytes)| RecordEvent::Revision {
-                    digest: digest.clone(),
-                    bytes: bytes.clone(),
-                    at: crate::pass::stamp(now),
-                })
-                .into_iter()
-                .chain([removed.clone()])
-                .collect::<Vec<_>>();
-            match self.commit(name, &state, &events, None) {
-                Err(LoopError::Moved(_)) => {}
-                committed => return committed.map(|_| ()),
+        let going = std::fs::read(&path)
+            .ok()
+            .filter(|bytes| LoopFile::parse(bytes).is_ok())
+            .and_then(|bytes| {
+                let digest = digest(&bytes);
+                String::from_utf8(bytes).ok().map(|bytes| (digest, bytes))
+            });
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(LoopError::io(format!("deleting {}", path.display()), error));
             }
         }
+        // Its removal, decided on the record as it then stands: one running
+        // or paused is stopped in the commit that removes it, and the file
+        // that went is kept where the record doesn't hold it yet, since the
+        // scheduler may have read it while it was there.
+        self.decide(name, &mut state, |state| {
+            let mut record = Vec::new();
+            if matches!(state.status, Status::Running | Status::Paused { .. }) {
+                let why = "the person removed it";
+                record.push(RecordEvent::Stopped {
+                    by: by.clone(),
+                    why: why.to_owned(),
+                    at: crate::pass::stamp(now),
+                    // An ending the person didn't make is told them (§20).
+                    told: (!by.is_person()).then(|| format!("{name} was stopped by {by}: {why}")),
+                });
+            }
+            record.extend(
+                going
+                    .as_ref()
+                    .filter(|(digest, _)| !state.revisions.contains_key(digest))
+                    .map(|(digest, bytes)| RecordEvent::Revision {
+                        digest: digest.clone(),
+                        bytes: bytes.clone(),
+                        at: crate::pass::stamp(now),
+                    }),
+            );
+            record.push(RecordEvent::Removed {
+                by: by.clone(),
+                at: crate::pass::stamp(now),
+            });
+            Ok(Decision::commit(record, ()))
+        })
+        .map(drop)
     }
 
     /// Write loop `name`'s file, whole or not at all.

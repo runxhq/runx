@@ -11,6 +11,8 @@ use serde_json::{Map, Value};
 use crate::file::{Calls, LoopFile, LoopName, digest};
 use crate::pass::stamp;
 use crate::records::{Action, Proposal, RecordEvent, Writes};
+use crate::state::LoopState;
+use crate::store::Decision;
 use crate::{Edit, LoopError, Loops};
 
 /// What a proposal without its reason is refused with: the field, and what
@@ -560,11 +562,9 @@ impl Loops {
         // One change to a loop for each run: a second the run gives replaces
         // its first, the latest being what it asks.
         let id = format!("{run}/change/{target}");
-        let state = self.state_now(from)?;
-        self.commit(
+        self.note(
             from,
-            &state,
-            &[RecordEvent::Proposed {
+            vec![RecordEvent::Proposed {
                 run: run.to_owned(),
                 revision: base,
                 id: id.clone(),
@@ -594,7 +594,6 @@ impl Loops {
                 refused: None,
                 at: stamp(now),
             }],
-            None,
         )?;
         Ok(id)
     }
@@ -712,11 +711,9 @@ impl Loops {
         }
         check_new_loop(self, &mut new, true)?;
         let id = format!("{run}/new_loop/{}", new.name);
-        let state = self.state_now(from)?;
-        self.commit(
+        self.note(
             from,
-            &state,
-            &[RecordEvent::Proposed {
+            vec![RecordEvent::Proposed {
                 run: run.to_owned(),
                 revision: revision.to_owned(),
                 id: id.clone(),
@@ -733,7 +730,6 @@ impl Loops {
                 refused: None,
                 at: stamp(now),
             }],
-            None,
         )?;
         Ok(id)
     }
@@ -799,11 +795,9 @@ impl Loops {
             )
         };
         let id = format!("{run}/{kind}/{target}");
-        let proposer = self.state_now(from)?;
-        self.commit(
+        self.note(
             from,
-            &proposer,
-            &[RecordEvent::Proposed {
+            vec![RecordEvent::Proposed {
                 run: run.to_owned(),
                 // Against the file it starts or removes, as a change to
                 // another loop is.
@@ -813,7 +807,6 @@ impl Loops {
                 refused: None,
                 at: stamp(now),
             }],
-            None,
         )?;
         Ok(id)
     }
@@ -829,107 +822,107 @@ impl Loops {
         authority: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.state_now(name)?;
-        let pending =
-            state.proposals.get(id).cloned().ok_or_else(|| {
+        let (mut state, accepted) = self.decide_now(name, |state| {
+            let pending = state.proposals.get(id).cloned().ok_or_else(|| {
                 LoopError::Refused(format!("loop {name} has no open proposal {id}"))
             })?;
-        // A change was proposed against its loop's file as it was then. One
-        // taken since, an accepted change or the person's own edit, would be
-        // undone by it, so it can only be declined.
-        if self.outdated(&state, &pending)? {
-            return Err(LoopError::Refused(match &pending.proposal {
-                Proposal::Start { target, .. } => format!(
-                    "proposal {id} no longer stands: loop {target}'s file changed since it was made, or it runs already: decline it (`runx loop decline {name} {id}`)"
-                ),
+            // A change was proposed against its loop's file as it was then.
+            // One taken since, an accepted change or the person's own edit,
+            // would be undone by it, so it can only be declined.
+            if self.outdated(state, &pending)? {
+                return Err(LoopError::Refused(match &pending.proposal {
+                    Proposal::Start { target, .. } => format!(
+                        "proposal {id} no longer stands: loop {target}'s file changed since it was made, or it runs already: decline it (`runx loop decline {name} {id}`)"
+                    ),
+                    Proposal::Change {
+                        target: Some(target),
+                        ..
+                    }
+                    | Proposal::Remove { target, .. } => format!(
+                        "proposal {id} was made against loop {target}'s file as it no longer is, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and propose again against the file as it is"
+                    ),
+                    _ => format!(
+                        "proposal {id} was made against a revision loop {name} no longer runs, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and the loop's next run proposes against it as it is"
+                    ),
+                }));
+            }
+            let answered = |writes: Option<Writes>| RecordEvent::Answered {
+                id: id.to_owned(),
+                accepted: true,
+                by: by.clone(),
+                words: None,
+                changes: false,
+                writes,
+                at: stamp(now),
+            };
+            // The answer is committed first, with the file it writes; the
+            // file is written after, and a pass writes any the process
+            // stopped before.
+            match pending.proposal {
                 Proposal::Change {
-                    target: Some(target),
+                    brief,
+                    inputs,
+                    on,
+                    authority,
+                    per_day_usd,
+                    goal,
+                    ends,
+                    target,
                     ..
-                }
-                | Proposal::Remove { target, .. } => format!(
-                    "proposal {id} was made against loop {target}'s file as it no longer is, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and propose again against the file as it is"
-                ),
-                _ => format!(
-                    "proposal {id} was made against a revision loop {name} no longer runs, and accepting it would undo what changed since: decline it (`runx loop decline {name} {id}`), and the loop's next run proposes against it as it is"
-                ),
-            }));
-        }
-        // The answer is committed first, with the file it writes; the file is
-        // written after, and a pass writes any the process stopped before.
-        let (writes, revision) = match pending.proposal {
-            Proposal::Change {
-                brief,
-                inputs,
-                on,
-                authority,
-                per_day_usd,
-                goal,
-                ends,
-                target,
-                ..
-            } => {
-                // Another loop's, from the conversation, writes that loop's
-                // file, which takes the revision in at its next pass.
-                let other = target.as_deref().map(LoopName::new).transpose()?;
-                let path = other.as_ref().unwrap_or(name).path(self.cwd());
-                let bytes = std::fs::read_to_string(&path)
-                    .map_err(|error| LoopError::io(format!("reading {}", path.display()), error))?;
-                let base = digest(bytes.as_bytes());
-                // The file as written is the revision it was proposed against;
-                // one edited since and not yet taken in isn't.
-                if pending.revision != base {
-                    let changed = other.as_ref().unwrap_or(name);
-                    return Err(LoopError::Refused(format!(
-                        "loop {changed}'s file changed since proposal {id} was made: decline it (`runx loop decline {name} {id}`), and its next run proposes against the file as it is"
-                    )));
-                }
-                let written: Value = runx_parser::parse_yaml_document(&bytes)
-                    .map_err(|error| LoopError::Invalid(format!("the loop file: {error}")))?;
-                let goal = goal.map(|goal| {
-                    serde_json::to_value(goal)
-                        .ok()
-                        .and_then(|goal| goal.as_object().cloned())
-                        .filter(|goal| !goal.is_empty())
-                });
-                let (next, _) = self.next_file(
-                    written,
-                    &Edit {
-                        brief: brief.as_deref(),
-                        inputs,
-                        on: on.map(|on| on.into_iter().map(|wake| wake.0).collect()),
-                        authority: authority.as_deref(),
-                        per_day_usd,
-                        goal,
-                        ends: ends
-                            .as_deref()
-                            .map(|ends| Some(ends).filter(|ends| !ends.is_empty())),
-                    },
-                )?;
-                let revision = RecordEvent::Revision {
-                    digest: digest(next.as_bytes()),
-                    bytes: next.clone(),
-                    at: stamp(now),
-                };
-                (
-                    Writes {
+                } => {
+                    // Another loop's, from the conversation, writes that
+                    // loop's file, which takes the revision in at its next
+                    // pass.
+                    let other = target.as_deref().map(LoopName::new).transpose()?;
+                    let path = other.as_ref().unwrap_or(name).path(self.cwd());
+                    let bytes = std::fs::read_to_string(&path).map_err(|error| {
+                        LoopError::io(format!("reading {}", path.display()), error)
+                    })?;
+                    let base = digest(bytes.as_bytes());
+                    // The file as written is the revision it was proposed
+                    // against; one edited since and not yet taken in isn't.
+                    if pending.revision != base {
+                        let changed = other.as_ref().unwrap_or(name);
+                        return Err(LoopError::Refused(format!(
+                            "loop {changed}'s file changed since proposal {id} was made: decline it (`runx loop decline {name} {id}`), and its next run proposes against the file as it is"
+                        )));
+                    }
+                    let written: Value = runx_parser::parse_yaml_document(&bytes)
+                        .map_err(|error| LoopError::Invalid(format!("the loop file: {error}")))?;
+                    let goal = goal.map(|goal| {
+                        serde_json::to_value(goal)
+                            .ok()
+                            .and_then(|goal| goal.as_object().cloned())
+                            .filter(|goal| !goal.is_empty())
+                    });
+                    let (next, _) = self.next_file(
+                        written,
+                        &Edit {
+                            brief: brief.as_deref(),
+                            inputs,
+                            on: on.map(|on| on.into_iter().map(|wake| wake.0).collect()),
+                            authority: authority.as_deref(),
+                            per_day_usd,
+                            goal,
+                            ends: ends
+                                .as_deref()
+                                .map(|ends| Some(ends).filter(|ends| !ends.is_empty())),
+                        },
+                    )?;
+                    let revision = RecordEvent::Revision {
+                        digest: digest(next.as_bytes()),
+                        bytes: next.clone(),
+                        at: stamp(now),
+                    };
+                    let mut record = vec![answered(Some(Writes {
                         target: other.as_ref().map(|other| other.as_str().to_owned()),
                         bytes: next,
                         base: Some(base),
-                    },
-                    other.is_none().then_some(revision),
-                )
-            }
-            Proposal::NewLoop {
-                calls,
-                name: new_name,
-                brief,
-                inputs,
-                on,
-                why,
-                from,
-                template,
-            } => {
-                let mut new = NewLoop {
+                    }))];
+                    record.extend(other.is_none().then_some(revision));
+                    Ok(Decision::commit(record, Accepted::Writes))
+                }
+                Proposal::NewLoop {
                     calls,
                     name: new_name,
                     brief,
@@ -938,50 +931,51 @@ impl Loops {
                     why,
                     from,
                     template,
-                };
-                check_new_loop(self, &mut new, false)?;
-                LoopName::new(&new.name)?;
-                let bytes =
-                    String::from_utf8(new_loop_bytes(&new, authority).map_err(LoopError::Invalid)?)
-                        .map_err(|error| {
-                            LoopError::Invalid(format!("the new loop's file: {error}"))
-                        })?;
-                (
-                    Writes {
-                        target: Some(new.name),
-                        bytes,
-                        base: None,
-                    },
-                    None,
-                )
-            }
-            // A run's start or removal, accepted: the person's own, on the
-            // file the run read, done before the answer is kept, so a process
-            // that stops between leaves the proposal open to accept again. A
-            // start that needs setup first is the person's yes all the same:
-            // the answer is kept, and its error says what to set up.
-            Proposal::Start { target, .. } => {
-                return self.accept_on(name, id, by, now, (&target, &pending.revision), false);
-            }
-            Proposal::Remove { target, .. } => {
-                return self.accept_on(name, id, by, now, (&target, &pending.revision), true);
-            }
-            // A run's done, accepted: the person ends the loop, with the run's
-            // reason (§20).
-            Proposal::Done { why } => {
-                self.commit(
-                    name,
-                    &state,
-                    &[
-                        RecordEvent::Answered {
-                            id: id.to_owned(),
-                            accepted: true,
-                            by: by.clone(),
-                            words: None,
-                            changes: false,
-                            writes: None,
-                            at: stamp(now),
-                        },
+                } => {
+                    let mut new = NewLoop {
+                        calls,
+                        name: new_name,
+                        brief,
+                        inputs,
+                        on,
+                        why,
+                        from,
+                        template,
+                    };
+                    check_new_loop(self, &mut new, false)?;
+                    LoopName::new(&new.name)?;
+                    let bytes = String::from_utf8(
+                        new_loop_bytes(&new, authority).map_err(LoopError::Invalid)?,
+                    )
+                    .map_err(|error| LoopError::Invalid(format!("the new loop's file: {error}")))?;
+                    Ok(Decision::commit(
+                        vec![answered(Some(Writes {
+                            target: Some(new.name),
+                            bytes,
+                            base: None,
+                        }))],
+                        Accepted::Writes,
+                    ))
+                }
+                // A run's start or removal, accepted: the person's own, on
+                // the file the run read, done before the answer is kept, so a
+                // process that stops between leaves the proposal open to
+                // accept again.
+                Proposal::Start { target, .. } => Ok(Decision::answer(Accepted::On {
+                    target,
+                    revision: pending.revision,
+                    removes: false,
+                })),
+                Proposal::Remove { target, .. } => Ok(Decision::answer(Accepted::On {
+                    target,
+                    revision: pending.revision,
+                    removes: true,
+                })),
+                // A run's done, accepted: the person ends the loop, with the
+                // run's reason (§20).
+                Proposal::Done { why } => Ok(Decision::commit(
+                    vec![
+                        answered(None),
                         RecordEvent::Stopped {
                             by: by.clone(),
                             why,
@@ -989,31 +983,27 @@ impl Loops {
                             told: None,
                         },
                     ],
-                    None,
-                )?;
-                return Ok(());
+                    Accepted::Done,
+                )),
+                _ => Err(LoopError::Refused(format!("proposal {id} takes no answer"))),
             }
-            _ => {
-                return Err(LoopError::Refused(format!("proposal {id} takes no answer")));
-            }
-        };
-        let mut record = vec![RecordEvent::Answered {
-            id: id.to_owned(),
-            accepted: true,
-            by: by.clone(),
-            words: None,
-            changes: false,
-            writes: Some(writes),
-            at: stamp(now),
-        }];
-        record.extend(revision);
-        self.commit(name, &state, &record, None)?;
-        self.write_accepted(name, now)
+        })?;
+        match accepted {
+            Accepted::Writes => self.write_accepted(name, &mut state, now),
+            Accepted::On {
+                target,
+                revision,
+                removes,
+            } => self.accept_on(name, id, by, now, (&target, &revision), removes),
+            Accepted::Done => Ok(()),
+        }
     }
 
     /// Proposal `id` of loop `name`, a run's start or removal of loop
     /// `target`, accepted by `by`: their own start or removal, on the file
-    /// whose digest is `revision`, the one the run read.
+    /// whose digest is `revision`, the one the run read. A start that needs
+    /// setup first is the person's yes all the same: the answer is kept,
+    /// and its error says what to set up.
     fn accept_on(
         &self,
         name: &LoopName,
@@ -1036,68 +1026,73 @@ impl Loops {
         {
             return done;
         }
-        self.commit(
-            name,
-            &self.state_now(name)?,
-            &[RecordEvent::Answered {
-                id: id.to_owned(),
-                accepted: true,
-                by: by.clone(),
-                words: None,
-                changes: false,
-                writes: None,
-                at: stamp(now),
-            }],
-            None,
-        )?;
+        self.decide_now(name, |state| {
+            // Answered once: one answered meanwhile stands as it was.
+            if !state.proposals.contains_key(id) {
+                return Ok(Decision::answer(()));
+            }
+            Ok(Decision::commit(
+                vec![RecordEvent::Answered {
+                    id: id.to_owned(),
+                    accepted: true,
+                    by: by.clone(),
+                    words: None,
+                    changes: false,
+                    writes: None,
+                    at: stamp(now),
+                }],
+                (),
+            ))
+        })?;
         done
     }
 
-    /// Write each file an accepted proposal writes that isn't on disk yet,
-    /// only over the file it was accepted against, or where a new loop's
-    /// isn't, and mark each written. A file the person edited since stands.
+    /// Write each file an accepted proposal of loop `name`, at `state`,
+    /// writes that isn't on disk yet, only over the file it was accepted
+    /// against, or where a new loop's isn't, and mark each written. A file
+    /// the person edited since stands. Deciding again writes nothing twice:
+    /// one written is no longer over the file it was accepted against.
     pub(crate) fn write_accepted(
         &self,
         name: &LoopName,
+        state: &mut LoopState,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.state_now(name)?;
-        if state.unwritten.is_empty() {
-            return Ok(());
-        }
-        let mut record = Vec::new();
-        for writes in &state.unwritten {
-            let target = match &writes.target {
-                Some(other) => LoopName::new(other)?,
-                None => name.clone(),
-            };
-            let _change = self.lock_file_change(&target)?;
-            let path = target.path(self.cwd());
-            let current = match std::fs::read(&path) {
-                Ok(bytes) => Some(digest(&bytes)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    return Err(LoopError::io(format!("reading {}", path.display()), error));
+        self.decide(name, state, |state| {
+            let mut record = Vec::new();
+            for writes in &state.unwritten {
+                let target = match &writes.target {
+                    Some(other) => LoopName::new(other)?,
+                    None => name.clone(),
+                };
+                let _change = self.lock_file_change(&target)?;
+                let path = target.path(self.cwd());
+                let current = match std::fs::read(&path) {
+                    Ok(bytes) => Some(digest(&bytes)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(LoopError::io(format!("reading {}", path.display()), error));
+                    }
+                };
+                let over = match &writes.base {
+                    Some(base) => current.as_deref() == Some(base.as_str()),
+                    None => current.is_none(),
+                };
+                if over {
+                    if writes.base.is_some() {
+                        self.write_whole(&target, writes.bytes.as_bytes())?;
+                    } else {
+                        self.write_new(&target, writes.bytes.as_bytes())?;
+                    }
                 }
-            };
-            let over = match &writes.base {
-                Some(base) => current.as_deref() == Some(base.as_str()),
-                None => current.is_none(),
-            };
-            if over {
-                if writes.base.is_some() {
-                    self.write_whole(&target, writes.bytes.as_bytes())?;
-                } else {
-                    self.write_new(&target, writes.bytes.as_bytes())?;
-                }
+                record.push(RecordEvent::Written {
+                    target: writes.target.clone(),
+                    at: stamp(now),
+                });
             }
-            record.push(RecordEvent::Written {
-                target: writes.target.clone(),
-                at: stamp(now),
-            });
-        }
-        self.commit(name, &state, &record, None)?;
-        Ok(())
+            Ok(Decision::commit(record, ()))
+        })
+        .map(drop)
     }
 
     /// A person declines proposal `id` of loop `name`, in their words, which
@@ -1140,31 +1135,35 @@ impl Loops {
         if words.trim().is_empty() {
             return Err(LoopError::at("/changes", "say what to change"));
         }
-        let state = self.state_now(name)?;
-        let Some(pending) = state.proposals.get(id) else {
-            return Err(LoopError::Refused(format!(
-                "loop {name} has no open proposal {id}"
-            )));
-        };
-        if !matches!(
-            pending.proposal,
-            Proposal::Change { .. } | Proposal::NewLoop { .. }
-        ) {
-            return Err(LoopError::Refused(
-                "only a proposed change or a new loop can be asked to change: accept or decline this one".to_owned(),
-            ));
-        }
-        let changes_to = crate::records::ChangesTo {
-            loop_name: name.as_str().to_owned(),
-            proposal: id.to_owned(),
-            was: pending.proposal.clone(),
-        };
-        // The answer and the message to what made it land together: a
-        // proposal answered so is never left with no one told.
-        let (told, message) = self.routed(name, by, words, Some(Box::new(changes_to)))?;
-        let record = Self::no(&state, id, by, Some(words), true, now);
-        self.commit_to(name, &state, &record, Some((&told.to, &message)))?;
-        Ok(told)
+        self.decide_now(name, |state| {
+            let Some(pending) = state.proposals.get(id) else {
+                return Err(LoopError::Refused(format!(
+                    "loop {name} has no open proposal {id}"
+                )));
+            };
+            if !matches!(
+                pending.proposal,
+                Proposal::Change { .. } | Proposal::NewLoop { .. }
+            ) {
+                return Err(LoopError::Refused(
+                    "only a proposed change or a new loop can be asked to change: accept or decline this one".to_owned(),
+                ));
+            }
+            let changes_to = crate::records::ChangesTo {
+                loop_name: name.as_str().to_owned(),
+                proposal: id.to_owned(),
+                was: pending.proposal.clone(),
+            };
+            // The answer and the message to what made it land together: a
+            // proposal answered so is never left with no one told.
+            let (told, message) = self.routed(name, by, words, Some(Box::new(changes_to)))?;
+            Ok(Decision::Commit {
+                record: Self::no(state, id, by, Some(words), true, now),
+                inbox: Some(Box::new((told.to.clone(), message))),
+                answer: told,
+            })
+        })
+        .map(|(_, told)| told)
     }
 
     /// A person's no to proposal `id` of loop `name`, which may ask for
@@ -1178,15 +1177,18 @@ impl Loops {
         changes: bool,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        let state = self.state_now(name)?;
-        if !state.proposals.contains_key(id) {
-            return Err(LoopError::Refused(format!(
-                "loop {name} has no open proposal {id}"
-            )));
-        }
-        let record = Self::no(&state, id, by, words, changes, now);
-        self.commit(name, &state, &record, None)?;
-        Ok(())
+        self.decide_now(name, |state| {
+            if !state.proposals.contains_key(id) {
+                return Err(LoopError::Refused(format!(
+                    "loop {name} has no open proposal {id}"
+                )));
+            }
+            Ok(Decision::commit(
+                Self::no(state, id, by, words, changes, now),
+                (),
+            ))
+        })
+        .map(drop)
     }
 
     /// What a person's no to proposal `id` of a loop standing at `state`
@@ -1218,6 +1220,21 @@ impl Loops {
         }
         record
     }
+}
+
+/// What a person's yes to a proposal decided.
+enum Accepted {
+    /// The file it writes, which is written next.
+    Writes,
+    /// A run's start or removal of loop `target`, on the file it read:
+    /// the person's own, done next.
+    On {
+        target: String,
+        revision: String,
+        removes: bool,
+    },
+    /// A run's done: the loop is stopped.
+    Done,
 }
 
 /// Whether two values of a loop's file are the same, a number by its value:

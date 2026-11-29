@@ -1,5 +1,7 @@
-//! Reading a loop's record into its state, and committing what an act
-//! decided at the versions it read: every append or none.
+//! Reading a loop's record into its state, and the one way anything writes
+//! it: an act decides from the record as it stood, what it decided commits
+//! at the version it read, every append or none, and an act another
+//! writer's commit overtook decides again on the record as that left it.
 
 use runx_runtime::{At, HostAppend, HostStreamError, Read};
 use serde_json::Value;
@@ -28,6 +30,65 @@ pub(crate) enum Committed {
     Done,
     /// An event's identity was in the inbox already: nothing was appended.
     Duplicate,
+}
+
+/// What an act decided from a loop's record as it stood when read.
+pub(crate) enum Decision<T> {
+    /// Commit `record` on the loop's record, and `inbox` on the inbox of
+    /// the loop it names, the loop's own or another's, then answer `answer`.
+    /// Nothing at all, for an act that decided nothing changes.
+    Commit {
+        record: Vec<RecordEvent>,
+        inbox: Option<Box<(LoopName, InboxEvent)>>,
+        answer: T,
+    },
+    /// A run's start that committed the act's facts with it landed them, and
+    /// the record is `after` as read once it had.
+    Claimed { after: Box<LoopState>, answer: T },
+    /// A run's start found the record moved before its claim committed: no
+    /// run started, and the act decides again.
+    Overtaken,
+}
+
+impl<T> Decision<T> {
+    /// Commit nothing, and answer `answer`.
+    pub(crate) const fn answer(answer: T) -> Self {
+        Self::Commit {
+            record: Vec::new(),
+            inbox: None,
+            answer,
+        }
+    }
+
+    /// Commit `record`, and answer `answer`.
+    pub(crate) const fn commit(record: Vec<RecordEvent>, answer: T) -> Self {
+        Self::Commit {
+            record,
+            inbox: None,
+            answer,
+        }
+    }
+}
+
+/// How a run's start that committed its claim with it went, as the record
+/// read after says.
+pub(crate) enum Claim<R> {
+    /// The claim landed, the run's start ending as it did.
+    Landed(Result<R, String>),
+    /// The record moved before the claim committed: no run started.
+    Overtaken,
+    /// No run started, the record as it was: why, in the start's words.
+    Failed(String),
+}
+
+/// What committing one decision did.
+enum Landed {
+    /// Appended, with the version the record's facts were appended at, when
+    /// it had any.
+    Done(Option<u64>),
+    Duplicate,
+    /// Another writer committed to the record first.
+    Overtaken,
 }
 
 fn to_store(value: Value) -> Result<runx_contracts::JsonValue, LoopError> {
@@ -244,30 +305,143 @@ impl Loops {
         }))
     }
 
-    /// Commit `record` after the version `state` read, and `inbox` after the
-    /// inbox's version, once for its identity. A record that moved refuses
-    /// the whole commit; an inbox another writer added to first is read
-    /// again, when nothing goes on the record.
-    pub(crate) fn commit(
+    /// Decide on loop `name` from `state`, its record as the writer holds
+    /// it, and commit what `act` decided at the version it read. When another
+    /// writer committed first, the record is read again and `act` decides
+    /// again on it, until what it decides lands: no writer is ever refused
+    /// because another committed first. `state` is left as the record stands
+    /// after the commit, its facts folded at the version they were appended
+    /// at, which is what reading it again would fold. What `act` answered,
+    /// and whether an inbox event's identity was there already.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `act` returned, or why the record couldn't be read or
+    /// written.
+    pub(crate) fn decide<T>(
         &self,
         name: &LoopName,
-        state: &LoopState,
-        record: &[RecordEvent],
-        inbox: Option<&InboxEvent>,
-    ) -> Result<Committed, LoopError> {
-        self.commit_to(name, state, record, inbox.map(|event| (name, event)))
+        state: &mut LoopState,
+        mut act: impl FnMut(&LoopState) -> Result<Decision<T>, LoopError>,
+    ) -> Result<(T, Committed), LoopError> {
+        loop {
+            match act(state)? {
+                Decision::Commit {
+                    record,
+                    inbox,
+                    answer,
+                } => match self.land(name, state, &record, inbox.as_deref())? {
+                    Landed::Done(version) => {
+                        if let Some(version) = version {
+                            for fact in &record {
+                                state.apply(version, fact);
+                            }
+                        }
+                        return Ok((answer, Committed::Done));
+                    }
+                    Landed::Duplicate => return Ok((answer, Committed::Duplicate)),
+                    Landed::Overtaken => {}
+                },
+                Decision::Claimed { after, answer } => {
+                    *state = *after;
+                    return Ok((answer, Committed::Done));
+                }
+                Decision::Overtaken => {}
+            }
+            *state = self.state_now(name)?;
+        }
     }
 
-    /// Commit `record` on loop `name` as [`Loops::commit`] does, and `inbox`
-    /// on the inbox of the loop it names, which may be another: both land,
-    /// or neither does.
-    pub(crate) fn commit_to(
+    /// Decide on loop `name` as [`Loops::decide`] does, from its record as
+    /// the store holds it now.
+    ///
+    /// # Errors
+    ///
+    /// As [`Loops::decide`].
+    pub(crate) fn decide_now<T>(
+        &self,
+        name: &LoopName,
+        act: impl FnMut(&LoopState) -> Result<Decision<T>, LoopError>,
+    ) -> Result<(LoopState, T), LoopError> {
+        let mut state = self.state_now(name)?;
+        let (answer, _) = self.decide(name, &mut state, act)?;
+        Ok((state, answer))
+    }
+
+    /// Record `facts` on loop `name`'s record as it stands when they're
+    /// written: what's noted whatever else the record holds, decided on
+    /// nothing it read. The record after.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the record couldn't be read or written.
+    pub(crate) fn note(
+        &self,
+        name: &LoopName,
+        facts: Vec<RecordEvent>,
+    ) -> Result<LoopState, LoopError> {
+        self.decide_now(name, |_| Ok(Decision::commit(facts.clone(), ())))
+            .map(|(state, ())| state)
+    }
+
+    /// Put `event` in loop `name`'s inbox, once for its identity. It decides
+    /// nothing from the loop's record, which isn't read for it: it's
+    /// appended after the inbox's version, read again when another writer
+    /// added to it first.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the inbox couldn't be written.
+    pub(crate) fn put(&self, name: &LoopName, event: &InboxEvent) -> Result<Committed, LoopError> {
+        self.decide(name, &mut LoopState::default(), |_| {
+            Ok(Decision::Commit {
+                record: Vec::new(),
+                inbox: Some(Box::new((name.clone(), event.clone()))),
+                answer: (),
+            })
+        })
+        .map(|((), committed)| committed)
+    }
+
+    /// How a run's start that committed its claim with it went, `started`
+    /// on the record `name` held at version `version`: landed when `ours`
+    /// holds of the record read after it, overtaken when the record moved
+    /// before the claim could commit, and failed otherwise. The record read
+    /// after beside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the record couldn't be read.
+    pub(crate) fn claim<R>(
+        &self,
+        name: &LoopName,
+        version: u64,
+        started: Result<R, String>,
+        ours: impl FnOnce(&LoopState) -> bool,
+    ) -> Result<(Claim<R>, Box<LoopState>), LoopError> {
+        let after = Box::new(self.state_now(name)?);
+        let ours = ours(&after);
+        let claim = match started {
+            started if ours => Claim::Landed(started),
+            Ok(started) => Claim::Landed(Ok(started)),
+            Err(_) if after.version != version => Claim::Overtaken,
+            Err(why) => Claim::Failed(why),
+        };
+        Ok((claim, after))
+    }
+
+    /// Commit `record` after the version `state` read, and `inbox` after the
+    /// version of the inbox of the loop it names, which may be another, once
+    /// for its identity: both land, or neither does. An inbox another writer
+    /// added to first is read again when nothing goes on the record; a
+    /// record that moved is overtaken.
+    fn land(
         &self,
         name: &LoopName,
         state: &LoopState,
         record: &[RecordEvent],
-        inbox: Option<(&LoopName, &InboxEvent)>,
-    ) -> Result<Committed, LoopError> {
+        inbox: Option<&(LoopName, InboxEvent)>,
+    ) -> Result<Landed, LoopError> {
         let inbox_keys = inbox.map(|(to, _)| Keys::of(to));
         // A try that loses saw another writer add first: try until this lands.
         loop {
@@ -291,19 +465,22 @@ impl Loops {
                 });
             }
             if appends.is_empty() {
-                return Ok(Committed::Done);
+                return Ok(Landed::Done(None));
             }
             match self.streams.append(appends) {
-                Ok(_) => return Ok(Committed::Done),
+                // The record's facts are its first append, when it has any.
+                Ok(versions) => {
+                    return Ok(Landed::Done(
+                        versions.first().copied().filter(|_| !record.is_empty()),
+                    ));
+                }
                 Err(HostStreamError::Conflict { key, .. }) if key.contains("/seen/") => {
-                    return Ok(Committed::Duplicate);
+                    return Ok(Landed::Duplicate);
                 }
                 Err(HostStreamError::Conflict { key, .. })
                     if inbox_keys.as_ref().is_some_and(|keys| key == keys.inbox)
                         && record.is_empty() => {}
-                Err(HostStreamError::Conflict { .. }) => {
-                    return Err(LoopError::Moved(name.to_string()));
-                }
+                Err(HostStreamError::Conflict { .. }) => return Ok(Landed::Overtaken),
                 Err(error) => return Err(error.into()),
             }
         }

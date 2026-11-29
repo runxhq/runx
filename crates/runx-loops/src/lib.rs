@@ -64,9 +64,9 @@ pub enum LoopError {
     Invalid(String),
     #[error("there's no loop named {0} here: `runx loops` lists them")]
     Unknown(String),
-    /// The loop's record moved since it was read: read it again and decide
-    /// afresh.
-    #[error("loop {0} moved while this was decided: try again")]
+    /// What the caller acted on, the loop's file or revision as it read
+    /// them, isn't what's there now: read it again and decide afresh.
+    #[error("loop {0} changed since it was read: read it again")]
     Moved(String),
     #[error("complete setup before starting this loop")]
     NeedsSetup(runx_contracts::views::LoopSetup),
