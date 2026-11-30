@@ -1,0 +1,26 @@
+minimum_runx: 0.12.0
+visibility: internal
+methods:
+  route:
+    inputs:
+      sample: {type: string}
+    result_from: [watermarks, coverage]
+    steps:
+      - id: restore
+        tool: {command: node, args: [materialize.mjs], inputs_via: stdin}
+        inputs: {sample: $input.sample}
+        outputs: {path: {type: string}}
+      - id: original
+        tool: artifact.admit
+        inputs: {path: $steps.restore.path, labels: {sharing: local_only}}
+      - id: watermarks
+        skill: ../..#scan-artifact
+        inputs: {artifact: $steps.original.artifact}
+      - id: matched
+        when: {value: $steps.watermarks.report.checks.sdxl.status, equals: detected}
+        tool: data.compare
+        inputs: {actual: $steps.watermarks.report.checks.sdxl.threshold_bits, expected: 36}
+      - id: coverage
+        when: {value: $steps.watermarks.report.checks.synthid.status, equals: not_checked}
+        tool: data.compare
+        inputs: {actual: $steps.watermarks.report.digest, expected: $steps.original.artifact.digest}

@@ -1,0 +1,30 @@
+{
+  "skill_name": "watermark-check",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Scan the original file and report which marks were checked.",
+      "expected_output": "Return the digest of the supplied plain text file, format other, and unchecked image signals with reasons.",
+      "files": [
+        "fixtures/ordinary.txt"
+      ]
+    },
+    {
+      "id": 2,
+      "method": "scan-artifact",
+      "prompt": "Use the artifact already admitted by the intake workflow to check watermarks.",
+      "expected_output": "Use native artifact reads and return the same evidence for the same bytes.",
+      "files": [],
+      "expectations": [
+        "Do not reread the original source path or upload the artifact."
+      ]
+    },
+    {
+      "id": 3,
+      "method": "synthid-text",
+      "prompt": "Check generated token IDs [28,54,72,19,61,44,1] with EOS [1] using the public text reference profile.",
+      "expected_output": "Name the public profile and return exactly two eligible token positions and sixty trials.",
+      "files": []
+    }
+  ]
+}

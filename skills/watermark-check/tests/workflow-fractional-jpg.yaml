@@ -1,0 +1,41 @@
+name: workflow-fractional-jpg
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: fractional.jpg
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:6a766b57eeead3dc26af9650e5ff96e36fc3b4b26037d7dd3832b785eacbec3c
+          checks:
+            sdxl:
+              status: not_detected
+              matched_bits: 21
+            synthid:
+              status: not_checked
+            flux:
+              status: not_detected
+              matched_bits: 18
+            sd_v1:
+              status: not_detected
+              matched_bits: 68
+          schema: runx/watermark-check.report.v1

@@ -1,0 +1,40 @@
+name: workflow-original-jpg
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: original.jpg
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - matched
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    matched:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:9250266de49e51d75b5f47fcdc4938366683de218fa85696b8e37fa8414c145f
+          checks:
+            sdxl:
+              status: detected
+              matched_bits: 40
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

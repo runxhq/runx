@@ -1,0 +1,24 @@
+name: unsupported-input
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  path: $package/fixtures/ordinary.txt
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  output:
+    subset:
+      report:
+        format: other
+        checks:
+          sdxl:
+            status: not_checked
+          synthid:
+            status: not_checked
+        schema: runx/watermark-check.report.v1
+  step_outputs: {}

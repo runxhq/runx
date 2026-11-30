@@ -1,0 +1,88 @@
+name: text-different-key
+method: synthid-text
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  token_ids:
+  - 49
+  - 91
+  - 60
+  - 37
+  - 40
+  - 27
+  - 93
+  - 6
+  - 28
+  - 73
+  - 39
+  - 89
+  - 71
+  - 87
+  - 37
+  - 119
+  - 108
+  - 112
+  - 90
+  - 46
+  - 12
+  - 93
+  - 99
+  - 4
+  - 51
+  - 4
+  - 108
+  - 118
+  - 59
+  - 75
+  - 56
+  - 75
+  - 123
+  - 104
+  - 46
+  - 46
+  - 103
+  - 49
+  - 114
+  - 59
+  - 103
+  - 78
+  - 101
+  - 0
+  - 26
+  - 43
+  - 12
+  - 3
+  - 86
+  - 66
+  - 97
+  - 32
+  - 45
+  - 86
+  - 96
+  - 123
+  - 80
+  - 108
+  - 45
+  - 50
+  - 105
+  - 28
+  - 29
+  - 43
+  eos_token_ids:
+  - 1
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  output:
+    subset:
+      finding:
+        ones: 893
+        eligible_tokens: 60
+        status: not_detected
+        schema: runx/watermark-check.text_finding.v1
+  step_outputs: {}

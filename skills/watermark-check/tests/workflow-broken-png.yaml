@@ -1,0 +1,34 @@
+name: workflow-broken-png
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: broken.png
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:07fdd0effcfd8d78378af7fbdc9df7a76df17c257e6000d41bbff5f798c05376
+          checks:
+            sdxl:
+              status: not_checked
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

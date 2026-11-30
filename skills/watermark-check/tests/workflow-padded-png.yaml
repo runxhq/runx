@@ -1,0 +1,46 @@
+name: workflow-padded-png
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: padded.png
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - matched
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    matched:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:d6519306d535faabdcc5c9d472ba6122128e4bd17579521ece6eceadc70c493b
+          checks:
+            sdxl:
+              status: detected
+              matched_bits: 40
+            synthid:
+              status: not_checked
+            flux:
+              status: not_detected
+              matched_bits: 18
+            sd_v1:
+              status: not_detected
+              matched_bits: 68
+          schema: runx/watermark-check.report.v1

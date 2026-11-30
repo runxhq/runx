@@ -1,0 +1,38 @@
+name: text-repeated
+method: synthid-text
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  token_ids:
+  - 3
+  - 3
+  - 3
+  - 3
+  - 3
+  - 3
+  - 3
+  - 3
+  - 3
+  - 3
+  - 1
+  - 4
+  - 4
+  - 4
+  eos_token_ids:
+  - 1
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  output:
+    subset:
+      finding:
+        ones: 15
+        eligible_tokens: 1
+        status: not_detected
+        schema: runx/watermark-check.text_finding.v1
+  step_outputs: {}

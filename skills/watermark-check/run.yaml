@@ -1,0 +1,126 @@
+version: 0.1.0
+minimum_runx: 0.12.0
+visibility: public
+category: research
+tags:
+- watermark
+- provenance
+default_method: scan
+methods:
+  scan:
+    description: Check the original file in the workspace for named image watermark signals. Each signal carries
+      its own measurement or coverage reason.
+    inputs:
+      path:
+        type: string
+        minLength: 1
+        description: Path to the original file in the workspace.
+    examples:
+    - path: images/original.png
+    result_from:
+    - check
+    steps:
+    - id: admit
+      tool: artifact.admit
+      inputs:
+        path: $input.path
+        labels:
+          sharing: local_only
+    - id: check
+      skill: .#scan-artifact
+      inputs:
+        artifact: $steps.admit.artifact
+  scan-artifact:
+    description: Check the original immutable image bytes of a same-run artifact admitted by the parent workflow.
+    inputs:
+      artifact:
+        packet: runx.artifact.v1
+        description: The whole native artifact descriptor from an upstream step.
+    examples:
+    - artifact:
+        schema: runx.artifact.v1
+        ref: runx:local-artifact:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        size_bytes: 5000
+        media_type: image/png
+        labels:
+          sharing: local_only
+    result_from:
+    - measure
+    steps:
+    - id: first
+      tool: artifact.read
+      inputs:
+        ref: $input.artifact.ref
+        max_bytes: 2097152
+        encoding: base64
+    - id: last
+      tool: artifact.read
+      inputs:
+        ref: $input.artifact.ref
+        offset: $steps.first.artifact_page.next_offset
+        max_bytes: 2097152
+        encoding: base64
+    - id: measure
+      script:
+        module: scan.mjs
+        export: scan
+        memory_mb: 256
+      max_calls: 2
+      effects: none
+      inputs:
+        first: $steps.first.artifact_page
+        last: $steps.last.artifact_page
+        digest: $input.artifact.digest
+      outputs:
+        report:
+          type: object
+          packet: runx/watermark-check.report.v1
+  synthid-text:
+    description: Test generated token IDs against DeepMind’s published single-key default SynthID Text profile.
+      Supply the tokenizer's EOS IDs and omit prompt tokens.
+    inputs:
+      token_ids:
+        type: array
+        minItems: 1
+        maxItems: 1024
+        items:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        description: Generated token IDs in their original order, prompt removed; single sequence.
+      eos_token_ids:
+        type: array
+        minItems: 1
+        maxItems: 32
+        uniqueItems: true
+        items:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        description: End-of-sequence token IDs for the same tokenizer.
+    examples:
+    - token_ids:
+      - 28
+      - 54
+      - 72
+      - 19
+      - 61
+      - 44
+      - 1
+      eos_token_ids:
+      - 1
+    result_from:
+    - test
+    steps:
+    - id: test
+      tool:
+        module: text.mjs
+        export: checkTokens
+      inputs:
+        token_ids: $input.token_ids
+        eos_token_ids: $input.eos_token_ids
+      outputs:
+        finding:
+          type: object
+          packet: runx/watermark-check.text_finding.v1

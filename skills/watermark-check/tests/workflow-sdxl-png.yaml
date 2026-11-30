@@ -1,0 +1,40 @@
+name: workflow-sdxl-png
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: sdxl.png
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - matched
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    matched:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:c9ea72dc90148f4b4d4a438472229379cb696e0896fe5cd98e4a449c96c436b1
+          checks:
+            sdxl:
+              status: detected
+              matched_bits: 40
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

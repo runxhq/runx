@@ -1,0 +1,35 @@
+name: workflow-two-pictures-jpg
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: two-pictures.jpg
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:61ffbbd6c464afe9b980711973f27f87b0c7d5b3f410893277c48d51497d9632
+          checks:
+            sdxl:
+              status: not_checked
+              reason: multiple_pictures_or_trailing_data
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

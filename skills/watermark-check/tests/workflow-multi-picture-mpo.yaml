@@ -1,0 +1,35 @@
+name: workflow-multi-picture-mpo
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: multi-picture.mpo
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:c755c67be53682f56dfceecadba3a48f788d41c1cd2df0405b7045481fc63a77
+          checks:
+            sdxl:
+              status: not_checked
+              reason: multiple_pictures_or_trailing_data
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

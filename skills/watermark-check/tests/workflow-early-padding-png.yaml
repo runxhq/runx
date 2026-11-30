@@ -1,0 +1,35 @@
+name: workflow-early-padding-png
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: early-padding.png
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:6b605f3fd4b310fa752bb1ee11b75242a0777ce675d1ed18835ff20cd6597d2f
+          checks:
+            sdxl:
+              status: not_checked
+              reason: unreadable_image
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

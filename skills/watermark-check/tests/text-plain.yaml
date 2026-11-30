@@ -1,0 +1,88 @@
+name: text-plain
+method: synthid-text
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  token_ids:
+  - 49
+  - 91
+  - 60
+  - 37
+  - 28
+  - 27
+  - 93
+  - 65
+  - 58
+  - 63
+  - 57
+  - 23
+  - 78
+  - 97
+  - 111
+  - 77
+  - 71
+  - 76
+  - 68
+  - 18
+  - 12
+  - 47
+  - 103
+  - 6
+  - 51
+  - 95
+  - 75
+  - 77
+  - 59
+  - 75
+  - 50
+  - 32
+  - 38
+  - 72
+  - 54
+  - 46
+  - 41
+  - 118
+  - 55
+  - 38
+  - 119
+  - 100
+  - 90
+  - 51
+  - 94
+  - 10
+  - 28
+  - 19
+  - 127
+  - 115
+  - 48
+  - 9
+  - 9
+  - 4
+  - 75
+  - 78
+  - 101
+  - 61
+  - 55
+  - 43
+  - 60
+  - 64
+  - 36
+  - 96
+  eos_token_ids:
+  - 1
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  output:
+    subset:
+      finding:
+        ones: 885
+        eligible_tokens: 60
+        status: not_detected
+        schema: runx/watermark-check.text_finding.v1
+  step_outputs: {}

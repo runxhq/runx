@@ -1,0 +1,29 @@
+name: text-no-evidence
+method: synthid-text
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  token_ids:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  eos_token_ids:
+  - 1
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  output:
+    subset:
+      finding:
+        status: inconclusive
+        trials: 0
+        schema: runx/watermark-check.text_finding.v1
+  step_outputs: {}

@@ -1,0 +1,88 @@
+name: text-marked
+method: synthid-text
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  token_ids:
+  - 49
+  - 91
+  - 60
+  - 37
+  - 15
+  - 23
+  - 65
+  - 84
+  - 55
+  - 45
+  - 51
+  - 111
+  - 103
+  - 26
+  - 74
+  - 123
+  - 61
+  - 60
+  - 121
+  - 91
+  - 23
+  - 108
+  - 50
+  - 6
+  - 66
+  - 95
+  - 75
+  - 36
+  - 59
+  - 87
+  - 90
+  - 126
+  - 115
+  - 72
+  - 63
+  - 97
+  - 41
+  - 101
+  - 43
+  - 4
+  - 19
+  - 52
+  - 56
+  - 60
+  - 49
+  - 6
+  - 88
+  - 106
+  - 40
+  - 89
+  - 21
+  - 83
+  - 81
+  - 15
+  - 38
+  - 5
+  - 65
+  - 123
+  - 18
+  - 34
+  - 105
+  - 74
+  - 36
+  - 49
+  eos_token_ids:
+  - 1
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  output:
+    subset:
+      finding:
+        ones: 1286
+        eligible_tokens: 60
+        status: detected
+        schema: runx/watermark-check.text_finding.v1
+  step_outputs: {}

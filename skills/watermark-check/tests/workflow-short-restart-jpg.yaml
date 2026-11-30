@@ -1,0 +1,35 @@
+name: workflow-short-restart-jpg
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: short-restart.jpg
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:8eaf01b28886a8486cfcbe429efcd303b0a34eee8d4a672b4d2bfc4e380a16c9
+          checks:
+            sdxl:
+              status: not_checked
+              reason: unreadable_image
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1

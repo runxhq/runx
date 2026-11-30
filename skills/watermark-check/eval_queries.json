@@ -1,0 +1,26 @@
+[
+  {
+    "query": "Inspect an image for the public FLUX and Stable Diffusion watermarks.",
+    "should_trigger": true
+  },
+  {
+    "query": "Check these generation IDs for the published SynthID Text reference watermark.",
+    "should_trigger": true
+  },
+  {
+    "query": "Read watermark coverage from this admitted artifact.",
+    "should_trigger": true
+  },
+  {
+    "query": "Extract named fields from a document.",
+    "should_trigger": false
+  },
+  {
+    "query": "Review a skill before installing it.",
+    "should_trigger": false
+  },
+  {
+    "query": "Identify a person in an image.",
+    "should_trigger": false
+  }
+]

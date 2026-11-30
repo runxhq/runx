@@ -1,0 +1,35 @@
+name: workflow-plain-png
+package: fixtures/workflow
+setup:
+  parameters: {}
+  receipts: []
+  sessions: []
+  credentials: []
+inputs:
+  sample: plain.png
+env: {}
+host: {}
+providers: {}
+expect:
+  status: sealed
+  steps:
+  - restore
+  - original
+  - watermarks
+  - coverage
+  step_outputs:
+    coverage:
+      subset:
+        comparison:
+          equal: true
+    watermarks:
+      subset:
+        report:
+          digest: sha256:13e5960f6b30b31b5b083e5cdec153be9ddce6f218384c3f552b44343dac0b05
+          checks:
+            sdxl:
+              status: not_detected
+              matched_bits: 27
+            synthid:
+              status: not_checked
+          schema: runx/watermark-check.report.v1
