@@ -185,7 +185,30 @@ const LOOPS = [
     inputs: { since: "the last review" },
     authority: ["run.list, run.read", "write runx/memory/observed:*", "changes to loops and memory, each on your approval"],
     limits: [], watches: [{ what: "the record", position: "through 03:30 today" }],
-    records: [{ view: "table", name: "changes", rows: 4 }] },
+    records: [{ view: "table", name: "changes", rows: 4 }],
+    // What a night's review returns, in the order reflect lists it: what it recommends and the changes it would make,
+    // each with its diff, before what it found of each check and the window it read.
+    returns: {
+      recommendations: [
+        { change: "Have `outreach` read the lead's latest news before it drafts, and open with what it finds.", reason: "The six drafts you approved each opened with a fact from the company's own site. The three you declined didn't.",
+          measure: "Compare how many of a week's drafts you decline, against 3 of 9 this week.", evidence: ["runx://loops/outreach", "runx://loops/reflect"] },
+        { change: "Run `deps-audit` once a week instead of each night.", reason: "Its last six runs found nothing new and each read the same lockfile.",
+          measure: "Compare the advisories it reports in a month against the month before.", evidence: ["runx://loops/deps-audit"] },
+      ],
+      proposals: [
+        { subject: "outreach/openings", proposal: { title: "Open outreach drafts with a fact about the company", rationale: "The three drafts you declined this week opened with Quaywise's own figures.",
+          files: [{ path: "loops/outreach.yaml", diff: "@@ -2,1 +2,1 @@\n-brief: Draft a first email to each new lead that fits.\n+brief: Draft a first email to each new lead that fits. Open with a fact about their company, never with our own figures." }] } },
+        { subject: "memory/forwarders", proposal: { title: "Keep “Never state how many forwarders use Quaywise.”", rationale: "You said it when you declined the draft to Victor Lund.",
+          files: [{ path: "said:brand/quaywise", diff: "@@ -0,0 +1,1 @@\n+Never state how many forwarders use Quaywise." }] } },
+      ],
+      findings: [
+        { check: "outreach_openings", finding: { met: false, summary: "Three of the nine drafts you reviewed this week opened with Quaywise's own figures, and you declined all three. The six you approved opened with a fact about the company the draft was for.", evidence: ["runx://loops/outreach", "sha256:4c1d9a7e02b5f8366e0a1c9d7b3f5e2a8c4d6f0b1a3e5c7d9f2b4a6c8e0d1f3a"] } },
+        { check: "support_answers", finding: { met: true, summary: "Every thread `support` read this week was answered or routed inside its window.", evidence: ["runx://loops/support"] } },
+        { check: "deps_audit_noise", dropped: "it cites a run the record doesn't hold" },
+      ],
+      window: { reader: "reflect", runs: 41, read_to_end: true, checks: { laid_out: 3, met: 1 } },
+      unread: [],
+    } },
 ];
 
 const mail = (to, subject, body) => ({ type: "message", channel: "email", from: "Alex Moreno <alex@quaywise.example>", to, subject, body });

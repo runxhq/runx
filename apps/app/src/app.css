@@ -417,13 +417,14 @@ input:focus-visible { outline: 0; }
 .then.bad { color: var(--bad); }
 .then + .msaid { margin-top: 10px; }
 .then .dot { translate: 0 -1px; }
-.trail li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 6px 0; border-top: 1px solid var(--hair); font-size: 12px; }
+/* A call's line is laid out by these; what a call returned, drawn under it (`.view`), is laid out by its own. */
+.trail li:not(:where(.view *)) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 6px 0; border-top: 1px solid var(--hair); font-size: 12px; }
 .trail li:first-child { border-top: 0; padding-top: 0; }
 /* The calls of a run a call started, under that call, set in on a rule of their own. */
 .trail li.nested { display: block; padding: 0 0 6px 12px; border-top: 0; margin-left: 3px; box-shadow: inset 1px 0 0 var(--line); }
-.trail code { grid-column: 1; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trail span { grid-column: 1; color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trail em { grid-column: 2; grid-row: 1; color: var(--sec); text-align: right; }
+.trail code:not(:where(.view *)) { grid-column: 1; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trail span:not(:where(.view *)) { grid-column: 1; color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trail em:not(:where(.view *)) { grid-column: 2; grid-row: 1; color: var(--sec); text-align: right; }
 .trail li > i { grid-column: 2; grid-row: 2; font: 400 11px var(--mono); color: var(--mut); text-align: right; }
 .trail li.bad em { color: var(--bad); }
 /* Why a call failed is read in full, on its own line under the call, and never pushes the call's name out. */
@@ -467,7 +468,8 @@ input:focus-visible { outline: 0; }
 .files .del { color: var(--bad); }
 .file .fn { padding: 7px 18px; font: 500 11.5px var(--mono); overflow-wrap: anywhere; background: color-mix(in oklch, var(--text) 4%, transparent); border-bottom: 1px solid var(--hair); }
 .file .at { padding: 4px 18px; font: 400 11px var(--mono); color: var(--mut); background: color-mix(in oklch, var(--text) 2%, transparent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ln { position: relative; padding: 0 18px 0 34px; font: 400 12px/1.72 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A blank line a change adds or takes is still a line: it keeps its height, so its sign has its own row. */
+.ln { position: relative; min-height: 1lh; padding: 0 18px 0 34px; font: 400 12px/1.72 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ln i { position: absolute; inset-inline-start: 0; width: 34px; text-align: center; color: var(--mut); user-select: none; }
 .ln.add { background: var(--good-soft); }
 .ln.add i { color: var(--good); }
@@ -1006,7 +1008,9 @@ ul.plain li { display: flex; align-items: baseline; gap: 8px; min-width: 0; colo
 .legend .m::before { background: var(--text); }
 .legend .w::before { background: var(--orange); }
 .legend b { margin-left: 6px; font: 500 11.5px var(--mono); color: var(--text); }
-.rounds { display: grid; gap: 10px; align-content: start; overflow: auto; padding: 16px var(--gut) 40px; background: var(--panel); }
+/* A run reads down one column, which scrolls as one: what it asked, what it returned, then how it ran. */
+.rmain { min-width: 0; overflow: auto; background: var(--panel); }
+.rounds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; padding: 16px var(--gut) 40px; }
 .finds { display: grid; gap: 4px; padding: 12px 16px; border-radius: 10px; background: var(--amber-soft); }
 .finds h3 { display: flex; gap: 8px; font-size: 11.5px; font-weight: 600; color: var(--amber); }
 .finds p { font-size: 12.5px; color: var(--sec); }
@@ -1559,11 +1563,102 @@ img.tile { background: var(--raise); }
 .pinst h2 { font-size: 17px; font-weight: 600; letter-spacing: -0.018em; }
 .pinst p { max-width: 62ch; margin-top: 14px; color: var(--sec); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
 
-/* A run's result, as runx recorded it when it sealed the run: not in round 9, whose runs were all a loop's. */
-.run-result { grid-column: 1 / -1; padding: 16px var(--gut); border-bottom: 1px solid var(--line); min-width: 0; }
-.run-result > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.run-result h2 { font-size: 15px; font-weight: 600; }
-.run-result pre { max-height: 250px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sec); font: 12px/1.55 var(--mono); }
+/* What a run asked and what it returned: not in round 9, whose runs were all a loop's. Each is a block of the run's
+   column under its own heading. A result is read by its shape: a part of it a section under its name, a list as rows
+   that open, an item as its facts, its words and what it refers to, a change as its diff. */
+.run-result { padding: 18px var(--gut) 22px; border-bottom: 1px solid var(--line); min-width: 0; }
+.run-result > header { display: flex; align-items: center; gap: 12px; min-height: 26px; margin-bottom: 12px; }
+.run-result h2 { font-size: 15px; font-weight: 600; white-space: nowrap; }
+.run-result > header > .btn { margin-left: auto; }
+.rd-jump { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.rd-jump button { display: inline-flex; align-items: baseline; gap: 6px; height: 24px; padding: 0 8px; border-radius: 7px; color: var(--sec); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: background-color 0.12s ease, color 0.12s ease; }
+.rd-jump button:hover { background: color-mix(in oklch, var(--text) 6%, transparent); color: var(--text); }
+.rd-jump i { font: 500 11px var(--mono); color: var(--mut); }
+.rd { display: grid; gap: 20px; max-width: 940px; min-width: 0; }
+.rd-sec { display: grid; gap: 8px; min-width: 0; }
+.rd-sec, .rd > .rd-rows > .rd-row { scroll-margin-top: 14px; }
+.rd-sec > h3, .rd-field > h4 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 11.5px; font-weight: 500; color: var(--mut); }
+.rd-sec > h3 b, .rd-field > h4 i { font: 600 11.5px var(--mono); color: var(--text); }
+.rd-all { margin-left: auto; color: var(--mut); font-size: 11.5px; font-weight: 500; }
+.rd-all:hover { color: var(--text); }
+.rd-rows { display: grid; min-width: 0; list-style: none; border-radius: 10px; box-shadow: 0 0 0 1px var(--hair); }
+.rd-row { min-width: 0; }
+.rd-row + .rd-row { border-top: 1px solid var(--hair); }
+.rd-head { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 11px 14px; text-align: left; }
+button.rd-head { cursor: pointer; transition: background-color 0.12s ease; }
+button.rd-head:hover { background: color-mix(in oklch, var(--text) 3%, transparent); }
+.rd-row:first-child > button.rd-head { border-radius: 10px 10px 0 0; }
+.rd-row:last-child:not(.open) > button.rd-head { border-radius: 0 0 10px 10px; }
+.rd-row:only-child:not(.open) > button.rd-head { border-radius: 10px; }
+.rd-head > .ic { width: 12px; height: 12px; margin-top: 5px; color: var(--mut); transition: rotate 0.15s ease; }
+.rd-head[aria-expanded="true"] > .ic { rotate: 90deg; }
+.rd-n { display: grid; place-items: center; min-width: 20px; height: 20px; margin-top: 1px; padding: 0 4px; border-radius: 5px; background: color-mix(in oklch, var(--text) 7%, transparent); font: 600 11px var(--mono); }
+.rd-n .ic { width: 12px; height: 12px; }
+.rd-n.yes { background: var(--good-soft); color: var(--good); }
+.rd-n.no { color: var(--mut); }
+.rd-n.redo, .rd-row.wait .rd-n { background: var(--orange-soft); color: var(--orange-ink); }
+.rd-what { flex: 1; display: grid; gap: 4px; min-width: 0; }
+.rd-what > b { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.rd-what > b i { font: 500 11px var(--mono); color: var(--mut); }
+/* What was asked, as a row of what a run asked is titled. */
+.rd-title { max-width: 78ch; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+/* What a closed row says: its item's fields in their order, each under its name, in at most three lines. Open, its
+   body reads all of it, so the row keeps one line of that. A row named or titled already keeps one line too. */
+.rd-says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; max-width: 86ch; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+.rd-says > span { margin-right: 14px; }
+/* Text set as it came keeps its lines and its indentation, in a line as at length. */
+.rd-came { white-space: pre-wrap; }
+.rd-says em { margin-right: 6px; font-size: 11.5px; font-weight: 500; color: var(--mut); }
+.rd-says code { font: 400 12.5px var(--mono); color: var(--sec); }
+.rd-says i { font: 500 12px var(--mono); color: var(--sec); }
+.rd-says b { font-weight: 500; color: var(--sec); }
+.rd .rd-row.open > .rd-head .rd-says, .rd-what > b + .rd-says { -webkit-line-clamp: 1; font-size: 12.5px; color: var(--mut); }
+/* Beside a request and under a call, a row is detail to check: smaller, in at most two lines. */
+.view .rd-says, .fold .rd-says { -webkit-line-clamp: 2; font-size: 12.5px; }
+.rd-lines code { padding: 1px 4px; border-radius: 4px; background: color-mix(in oklch, var(--text) 6%, transparent); font: 400 12.5px var(--mono); }
+.rd-diff { font: 500 11.5px var(--mono); }
+.rd-diff i + i { margin-left: 6px; }
+.rd-diff .add { color: var(--good); }
+.rd-diff .del { color: var(--bad); }
+/* A row's body starts under its words: past its number, where it has one. */
+.rd-body { padding: 4px 14px 18px; min-width: 0; }
+.rd-row.nth > .rd-body, .run-asked .rd-body { padding-left: 46px; }
+.rd-item { display: grid; gap: 14px; min-width: 0; }
+.rd-item > .code { max-width: 780px; }
+.rd-field { display: grid; gap: 6px; min-width: 0; }
+.rd-field.in { gap: 10px; padding-left: 12px; border-left: 2px solid var(--hair); }
+.rd-words .t-says { max-width: 76ch; font-size: 14px; }
+/* Text a call returned, set as it came: a file's lines, a command's output. */
+.rd-text { max-height: 360px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); font: 400 11.5px/1.6 var(--mono); white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+.rd-field.top .rd-words .t-says { font-size: 14.5px; }
+.rd-lines { display: grid; gap: 4px; max-width: 76ch; padding-left: 18px; list-style: disc; font-size: 14px; line-height: 1.55; }
+.rd-refs { display: grid; gap: 3px; min-width: 0; list-style: none; font-size: 12px; }
+.rd-refs li { min-width: 0; overflow-wrap: anywhere; }
+.rd-refs code { font-size: 11.5px; }
+.rd-ref code { color: var(--text); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.rd-ref:hover code { text-decoration-color: currentColor; }
+.rd-dg { color: var(--mut); }
+.rd-none { font-size: 12px; color: var(--mut); }
+/* A long list draws its first rows: the rest are a press away, with how many there are. */
+.rd-more { justify-self: start; height: 26px; padding: 0 9px; border-radius: 7px; box-shadow: 0 0 0 1px var(--hair); color: var(--sec); font-size: 12px; font-weight: 500; }
+.rd-more:hover { color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+.code .file.more { padding: 8px 18px; }
+.rd-one { font-size: 13px; overflow-wrap: anywhere; }
+.rd-table { max-height: 360px; overflow: auto; border-radius: 8px; }
+.rd-table th[scope="row"] { max-width: 46ch; padding-right: 12px; font-weight: 500; color: var(--sec); white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+/* What it asked: an answer's row is led by what it was given, a yes, a no or changes asked. */
+.run-asked .count { translate: 0 1px; }
+.run-asked .rd-says { -webkit-line-clamp: 1; font-size: 12px; color: var(--mut); }
+.rd-row.wait .rd-head > .ic { rotate: none; color: var(--orange-ink); }
+.asked-as { display: grid; gap: 14px; max-width: 720px; }
+.asked-as .blk { padding-top: 0; }
+@media (max-width: 900px) {
+  .rmain { overflow: visible; }
+  .run-result { padding: 16px; }
+  .run-result > header { flex-wrap: wrap; }
+  .rd-jump { order: 1; flex-basis: 100%; margin-left: -8px; }
+  .rd-row.nth > .rd-body, .run-asked .rd-body { padding-left: 14px; }
+}
 @media (max-width: 900px) {
   .sheet-dialog .pbox { max-height: calc(100dvh - 24px); }
 }

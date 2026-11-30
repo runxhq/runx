@@ -17,7 +17,9 @@ import { Elapsed } from "../../ui/live.js";
 import { callBad, callGoing, callMs, callWait, stepAddressOf, stepCalls, targetOf } from "../../ui/runs.js";
 import { instant, ms, num, took, when } from "../../ui/time.js";
 import { inline } from "../../ui/inline.js";
-import { content, diffLines, money, unmapped } from "./requests.js";
+import { ChangeCard } from "../../ui/change.js";
+import { ResultReader } from "../../ui/result.js";
+import { content, money, unmapped } from "./requests.js";
 
 /** Bumped when the person resets their edits, so each edited field starts again from the request's own words. */
 const resets = signal(0);
@@ -59,13 +61,13 @@ const glanced = (value: unknown): boolean =>
   (Array.isArray(value) && value.length <= 8 && value.every((one) => typeof one === "string" && !one.startsWith("sha256:")));
 
 /** Values beside what a request presents: each read at a glance as a fact, and anything else, such as the package it
-    names and its digests, as it is, folded: there to check, never in the way. */
+    names and its digests, as it came, every name and value whole, folded: there to check, never in the way. */
 function Given({ rows }: { readonly rows: readonly (readonly [string, unknown])[] }) {
   if (!rows.length) return null;
   const facts = rows.filter(([, value]) => glanced(value)), exact = rows.filter(([, value]) => !glanced(value));
   return <div class="um">
     {facts.length ? <Facts rows={facts.map(([name, value]) => [name, Array.isArray(value) ? value.join(", ") : String(value)] as const)} /> : null}
-    {exact.length ? <Folded label="Exactly what you approve"><pre class="res">{JSON.stringify(Object.fromEntries(exact), null, 2)}</pre></Folded> : null}
+    {exact.length ? <Folded label="Exactly what you approve"><ResultReader value={Object.fromEntries(exact)} workspace="" asCame /></Folded> : null}
   </div>;
 }
 
@@ -83,13 +85,9 @@ export function Exhibit({ r, rkey, run, revised }: { readonly r: Request; readon
       {field("div", "body", c.body ?? "", "body", false)}
     </div>, <Unmapped u={u} />);
   if (c?.kind === "change") {
-    const files = (c.files ?? []).map((f) => ({ ...f, ...diffLines(f.diff) }));
-    return many(
-      <div class="code">
-        {text("title") || text("repository") ? <header><b>{text("title")}</b><div>{text("repository") ? <code>{text("repository")}</code> : null}{text("head") ? <code>{text("head")}</code> : null}{text("base") ? [<Icon name="arrow" />, <code>{text("base")}</code>] : null}</div></header> : null}
-        <ul class="files">{files.map((f) => <li><code>{f.path}</code><span class="add">{`+${f.add}`}</span><span class="del">{`−${f.del}`}</span></li>)}</ul>
-        {files.filter((f) => f.hunks.length).map((f) => <div class="file"><div class="fn">{f.path}</div>{f.hunks.map((hunk) => [<div class="at">{hunk.at}</div>, hunk.lines.map(([sign, line]) => <div class={`ln ${sign === "+" ? "add" : sign === "-" ? "del" : ""}`}><i>{sign}</i>{line}</div>)])}</div>)}
-      </div>, <Unmapped u={u} shown={["/title", "/repository", "/head", "/base"]} />);
+    // Where it lands is under its title; a change with neither a title nor a repository is its files alone.
+    const where = text("title") || text("repository") ? <>{text("repository") ? <code>{text("repository")}</code> : null}{text("head") ? <code>{text("head")}</code> : null}{text("base") ? [<Icon name="arrow" />, <code>{text("base")}</code>] : null}</> : undefined;
+    return many(<ChangeCard title={text("title") || undefined} where={where} files={c.files ?? []} />, <Unmapped u={u} shown={["/title", "/repository", "/head", "/base"]} />);
   }
   if (c?.kind === "payment") {
     const lines = Array.isArray(at("lines")) ? (at("lines") as { label: string; amount: string }[]) : [];
@@ -157,13 +155,10 @@ export const CallRow = ({ c, live = false }: { readonly c: Call; readonly live?:
   {c.served?.passed?.map((passed) => <li key={passed.connector} class="passed"><span><ConnectorChip name={passed.connector} cls="sm" />passed over: {inline(passed.why)}</span></li>)}
 </>;
 
-/** What a call returned, where its record keeps it: rows as a table, anything else as it is. */
-export function Result({ c }: { readonly c: Call }) {
+/** What a call returned, where its record keeps it, read as a result is, its text set as it came. */
+export function Result({ c, workspace }: { readonly c: Call; readonly workspace: string }) {
   if (c.outcome.status !== "completed" || !c.outcome.output) return null;
-  const output = c.outcome.output as Record<string, unknown>;
-  const rows = Object.values(output).find((v) => Array.isArray(v) && v.length && typeof v[0] === "object") as Record<string, unknown>[] | undefined;
-  if (rows) { const cols = Object.keys(rows[0]); return <li class="view"><table class="res"><tbody><tr>{cols.map((col) => <th>{col}</th>)}</tr>{rows.map((row) => <tr>{cols.map((col) => <td>{String(row[col] ?? "")}</td>)}</tr>)}</tbody></table></li>; }
-  return <li class="view"><pre class="res">{Object.values(output).map((v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2))).join("\n")}</pre></li>;
+  return <li class="view"><ResultReader value={c.outcome.output} workspace={workspace} asCame /></li>;
 }
 
 /** A part of what's beside a request that the person opens if they want it: there to check, never in the way. */
@@ -177,7 +172,7 @@ export const besides = (q: WaitingRequest) => !!(q.said || q.trail?.length || q.
 /** Beside a request: what the model said and, to open, the reasoning its reply came with; what ran before it asked
     and, to open, what each call returned; and what the answer binds, where it binds a limit or goes through a
     connection. The request's digest is its run's receipt's to show. */
-export const Aside = ({ q, run }: { readonly q: WaitingRequest; readonly run: { readonly workspace: string; readonly run: string } }) => (besides(q) ? <Beside q={q} run={run} /> : null);
+export const Aside = ({ q, run }: { readonly q: WaitingRequest; readonly run: { readonly workspace: string; readonly run: string } }) => (besides(q) ? <Beside key={`${run.workspace}/${run.run}/${q.waited.address}`} q={q} run={run} /> : null);
 function Beside({ q, run }: { readonly q: WaitingRequest; readonly run: { readonly workspace: string; readonly run: string } }) {
   // The reasoning is in the run's own view: the last reply of the step the request is at is the one that asked.
   // Asked from a step with no model, such as a script's calls, it's the reasoning of the turn that made the call it's under.
@@ -189,7 +184,7 @@ function Beside({ q, run }: { readonly q: WaitingRequest; readonly run: { readon
   return <aside class="as" tabIndex={0} aria-label="Beside the item">
     {q.said && <Block label="The model said"><p class="msaid">{q.said}</p></Block>}
     {reasoning ? <Folded label="Its reasoning"><p class="reasoning">{reasoning}</p></Folded> : null}
-    {q.trail?.length ? <Block label="Before it asked"><ol class="trail">{q.trail.map((c) => [<CallRow c={c} />, results ? <Result c={c} /> : null])}</ol>
+    {q.trail?.length ? <Block label="Before it asked"><ol class="trail">{q.trail.map((c) => [<CallRow c={c} />, results ? <Result key={c.address} c={c} workspace={run.workspace} /> : null])}</ol>
       {returned ? <button type="button" class="more" aria-expanded={results} onClick={() => setResults(!results)}>What each returned<Icon name="chevron" /></button> : null}</Block> : null}
     {q.limits?.length || q.through ? <Block label="What your answer binds">
       {q.limits?.map((limit) => <LimitBar limit={limit} add={limit.adds} />)}

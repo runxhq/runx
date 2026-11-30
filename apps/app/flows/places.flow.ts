@@ -85,7 +85,7 @@ test.describe("on a phone", () => {
     await history.tap();
     await page.locator(".work .list .row").first().tap();
     const was = await on();
-    await expect.poll(() => page.evaluate(() => history.state?.tab)).toBe("history");
+    await expect.poll(() => page.evaluate(() => window.history.state?.tab)).toBe("history");
     // Away and back: the place opens that decision again, in History, never Today's first item.
     await page.evaluate(() => { location.hash = "#loops"; });
     await expect(page).toHaveURL(/#loops$/);

@@ -997,9 +997,12 @@ export class World {
       ...(run.waited ? { waited: [{ from: this.iso(run.waited[0]), until: this.iso(run.waited[1]) }] } : {}),
       waiting: open.map((q) => this.waitingRequest(q).waited),
       ...(run.outcome === "waiting" ? { waiting_since: this.iso(run.waitFrom!) } : {}),
-      ...some("answers", run.requests.filter((q) => q.decided?.entry).map((q) => { const asked = this.request(q); return { address: this.addressOf(q), at: this.iso(q.decided!.at), by: PERSON, said: q.decided!.label, request: asked, value: this.given(asked, q.decided!.entry!) as never }; })),
+      ...some("answers", run.requests.filter((q) => q.decided?.entry).map((q) => { const asked = this.request(q); return { address: this.addressOf(q), at: this.iso(q.decided!.at), by: PERSON, said: saidOf(asked, q.decided!.entry!), request: asked, value: this.given(asked, q.decided!.entry!) as never }; })),
       ...(findings.length ? { findings } : {}),
-      ...(run.loop ? { wake: { workspace: this.wsOf(run.loop), loop: run.loop, woken_by: this.wokenBy(run), ...(run.due != null ? { late: { due: this.iso(run.due), away: { from: this.iso(run.due - 9 * 60 - 2), until: this.iso(run.at) } } } : {}) } } : { result: run.calls === `${DESK.name}#${DESK.method.name}` ? DESK.read(run.inputs, this.base + run.at * 60000) : { status: "completed" } }),
+      // A loop's run that completed is sealed with what its method returned, where it returns something.
+      ...(run.loop ? { wake: { workspace: this.wsOf(run.loop), loop: run.loop, woken_by: this.wokenBy(run), ...(run.due != null ? { late: { due: this.iso(run.due), away: { from: this.iso(run.due - 9 * 60 - 2), until: this.iso(run.at) } } } : {}) },
+        ...(sealed && !bad && this.loopNamed(run.loop)?.returns ? { result: this.loopNamed(run.loop)!.returns } : {}) }
+        : { result: run.calls === `${DESK.name}#${DESK.method.name}` ? DESK.read(run.inputs, this.base + run.at * 60000) : { status: "completed" } }),
     };
   }
 

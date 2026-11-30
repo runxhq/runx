@@ -2,7 +2,8 @@
    at once and in their words. */
 import type { Page } from "@playwright/test";
 
-import { expect, test, to } from "./app.js";
+import { expect, test, to, today } from "./app.js";
+import { overlapping, pastTheEdge, sideways } from "./layout.js";
 
 /** A loop's row on Loops, pressed on its name as a person does: a mark in the row's day opens that run on Today. */
 const openLoop = (page: Page, name: string) => page.locator("a.tr").filter({ hasText: name }).locator(".lname").click();
@@ -76,6 +77,98 @@ test("a run's page draws the run each skill call started under that call, two of
   await expect(qualify.locator(".trail li.nested").nth(1)).toContainText("4be17c02");
   // A started run's steps are no rounds of the run's own.
   await expect(page.locator(".rounds .round header code").filter({ hasText: /^read$/ })).toHaveCount(0);
+});
+
+test("a run's result reads by its parts: its lists as rows that open, what it refers to as links, a change as its diff", async ({ page, open }) => {
+  await open("mixed", "#loops");
+  await openLoop(page, "reflect");
+  await page.locator("section.page.loop .log .wake a").filter({ hasText: "Done" }).last().click();
+  const result = page.getByRole("region", { name: "Result" });
+  // Each list it holds is a section under its name with how many, in the order it lists them; what it holds beside
+  // them is a row.
+  await expect(result.locator(".rd-sec > h3")).toHaveText([/^Recommendations2/, /^Proposals2/, /^Findings3/]);
+  await expect(result.locator(".rd > .rd-rows > .rd-row")).toContainText(["Window"]);
+  await expect(result.locator("pre")).toHaveCount(0);
+  // A row says its item's fields in their order while it's closed, and opens to all of it: its words under their
+  // names, and what it cites.
+  const rows = result.locator("#result-recommendations .rd-row"), first = rows.first();
+  await expect(first.locator(".rd-says")).toContainText("Change");
+  await expect(first.locator(".rd-says")).toContainText("read the lead's latest news before it drafts");
+  await expect(first.locator(".rd-body")).toHaveCount(0);
+  await first.locator("> .rd-head").click();
+  await expect(first.locator(".rd-body")).toContainText("Compare how many of a week's drafts you decline");
+  // An address of runx's own leads to what it names, from the open item: a row's head is one button, with no link in it.
+  await expect(first.locator(".rd-refs a").first()).toHaveAttribute("href", /^#loop\/[^/]+\/outreach$/);
+  await expect(result.locator(".rd-head a")).toHaveCount(0);
+  // Every row of a list opens and closes from its heading, which says what's left to do whichever way each row got
+  // there: with every row opened by hand, it closes them.
+  const all = result.locator("#result-recommendations .rd-all");
+  await expect(all).toHaveText("Open all");
+  await rows.nth(1).locator("> .rd-head").click();
+  await expect(all).toHaveText("Close all");
+  await all.click();
+  await expect(result.locator("#result-recommendations .rd-body")).toHaveCount(0);
+  await all.click();
+  await expect(result.locator("#result-recommendations .rd-body")).toHaveCount(2);
+  await all.click();
+  // A check says whether it was met in its row: what an item holds directly is read after its own fields.
+  await expect(result.locator("#result-findings .rd-row").first().locator(".rd-says")).toContainText(/Met\s*No/);
+  // An item that holds a change says what it adds and takes beside its fields, and opens to its diff.
+  const proposal = result.locator("#result-proposals .rd-row").first();
+  await expect(proposal.locator(".rd-says")).toContainText("Open outreach drafts with a fact about the company");
+  await expect(proposal.locator(".rd-diff")).toHaveText("+1−1");
+  await proposal.locator("> .rd-head").click();
+  await expect(proposal.locator(".code .ln.add")).toContainText("Open with a fact about their company");
+  // A part is a press away from the result's head.
+  await result.getByRole("navigation", { name: "Parts of the result" }).getByRole("button", { name: /^Findings/ }).click();
+  await expect(result.locator("#result-findings")).toBeInViewport();
+  // Open as it is, nothing in it runs over other words or off the screen, at this width or a phone's.
+  await result.locator("#result-findings .rd-all").click();
+  expect(await overlapping(page)).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect([...await pastTheEdge(page), ...await sideways(page), ...await overlapping(page)]).toEqual([]);
+});
+
+test("a run's page says what it asked: each request that waits leads to itself in Today, and what was answered opens as it was answered", async ({ page, open }) => {
+  // A run that waits on four requests, entered from its loop with nothing picked in Today: its second leads to itself.
+  await open("mixed", "#loops");
+  await openLoop(page, "outreach");
+  await page.locator("section.page.loop .log .wake a").filter({ hasText: "Waiting on you" }).last().click();
+  const asked = page.getByRole("region", { name: "What it asked" }), t = today(page);
+  await expect(asked.locator(".rd-row.wait")).toHaveCount(4);
+  await expect(asked.locator(".rd-row.wait").nth(1)).toContainText("waiting on you");
+  const second = await asked.locator(".rd-row.wait").nth(1).locator(".rd-title").innerText();
+  await asked.locator(".rd-row.wait").nth(1).locator(".rd-head").click();
+  await expect(t.picked).toContainText(second);
+  // A request answered reads on its run's page as what was said, by whom, and opens to what was asked, as approved.
+  await t.row("Never state how many forwarders use Quaywise.").click();
+  await t.primary.click();
+  await t.history.click();
+  await t.row("Never state how many forwarders use Quaywise.").click();
+  await t.foot.getByRole("link", { name: "Open run" }).click();
+  const row = asked.locator(".rd-row").first();
+  await expect(asked.locator(".rd-row.wait")).toHaveCount(0);
+  await expect(row.locator(".rd-says")).toContainText("Approved");
+  await expect(row.locator(".rd-says")).toContainText("you,");
+  await row.locator("> .rd-head").click();
+  await expect(row.locator(".rd-body .remember blockquote")).toContainText("don't mention how many forwarders we work with");
+  // Changes asked of what a model made read on its run's page with the person's words, beside what it made again.
+  await to(page, "#today");
+  await t.waiting.click();
+  await t.row("Reject overlapping dock windows").click();
+  await t.foot.getByRole("button", { name: "Ask for changes" }).click();
+  await t.foot.locator(".reason").fill("Keep the 5-minute buffer between windows");
+  await t.foot.getByRole("button", { name: "Ask for changes" }).click();
+  await expect(t.toast).toContainText("Asked for changes");
+  await t.row("Reject overlapping dock windows").click();
+  await t.head.getByRole("link", { name: /Record/ }).click();
+  await expect(asked.locator(".rd-row.wait")).toHaveCount(1);
+  const changed = asked.locator(".rd-row").filter({ hasText: "Asked for changes" });
+  // Its mark is the size every row's is: what was said never takes the row's width from what was asked.
+  expect((await changed.locator(".rd-n").boundingBox())!.width).toBeLessThan(30);
+  await changed.locator("> .rd-head").click();
+  await expect(changed.locator(".rd-body")).toContainText("What you asked to change");
+  await expect(changed.locator(".rd-body .msaid")).toHaveText("Keep the 5-minute buffer between windows");
 });
 
 test("with nothing typed there's nothing to send", async ({ page, open }) => {

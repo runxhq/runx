@@ -117,6 +117,8 @@ export function answersGiven(r: Request, value: unknown): string[] {
   const given = value as Record<string, { option?: string; text?: string } | undefined>;
   return r.questions.flatMap((q) => { const a = given[q.id]; return a ? [a.option, a.text].filter((part): part is string => !!part) : []; });
 }
+/** What an answer said, wherever it's read: runx's word for it, and what was given to a question. */
+export const saidWords = (r: Request | undefined, said: string, value: unknown) => [SAID[said] ?? said, r ? answersGiven(r, value).join(", ") : ""].filter(Boolean).join(": ");
 /** How a run stands since the person answered it, in a few words. */
 export function afterWords(after: RunAfter): string {
   if (after.as === "running") return "running";
@@ -137,8 +139,7 @@ export function decidedText(d: Decided): readonly [string, string] {
     const said = proposedWords(pr.kind);
     return [proposalTitle(d.loop ?? "", pr), d.what.accepted ? said.accepted : d.what.changes ? SAID["changes asked"] : said.declined];
   }
-  const r = d.what.waited.request, given = answersGiven(r, d.what.value).join(", ");
-  const said = [SAID[d.what.said] ?? d.what.said, given].filter(Boolean).join(": ");
+  const r = d.what.waited.request, said = saidWords(r, d.what.said, d.what.value);
   // A run the person declined stopped there: the word says it already.
   return [titleOf(r), d.what.said === "declined" && d.what.after.as === "ended" ? said : `${said} · ${afterWords(d.what.after)}`];
 }
@@ -275,18 +276,4 @@ export function options(r: Request): Option[] {
     return [...pays, { label: "Decline", approval: (reason) => ({ approved: false, ...why(reason) }) }];
   }
   return [];
-}
-
-/** A change's diff, as hunks of lines with their signs, and its counts: from its lines, else its headers. */
-export function diffLines(diff = "") {
-  const hunks: { at: string; lines: [string, string][] }[] = [];
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("@@")) hunks.push({ at: line, lines: [] });
-    else if (hunks.length && line) hunks.at(-1)!.lines.push([line[0], line.slice(1)]);
-  }
-  const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-  const counted = hunks.flatMap((hunk) => hunk.lines);
-  const add = counted.length ? counted.filter(([s]) => s === "+").length : hunks.reduce((n, hunk) => n + Number(header.exec(hunk.at)?.[2] ?? 0), 0);
-  const del = counted.length ? counted.filter(([s]) => s === "-").length : hunks.reduce((n, hunk) => n + Number(header.exec(hunk.at)?.[1] ?? 0), 0);
-  return { hunks: hunks.filter((hunk) => hunk.lines.length), add, del };
 }

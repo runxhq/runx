@@ -18,6 +18,17 @@ for (const theme of ["light", "dark"] as const) {
         expect(found.violations.map((v) => `${v.id}: ${v.help} (${v.nodes.length}) ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
       });
     }
+    test("a run's result, open, names every control and reads at its contrast", async ({ page, open }) => {
+      await open("mixed", "#loops");
+      await page.locator("a.tr").filter({ hasText: "reflect" }).locator(".lname").click();
+      await page.locator("section.page.loop .log .wake a").filter({ hasText: "Done" }).last().click();
+      const result = page.getByRole("region", { name: "Result" });
+      for (const part of ["findings", "proposals", "recommendations"]) await result.locator(`#result-${part} .rd-all`).click();
+      await result.locator(".rd > .rd-rows > .rd-row > .rd-head").first().click();
+      await expect(result.locator(".code .ln.add").first()).toBeVisible();
+      const found = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(found.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")} ${n.failureSummary}`))).toEqual([]);
+    });
     test("a skill found by the search names its methods and what each takes, and the arrow keys walk the list", async ({ page, open }) => {
       await open("mixed", "#skills");
       const search = page.getByRole("searchbox", { name: "Search skills" });

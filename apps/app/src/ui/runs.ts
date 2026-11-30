@@ -65,6 +65,24 @@ export const loopSetupHref = (workspace: string, name: string) => `#setup/${part
 export const runHref = (workspace: string, run: string) => `#run/${part(workspace)}/${part(run)}`;
 export const skillHref = (pkg: string) => `#skill/${part(pkg)}`;
 
+/** Where an address of runx's leads in the app, as a result or a call's output writes one: a run by its id, and a
+    loop where `loopAt` says where that loop opens. Each leads to the workspace its address names, and one that names
+    none to `workspace`. An address that doesn't read, or names nothing the app opens, leads nowhere: it stays text. */
+export function addressHref(text: string, workspace: string, loopAt: (workspace: string, name: string) => string | undefined): string | undefined {
+  const read = (raw: string) => { try { return decodeURIComponent(raw); } catch { return null; } };
+  const at = /^runx:\/\/(loops|runs)\/([^/?#]+)(?:\/([^/?#]+))?$/.exec(text);
+  if (at) {
+    const first = read(at[2]), second = at[3] === undefined ? undefined : read(at[3]);
+    if (first === null || second === null) return undefined;
+    if (at[1] === "loops") return second === undefined ? loopAt(workspace, first) : loopAt(first, second);
+    return second === undefined ? undefined : runHref(first, second);
+  }
+  // A receipt's reference to a run, whole: its id, in the letters runx gives one (`validate_run_id`), then at most
+  // what it points at within it, a stream under it, a step, an event (`runx:run:<run>/<step>@<n>`). And a run's bare id.
+  const run = /^runx:run:([A-Za-z0-9_.:-]+)(?:[/#@]\S*)?$/.exec(text)?.[1] ?? /^(run_[A-Za-z0-9_.:-]+)$/.exec(text)?.[1];
+  return run ? runHref(workspace, run) : undefined;
+}
+
 /** The loop a proposal acts on: the one that made it, or the loop it names, as the workspace's conversation proposes
     a change, a start or a removal of any loop. */
 export const proposedFor = (loop: string, pr: { readonly kind: string; readonly loop?: string }) => pr.loop ?? loop;

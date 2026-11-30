@@ -17,6 +17,8 @@ export type RawLoop = {
   limits: { label: string; used: number; of: number; unit?: string }[];
   watches: { what: string; position: string }[];
   records: unknown[];
+  /** What a run of it that completed returned: the result runx sealed it with. */
+  returns?: JsonObject;
   fails?: { from: number; told?: number; failure: Failure } | null;
   /** What it's for, judged apart from its work, and how its last check came out. */
   goal?: LoopGoalContract;

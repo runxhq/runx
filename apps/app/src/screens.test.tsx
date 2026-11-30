@@ -17,10 +17,10 @@ import { skillHref } from "./ui/runs.js";
 const TODAY = new Date(2026, 10, 19, 12);
 
 /** The app on a fixture, at an address, with every view its screens lean on already kept, as a load paints from the cache. */
-async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: (ui: ReturnType<typeof createUi>) => void = () => {}) {
+async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: (ui: ReturnType<typeof createUi>) => void = () => {}, more: readonly string[] = []) {
   const source = fixtureSource(key, TODAY), world = source.world;
   const run = world.today().waiting[0]?.run ?? world.schedule_(world.iso(-27 * 1440), world.iso(1440)).lanes.flatMap((lane) => lane.wakes).at(-1)?.run;
-  const addresses = [uri.today(), uri.loops(), uri.skills(), uri.memory(), uri.settings(), uri.registry(""), ...(world.raw.loops.length ? [uri.loop(WORKSPACE, world.raw.loops[0].name)] : []), ...(run ? [uri.run(WORKSPACE, run)] : [])];
+  const addresses = [uri.today(), uri.loops(), uri.skills(), uri.memory(), uri.settings(), uri.registry(""), ...(world.raw.loops.length ? [uri.loop(WORKSPACE, world.raw.loops[0].name)] : []), ...(run ? [uri.run(WORKSPACE, run)] : []), ...more];
   const kept = new Map<string, Cached>();
   for (const address of addresses) kept.set(address, { docs: await source.read(address), read: Date.now() });
   if (beforeSkillRun) {
@@ -81,6 +81,20 @@ describe.each(situations.order)("every screen of the %s fixture", (key) => {
     expect((await drawn(key, `#loop/${WORKSPACE}/${loop}`)).html).toContain(`<h1>${loop}</h1>`);
     expect((await drawn(key, `#run/${WORKSPACE}/${run}`)).html).toContain('class="rounds"');
   });
+});
+
+it("draws a run's result by its parts, never as its JSON", async () => {
+  const { world } = await drawn("mixed", "#today");
+  const sealed = world.schedule_(world.iso(-27 * 1440), world.iso(1440)).lanes.find((lane) => lane.name === "reflect")!.wakes.find((wake) => wake.ended?.ending.outcome === "completed")!;
+  const { html } = await drawn("mixed", `#run/${WORKSPACE}/${sealed.run}`, false, undefined, [uri.run(WORKSPACE, sealed.run)]);
+  const result = html.slice(html.indexOf('aria-label="Result"'), html.indexOf('class="rounds"'));
+  // Its lists are sections of rows, each led by what it says; an item it holds under a name is a row that opens.
+  for (const part of ["Findings", "Proposals", "Recommendations"]) expect(result).toContain(`<span>${part}</span>`);
+  expect(result).toContain("<b>Window</b>");
+  expect(result).toContain("Open outreach drafts with a fact about the company");
+  expect(result).toContain("<em>Change</em>Run <code>deps-audit</code> once a week instead of each night.");
+  expect(result).toContain("Nothing in Unread");
+  expect(result).not.toContain("<pre");
 });
 
 it("draws skills from runx builds that did not report method outputs", async () => {

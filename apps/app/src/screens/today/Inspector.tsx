@@ -393,6 +393,24 @@ function Answered({ r, value, at }: { readonly r: Extract<Request, { kind: "inpu
   </div>;
 }
 
+/** What an answer was given as: its reason, what it asked to change, and what was revised before approving. */
+type Given = { readonly reason?: unknown; readonly changes?: unknown; readonly revise?: Readonly<Record<string, unknown>> };
+const givenOf = (value: unknown): Given => (value && typeof value === "object" ? value : {}) as Given;
+/** What was asked, as it was answered, wherever an answer is read: a question with its choices and the words given
+    it, anything else as its exhibit, which reads as it was approved and can't be edited. */
+export const AnsweredExhibit = ({ r, value, rkey, at }: { readonly r: Request; readonly value: unknown; readonly rkey: string; readonly at: { readonly workspace: string; readonly loop?: string } }) =>
+  (r.kind === "input" ? <Answered r={r} value={value} at={at} /> : <Exhibit r={r} rkey={rkey} run={at} revised={givenOf(value).revise ?? {}} />);
+/** The words that came with an answer: its reason, what it asked to change, and which fields were changed before
+    approving. `mine`, they're the reader's own. */
+export function AnswerWords({ value, mine = true }: { readonly value: unknown; readonly mine?: boolean }) {
+  const given = givenOf(value);
+  return <>
+    {typeof given.reason === "string" && given.reason ? <Block label={mine ? "Your reason" : "The reason given"}><p class="msaid">{given.reason}</p></Block> : null}
+    {typeof given.changes === "string" && given.changes ? <Block label={mine ? "What you asked to change" : "What was asked to change"}><p class="msaid">{given.changes}</p></Block> : null}
+    {given.revise && Object.keys(given.revise).length ? <Block label={mine ? "You changed" : "Changed before approving"}><p class="dim">{Object.keys(given.revise).join(", ")}</p></Block> : null}
+  </>;
+}
+
 /** What came of an answer: how its run stands since, in a sentence, with its line or why it stopped. */
 function After({ d, w }: { readonly d: Decided; readonly w: DecidedAnswer }) {
   const { now } = useApp(), { nameOf } = useCore(), t = now.value, a = w.after, who = d.loop ? nameOf(d.workspace, d.loop) : w.skill;
@@ -450,18 +468,13 @@ function DecidedInsp({ d }: { readonly d: Decided }) {
       <footer class="if"><Btn kbd="↵" href={runHref(d.workspace, w.run)}>Open run</Btn>{openLoop}</footer>
     </article>;
   }
-  const w: DecidedAnswer = d.what, r = w.waited.request, value = (w.value && typeof w.value === "object" ? w.value : {}) as { readonly reason?: unknown; readonly changes?: unknown; readonly revise?: Readonly<Record<string, unknown>> };
+  const w: DecidedAnswer = d.what, r = w.waited.request;
   const again = w.after.as === "waiting" ? today?.waiting.find((run) => run.run === w.run) : undefined;
   return <article class="insp">
     {head(SAID[w.said] ?? w.said, w.run, `${w.skill}#${w.method}`)}
     <div tabIndex={0} aria-label="The item" class="ib">
-      <div class="ex">{r.kind === "input" ? <Answered r={r} value={w.value} at={d} /> : <Exhibit r={r} rkey={`d:${w.run}/${w.waited.address}`} run={d} revised={value.revise ?? {}} />}</div>
-      <aside class="as">
-        <After d={d} w={w} />
-        {typeof value.reason === "string" && value.reason ? <Block label="Your reason"><p class="msaid">{value.reason}</p></Block> : null}
-        {typeof value.changes === "string" && value.changes ? <Block label="What you asked to change"><p class="msaid">{value.changes}</p></Block> : null}
-        {value.revise && Object.keys(value.revise).length ? <Block label="You changed"><p class="dim">{Object.keys(value.revise).join(", ")}</p></Block> : null}
-      </aside>
+      <div class="ex"><AnsweredExhibit r={r} value={w.value} rkey={`d:${w.run}/${w.waited.address}`} at={d} /></div>
+      <aside class="as"><After d={d} w={w} /><AnswerWords value={w.value} /></aside>
     </div>
     <footer class="if">
       {again ? <Btn cls="go" kbd="A" onClick={() => pickToday(ui, waitingSel(again))}>See what it asks</Btn> : null}
@@ -533,7 +546,8 @@ export function Inspector({ item }: { readonly item: Item | undefined }) {
   const open = (at: At) => <Btn href={hrefOf(at.workspace, at.loop)}>{isConversation(at.workspace, at.loop) ? `Open ${TALK}` : "Manage loop"}</Btn>;
   const runNow = (at: At) => { const loop = loopAt(at.workspace, at.loop); return loop?.can.includes("run_now") ? <Btn kbd="R" onClick={() => void commands.run("loop_run_now", { workspace: at.workspace, loop: at.loop })}>Run now</Btn> : null; };
   switch (item.type) {
-    case "request": return <RequestInsp run={item.run} q={item.q} />;
+    // Each request is its own: what's opened beside one, a call's output or what it binds, isn't open on the next.
+    case "request": return <RequestInsp key={`${item.run.workspace}/${item.id}`} run={item.run} q={item.q} />;
     case "group": return <GroupInsp run={item.run} />;
     case "proposal": return <ProposalInsp p={item.p} />;
     case "decided": return <DecidedInsp key={item.id} d={item.d} />;

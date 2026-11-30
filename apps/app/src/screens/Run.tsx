@@ -1,25 +1,34 @@
 /* One run: where it came from, how long its model and calls took and what
-   it waited on the person, each round's calls and what the model wrote, what
-   each round sent the model and the receipt. */
+   it waited on the person, what it asked and what was answered, what it
+   returned, each round's calls and what the model wrote, what each round
+   sent the model and the receipt. */
 import type { ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
 
 import { SetupWait } from "../forms/SetupConnections.js";
 import { useApp, useCore, useView } from "../store/app.js";
 import { pickToday } from "../store/ui.js";
-import { uri, type Call, type Finding, type RunView, type Sent, type Step } from "../runx/views.js";
+import { uri, type Call, type Finding, type RunView, type Sent, type Step, type WaitingRun } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
 import { Block, Btn, Chip, Facts, Reading, Unread } from "../ui/kit.js";
-import { KIND, OUTCOME, PART, PART_CLASS, SAID, TALK } from "../ui/labels.js";
-import { waitingSel } from "../ui/marks.js";
+import { KIND, OUTCOME, PART, PART_CLASS, TALK } from "../ui/labels.js";
+import { qid, waitingSel } from "../ui/marks.js";
 import { callBad, callMs, callWait, loopHref, runHref, skillOf, stepAddressOf, stepCalls, targetOf, underOf, wokenWords } from "../ui/runs.js";
 import { useKeptMonth } from "../ui/schedule.js";
 import { LoopTile } from "../ui/tiles.js";
 import { ago, clock, instant, ms, num, tok, when } from "../ui/time.js";
 import { CallRow, Nested, Result } from "./today/Exhibit.js";
-import { answersGiven, titleOf } from "./today/requests.js";
+import { AnsweredExhibit, AnswerWords } from "./today/Inspector.js";
+import { kindOf, saidWords, titleOf } from "./today/requests.js";
 import { inline, Said } from "../ui/inline.js";
+import { partsOf, ResultReader } from "../ui/result.js";
 
-/** A call's output, drawn by its shape: rows as a table, text as lines. */
+type Answer = NonNullable<RunView["answers"]>[number];
+/** An answer as it reads wherever the page draws it, among a round's calls or with what the run asked: what was
+    asked, what was said to it, in Today's words for an answer, and by whom. */
+const answerWords = (a: Answer) => ({ title: a.request ? titleOf(a.request) : a.address, said: saidWords(a.request, a.said, a.value), who: a.by.kind === "person" ? "you" : a.by.kind });
+
+/** One step of a run, or one round of a step at its model, with its calls. */
 type Part = { readonly step: Step; readonly round?: number; readonly calls: readonly Call[]; readonly mc: NonNullable<Step["rounds"]>[number]["model_calls"] };
 
 export function Run({ workspace, id }: { readonly workspace: string; readonly id: string }) {
@@ -49,13 +58,14 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   const called = new Set(view.steps.flatMap((step) => stepCalls(step).map((c) => c.address)));
   const answersAt = (address: string) => (view.answers ?? []).filter((a) => a.address === address);
   const answersOf = (step: string) => (view.answers ?? []).filter((a) => stepAddressOf(a.address) === step && !called.has(a.address));
-  const said = (a: NonNullable<RunView["answers"]>[number]) => <li class="said"><code>{a.by.kind === "person" ? "you" : a.by.kind}</code><span>{a.request ? titleOf(a.request) : a.address}</span>
-    <em>{[SAID[a.said] ?? a.said, a.request ? answersGiven(a.request, a.value).join(", ") : ""].filter(Boolean).join(": ")}</em><i>{when(instant(a.at), t)}</i></li>;
+  const said = (a: Answer) => { const words = answerWords(a); return <li class="said"><code>{words.who}</code><span>{words.title}</span><em>{words.said}</em><i>{when(instant(a.at), t)}</i></li>; };
   const sent = round ? sentOf(round) : null, sentTotal = sent ? Object.values(sent).reduce((a, b) => a + b, 0) : 0, roundUse = round ? usageOf(round) : { inp: 0, out: 0, cached: 0 };
   const finding = (f: Finding) => f.kind === "repeated" ? [<b>{PART[f.part] ?? f.part}</b>, `${num(f.bytes)} bytes sent in ${f.rounds} of ${f.of} rounds · ${Math.round(f.share_bp / 100)}% of what ${f.step} sent`]
     : [<b>{`Round ${f.round}`}</b>, "spent on one read · ", <code>{f.address}</code>, ` · ${num(f.bytes)} bytes`];
   const started = instant(run.created_at), sealed = run.state === "sealed" ? instant(run.updated_at) : null;
-  const go = () => { const w = (today?.waiting ?? []).find((x) => x.run === run.run_id); if (w) { pickToday(ui, waitingSel(w)); location.hash = "#today"; } };
+  // What waits on the person is Today's to say and to answer: the run as Today holds it, its requests there.
+  const asks = today?.waiting.find((w) => w.workspace === workspace && w.run === run.run_id);
+  const go = (sel?: string) => { if (asks) { pickToday(ui, sel ?? waitingSel(asks)); location.hash = "#today"; } };
   return <section class="page run">
     <header class="rhead">
       <Crumbs workspace={workspace} loop={loop} home={home}><span class="crumb line" title={run.run_id}>{when(started, t)}</span></Crumbs>
@@ -71,23 +81,26 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
       <div class="legend"><span class="m">Model<b>{ms(model)}</b></span><span class="c">Calls<b>{ms(acts)}</b></span>{waiting ? <span class="w">Waiting on you<b>{ago(t - waitFrom)}</b></span> : waited ? <span class="w">Waited on you<b>{ms(waited)}</b></span> : null}</div>
     </header>
     <div class="rbody">
-      {waiting && view.waiting.filter((waited) => waited.request.kind === "setup").map((waited) => <section class="run-result" key={waited.address}><SetupWait workspace={workspace} run={id} waited={waited} /></section>)}
-      {view.result !== undefined && view.result !== null && <RunResult value={view.result} />}
-      {view.result_too_large && <section class="run-result"><h2>Result</h2><p>The result is saved in the run record. It is too large to show here.</p></section>}
-      <div class="rounds">
-        {parts.map((p, i) => {
-          const use = usageOf(p), wait = p.calls.some(callWait) && waiting, last = p === parts.filter((x) => x.step.address === p.step.address).at(-1);
-          // A call nested under another, with what the person answered it.
-          const nested = (c: Call) => [<CallRow c={c} live={!sealed} />, answersAt(c.address).map(said)];
-          return <article class={`round ${i + 1 === pick ? "on" : ""}${wait ? " wait" : ""}`} onClick={() => { ui.run.round.value = i + 1; }}>
-            <header><span class="rn">{i + 1}</span><code>{p.step.step}</code>{modelMs(p) ? <em>{ms(modelMs(p))}</em> : null}{use.inp ? <em>{`${tok(use.inp)} in · ${tok(use.out)} out`}</em> : null}</header>
-            {p.mc.map((mc) => (mc.text?.trim() ? <div class="text"><Said text={mc.text} /></div> : null))}
-            <ol class="trail">{p.calls.map((c) => { const given = answersAt(c.address); return [<CallRow c={c} live={!sealed} />, i + 1 === pick && !(c.target.kind === "ask" && given.length) ? <Result c={c} /> : null, given.map(said), <Nested under={under} address={c.address} row={nested} />]; })}
-              {last ? [<Nested under={under} address={p.step.address} row={nested} />, answersOf(p.step.address).map(said)] : null}</ol>
-            {wait ? <Btn cls="go" onClick={go}>{`${KIND[view.waiting[0].request.kind]} · ${view.waiting.length}`}<Icon name="arrow" /></Btn> : null}
-          </article>;
-        })}
-        {view.findings?.length ? <div class="finds"><h3>Worth a look<b>{view.findings.length}</b></h3>{view.findings.map((f) => <p>{finding(f)}</p>)}</div> : null}
+      <div class="rmain" key={`${workspace}/${run.run_id}`}>
+        {waiting && view.waiting.filter((waited) => waited.request.kind === "setup").map((waited) => <section class="run-result" key={waited.address}><SetupWait workspace={workspace} run={id} waited={waited} /></section>)}
+        <RunAsked view={view} workspace={workspace} loop={loop} asks={asks} go={go} />
+        {view.result !== undefined && view.result !== null && <RunResult value={view.result} workspace={workspace} />}
+        {view.result_too_large && <section class="run-result"><header><h2>Result</h2></header><p>The result is saved in the run record. It is too large to show here.</p></section>}
+        <div class="rounds">
+          {parts.map((p, i) => {
+            const use = usageOf(p), wait = p.calls.some(callWait) && waiting, last = p === parts.filter((x) => x.step.address === p.step.address).at(-1);
+            // A call nested under another, with what the person answered it.
+            const nested = (c: Call) => [<CallRow c={c} live={!sealed} />, answersAt(c.address).map(said)];
+            return <article class={`round ${i + 1 === pick ? "on" : ""}${wait ? " wait" : ""}`} onClick={() => { ui.run.round.value = i + 1; }}>
+              <header><span class="rn">{i + 1}</span><code>{p.step.step}</code>{modelMs(p) ? <em>{ms(modelMs(p))}</em> : null}{use.inp ? <em>{`${tok(use.inp)} in · ${tok(use.out)} out`}</em> : null}</header>
+              {p.mc.map((mc) => (mc.text?.trim() ? <div class="text"><Said text={mc.text} /></div> : null))}
+              <ol class="trail">{p.calls.map((c) => { const given = answersAt(c.address); return [<CallRow c={c} live={!sealed} />, i + 1 === pick && !(c.target.kind === "ask" && given.length) ? <Result key={c.address} c={c} workspace={workspace} /> : null, given.map(said), <Nested under={under} address={c.address} row={nested} />]; })}
+                {last ? [<Nested under={under} address={p.step.address} row={nested} />, answersOf(p.step.address).map(said)] : null}</ol>
+              {wait ? <Btn cls="go" onClick={() => go()}>{`${KIND[view.waiting[0].request.kind]} · ${view.waiting.length}`}<Icon name="arrow" /></Btn> : null}
+            </article>;
+          })}
+          {view.findings?.length ? <div class="finds"><h3>Worth a look<b>{view.findings.length}</b></h3>{view.findings.map((f) => <p>{finding(f)}</p>)}</div> : null}
+        </div>
       </div>
       <aside class="sent">
         {parts.some((p) => p.mc.length) ? <Block label={round?.mc.length ? `Sent to the model · ${round.step.step}${round.round != null ? ` · round ${round.round}` : ""}` : "Sent to the model"}>{sent ? [
@@ -124,9 +137,47 @@ function RunReading({ workspace, id }: { readonly workspace: string; readonly id
   </section>;
 }
 
-/** The public result runx recorded when it sealed the run. */
-function RunResult({ value }: { readonly value: unknown }) {
-  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+/** What the run asked of a person: each request Today holds as waiting on them, which leads to it there, where it's
+    answered; and each answer the run was given, a row that opens to what was asked as it was answered, with the words
+    that came with the answer. Whether a wait is the person's is Today's to say: one that's the driver's, a call it
+    will try again by itself, is among the run's rounds and not here. */
+function RunAsked({ view, workspace, loop, asks, go }: { readonly view: RunView; readonly workspace: string; readonly loop?: string; readonly asks?: WaitingRun; readonly go: (sel: string) => void }) {
+  const { now } = useApp(), t = now.value;
+  const waits = view.run.state === "sealed" ? [] : (asks?.requests ?? []).filter((q) => q.waited.request.kind !== "setup"), answers = view.answers ?? [];
+  if (!waits.length && !answers.length) return null;
+  return <section class="run-result run-asked" aria-label="What it asked">
+    <header><h2>What it asked</h2><span class="count">{waits.length + answers.length}</span></header>
+    <ol class="rd-rows">
+      {waits.map((q) => <li class="rd-row wait" key={q.waited.address}><button type="button" class="rd-head" onClick={() => go(qid(asks!, q))}>
+        <i class="rd-n"><Icon name="proposal" /></i>
+        <span class="rd-what"><span class="rd-title">{inline(titleOf(q.waited.request, q.trail))}</span><span class="rd-says"><span><b>{`${kindOf(q.waited.request)}, waiting on you`}</b></span><span>{`since ${when(instant(q.since), t)}`}</span></span></span>
+        <Icon name="arrow" />
+      </button></li>)}
+      {answers.map((answer) => <AskedRow key={`${answer.address}@${answer.at}`} answer={answer} workspace={workspace} loop={loop} run={view.run.run_id} />)}
+    </ol>
+  </section>;
+}
+
+/** One answer the run was given. */
+function AskedRow({ answer, workspace, loop, run }: { readonly answer: Answer; readonly workspace: string; readonly loop?: string; readonly run: string }) {
+  const { now } = useApp(), [open, setOpen] = useState(false), r = answer.request, words = answerWords(answer);
+  const no = answer.said === "declined" || answer.said === "not sent again", redo = answer.said === "changes asked";
+  // What was asked opens where the run kept it; a setup or a turn handed to a host has nothing more to show.
+  const opens = !!r && (r.kind === "approval" || r.kind === "input" || r.kind === "retry" || r.kind === "purchase");
+  const head = <>
+    <i class={`rd-n ${redo ? "redo" : no ? "no" : "yes"}`}><Icon name={redo ? "proposal" : no ? "cross" : "check"} /></i>
+    <span class="rd-what"><span class="rd-title">{inline(words.title)}</span><span class="rd-says"><span><b>{words.said}</b></span><span>{`${words.who}, ${when(instant(answer.at), now.value)}`}</span></span></span>
+  </>;
+  return <li class={`rd-row${open ? " open" : ""}`}>
+    {opens ? <button type="button" class="rd-head" aria-expanded={open} onClick={() => setOpen(!open)}>{head}<Icon name="chevron" /></button> : <div class="rd-head">{head}</div>}
+    {open && r ? <div class="rd-body asked-as"><AnsweredExhibit r={r} value={answer.value} rkey={`r:${run}/${answer.address}`} at={{ workspace, loop }} /><AnswerWords value={answer.value} mine={words.who === "you"} /></div> : null}
+  </li>;
+}
+
+/** What the run returned, as runx recorded it when it sealed the run: read by its parts, each one a step away, with
+    the exact JSON to download. */
+function RunResult({ value, workspace }: { readonly value: unknown; readonly workspace: string }) {
+  const parts = partsOf(value);
   function download() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
@@ -136,7 +187,9 @@ function RunResult({ value }: { readonly value: unknown }) {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
   return <section class="run-result" aria-label="Result">
-    <header><h2>Result</h2><Btn cls="sm" onClick={download}>Download JSON</Btn></header>
-    <pre>{text}</pre>
+    <header><h2>Result</h2>
+      {parts.length > 1 ? <nav class="rd-jump" aria-label="Parts of the result">{parts.map((part) => <button type="button" onClick={() => document.getElementById(part.id)?.scrollIntoView({ block: "start", behavior: "smooth" })}>{part.label}{part.count != null ? <i>{part.count}</i> : null}</button>)}</nav> : null}
+      <Btn cls="sm" onClick={download}>Download JSON</Btn></header>
+    <ResultReader value={value} workspace={workspace} anchored />
   </section>;
 }
