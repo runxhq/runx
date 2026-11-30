@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { HISTORIES, HISTORY_ACTS, historiesOf, historyEntry, report, sentOf, windowNotice } from "./reflect.mjs";
@@ -84,4 +85,13 @@ test("a healthy sampled success asks for no report and sends no notice", async (
   assert.deepEqual(windowNotice({
     survey, proposals: [], observed: [], closed: [], report: result.report,
   }), { changed: false, notices: [] });
+});
+
+// A result's parts come out in the order its method lists them, and a person reads them in that order: what a
+// reflection concluded is listed before what it read to get there.
+test("a reflection's result lists what it concluded before what it read", async () => {
+  const manifest = await readFile(new URL("./run.yaml", import.meta.url), "utf8");
+  const listed = (method) => new RegExp(`^  ${method}:\\n(?:.*\\n)*?    result_from: \\[(.*)\\]$`, "m").exec(manifest)[1].split(", ");
+  assert.equal(listed("reflect")[0], "report");
+  assert.deepEqual(listed("review-memory"), ["recommendations", "preview", "review", "recorded"]);
 });

@@ -1361,7 +1361,8 @@ export async function previewObservations(ctx, { plan }) {
   const proposals = [];
   for (const change of plan.changes) {
     const read = await ctx.skill("runx/memory#observe", { ...change.inputs, review: { mode: "preview", rationale: change.reason } });
-    if (read.proposal) proposals.push({ subject: change.inputs.subject, input: change.inputs, proposal: read.proposal });
+    // A change reads in this order: what it is and why, before the entry it would write.
+    if (read.proposal) proposals.push({ subject: change.inputs.subject, proposal: read.proposal, input: change.inputs });
   }
   return { proposals };
 }

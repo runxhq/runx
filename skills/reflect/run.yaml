@@ -15,7 +15,9 @@ methods:
     inputs:
       reader: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._@-]*$", maxLength: 128, optional: true, description: "Who reflects. Marks are per reader. The loop's own name when a loop wakes it and none is given." }
       until: { type: string, format: date-time, optional: true, description: "The window's end: now, as a loop's wake reads, when none is given." }
-    result_from: [judge, propose, promote, observe, decide, decision, report, keep]
+    # Its result reads in this order: what it says, what it would change and what it observed, before each check's
+    # finding, its verdict and what it kept.
+    result_from: [report, propose, promote, observe, judge, decide, decision, keep]
     steps:
       - id: survey
         skill: .#survey
@@ -121,7 +123,9 @@ methods:
     effects: none
     inputs:
       run_id: {type: string, minLength: 1, maxLength: 200, description: "The Reflect run whose recorded survey to review."}
-    result_from: [recorded, review, preview, recommendations]
+    # Its result reads in this order: what it recommends and the changes it proposes, before each check's finding
+    # and the window it read.
+    result_from: [recommendations, preview, review, recorded]
     steps:
       - id: recorded
         script: {module: reflect.mjs, export: recordedWindow}
