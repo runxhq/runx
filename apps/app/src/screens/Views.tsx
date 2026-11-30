@@ -24,7 +24,7 @@ export function Views({ workspace, path }: { readonly workspace?: string; readon
   return <section class="page views">
     <header class="ph"><h1>Views</h1>{views.length ? <span class="count">{views.length}</span> : null}</header>
     <div class="view-body">
-      {views.length === 0 ? <p class="unread">No skill here ships a page yet. A skill's view.html lays out what its methods return, and opens here.</p>
+      {views.length === 0 ? <p class="views-none">No skill here ships a page yet. A skill's view.html lays out what its methods return, and opens here.</p>
         : <div class="view-list">{views.map((skill) => <a class="view-card" href={viewHref(skill.workspace!, skill)}>
           <SkillTile name={skill.name} />
           <span><b>{skill.name}</b>{skill.description ? <em>{skill.description}</em> : null}<i>{wsName(skill.workspace!)}</i></span>

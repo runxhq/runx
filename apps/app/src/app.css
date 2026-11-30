@@ -1759,6 +1759,7 @@ img.tile.cmark.xl { padding: 7.5px; }
 
 /* Views: a skill's page, framed whole; the page lays itself out. */
 .page.views .view-body { min-height: 0; overflow: auto; }
+.views-none { padding: 24px var(--gut); color: var(--mut); font-size: 13.5px; }
 .view-frame { display: block; width: 100%; min-height: calc(100vh - 56px); border: 0; background: var(--bg); }
 .view-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; padding: 18px var(--gut); }
 .view-card { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 14px; background: var(--panel); box-shadow: var(--shadow), 0 0 0 1px var(--hair); color: var(--text); text-decoration: none; }

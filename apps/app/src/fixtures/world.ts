@@ -1,3 +1,4 @@
+import { DESK } from "./view.js";
 import type { SetupRequirementContract } from "@runxhq/contracts";
 /* A runx made of fixtures: round 9's situations, folded into the views runx
    serves and answering the commands it takes. It is the only place the app's
@@ -108,6 +109,8 @@ type Run = {
   id: string; loop: string; calls: string; wake: number; due: number | null; at: number; end: number | null; secs: number; on: On;
   outcome: Outcome; failure?: { decided_by: string; reason: string; next: string }; requests: RawRequest[]; rounds: number;
   usage: { inp: number; out: number; cached: number }; waitFrom?: number; waited?: [number, number]; by?: "person";
+  /** What a person's own run of a skill was given. */
+  inputs?: Readonly<Record<string, unknown>>;
   /** The run that woke it, when a turn of the conversation did. */
   asked?: string;
   /** The script its calls follow, where it isn't its skill's own. */
@@ -136,6 +139,8 @@ const hex = (r: () => number, n = 6) => Array.from({ length: n }, () => Math.flo
 const noticeOf = (...identity: readonly unknown[]) => `sha256:${hex(prng(JSON.stringify(identity)), 64)}`;
 /** A fixture skill and all runs of its methods share one package digest. */
 const packageDigest = (skill: string) => `sha256:${hex(prng(`${skill}#package`), 64)}`;
+/** The view's page digest, as the skills view gives it. */
+const pageDigest = `sha256:${hex(prng(`${DESK.name}#page`), 64)}`;
 type Input = { readonly name: string; readonly required: boolean; readonly type: string; readonly description?: string };
 /** The method's properties and required fields, as the native view declares them. */
 const inputSchema = (inputs: readonly Input[]) => ({
@@ -249,6 +254,8 @@ export class World {
   constructor(key: string, today: Date = new Date()) {
     this.key = SITUATIONS.make[key] ? key : "mixed";
     this.raw = SITUATIONS.make[this.key]();
+    // A workspace that holds skills of its own holds a view too: one that ships a page.
+    if (this.raw.skills.some((s) => !s.ref.startsWith("runx/"))) this.raw.skills.push({ name: DESK.name, ref: DESK.ref, version: "0.1.0", tier: "", says: DESK.says, methods: [DESK.method] });
     const midnight = new Date(today);
     midnight.setHours(0, 0, 0, 0);
     this.base = midnight.getTime();
@@ -754,6 +761,12 @@ export class World {
     };
   }
 
+  /** A workspace skill's page, as runx serves it at `runx://views/{workspace}/{its path}`: the fixture's one view. */
+  view(workspace: string, path: string) {
+    if (path !== `skills/${DESK.name}` || !this.raw.skills.some((s) => s.name === DESK.name)) return null;
+    return { schema: "runx.skill_page.v1", workspace, calls: `./skills/${DESK.name}`, package_digest: packageDigest(DESK.name), page: DESK.page, page_digest: pageDigest };
+  }
+
   /** The connectors a person can connect, each as runx reads its manifest and mark. */
   connectors(): ConnectorsView {
     return { schema: "runx.connectors.v1", connectors: CONNECTORS };
@@ -768,7 +781,7 @@ export class World {
           name: s.name, package: s.ref, calls, ...(bundled ? {} : { workspace: held }), version: s.version,
           package_digest: packageDigest(s.name),
           ...(s.methods.length ? { default_method: s.methods[0].name } : {}),
-          tier: s.tier as SkillsView["skills"][number]["tier"] & string, description: s.says, ...(MARKS[s.name] ? { mark: MARKS[s.name] } : {}),
+          ...(s.tier ? { tier: s.tier as SkillsView["skills"][number]["tier"] & string } : {}), description: s.says, ...(s.name === DESK.name ? { view: pageDigest } : {}), ...(MARKS[s.name] ? { mark: MARKS[s.name] } : {}),
           ...(s.template ? { template: { calls: `${calls}#${s.methods[0].name}`, brief: s.says, on: [...TEMPLATE_ON] } } : {}),
           methods: s.methods.map((m) => {
             const inputs = m.inputs.map((input) => ({ name: input, required: !OPTIONAL.has(input), type: TYPES[input] ?? "string", ...(ABOUT[input] ? { description: ABOUT[input] } : {}) }));
@@ -887,7 +900,7 @@ export class World {
   registry(q: string, cursor?: string): RegistryView {
     const search = q.trim().toLowerCase();
     const words = search.split(/\s+/).filter(Boolean);
-    const all: RegistrySkill[] = [...REGISTRY, ...this.raw.skills.filter((s) => !REGISTRY.some((r) => r.ref === s.ref))].map((s) => {
+    const all: RegistrySkill[] = [...REGISTRY, ...this.raw.skills.filter((s) => !s.ref.startsWith("project:") && !REGISTRY.some((r) => r.ref === s.ref))].map((s) => {
       const listed = REGISTRY.find((r) => r.ref === s.ref), held = this.raw.skills.find((h) => h.ref === s.ref && !h.ref.startsWith("runx/"));
       const [slug] = s.ref.split("/");
       return {
@@ -986,7 +999,7 @@ export class World {
       ...(run.outcome === "waiting" ? { waiting_since: this.iso(run.waitFrom!) } : {}),
       ...some("answers", run.requests.filter((q) => q.decided?.entry).map((q) => { const asked = this.request(q); return { address: this.addressOf(q), at: this.iso(q.decided!.at), by: PERSON, said: q.decided!.label, request: asked, value: this.given(asked, q.decided!.entry!) as never }; })),
       ...(findings.length ? { findings } : {}),
-      ...(run.loop ? { wake: { workspace: this.wsOf(run.loop), loop: run.loop, woken_by: this.wokenBy(run), ...(run.due != null ? { late: { due: this.iso(run.due), away: { from: this.iso(run.due - 9 * 60 - 2), until: this.iso(run.at) } } } : {}) } } : { result: { status: "completed" } }),
+      ...(run.loop ? { wake: { workspace: this.wsOf(run.loop), loop: run.loop, woken_by: this.wokenBy(run), ...(run.due != null ? { late: { due: this.iso(run.due), away: { from: this.iso(run.due - 9 * 60 - 2), until: this.iso(run.at) } } } : {}) } } : { result: run.calls === `${DESK.name}#${DESK.method.name}` ? DESK.read(run.inputs, this.base + run.at * 60000) : { status: "completed" } }),
     };
   }
 
@@ -1001,7 +1014,8 @@ export class World {
       const id = `run_ui_${a.submission}`;
       if (!this.runs.some((run) => run.id === id)) this.runs.push({
         id, loop: "", calls: `${skill.name}#${a.method}`, wake: this.now, due: null, at: this.now, end: this.now,
-        secs: 0, outcome: "done", requests: [], rounds: 0, on: { trigger: "time", source: "you" }, usage: { inp: 0, out: 0, cached: 0 }, by: "person",
+        secs: 0, outcome: "done", requests: [], rounds: 0, on: { trigger: "message", source: "you" }, usage: { inp: 0, out: 0, cached: 0 }, by: "person",
+        ...(a.inputs ? { inputs: a.inputs } : {}),
       });
       this.seq++;
       return { at: this.at(), said: `started ${skill.name}#${a.method}`, run: id };
@@ -1239,6 +1253,7 @@ export function fixtureSource(key: string, today?: Date, takes = 0): Source & { 
         : kind === "schedule" ? world.schedule_(url.searchParams.get("from")!, url.searchParams.get("until")!)
         : kind === "settings" ? world.settings()
         : kind === "skills" ? world.skills()
+        : kind === "views" && rest.length >= 2 ? world.view(rest[0], rest.slice(1).join("/"))
         : kind === "connectors" ? world.connectors()
         : kind === "memory" ? world.memory()
         : kind === "registry" ? world.registry(url.searchParams.get("q") ?? "", url.searchParams.get("cursor") ?? undefined)
