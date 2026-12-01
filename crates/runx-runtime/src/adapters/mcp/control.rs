@@ -244,8 +244,10 @@ struct Reread {
 /// and the view.
 type Told = (u64, Peer<RoleServer>, String);
 
-/// What a view showed: its documents, or why it couldn't be read.
-type Shown = Result<Vec<Value>, String>;
+/// What a view showed, as a watch compares it with what a later read shows:
+/// the digest of its documents ([`shown`]), or why it couldn't be read. A
+/// watch never serves what a view showed, so it holds no copy of it.
+type Shown = Result<[u8; 32], String>;
 
 /// A view a session watches: what it last showed, as its client read it or
 /// as reading it again found it, none while that isn't known or for a live
@@ -353,7 +355,7 @@ impl Watch {
             return false;
         }
         let moved = match (&self.shown, viewed) {
-            (Some(Ok(shown)), Ok(viewed)) => !same(shown, &viewed.documents),
+            (Some(Ok(was)), Ok(viewed)) => *was != shown(&viewed.documents),
             (Some(Err(was)), Err(why)) => was != why,
             _ => true,
         };
@@ -371,7 +373,7 @@ impl Watch {
                 self.moves = Some(viewed.moves);
                 self.until = viewed.until;
                 self.shown =
-                    (viewed.moves != ViewMoves::Live).then(|| Ok(viewed.documents.clone()));
+                    (viewed.moves != ViewMoves::Live).then(|| Ok(shown(&viewed.documents)));
             }
             Err(why) => {
                 self.stores.clear();
@@ -397,29 +399,40 @@ fn stores(documents: &[Value]) -> BTreeSet<String> {
 /// tells it when time alone changes what it shows.
 const MOMENT: [&str; 2] = ["at", "now"];
 
-/// Whether two reads of a view show the same, the moment each document was
-/// read at aside.
-fn same(left: &[Value], right: &[Value]) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(
-            |(left, right)| match (left.as_object(), right.as_object()) {
-                (Some(left), Some(right)) => {
-                    let shown = |document: &'_ Map<String, Value>| {
-                        document.len()
-                            - MOMENT
-                                .iter()
-                                .filter(|key| document.contains_key(**key))
-                                .count()
-                    };
-                    shown(left) == shown(right)
-                        && left
-                            .iter()
-                            .filter(|(key, _)| !MOMENT.contains(&key.as_str()))
-                            .all(|(key, value)| right.get(key) == Some(value))
-                }
-                _ => left == right,
-            },
-        )
+/// What `documents` show, the moment each was read at aside: a digest of
+/// each document's JSON, its keys in order and without [`MOMENT`]'s, so two
+/// reads show the same exactly when their digests are equal.
+fn shown(documents: &[Value]) -> [u8; 32] {
+    use sha2::Digest as _;
+    /// The hasher, written to as JSON is, so no document is copied to digest it.
+    struct Hashing(sha2::Sha256);
+    impl std::io::Write for Hashing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hashing = Hashing(sha2::Sha256::new());
+    for document in documents {
+        let written = match document.as_object() {
+            Some(object) => serde_json::to_writer(
+                &mut hashing,
+                &object
+                    .iter()
+                    .filter(|(key, _)| !MOMENT.contains(&key.as_str()))
+                    .collect::<BTreeMap<_, _>>(),
+            ),
+            None => serde_json::to_writer(&mut hashing, document),
+        };
+        // A value serializes to JSON whatever it holds; the separator keeps
+        // two documents from reading as one.
+        debug_assert!(written.is_ok());
+        hashing.0.update([0]);
+    }
+    hashing.0.finalize().into()
 }
 
 impl Subscribers {
@@ -834,7 +847,7 @@ impl ServerHandler for ControlSession {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Moved, Telling, Watch, same};
+    use super::{Moved, Telling, Watch, shown};
     use crate::control::{ViewMoves, Viewed};
 
     fn viewed(n: u64, at: u64, moves: ViewMoves) -> Viewed {
@@ -908,10 +921,11 @@ mod tests {
 
     #[test]
     fn two_reads_show_the_same_whatever_moment_they_were_read_at() {
+        let same = |left: &[Value], right: &[Value]| shown(left) == shown(right);
         let left: Vec<Value> = vec![json!({"n": 1, "at": {"store_a": 3}, "now": "10:00"})];
         assert!(same(
             &left,
-            &[json!({"n": 1, "at": {"store_a": 9}, "now": "11:00"})]
+            &[json!({"now": "11:00", "n": 1, "at": {"store_a": 9}})]
         ));
         assert!(!same(
             &left,
@@ -923,6 +937,13 @@ mod tests {
         );
         assert!(!same(&left, &[json!({"n": 1, "m": 1})]));
         assert!(!same(&left, &[]));
+        assert!(
+            !same(
+                &[json!({"n": 1}), json!({"m": 2})],
+                &[json!({"n": 1, "m": 2})]
+            ),
+            "two documents never read as one"
+        );
     }
 
     /// A commit to what a view reads tells its client without reading it,
@@ -1029,7 +1050,7 @@ mod tests {
         assert!(!watch.read_again(1, Ok(&viewed(2, 4, ViewMoves::Stores))));
         assert_eq!(
             watch.shown,
-            Some(Ok(viewed(2, 4, ViewMoves::Stores).documents))
+            Some(Ok(shown(&viewed(2, 4, ViewMoves::Stores).documents)))
         );
     }
 
