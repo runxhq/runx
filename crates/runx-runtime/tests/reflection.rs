@@ -269,29 +269,47 @@ fn reflection_lesson_is_only_adopted_after_human_approval() -> TestResult {
     let temp = tempdir()?;
     let root = temp.path();
     brain(root)?;
-    let reflect = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/reflect");
+    // runx/reflect as a workspace has it, so a skill's step reading its lesson
+    // reads the one it keeps.
+    let reflect = runx_runtime::registry::resolve::resolve_skill_path(
+        Path::new("runx/reflect"),
+        root,
+        &env(root),
+    )?;
     let source = root.join("skills/measurement");
     crate::support::write_test_skill_package(
         &source,
         "---\nname: measurement\ndescription: Record a test measurement.\n---\n# measurement\n",
-        "minimum_runx: 0.12.0\nmethods:\n  measure:\n    inputs: {measurement: {type: object}}\n    steps:\n      - id: measure\n        tool: {module: source.mjs, export: identity}\n        inputs: $input\n        outputs: {measurement: {type: object}}\n  apply:\n    inputs: {intervention: {type: object}}\n    steps:\n      - id: apply\n        tool: {module: source.mjs, export: identity}\n        inputs: $input\n        outputs: {intervention: {type: object}}\n",
+        "minimum_runx: 0.12.0\nmethods:\n  measure:\n    inputs: {measurement: {type: object}}\n    steps:\n      - id: measure\n        tool: {module: source.mjs, export: identity}\n        inputs: $input\n        outputs: {measurement: {type: object}}\n  apply:\n    inputs: {intervention: {type: object}}\n    steps:\n      - id: apply\n        tool: {module: source.mjs, export: identity}\n        inputs: $input\n        outputs: {intervention: {type: object}}\n  choose:\n    inputs: {key: {type: string}}\n    result_from: [choose]\n    steps:\n      - id: prior\n        skill: runx/reflect#lesson\n        inputs: $input\n      - id: choose\n        tool: {module: source.mjs, export: choose}\n        inputs: {lesson: $steps.prior.lesson}\n        outputs: {action: {type: string}}\n",
     )?;
     std::fs::write(
         source.join("source.mjs"),
-        "export function identity(input) { return input; }\n",
+        "export function identity(input) { return input; }\nexport function choose({ lesson }) {\n  return { action: lesson.status === \"approved\" && lesson.decision === \"reuse_in_cohort\" ? \"reuse\" : \"wait\" };\n}\n",
     )?;
     let stamp = |time: chrono::DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let measure = |from: chrono::DateTime<Utc>, value: i32| {
+    let measured = |from: chrono::DateTime<Utc>, cohort: &str, value: i32, samples: u32| {
         run(
             root,
             source.clone(),
             "measure",
             serde_json::json!({"measurement": {
-                "metric": "completion rate", "cohort": "fixture cohort", "from": stamp(from),
-                "until": stamp(from + TimeDelta::milliseconds(1)), "samples": 20, "value": value,
+                "metric": "completion rate", "cohort": cohort, "from": stamp(from),
+                "until": stamp(from + TimeDelta::milliseconds(1)), "samples": samples, "value": value,
             }}),
             None,
         )
+    };
+    let measure = |from, value| measured(from, "fixture cohort", value, 20);
+    // A later run reads the lesson as a step, and acts on it once approved.
+    let choice = || {
+        run(
+            root,
+            source.clone(),
+            "choose",
+            serde_json::json!({"key": "checked-flow"}),
+            None,
+        )
+        .map(|ran| ran["result"]["action"].clone())
     };
     let call = |method, input| run(root, reflect.clone(), method, input, None);
     let read_lesson = || call("lesson", serde_json::json!({"key": "checked-flow"}));
@@ -318,13 +336,21 @@ fn reflection_lesson_is_only_adopted_after_human_approval() -> TestResult {
         }}),
         None,
     )?;
-    let followup = measure(applied_at, 2)?;
-    let learn = || {
+    let learn_from = |followup: &serde_json::Value| {
         call(
             "learn",
             serde_json::json!({"key": "checked-flow", "intervention_run": applied["run_id"], "followup_run": followup["run_id"]}),
         )
     };
+    // A follow-up in another cohort measures something else, and one with
+    // too few samples decides nothing and tells no one.
+    let elsewhere = learn_from(&measured(applied_at, "another cohort", 2, 20)?)?;
+    assert_eq!(elsewhere["outcome"], "failed", "{elsewhere}");
+    let thin = learn_from(&measured(applied_at, "fixture cohort", 2, 3)?)?;
+    assert_eq!(thin["result"]["lesson"]["status"], "inconclusive", "{thin}");
+    assert_eq!(thin["result"]["loop"]["notices"], serde_json::json!([]));
+    let followup = measure(applied_at, 2)?;
+    let learn = || learn_from(&followup);
     let pending = learn()?;
     assert_eq!(pending["status"], "needs_approval", "{pending}");
     let gate = &pending["requests"][0]["gate"];
@@ -337,6 +363,7 @@ fn reflection_lesson_is_only_adopted_after_human_approval() -> TestResult {
         read_lesson()?["result"]["lesson"]["status"],
         "awaiting_measurement"
     );
+    assert_eq!(choice()?, "wait");
     let declined = answer(root, &pending, serde_json::json!(false))?;
     assert_ne!(declined["outcome"], "completed", "{declined}");
     assert_eq!(
@@ -350,6 +377,7 @@ fn reflection_lesson_is_only_adopted_after_human_approval() -> TestResult {
     assert_eq!(result["decision"], "reuse_in_cohort");
     assert_eq!(result["approval"]["approved"], true);
     assert_eq!(approved["result"]["lesson"], result, "{approved}");
+    assert_eq!(choice()?, "reuse");
     assert_eq!(learn()?["result"]["loop"]["changed"], false);
     Ok(())
 }
