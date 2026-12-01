@@ -54,7 +54,10 @@ homepage = "https://runx.ai"
 opt-level = 3
 lto = "thin"
 strip = "symbols"
-panic = "abort"
+# A call that panics fails alone: the engine catches it (engine/bounded.rs,
+# step_handlers/script.rs), so an always-on keeps every other loop and
+# session. Unwinding costs tables in the binary, nothing while it runs.
+panic = "unwind"
 
 # Dev and test builds are the inner loop. Full debuginfo (debug = 2) is the
 # dominant codegen and link cost on macOS; line tables keep backtraces useful
