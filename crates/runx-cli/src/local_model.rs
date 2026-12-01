@@ -13,9 +13,8 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -72,9 +71,9 @@ pub(crate) struct ModelState {
     pub at: String,
 }
 
-/// The keeper's thread, and the word that stops it.
+/// The keeper's thread, and the bell that stops it.
 pub(crate) struct Keeper {
-    stop: Arc<AtomicBool>,
+    bell: Arc<Bell>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -82,22 +81,82 @@ impl Keeper {
     /// Keep the configured model up from now, reading the configuration at
     /// each check, so a change to it is taken without a restart.
     pub(crate) fn start(dir: &Path, env: BTreeMap<String, String>, cwd: PathBuf) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
+        let bell = Arc::new(Bell::default());
+        let keeping = Arc::clone(&bell);
         let dir = dir.to_path_buf();
-        let thread = std::thread::spawn(move || keep(&dir, &env, &cwd, &stopped));
+        let thread = std::thread::spawn(move || keep(&dir, &env, &cwd, keeping));
         Self {
-            stop,
+            bell,
             thread: Some(thread),
         }
     }
 
     /// Stop keeping it: runx's child, when there is one, is stopped first.
     pub(crate) fn stop(mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.bell.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// What the keeper waits on between checks: being stopped, and the end of
+/// each child runx started, with how it ended. Each rings the bell, so the
+/// keeper wakes at once for either, and otherwise sleeps until its next check.
+#[derive(Default)]
+struct Bell {
+    rung: Mutex<Rung>,
+    ringing: Condvar,
+}
+
+#[derive(Default)]
+struct Rung {
+    stopped: bool,
+    /// How each child that ended ended, by its process.
+    ended: BTreeMap<u32, String>,
+}
+
+impl Bell {
+    fn rung(&self) -> MutexGuard<'_, Rung> {
+        self.rung.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&self) {
+        self.rung().stopped = true;
+        self.ringing.notify_all();
+    }
+
+    fn stopped(&self) -> bool {
+        self.rung().stopped
+    }
+
+    /// The child `pid` ended, as `how`.
+    fn ended(&self, pid: u32, how: String) {
+        self.rung().ended.insert(pid, how);
+        self.ringing.notify_all();
+    }
+
+    /// How the child `pid` ended, once it has.
+    fn end_of(&self, pid: u32) -> Option<String> {
+        self.rung().ended.get(&pid).cloned()
+    }
+
+    /// Wait `wait`, or less once stopped or once `pid` ended.
+    fn pause(&self, wait: Duration, pid: Option<u32>) {
+        let rung = self.rung();
+        let _ = self.ringing.wait_timeout_while(rung, wait, |rung| {
+            !rung.stopped && pid.is_none_or(|pid| !rung.ended.contains_key(&pid))
+        });
+    }
+
+    /// Wait for `pid` to end, for at most `most`: whether it did.
+    fn wait_end(&self, pid: u32, most: Duration) -> bool {
+        let rung = self.rung();
+        let (rung, _) = self
+            .ringing
+            .wait_timeout_while(rung, most, |rung| !rung.ended.contains_key(&pid))
+            .unwrap_or_else(PoisonError::into_inner);
+        rung.ended.contains_key(&pid)
     }
 }
 
@@ -215,14 +274,17 @@ pub(crate) fn ask(endpoint: &str, model: &str, wait: Duration) -> Asked {
     }
 }
 
-/// runx's own child serving the model.
+/// runx's own child serving the model: its process, when it started, and
+/// the thread that waits on its end and rings the keeper's bell with it.
 struct Serving {
-    child: Child,
+    pid: u32,
     started: Instant,
+    waiter: JoinHandle<()>,
 }
 
-/// Start `command` as runx's child, its output appended to the model's log.
-fn start(command: &str, log: &Path) -> Result<Serving, String> {
+/// Start `command` as runx's child, its output appended to the model's log,
+/// its end rung on `bell`.
+fn start(command: &str, log: &Path, bell: &Arc<Bell>) -> Result<Serving, String> {
     let output = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -242,37 +304,43 @@ fn start(command: &str, log: &Path) -> Result<Serving, String> {
         // Its own process group, so what it starts is stopped with it.
         shell.process_group(0);
     }
-    let child = shell
+    let mut child = shell
         .spawn()
         .map_err(|error| format!("starting `{command}`: {error}"))?;
+    let pid = child.id();
+    let ending = Arc::clone(bell);
+    let waiter = std::thread::Builder::new()
+        .name("runx-model-child".to_owned())
+        .spawn(move || {
+            let how = child
+                .wait()
+                .map_or_else(|error| error.to_string(), |status| status.to_string());
+            ending.ended(pid, how);
+        })
+        .map_err(|error| format!("waiting on `{command}`: {error}"))?;
     Ok(Serving {
-        child,
+        pid,
         started: Instant::now(),
+        waiter,
     })
 }
 
-/// Stop runx's child: asked to end, then killed if it hasn't.
-fn stop(mut serving: Serving) {
-    let pid = serving.child.id();
-    let _ = Command::new("kill")
-        .args(["-TERM", "--", &format!("-{pid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let deadline = Instant::now() + STOP_GRACE;
-    while Instant::now() < deadline {
-        if matches!(serving.child.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+/// Stop runx's child: its process group asked to end, then killed if it
+/// hasn't within its grace, waited on through the bell its end rings.
+fn stop(serving: Serving, bell: &Bell) {
+    let signal = |signal: &str| {
+        let _ = Command::new("kill")
+            .args([signal, "--", &format!("-{}", serving.pid)])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    };
+    signal("-TERM");
+    if !bell.wait_end(serving.pid, STOP_GRACE) {
+        signal("-KILL");
     }
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = serving.child.kill();
-    let _ = serving.child.wait();
+    let _ = serving.waiter.join();
+    bell.rung().ended.remove(&serving.pid);
 }
 
 fn now() -> String {
@@ -329,22 +397,14 @@ pub(crate) fn status_line(state: &ModelState) -> Option<String> {
     })
 }
 
-/// Wait `wait`, or less when stopped or when runx's own child ends, so a
-/// model that falls over is started again after its wait, not the check's.
-fn pause(wait: Duration, stopped: &AtomicBool, keeping: &mut Keeping) {
-    let deadline = Instant::now() + wait;
-    while Instant::now() < deadline && !stopped.load(Ordering::Relaxed) && !keeping.child_ended() {
-        std::thread::sleep(Duration::from_millis(200).min(deadline - Instant::now()));
-    }
-}
-
 /// What the keeper holds between checks: runx's child, how long the next
-/// restart waits, and what it last served.
+/// restart waits, what it last served, and the bell its waits are woken by.
 #[derive(Default)]
 struct Keeping {
     serving: Option<Serving>,
     restart_wait: Option<Duration>,
     last: Option<Served>,
+    bell: Arc<Bell>,
 }
 
 impl Keeping {
@@ -352,7 +412,7 @@ impl Keeping {
         ModelState {
             state: name.to_owned(),
             endpoint: served.map(|served| served.endpoint.clone()),
-            pid: self.serving.as_ref().map(|serving| serving.child.id()),
+            pid: self.serving.as_ref().map(|serving| serving.pid),
             runx_serves: self.serving.is_some(),
             why,
             at: now(),
@@ -366,16 +426,16 @@ impl Keeping {
         wait
     }
 
-    /// Whether runx's own child has ended since it was last checked.
-    fn child_ended(&mut self) -> bool {
-        self.serving
-            .as_mut()
-            .is_some_and(|serving| matches!(serving.child.try_wait(), Ok(Some(_))))
+    /// Wait `wait`, or less when stopped or when runx's own child ends, so a
+    /// model that falls over is started again after its wait, not the check's.
+    fn pause(&self, wait: Duration) {
+        self.bell
+            .pause(wait, self.serving.as_ref().map(|serving| serving.pid));
     }
 
     fn stop_child(&mut self) {
         if let Some(child) = self.serving.take() {
-            stop(child);
+            stop(child, &self.bell);
         }
     }
 
@@ -406,11 +466,11 @@ impl Keeping {
             return CHECK_EVERY;
         };
         // Its child ended: it's started again after a wait.
-        if let Some(child) = self.serving.as_mut()
-            && let Ok(Some(status)) = child.child.try_wait()
+        if let Some(pid) = self.serving.as_ref().map(|serving| serving.pid)
+            && let Some(how) = self.bell.end_of(pid)
         {
-            self.serving = None;
-            let why = format!("the process runx started ended ({status})");
+            self.stop_child();
+            let why = format!("the process runx started ended ({how})");
             say(dir, &self.state("waiting", Some(&served), Some(why)));
             return self.backoff();
         }
@@ -434,7 +494,7 @@ impl Keeping {
                 STARTING_CHECK
             }
             Asked::Silent if self.serving.is_none() => {
-                match start(&served.command, &dir.join("model.log")) {
+                match start(&served.command, &dir.join("model.log"), &self.bell) {
                     Ok(started) => {
                         self.serving = Some(started);
                         say(dir, &self.state("starting", Some(&served), None));
@@ -472,11 +532,14 @@ impl Keeping {
 }
 
 /// Keep the configured model up until stopped.
-fn keep(dir: &Path, env: &BTreeMap<String, String>, cwd: &Path, stopped: &AtomicBool) {
-    let mut keeping = Keeping::default();
-    while !stopped.load(Ordering::Relaxed) {
+fn keep(dir: &Path, env: &BTreeMap<String, String>, cwd: &Path, bell: Arc<Bell>) {
+    let mut keeping = Keeping {
+        bell,
+        ..Keeping::default()
+    };
+    while !keeping.bell.stopped() {
         let wait = keeping.check(dir, served(env, cwd), ASK_WAIT);
-        pause(wait, stopped, &mut keeping);
+        keeping.pause(wait);
     }
     keeping.stop_child();
     let _ = std::fs::remove_file(dir.join("model.json"));
@@ -566,6 +629,15 @@ mod tests {
         Ok(())
     }
 
+    impl Keeping {
+        /// Wait for runx's child to end, however long it takes.
+        fn ended(&self) -> Result<(), &'static str> {
+            let pid = self.serving.as_ref().ok_or("serving")?.pid;
+            while !self.bell.wait_end(pid, Duration::from_secs(3600)) {}
+            Ok(())
+        }
+    }
+
     fn served(endpoint: String, command: &str) -> Result<Option<Served>, String> {
         Ok(Some(Served {
             endpoint,
@@ -587,16 +659,7 @@ mod tests {
             ("starting", true)
         );
         let pid = state.pid.ok_or("runx's process")?;
-        assert!(
-            keeping
-                .serving
-                .as_mut()
-                .ok_or("serving")?
-                .child
-                .try_wait()?
-                .is_none(),
-            "it runs"
-        );
+        assert!(keeping.bell.end_of(pid).is_none(), "it runs");
         keeping.stop_child();
         let alive = Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -614,7 +677,7 @@ mod tests {
         let mut keeping = Keeping::default();
         keeping.check(dir.path(), served(endpoint.clone(), "false"), ASK_WAIT);
         // Wait on its end, then check again.
-        keeping.serving.as_mut().ok_or("serving")?.child.wait()?;
+        keeping.ended()?;
         assert_eq!(
             keeping.check(dir.path(), served(endpoint.clone(), "false"), ASK_WAIT),
             RESTART_WAIT.0
@@ -629,12 +692,7 @@ mod tests {
             "{state:?}"
         );
         keeping.check(dir.path(), served(endpoint.clone(), "false"), ASK_WAIT);
-        keeping
-            .serving
-            .as_mut()
-            .ok_or("serving again")?
-            .child
-            .wait()?;
+        keeping.ended()?;
         assert_eq!(
             keeping.check(dir.path(), served(endpoint, "false"), ASK_WAIT),
             RESTART_WAIT.0 * 2

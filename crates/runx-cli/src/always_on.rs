@@ -1254,13 +1254,12 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         {
             log("its home is gone: going off");
             state.off = true;
+            bell.1.notify_all();
         }
         if off(&bell) {
             drain(&bell);
-            let deadline = std::time::Instant::now() + OFF_GRACE;
-            while active(&bell) && std::time::Instant::now() < deadline {
-                std::thread::sleep(StdDuration::from_millis(100));
-            }
+            // Each run that ends rings the bell as it lets go.
+            pause(&bell, OFF_GRACE, |state| state.active == 0);
             if active(&bell) {
                 log("off: a run still being driven is left for recovery");
             }
@@ -1309,6 +1308,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 .iter()
                 .flat_map(|(key, feeds)| feeds.iter().map(|feed| (key.clone(), feed.clone())))
                 .collect::<BTreeSet<_>>();
+            let readers_before = readers.len();
             readers.retain(|reading, stop: &mut Arc<AtomicBool>| {
                 let keep = feeding.contains(reading);
                 if !keep {
@@ -1316,6 +1316,10 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 }
                 keep
             });
+            // A feed stopped hears it on the bell it waits on.
+            if readers.len() < readers_before {
+                bell.1.notify_all();
+            }
             if provider_clock.is_none() {
                 for reading in &feeding {
                     if !readers.contains_key(reading) {
@@ -1909,6 +1913,7 @@ fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let ((location, name), feed) = &reading;
         let stopped = || stop.load(Ordering::Relaxed) || off(&bell);
+        let stopped_in = |state: &Bell| stop.load(Ordering::Relaxed) || state.off;
         let mut loops = None;
         let mut failing: Option<(String, StdDuration)> = None;
         while !stopped() {
@@ -1941,7 +1946,11 @@ fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool>) {
                         signal.notify_all();
                     }
                     if !polled.more {
-                        pause(FEED_PACE.saturating_sub(started.elapsed()), &stopped);
+                        pause(
+                            &bell,
+                            FEED_PACE.saturating_sub(started.elapsed()),
+                            stopped_in,
+                        );
                     }
                 }
                 Err(why) => {
@@ -1961,22 +1970,20 @@ fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool>) {
                     };
                     failing = Some((why, wait));
                     loops = None;
-                    pause(wait, &stopped);
+                    pause(&bell, wait, stopped_in);
                 }
             }
         }
     });
 }
 
-/// Wait `wait`, or less when `stopped` says so.
-fn pause(wait: StdDuration, stopped: &dyn Fn() -> bool) {
-    let until = std::time::Instant::now() + wait;
-    while !stopped() {
-        let left = until.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        std::thread::sleep(left.min(StdDuration::from_secs(1)));
+/// Wait `wait` on the bell, or less once `stopped` says so of it: the bell
+/// rings as the host goes off and as a feed is stopped, so nothing wakes in
+/// steps to look for either.
+fn pause(bell: &Ringer, wait: StdDuration, stopped: impl Fn(&Bell) -> bool) {
+    let (state, signal) = &**bell;
+    if let Ok(state) = state.lock() {
+        let _ = signal.wait_timeout_while(state, wait, |state| !stopped(state));
     }
 }
 
