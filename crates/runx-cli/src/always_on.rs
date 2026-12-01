@@ -25,7 +25,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
@@ -297,38 +297,34 @@ pub(crate) fn ring(workspace: &WorkspaceEnv) {
 /// Wake the host for an admitted standalone submission from a run's own
 /// connector. The run record owns the work even if the host is offline.
 pub(crate) fn ring_submission(workspace: &WorkspaceEnv, run: String) {
-    let dir = dir(workspace);
-    let Ok(token) = std::fs::read_to_string(dir.join("token")) else {
-        return;
-    };
     let Ok(body) = serde_json::to_vec(&(workspace.location(), run)) else {
         return;
     };
-    send_request(&dir, "ring/submission", Some(token.trim()), &body);
+    send_request(&dir(workspace), "ring/submission", &body);
 }
 
 fn send(dir: &Path, word: &str) -> bool {
-    send_request(dir, word, None, &[])
+    send_request(dir, word, &[])
 }
 
-fn send_request(dir: &Path, word: &str, token: Option<&str>, body: &[u8]) -> bool {
+/// Say `word` to the always-on runx with `body`, carrying the home's token,
+/// which only its user reads. Whether runx took it.
+fn send_request(dir: &Path, word: &str, body: &[u8]) -> bool {
     let Some(serving) = read_serving(dir) else {
         return false;
     };
+    let Ok(token) = std::fs::read_to_string(dir.join("token")) else {
+        return false;
+    };
+    let token = token.trim();
     // A word counts once runx answers it: a request whose client is gone
     // before then is never taken.
     TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
-            let mut header = format!(
-                "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n",
+            let header = format!(
+                "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n",
                 body.len(),
             );
-            if let Some(token) = token {
-                header.push_str("Authorization: Bearer ");
-                header.push_str(token);
-                header.push_str("\r\n");
-            }
-            header.push_str("\r\n");
             let mut request = header.into_bytes();
             request.extend_from_slice(body);
             stream.write_all(&request)?;
@@ -1084,7 +1080,18 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         workspace.paths().config_file(),
         workspace.paths().home().to_path_buf(),
     );
-    let port = serve_port(workspace, listener, &bell, &dir, Arc::new(watch.answerer()))?;
+    // Each served workspace's loops as last listed, listed again once its
+    // store or its loops' files moved: what a turn serves, and what a
+    // webhook's token is looked up in.
+    let listings: Listings = Arc::default();
+    let port = serve_port(
+        workspace,
+        listener,
+        &bell,
+        &dir,
+        Arc::new(watch.answerer()),
+        Arc::clone(&listings),
+    )?;
     // Whoever watches a view hears it moved as each run records what it does,
     // in any store this process writes, and as each driver here begins and
     // ends, not only as the pass driving it ends: the views that read that
@@ -1148,9 +1155,6 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     let mut swept_at: Option<DateTime<Utc>> = None;
     // Each feed being read, by its loop, and the word that stops it.
     let mut readers: BTreeMap<(Key, Feed), Arc<AtomicBool>> = BTreeMap::new();
-    // Each served workspace's loops as last listed, listed again once its
-    // store or its loops' files moved.
-    let mut listings: BTreeMap<WorkspaceLocation, Listing> = BTreeMap::new();
     // What each loop's pass found, sent before it rings the bell.
     let (found, ended) = std::sync::mpsc::channel::<(Key, PassEnd)>();
     let take_ended = |served: &mut BTreeMap<Key, Served>| {
@@ -1297,7 +1301,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         if prefer_run && dispatch_run(&bell) {
             prefer_run = false;
         }
-        if !upgrading && let Some(listed) = loops_listed(&dir, &bell, &mut listings) {
+        if !upgrading && let Some(listed) = loops_listed(&dir, &bell, &listings) {
             let now = runx_loops::now();
             served.retain(|key, entry| entry.in_pass || listed.contains_key(key));
             let locations = listed
@@ -1873,7 +1877,13 @@ struct Listing {
     /// Its loops' files, and the directory as it stood.
     written: (PathBuf, Option<Written>),
     loops: Vec<(Key, Vec<Feed>)>,
+    /// Each webhook token's digest, with the loop and the webhook it's
+    /// taken on.
+    tokens: BTreeMap<String, (LoopName, String)>,
 }
+
+/// Each served workspace's loops as last listed, by where it lies.
+type Listings = Arc<Mutex<BTreeMap<WorkspaceLocation, Listing>>>;
 
 /// A directory as it stood: what a file added to it, removed from it or
 /// renamed in it moves.
@@ -1904,22 +1914,49 @@ impl Listing {
         let position = store.position().map_err(|error| error.to_string())?;
         let files = loops.cwd().join(runx_loops::LOOPS_DIR);
         let stood = written(&files);
-        let loops = loops
-            .names_now()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|name| {
-                let feeds = loops.feeds(&name).map_err(|error| error.to_string())?;
-                Ok(((location.clone(), name), feeds))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        Ok(Self {
+        let mut listing = Self {
             store,
             position,
             written: (files, stood),
-            loops,
-        })
+            loops: Vec::new(),
+            tokens: BTreeMap::new(),
+        };
+        for name in loops.names_now().map_err(|error| error.to_string())? {
+            let sources = loops.sources(&name).map_err(|error| error.to_string())?;
+            for (webhook, digest) in sources.webhooks {
+                listing.tokens.insert(digest, (name.clone(), webhook));
+            }
+            listing
+                .loops
+                .push(((location.clone(), name), sources.feeds));
+        }
+        Ok(listing)
     }
+}
+
+/// The loops of the workspace at `location`: as `listings` holds them while
+/// what they were listed from stands, else listed now and held; and whether
+/// they were listed now.
+fn listing<'a>(
+    listings: &'a mut BTreeMap<WorkspaceLocation, Listing>,
+    location: &WorkspaceLocation,
+) -> Result<(&'a Listing, bool), String> {
+    let anew = !listings.get(location).is_some_and(Listing::stands);
+    if anew {
+        match Listing::of(location) {
+            Ok(listed) => {
+                listings.insert(location.clone(), listed);
+            }
+            Err(error) => {
+                listings.remove(location);
+                return Err(error);
+            }
+        }
+    }
+    listings
+        .get(location)
+        .map(|listed| (listed, anew))
+        .ok_or_else(|| format!("{} wasn't listed", location.workspace.display()))
 }
 
 /// Every loop of every workspace served, by where it lies, with the feeds
@@ -1930,7 +1967,7 @@ impl Listing {
 fn loops_listed(
     dir: &Path,
     bell: &Ringer,
-    listings: &mut BTreeMap<WorkspaceLocation, Listing>,
+    listings: &Mutex<BTreeMap<WorkspaceLocation, Listing>>,
 ) -> Option<BTreeMap<Key, Vec<Feed>>> {
     let list = dir.join("workspaces.json");
     let locations = match workspaces(dir) {
@@ -1944,23 +1981,18 @@ fn loops_listed(
             return None;
         }
     };
+    let mut listings = listings.lock().unwrap_or_else(PoisonError::into_inner);
     listings.retain(|location, _| locations.contains(location));
     let mut listed = BTreeMap::new();
     for location in locations {
-        if let Some(listing) = listings.get(&location)
-            && listing.stands()
-        {
-            listed.extend(listing.loops.iter().cloned());
-            continue;
-        }
-        match Listing::of(&location) {
-            Ok(listing) => {
-                troubled(bell, &location.workspace, None, None, None);
+        match listing(&mut listings, &location) {
+            Ok((listing, anew)) => {
+                if anew {
+                    troubled(bell, &location.workspace, None, None, None);
+                }
                 listed.extend(listing.loops.iter().cloned());
-                listings.insert(location, listing);
             }
             Err(error) => {
-                listings.remove(&location);
                 log(&format!("{}: {error}", location.workspace.display()));
                 troubled(bell, &location.workspace, None, None, Some(error));
             }
@@ -2512,6 +2544,7 @@ fn serve_port(
     bell: &Ringer,
     dir: &Path,
     answered: crate::control::Answered,
+    listings: Listings,
 ) -> Result<runx_runtime::adapters::mcp::ControlPort, String> {
     let token = token(dir)?;
     let drives = Arc::clone(bell);
@@ -2539,6 +2572,7 @@ fn serve_port(
             &ringer,
             &home_dir,
             &token_digest,
+            &listings,
         );
         runx_runtime::adapters::mcp::PlainResponse { status, body }
     });
@@ -2572,9 +2606,11 @@ fn token(dir: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-/// One request on the always-on runx's port: `ring` and `off` from a command
-/// here, or a webhook's payload, put in its loop's inbox before it's
-/// answered. Anything else is answered 404.
+/// One request on the always-on runx's port: `ring`, `off` and a
+/// submission's wake from a command here, each carrying the home's token,
+/// or a webhook's payload, put in its loop's inbox before it's answered.
+/// Anything else is answered 404.
+#[allow(clippy::too_many_arguments)]
 fn route(
     method: &str,
     path: &str,
@@ -2583,11 +2619,25 @@ fn route(
     bell: &Ringer,
     dir: &Path,
     control_token_digest: &str,
+    listings: &Mutex<BTreeMap<WorkspaceLocation, Listing>>,
 ) -> (u16, String) {
     if method != "POST" {
         return (405, "only POST is taken here\n".to_owned());
     }
     let (state, signal) = &**bell;
+    // A command here reads the home's token from the home, as only its
+    // user can: another process that reaches the port can't stop or wake
+    // what it serves.
+    if matches!(path, "/ring" | "/off" | "/ring/submission")
+        && !headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("authorization")
+                && value.strip_prefix("Bearer ").is_some_and(|token| {
+                    runx_loops::digest(token.as_bytes()) == control_token_digest
+                })
+        })
+    {
+        return (401, "control authorization required\n".to_owned());
+    }
     if path == "/ring" || path == "/off" {
         if let Ok(mut state) = state.lock() {
             state.rung = true;
@@ -2597,15 +2647,6 @@ fn route(
         return (204, String::new());
     }
     if path == "/ring/submission" {
-        let authorized = headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization")
-                && value.strip_prefix("Bearer ").is_some_and(|token| {
-                    runx_loops::digest(token.as_bytes()) == control_token_digest
-                })
-        });
-        if !authorized {
-            return (401, "control authorization required\n".to_owned());
-        }
         let Ok(key) = serde_json::from_slice::<RunKey>(body) else {
             return (
                 400,
@@ -2636,30 +2677,40 @@ fn route(
         Ok(locations) => locations,
         Err(why) => return (503, format!("{why}\n")),
     };
-    // A workspace that can't be read is its own trouble: the token may be
-    // another's, so it's looked for there, and only if none takes it is the
-    // request refused for what couldn't be read.
+    // Looked up among each served workspace's tokens as listed, each
+    // listed again only once its store or its loops' files moved, so a
+    // token no loop takes costs no loop's record. A workspace that can't be
+    // read is its own trouble: the token may be another's, so it's looked
+    // for there, and only if none takes it is the request refused for what
+    // couldn't be read.
     let mut unread = Vec::new();
-    for location in locations {
-        let found = WorkspaceEnv::load_located(&location)
+    let mut found = None;
+    {
+        let mut listings = listings.lock().unwrap_or_else(PoisonError::into_inner);
+        for location in locations {
+            match listing(&mut listings, &location) {
+                Ok((listed, _)) => {
+                    if let Some((name, webhook)) = listed.tokens.get(&token_digest) {
+                        found = Some((location, name.clone(), webhook.clone()));
+                        break;
+                    }
+                }
+                Err(why) => {
+                    log(&format!("{}: {why}", location.workspace.display()));
+                    unread.push(format!("{}: {why}", location.workspace.display()));
+                }
+            }
+        }
+    }
+    if let Some((location, name, webhook)) = found {
+        let loops = match WorkspaceEnv::load_located(&location)
             .map_err(|error| error.to_string())
             .and_then(|workspace| crate::loops::open(&workspace))
-            .and_then(|loops| {
-                let found = loops
-                    .webhook_of(&token_digest)
-                    .map_err(|error| error.to_string())?;
-                Ok(found.map(|found| (loops, found)))
-            });
-        let (loops, (name, webhook)) = match found {
-            Ok(Some(found)) => found,
-            Ok(None) => continue,
-            Err(why) => {
-                log(&format!("{}: {why}", location.workspace.display()));
-                unread.push(format!("{}: {why}", location.workspace.display()));
-                continue;
-            }
+        {
+            Ok(loops) => loops,
+            Err(why) => return (503, format!("{}: {why}\n", location.workspace.display())),
         };
-        return match loops.take_webhook(&name, &webhook, headers, body) {
+        return match loops.take_webhook(&name, &webhook, &token_digest, headers, body) {
             Ok(true) => {
                 log(&format!("{name}: a request on webhook {webhook}"));
                 if let Ok(mut state) = state.lock() {
@@ -2848,6 +2899,69 @@ mod tests {
         Ok(())
     }
 
+    /// A webhook's request is taken by the loop whose token it carries, as
+    /// each served workspace's loops were last listed, listed again once its
+    /// store moved: a token rotated away is taken nowhere at once, and the
+    /// new one is.
+    #[test]
+    fn a_webhook_is_taken_by_the_loop_whose_token_it_carries_as_listed() -> Tested {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let workspace = root.join("work");
+        let skill = workspace.join("skills/ticker");
+        std::fs::create_dir_all(&skill)?;
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ticker\ndescription: Digests a word.\n---\n\nTicks.\n",
+        )?;
+        std::fs::write(
+            skill.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  tick:\n    steps:\n      - id: tick\n        tool: data.digest\n        inputs: {value: tick}\n",
+        )?;
+        std::fs::create_dir_all(workspace.join(runx_loops::LOOPS_DIR))?;
+        std::fs::write(
+            workspace.join(runx_loops::LOOPS_DIR).join("inbound.yaml"),
+            "calls: ./skills/ticker#tick\nbrief: Take mail.\non: [{webhook: mail}]\n",
+        )?;
+        let env = super::WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                root.join("home").display().to_string(),
+            ),
+            ("RUNX_CWD".to_owned(), workspace.display().to_string()),
+        ]))?;
+        super::serve_workspace(&env)?;
+        let loops = crate::loops::open(&env)?;
+        let name = runx_loops::LoopName::new("inbound")?;
+        let person = runx_contracts::Actor::person_at_terminal("kam".into());
+        loops.rotate_token(&name, None, &runx_loops::digest(b"first"))?;
+        loops.start(&name, &person, runx_loops::now())?;
+
+        let dir = super::dir(&env);
+        let bell: Ringer = Arc::new((Mutex::new(Bell::default()), Condvar::new()));
+        let listings = Mutex::default();
+        let send = |token: &str, body: &[u8]| {
+            super::route(
+                "POST",
+                &format!("/webhook/{token}"),
+                &[],
+                body,
+                &bell,
+                &dir,
+                "",
+                &listings,
+            )
+        };
+        assert_eq!(send("first", br#"{"n": 1}"#).0, 202);
+        assert_eq!(send("first", br#"{"n": 1}"#).0, 200, "taken before");
+        assert_eq!(send("none", br#"{"n": 1}"#).0, 404);
+
+        loops.rotate_token(&name, None, &runx_loops::digest(b"second"))?;
+        assert_eq!(send("first", br#"{"n": 2}"#).0, 404, "rotated away");
+        assert_eq!(send("second", br#"{"n": 2}"#).0, 202);
+        Ok(())
+    }
+
     /// Whether runx is on is said for the workspace asking: an always-on
     /// running for its home that doesn't serve it is off for it, and its
     /// line says what serves it. A served folder that's gone isn't counted
@@ -2900,8 +3014,7 @@ mod tests {
             }),
             Condvar::new(),
         ));
-        super::loops_listed(&dir, &bell, &mut std::collections::BTreeMap::new())
-            .ok_or("the list didn't read")?;
+        super::loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;
 
         let (here, there) = (super::host(&served), super::host(&unserved));
         assert!(here.status.on, "{}", here.status.status);
@@ -2944,7 +3057,14 @@ mod tests {
         })?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
-        super::serve_port(&workspace, listener, bell, dir, Arc::new(|| {}))?;
+        super::serve_port(
+            &workspace,
+            listener,
+            bell,
+            dir,
+            Arc::new(|| {}),
+            Arc::default(),
+        )?;
         Ok(port)
     }
 
@@ -2976,10 +3096,23 @@ mod tests {
         let home = tempfile::tempdir()?;
         let bell: Ringer = Arc::new((Mutex::new(Bell::default()), Condvar::new()));
         let port = port(&bell, home.path())?;
-        let ring = answered(&post("/ring", ""), port)?;
+        // Only a command carrying the home's token rings it or stops it.
+        for word in ["/ring", "/off"] {
+            let refused = answered(&post(word, ""), port)?;
+            assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+        }
+        assert_eq!(rung(&bell)?, (false, false));
+        let token = std::fs::read_to_string(home.path().join("token"))?;
+        let signed = |word: &str| {
+            format!(
+                "POST {word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n",
+                token.trim()
+            )
+        };
+        let ring = answered(&signed("/ring"), port)?;
         assert!(ring.starts_with("HTTP/1.1 204 "), "{ring}");
         assert_eq!(rung(&bell)?, (true, false));
-        answered(&post("/off", ""), port)?;
+        answered(&signed("/off"), port)?;
         assert_eq!(rung(&bell)?, (true, true));
 
         let unknown = answered(&post("/webhook/no-such-token", "{}"), port)?;

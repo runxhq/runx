@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let loops = Loops::open(workspace.env().clone(), workspace.cwd(), orchestrator)?;
     let mut feed_errors = Vec::new();
     let mut taken = 0;
-    for feed in loops.feeds(&name)? {
+    for feed in loops.sources(&name)?.feeds {
         loop {
             match loops.poll(&name, &feed, Duration::ZERO) {
                 Ok(page) => {

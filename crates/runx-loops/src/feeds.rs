@@ -37,6 +37,17 @@ impl std::fmt::Display for Feed {
     }
 }
 
+/// What a loop takes events from while it runs or waits paused, as its
+/// revision names them: since what arrives meanwhile is still what wakes it.
+/// A stopped loop takes none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources {
+    pub feeds: Vec<Feed>,
+    /// Each webhook it takes requests on whose token was made, by name,
+    /// with the token's digest.
+    pub webhooks: std::collections::BTreeMap<String, String>,
+}
+
 /// What one poll took into the inbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Polled {
@@ -47,28 +58,31 @@ pub struct Polled {
 }
 
 impl Loops {
-    /// The feeds loop `name` takes events from: those its revision names,
-    /// while it runs or waits paused, since what arrives meanwhile is still
-    /// what wakes it. A stopped loop takes none.
-    pub fn feeds(&self, name: &LoopName) -> Result<Vec<Feed>, LoopError> {
+    /// What loop `name` takes events from, read once from its state.
+    pub fn sources(&self, name: &LoopName) -> Result<Sources, LoopError> {
         let state = self.state_now(name)?;
         if !matches!(state.status, Status::Running | Status::Paused { .. }) {
-            return Ok(Vec::new());
+            return Ok(Sources::default());
         }
         let Some(file) = state.active_file().transpose()? else {
-            return Ok(Vec::new());
+            return Ok(Sources::default());
         };
-        Ok(file
-            .on
-            .iter()
-            .filter_map(|trigger| match trigger {
-                Trigger::Feed { connector, feed } => Some(Feed {
+        let mut sources = Sources::default();
+        for trigger in &file.on {
+            match trigger {
+                Trigger::Feed { connector, feed } => sources.feeds.push(Feed {
                     connector: connector.clone(),
                     feed: feed.clone(),
                 }),
-                _ => None,
-            })
-            .collect())
+                Trigger::Webhook { name, .. } => {
+                    if let Some(digest) = state.tokens.get(name) {
+                        sources.webhooks.insert(name.clone(), digest.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(sources)
     }
 
     /// Each feed `file` names, one its connector here offers.

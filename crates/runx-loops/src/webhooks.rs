@@ -87,41 +87,28 @@ impl Loops {
         .map(|(_, webhook)| webhook)
     }
 
-    /// The loop and webhook whose token digests to `token_digest`, among the
-    /// loops here taking requests on it.
-    pub fn webhook_of(&self, token_digest: &str) -> Result<Option<(LoopName, String)>, LoopError> {
-        for name in self.names_now()? {
-            let state = self.state_now(&name)?;
-            let found = state
-                .tokens
-                .iter()
-                .find(|(_, held)| held.as_str() == token_digest)
-                .map(|(webhook, _)| webhook.clone());
-            if let Some(webhook) = found
-                && takes(&state, &webhook)?
-            {
-                return Ok(Some((name, webhook)));
-            }
-        }
-        Ok(None)
-    }
-
-    /// A request to loop `name`'s webhook `webhook` carrying `body`, a JSON
-    /// payload, with its `headers`: put in the inbox once, by the delivery id
-    /// its trigger's header gives, else by the body's digest. A trigger that
-    /// names a header takes no request without it, since its sender sends it
-    /// with every delivery, a retry included. Returns whether it was new.
+    /// A request to loop `name`'s webhook `webhook` with the token digesting
+    /// to `token_digest`, carrying `body`, a JSON payload, with its
+    /// `headers`: put in the inbox once, by the delivery id its trigger's
+    /// header gives, else by the body's digest. The token is the webhook's
+    /// as the state this reads holds it, so one rotated away is refused
+    /// however recently it was found. A trigger that names a header takes no
+    /// request without it, since its sender sends it with every delivery, a
+    /// retry included. Returns whether it was new.
     pub fn take_webhook(
         &self,
         name: &LoopName,
         webhook: &str,
+        token_digest: &str,
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<bool, LoopError> {
         let state = self.state_now(name)?;
-        if !takes(&state, webhook)? {
+        if !takes(&state, webhook)?
+            || state.tokens.get(webhook).map(String::as_str) != Some(token_digest)
+        {
             return Err(LoopError::Refused(format!(
-                "loop {name} takes no requests on webhook {webhook} now"
+                "loop {name} takes no requests on webhook {webhook} with that token now"
             )));
         }
         let file = state

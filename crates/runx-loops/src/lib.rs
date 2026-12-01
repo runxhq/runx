@@ -35,7 +35,7 @@ use std::sync::Arc;
 pub use clock::{Due, next_after, now};
 pub use conversation::Told;
 pub use edits::{Edit, WrittenFile};
-pub use feeds::{Feed, Polled};
+pub use feeds::{Feed, Polled, Sources};
 pub use file::{
     Calls, DayZone, Goal, LOOPS_DIR, Late, LoopFile, LoopName, Memory, MemoryKind, MemoryLevel,
     Met, OnFailure, Policy, Span, Spend, Trigger, digest,

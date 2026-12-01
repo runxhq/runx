@@ -2207,7 +2207,7 @@ fn a_feed_s_events_go_into_the_inbox_once_and_wake_the_loop_with_them() -> TestR
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{feed: example/mail/inbox}]\n",
     )?;
     loops.start(&acme, &kam(), Utc::now())?;
-    let feeds = loops.feeds(&acme)?;
+    let feeds = loops.sources(&acme)?.feeds;
     assert_eq!(feeds.len(), 1);
     let wait = std::time::Duration::from_secs(50);
 
@@ -2300,7 +2300,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         "calls: ./skills/ticker#tick\nbrief: Count Acme's mail.\ninputs: {label: acme}\non: [{feed: example/mail/inbox}]\n",
     )?;
     loops.start(&acme, &kam(), Utc::now())?;
-    let feeds = loops.feeds(&acme)?;
+    let feeds = loops.sources(&acme)?.feeds;
     let wait = std::time::Duration::from_secs(50);
     let refused = loops
         .poll(&acme, &feeds[0], wait)
@@ -2379,25 +2379,27 @@ fn a_webhook_knows_each_delivery_by_its_sender_s_header() -> TestResult {
     )?;
     let loops = open(root)?;
     let acme = LoopName::new("acme")?;
-    loops.rotate_token(&acme, None, &runx_loops::digest(b"token"))?;
+    let token = runx_loops::digest(b"token");
+    loops.rotate_token(&acme, None, &token)?;
     loops.start(&acme, &kam(), Utc::now())?;
     let delivered = |id: &str| vec![("X-Delivery-Id".to_owned(), id.to_owned())];
-    assert!(loops.take_webhook(&acme, "inbound", &delivered("d1"), br#"{"n": 1}"#)?);
+    assert!(loops.take_webhook(&acme, "inbound", &token, &delivered("d1"), br#"{"n": 1}"#)?);
     assert!(
         !loops.take_webhook(
             &acme,
             "inbound",
+            &token,
             &delivered("d1"),
             br#"{"n": 1, "retried": true}"#
         )?,
         "a retry is the delivery it repeats"
     );
     assert!(
-        loops.take_webhook(&acme, "inbound", &delivered("d2"), br#"{"n": 1}"#)?,
+        loops.take_webhook(&acme, "inbound", &token, &delivered("d2"), br#"{"n": 1}"#)?,
         "another delivery is another event"
     );
     let missing = loops
-        .take_webhook(&acme, "inbound", &[], br#"{"n": 3}"#)
+        .take_webhook(&acme, "inbound", &token, &[], br#"{"n": 3}"#)
         .err()
         .map(|error| error.to_string());
     assert_eq!(
@@ -2444,20 +2446,22 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
         Some("loop acme takes no webhook outbound; its file names webhook inbound")
     );
     // Not started, it takes nothing.
-    assert_eq!(loops.webhook_of(&first)?, None);
+    assert!(loops.sources(&acme)?.webhooks.is_empty());
     loops.start(&acme, &kam(), Utc::now())?;
-    let (name, webhook) = loops
-        .webhook_of(&first)?
-        .ok_or("its token routes nowhere")?;
-    assert_eq!((name.as_str(), webhook.as_str()), ("acme", "inbound"));
+    let webhooks = loops.sources(&acme)?.webhooks;
+    assert_eq!(
+        webhooks.get("inbound"),
+        Some(&first),
+        "its token routes to it"
+    );
     let body = br#"{"id": "m1", "type": "reply", "from": "ana@example.org"}"#;
-    assert!(loops.take_webhook(&acme, "inbound", &[], body)?);
+    assert!(loops.take_webhook(&acme, "inbound", &first, &[], body)?);
     assert!(
-        !loops.take_webhook(&acme, "inbound", &[], body)?,
+        !loops.take_webhook(&acme, "inbound", &first, &[], body)?,
         "the same payload once"
     );
     let invalid = loops
-        .take_webhook(&acme, "inbound", &[], b"not json")
+        .take_webhook(&acme, "inbound", &first, &[], b"not json")
         .err()
         .map(|error| error.to_string());
     assert!(invalid.is_some_and(|why| why.starts_with("a webhook's payload is JSON")));
@@ -2472,15 +2476,19 @@ fn a_webhook_s_payload_goes_into_the_inbox_once_and_a_new_token_retires_the_old(
     let second = runx_loops::digest(b"second-token");
     loops.rotate_token(&acme, Some("inbound"), &second)?;
     assert_eq!(
-        loops.webhook_of(&first)?,
-        None,
-        "the old token routes nowhere"
+        loops.sources(&acme)?.webhooks.get("inbound"),
+        Some(&second),
+        "the new token routes to it"
     );
-    assert!(loops.webhook_of(&second)?.is_some());
+    assert!(
+        loops
+            .take_webhook(&acme, "inbound", &first, &[], br#"{"id": "m2"}"#)
+            .is_err(),
+        "the old token is taken nowhere"
+    );
     loops.stop(&acme, &kam(), "done", Utc::now())?;
-    assert_eq!(
-        loops.webhook_of(&second)?,
-        None,
+    assert!(
+        loops.sources(&acme)?.webhooks.is_empty(),
         "a stopped loop takes nothing"
     );
     Ok(())
