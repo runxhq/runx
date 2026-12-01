@@ -171,28 +171,68 @@ impl SecretTaint {
 
 impl SecretTaint {
     pub(crate) fn redact_value(&self, mut value: JsonValue) -> JsonValue {
-        self.redact_json_value_at_depth(&mut value, 0);
+        self.redactor().json_value_at_depth(&mut value, 0);
         value
     }
 
+    #[must_use]
+    pub(crate) fn redact_text(&self, text: impl Into<String>) -> String {
+        self.redactor().text(text.into())
+    }
+
+    /// Redact a final output string that may itself be a JSON document. JSON
+    /// strings nested inside that document are handled recursively because
+    /// process output can legitimately carry structured output inside a string
+    /// field.
+    #[must_use]
+    pub(crate) fn redact_output_text(&self, text: impl Into<String>) -> String {
+        self.redactor().output_text_at_depth(text.into(), 0)
+    }
+
+    /// One redaction's finders, one for each secret, borrowing it: built
+    /// once for every string a document holds, and no copy of a secret
+    /// outlives the redaction.
+    fn redactor(&self) -> Redactor<'_> {
+        Redactor {
+            finders: self
+                .derived
+                .iter()
+                .map(|secret| memchr::memmem::Finder::new(secret.expose().as_bytes()))
+                .collect(),
+        }
+    }
+}
+
+/// A redaction under way: each of a taint's secrets with its finder.
+struct Redactor<'a> {
+    finders: Vec<memchr::memmem::Finder<'a>>,
+}
+
+impl Redactor<'_> {
     /// A percent escape and the byte it encodes are the same character (RFC
     /// 3986 §2.1), so a secret is found in `text` read with its escapes
     /// decoded, however many of its bytes are escaped and in whatever case,
     /// and each place it is found is replaced in `text` itself: provider
     /// bytes no secret is in stay as they were. Overlapping finds are
     /// replaced as one.
-    #[must_use]
-    pub(crate) fn redact_text(&self, text: impl Into<String>) -> String {
-        let text = text.into();
-        if self.derived.is_empty() {
+    fn text(&self, text: String) -> String {
+        if self.finders.is_empty() {
             return text;
         }
-        let view = DecodedView::of(&text);
+        // Text with no escape in it is its own decoding: it's searched as it
+        // is, each byte its own span.
+        let view = memchr::memchr(b'%', text.as_bytes()).map(|_| DecodedView::of(&text));
+        let bytes = view
+            .as_ref()
+            .map_or(text.as_bytes(), |view| view.bytes.as_slice());
+        let span = |at: usize| match &view {
+            Some(view) => view.spans.get(at).copied(),
+            None => (at < text.len()).then_some((at, at + 1)),
+        };
         let mut found = Vec::new();
-        for secret in &self.derived {
-            let finder = memchr::memmem::Finder::new(secret.expose().as_bytes());
+        for finder in &self.finders {
             let mut from = 0;
-            while let Some(at) = view.bytes.get(from..).and_then(|rest| finder.find(rest)) {
+            while let Some(at) = bytes.get(from..).and_then(|rest| finder.find(rest)) {
                 found.push((from + at, from + at + finder.needle().len()));
                 from += at + 1;
             }
@@ -211,9 +251,7 @@ impl SecretTaint {
         let mut redacted = String::with_capacity(text.len());
         let mut copied = 0;
         for (start, end) in spans {
-            let (Some(&(from, _)), Some(&(_, to))) =
-                (view.spans.get(start), view.spans.get(end - 1))
-            else {
+            let (Some((from, _)), Some((_, to))) = (span(start), span(end - 1)) else {
                 return REDACTED_CREDENTIAL.to_owned();
             };
             // Every place a secret is found starts and ends at a character
@@ -241,30 +279,30 @@ impl SecretTaint {
     /// position after decoding. Callers must not redact a serialized
     /// representation and then parse it, because JSON escapes can otherwise
     /// reconstruct the secret after the redaction pass.
-    fn redact_json_value_at_depth(&self, value: &mut JsonValue, depth: usize) {
+    fn json_value_at_depth(&self, value: &mut JsonValue, depth: usize) {
         if depth >= MAX_STRUCTURED_REDACTION_DEPTH {
             *value = JsonValue::String(REDACTED_CREDENTIAL.to_owned());
             return;
         }
         match value {
             JsonValue::String(text) => {
-                *text = self.redact_output_text_at_depth(std::mem::take(text), depth + 1);
+                *text = self.output_text_at_depth(std::mem::take(text), depth + 1);
             }
             JsonValue::Array(values) => {
                 for child in values {
-                    self.redact_json_value_at_depth(child, depth + 1);
+                    self.json_value_at_depth(child, depth + 1);
                 }
             }
-            JsonValue::Object(object) => self.redact_json_object_at_depth(object, depth),
+            JsonValue::Object(object) => self.json_object_at_depth(object, depth),
             JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
         }
     }
 
-    fn redact_json_object_at_depth(&self, object: &mut JsonObject, depth: usize) {
+    fn json_object_at_depth(&self, object: &mut JsonObject, depth: usize) {
         let mut redacted = JsonObject::new();
         for (key, mut value) in std::mem::take(object) {
-            self.redact_json_value_at_depth(&mut value, depth + 1);
-            let base = self.redact_output_text_at_depth(key, depth + 1);
+            self.json_value_at_depth(&mut value, depth + 1);
+            let base = self.output_text_at_depth(key, depth + 1);
             let mut candidate = base.clone();
             let mut suffix = 2_u64;
             while redacted.contains_key(&candidate) {
@@ -276,17 +314,8 @@ impl SecretTaint {
         *object = redacted;
     }
 
-    /// Redact a final output string that may itself be a JSON document. JSON
-    /// strings nested inside that document are handled recursively because
-    /// process output can legitimately carry structured output inside a string
-    /// field.
-    #[must_use]
-    pub(crate) fn redact_output_text(&self, text: impl Into<String>) -> String {
-        self.redact_output_text_at_depth(text.into(), 0)
-    }
-
-    fn redact_output_text_at_depth(&self, text: String, depth: usize) -> String {
-        if self.derived.is_empty() {
+    fn output_text_at_depth(&self, text: String, depth: usize) -> String {
+        if self.finders.is_empty() {
             return text;
         }
         if depth >= MAX_STRUCTURED_REDACTION_DEPTH {
@@ -296,11 +325,11 @@ impl SecretTaint {
             text.trim_start().as_bytes().first(),
             Some(b'{') | Some(b'[') | Some(b'"')
         ) {
-            return self.redact_text(text);
+            return self.text(text);
         }
         match serde_json::from_str::<JsonValue>(&text) {
             Ok(mut value) => {
-                self.redact_json_value_at_depth(&mut value, depth);
+                self.json_value_at_depth(&mut value, depth);
                 // `JsonValue` serialization is infallible in practice. Keep this
                 // boundary fail-closed nevertheless: falling back to the encoded
                 // source text would recreate the escape bypass this branch exists
@@ -310,7 +339,7 @@ impl SecretTaint {
                     Err(_) => REDACTED_CREDENTIAL.to_owned(),
                 }
             }
-            Err(_) => self.redact_text(text),
+            Err(_) => self.text(text),
         }
     }
 }
