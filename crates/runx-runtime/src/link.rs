@@ -403,10 +403,12 @@ struct Linked {
     attending: Attending,
 }
 
-/// One client's session: what it may send, and where its messages go.
+/// One client's session: what it may send, the requests it sent with the
+/// times they were signed at, kept while a copy could still be taken as
+/// new, and where its messages go.
 struct Session {
     client: Client,
-    ids: BTreeSet<String>,
+    ids: BTreeMap<String, i64>,
     to_server: mpsc::UnboundedSender<String>,
 }
 
@@ -531,7 +533,7 @@ impl Linked {
                 session,
                 Session {
                     client,
-                    ids: BTreeSet::new(),
+                    ids: BTreeMap::new(),
                     to_server,
                 },
             );
@@ -684,7 +686,8 @@ fn verified(session: &mut Session, id: &str, frame: &Value, body: &str) -> Resul
         return Err("the message was signed for another session".to_owned());
     }
     let at = millis_of(time).ok_or("the message's time isn't a time")?;
-    if (wall_millis() - at).abs() > SKEW_SECONDS * 1_000 {
+    let now = wall_millis();
+    if (now - at).abs() > SKEW_SECONDS * 1_000 {
         return Err(format!(
             "the message's time is more than {SKEW_SECONDS} seconds from runx's"
         ));
@@ -698,10 +701,75 @@ fn verified(session: &mut Session, id: &str, frame: &Value, body: &str) -> Resul
             &signature,
         )
         .map_err(|_| "the signature isn't the client's".to_owned())?;
-    if let Some(request) = message.get("id")
-        && !session.ids.insert(request.to_string())
-    {
-        return Err("the session sent that message before".to_owned());
+    // A request signed further back than the skew is refused by its time,
+    // so its id need be kept no longer.
+    session
+        .ids
+        .retain(|_, signed| (now - *signed).abs() <= SKEW_SECONDS * 1_000);
+    if let Some(request) = message.get("id") {
+        if session.ids.contains_key(&request.to_string()) {
+            return Err("the session sent that message before".to_owned());
+        }
+        session.ids.insert(request.to_string(), at);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use base64::Engine as _;
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+    use serde_json::json;
+
+    use super::{Client, SKEW_SECONDS, Session, verified};
+    use crate::time::{iso8601_from_unix_millis, wall_millis};
+
+    /// A request is taken once: a copy within the window its signature is
+    /// good for is refused, and one signed further back than that window
+    /// is kept no longer, since its time alone refuses it.
+    #[test]
+    fn a_session_refuses_a_copy_and_keeps_only_what_a_copy_could_pass_for()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .map_err(|_| "a key")?;
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .map_err(|_| "a key pair")?;
+        // The client's key as it links: its P-256 point in an SPKI.
+        let mut spki = vec![
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        spki.extend_from_slice(pair.public_key().as_ref());
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let mut session = Session {
+            client: Client {
+                id: "client_a".to_owned(),
+                name: "Brave".to_owned(),
+                key: b64(&spki),
+                person: "person_a".to_owned(),
+                linked_at: iso8601_from_unix_millis(0),
+            },
+            // A request signed twice the window back.
+            ids: BTreeMap::from([("7".to_owned(), wall_millis() - 2 * SKEW_SECONDS * 1_000)]),
+            to_server: tokio::sync::mpsc::unbounded_channel().0,
+        };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+        let time = iso8601_from_unix_millis(wall_millis());
+        let signature = pair
+            .sign(&rng, format!("{time}\ns_1\n{body}").as_bytes())
+            .map_err(|_| "a signature")?;
+        let frame =
+            json!({"time": time, "signed_session": "s_1", "signature": b64(signature.as_ref())});
+        verified(&mut session, "s_1", &frame, &body)?;
+        assert_eq!(session.ids.keys().collect::<Vec<_>>(), ["1"]);
+        assert!(
+            verified(&mut session, "s_1", &frame, &body)
+                .is_err_and(|why| why.contains("sent that message before"))
+        );
+        Ok(())
+    }
 }
