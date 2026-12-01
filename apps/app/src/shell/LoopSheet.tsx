@@ -22,7 +22,7 @@ import { MATURITY, TIER } from "../ui/labels.js";
 import { loopHref, skillOf } from "../ui/runs.js";
 import { carries, defaultMethod, inWorkspace, loopMethods, mergeInputs, MethodChoice, setupInputs, SkillRow, useInstall, useRegistry, useSettled, wordsOf } from "../ui/skills.js";
 import { SkillTile } from "../ui/tiles.js";
-import { Modal, SheetClose } from "./Modal.js";
+import { Modal, SheetClose, SheetFoot, SheetHead } from "./Modal.js";
 import { SetupDialog } from "./SetupDialog.js";
 
 export function LoopSheet() {
@@ -231,8 +231,8 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
     close(); commands.toast(answered(done)); location.hash = "#loops";
   });
 
-  const head = (title: string, code?: string, tile?: preact.ComponentChildren, after?: preact.ComponentChildren) => <div class="pin">{tile}<b class="ttl">{title}</b>{code !== undefined ? <code>{code}</code> : null}{after}<SheetClose onClick={close} disabled={form.busy} /></div>;
-  const foot = form.foot ? <span class="said">{form.foot}{edit && written && form.foot.includes("changed since") ? <button type="button" class="again" onClick={fromFile}>Read it again</button> : null}</span> : <span class="said" />;
+  const head = (title: string, code?: string, tile?: preact.ComponentChildren, after?: preact.ComponentChildren) =>
+    <SheetHead title={title} code={code} tile={tile} after={after} close={close} busy={form.busy} />;
   if (starting) return <SetupDialog at={starting.at} revision={starting.revision} requirements={starting.setup} reviewing={form.busy} error={form.foot || undefined}
     close={() => { rememberLoopSetup(starting.at, false); close(); location.hash = loopHref(starting.at.workspace, starting.at.loop); }}
     start={() => { if (starting.revision) void form.perform(() => activate(starting.at, starting.revision)); }}
@@ -243,13 +243,13 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
       close(); location.hash = "#loops"; commands.toast(answered(done));
     }) : undefined} />;
   let body: preact.ComponentChildren;
-  if (edit && !view) body = [head(`Edit ${edit.loop}`), <p class="dim pad">…</p>];
-  else if (edit && !written) body = [head(`Edit ${edit.loop}`), <div class="sform"><p class="dim">runx serves no file for this loop: it keeps only its record.</p></div>];
+  if (edit && !view) body = [head("Edit", edit.loop), <p class="dim pad">…</p>];
+  else if (edit && !written) body = [head("Edit", edit.loop), <div class="sform"><p class="dim">runx serves no file for this loop: it keeps only its record.</p></div>];
   else if (!edit && !skill) body = <Picker workspace={workspace} setWorkspace={setWorkspace} pick={pick} close={close} />;
-  else if (!schema) body = [head(edit ? `Edit ${edit.loop}` : "New loop"), <p class="dim pad">{`runx serves no ${edit ? "loop_edit" : "loop_new"}`}</p>];
-  else if (edit && !read) body = [head(`Edit ${edit.loop}`), <p class="dim pad">…</p>];
+  else if (!schema) body = [head(edit ? "Edit" : "New loop", edit?.loop), <p class="dim pad">{`runx serves no ${edit ? "loop_edit" : "loop_new"}`}</p>];
+  else if (edit && !read) body = [head("Edit", edit.loop), <p class="dim pad">…</p>];
   else body = [
-    head(edit ? `Edit ${edit.loop}` : "New loop", edit ? calls : String(form.value.calls ?? ""), <SkillTile name={chosen?.name ?? skillOf(calls)} cls="md" />,
+    head(edit ? "Edit" : "New loop", edit ? edit.loop : String(form.value.calls ?? ""), <SkillTile name={chosen?.name ?? skillOf(calls)} cls="md" />,
       !edit ? <button type="button" class="change" onClick={() => { setChanging(true); setSkill(undefined); }}>Change</button> : null),
     <div class="sform">
       {!edit && methods.length > 1 ? <div class="sf"><span class="sl2">Method</span><div class="fc"><MethodChoice methods={methods} value={method} pick={selectMethod} />{declared?.purpose ? <em class="sh2">{declared.purpose}</em> : null}</div></div> : null}
@@ -265,13 +265,18 @@ function Sheet({ open, close }: { readonly open: LoopOpen; readonly close: () =>
       {canSetSpend ? <Field form={form} pointer="/per_day_usd" /> : null}
       {removing && edit ? <Confirm name={edit.loop} remove={() => void remove()} keep={() => setRemoving(false)} /> : null}
     </div>,
-    <footer class="shfoot">
-      {edit && !removing ? <Btn cls="quiet" onClick={() => setRemoving(true)}>Remove loop</Btn> : null}
-      {hasEdits && !removing ? <Btn cls="quiet" disabled={form.busy} onClick={discardEdits}>Discard edits</Btn> : null}
-      {form.foot ? foot : draftSaved === false ? <span class="said" role="alert">Draft couldn’t be saved on this device</span>
-        : <span class="said note" role="status">{draftSaved === true ? "Draft saved on this device" : ""}</span>}
-      {edit ? <Btn cls="go" kbd="⌘↵" disabled={form.busy} onClick={() => void save()}>Save</Btn> : [<Btn disabled={form.busy || !declared} onClick={() => void make(false)}>Make</Btn>, <Btn cls="go" kbd="⌘↵" disabled={form.busy || !declared} onClick={() => void make(true)}>Make and start</Btn>]}
-    </footer>,
+    <SheetFoot aside={removing ? undefined : <>
+        {edit ? <Btn cls="quiet" onClick={() => setRemoving(true)}>Remove loop</Btn> : null}
+        {hasEdits ? <Btn cls="quiet" disabled={form.busy} onClick={discardEdits}>Discard edits</Btn> : null}
+      </>}
+      alert={!!form.foot || draftSaved === false}
+      said={form.foot ? <>{form.foot}{edit && written && form.foot.includes("changed since") ? <button type="button" class="again" onClick={fromFile}>Read it again</button> : null}</>
+        : draftSaved === false ? "Draft couldn’t be saved on this device" : draftSaved === true ? "Draft saved on this device" : undefined}>
+      {edit ? <Btn cls="go" kbd="⌘↵" disabled={form.busy} onClick={() => void save()}>Save</Btn> : <>
+        <Btn disabled={form.busy || !declared} onClick={() => void make(false)}>Make</Btn>
+        <Btn cls="go" kbd="⌘↵" disabled={form.busy || !declared} onClick={() => void make(true)}>Make and start</Btn>
+      </>}
+    </SheetFoot>,
   ];
   return <Modal label={edit ? "Edit loop" : "New loop"} close={close} busy={form.busy}>{body}</Modal>;
 }

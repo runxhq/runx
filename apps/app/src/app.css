@@ -107,7 +107,7 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line), 0 1px 2px oklch(0% 0 0 / 0.06); }
 /* A count on the strip's own ground, a shade past muted so it still reads at its size. */
 /* A tab's label is set a pixel down, as every button's is; its number goes with it. */
-.seg i { font: 500 11px var(--mono); translate: 0 1px; color: color-mix(in oklch, var(--mut) 78%, var(--text)); }
+.seg i { font: 500 11px var(--mono); color: color-mix(in oklch, var(--mut) 78%, var(--text)); }
 .btn { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-weight: 500; white-space: nowrap; }
 .btn:hover { background: var(--raise); }
 .btn.go { background: var(--orange); color: var(--on-orange); box-shadow: none; font-weight: 600; }
@@ -116,7 +116,11 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .btn.ink:hover { background: color-mix(in oklch, var(--text) 86%, var(--panel)); }
 .btn:disabled { opacity: 0.5; cursor: default; }
 /* Geist's label ink sits above the center of its line box. Keep the icon and shortcut centered independently. */
-.button-label { translate: 0 1px; }
+/* Every label is centred on its letters, not on its font's line box: Geist sets its letters high in the line, so a
+   label's box is trimmed to its capitals above and its baseline below, and whatever holds it centres what's read. A
+   button, a segment and a pill each centre a trimmed label; none is nudged by hand. */
+.button-label, .btn kbd, .seg i, .conn-state, .choice-go { text-box: trim-both cap alphabetic; }
+.btn kbd { padding: 4px 5px; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 16px; font-size: 12.5px; }
 .facts dt { color: var(--mut); white-space: nowrap; }
 .facts dd { min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
@@ -128,28 +132,43 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .blk { padding-top: 18px; }
 .blk > h3 { font-size: 11.5px; font-weight: 500; color: var(--mut); margin-bottom: 9px; }
 .conn-setup { display: grid; gap: 14px; container-type: inline-size; }
-.setup-grid { display: grid; min-width: 0; gap: 16px; }
-.setup-rail { display: grid; align-content: start; gap: 5px; min-width: 0; }
-.setup-rail h3 { padding: 0 8px 5px; color: var(--mut); font-size: 11px; font-weight: 600; }
-.setup-rail button, .setup-rail-complete { display: grid; grid-template-columns: 25px minmax(0, 1fr) 12px; gap: 9px; align-items: center; width: 100%; min-height: 42px; padding: 8px; border: 1px solid transparent; border-radius: 9px; text-align: left; color: var(--sec); }
-.setup-rail button[aria-pressed="true"] { border-color: var(--line); background: var(--panel); color: var(--text); }
-.setup-rail button:hover { background: var(--raise); }
-.setup-rail strong, .setup-rail small { display: block; overflow-wrap: anywhere; }
-.setup-rail strong { font-weight: 600; }
-.setup-rail small { font-size: 11px; color: var(--mut); }
-.setup-rail-icon { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 7px; background: var(--raise); color: var(--sec); }
-.setup-rail button > .ic { width: 12px; }
-.setup-rail-complete .setup-rail-icon { background: var(--good-soft); color: var(--good); }
-.setup-action { display: grid; align-content: start; gap: 14px; min-width: 0; padding: 19px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
-.setup-action header { display: flex; align-items: center; gap: 11px; }
-.setup-action h3 { color: var(--text); font-size: 17px; letter-spacing: -.024em; }
-.setup-action-icon { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--sec); }
+.setup-action { display: grid; align-content: start; gap: 12px; min-width: 0; }
+/* A setup is a checklist: each connection a row with its mark, its name and what it reaches, and how it stands. The
+   one being set up opens under its row; one done says what it was given. */
+.conns { display: grid; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.conn + .conn { border-top: 1px solid var(--hair); }
+.conn-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; padding: 12px 14px; color: var(--text); }
+button.conn-row:not(:disabled):hover { background: var(--raise); }
+button.conn-row:disabled { cursor: default; opacity: 1; }
+.conn-name { display: grid; gap: 1px; min-width: 0; }
+.conn-name b { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+.conn-name small { overflow: hidden; color: var(--mut); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.conn-state { padding: 6px 8px; border-radius: 999px; background: var(--raise); color: var(--sec); font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.conn.open .conn-state { background: var(--orange-soft); color: var(--orange-ink); }
+.conn-state.good { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; background: var(--good-soft); color: var(--good); }
+.conn-state.good .ic { width: 13px; height: 13px; }
+.conn.done .conn-name small { color: var(--good); }
+.conn-body { padding: 0 14px 16px 54px; }
+.conn-why { color: var(--sec); font-size: 13px; line-height: 1.5; }
+.conn-done { display: flex; align-items: center; gap: 8px; color: var(--good); font-weight: 500; }
+.conn-done .ic { width: 14px; height: 14px; }
+.choices { display: grid; gap: 6px; }
+.choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; min-height: 46px; padding: 8px 10px 8px 12px; border-radius: 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); }
+.choice:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--mark); background: var(--panel); }
+.choice > .ic { width: 14px; height: 14px; color: var(--mut); }
+.choice span { display: grid; min-width: 0; }
+.choice b { overflow: hidden; font-family: var(--mono); font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.choice small { color: var(--mut); font-size: 11.5px; }
+.choice .choice-go { padding: 8px 11px; border-radius: 7px; background: var(--text); color: var(--panel); font-size: 12px; font-weight: 600; }
+.conn-access { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; padding-top: 10px; border-top: 1px solid var(--hair); color: var(--mut); font-size: 11.5px; }
+.conn-access > span:first-child { margin-right: 2px; }
+.conn-access code { padding: 1px 6px; border-radius: 5px; background: var(--raise); color: var(--sec); font-size: 11px; }
+.setup-body { gap: 14px; }
+.setup-lede { color: var(--sec); font-size: 13.5px; line-height: 1.55; }
 .setup-action p, .setup-ready p { margin: 0; color: var(--sec); font-size: 13px; line-height: 1.55; }
 .setup-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .setup-buttons:empty { display: none; }
-.setup-buttons .btn, .setup-dialog-footer .btn { min-height: 36px; padding-inline: 12px; }
-.setup-action .setup-account { justify-content: flex-start; min-height: 36px; white-space: normal; }
-.setup-account .ic:last-child { margin-left: auto; }
+.setup-buttons .btn { min-height: 34px; padding-inline: 12px; }
 .setup-action .setup-note, .setup-note { padding: 11px 13px; border-radius: 8px; background: var(--raise); color: var(--sec); }
 .setup-action .setup-error, .setup-error { padding: 10px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); }
 .setup-text-button { justify-self: start; color: var(--sec); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
@@ -158,34 +177,13 @@ span.tile.talk > .ic { width: 72%; height: 72%; }
 .setup-key-entry, .setup-key-entry label { display: grid; gap: 8px; }
 .setup-key-entry label { font-size: 12px; font-weight: 600; }
 .setup-key-entry input { width: 100%; }
-.setup-permissions { padding-top: 11px; border-top: 1px solid var(--hair); color: var(--sec); font-size: 12px; overflow-wrap: anywhere; }
-.setup-permissions summary { width: fit-content; cursor: pointer; }
-.setup-permissions dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 10px 0 0; }
-.setup-permissions dt { color: var(--mut); }
-.setup-permissions dd { margin: 0; font-family: var(--mono); font-size: 11px; }
-@container (min-width: 570px) { .setup-grid:not(.single) { grid-template-columns: minmax(0, 202px) minmax(0, 1fr); } }
-.pbox.setup-dialog { width: min(790px, calc(100vw - 32px)); background: var(--bg); overflow: hidden; }
-.setup-dialog .setup-action { padding: 0; border: 0; border-radius: 0; background: transparent; }
-.setup-hero { padding: 22px 26px 19px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.setup-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.setup-hero h2 { font-size: 29px; line-height: 1.16; letter-spacing: -.04em; }
-.setup-hero p { margin: 8px 0 0; color: var(--mut); }
-.setup-dialog-body { display: grid; gap: 12px; min-height: 0; overflow: auto; padding: 22px 26px; }
-.setup-dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--line); padding: 13px 26px; background: var(--panel); }
-.setup-dialog-footer > .quiet { margin-inline-end: auto; }
-.setup-dialog-footer > .said { flex: 1 1 100%; margin-block-end: 4px; }
 .setup-ready { display: flex; align-items: start; gap: 12px; padding: 5px 0; }
 .setup-ready > span { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 9px; background: var(--good-soft); color: var(--good); }
 .setup-ready h3 { font-size: 16px; margin-bottom: 4px; }
 .setup-notice { display: inline-flex; gap: 8px; align-items: center; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 12px; }
 @media (max-width: 560px) {
-  .setup-hero, .setup-dialog-body { padding: 16px; }
-  .setup-dialog-footer { padding: 12px 16px; }
-  .setup-action { padding: 14px; }
-  .setup-buttons .btn, .setup-dialog-footer .btn, .setup-action .setup-account { min-height: 44px; }
-  .setup-rail { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 12px; border-bottom: 1px solid var(--line); }
-  .setup-rail h3, .setup-rail button > .ic { display: none; }
-  .setup-rail button, .setup-rail-complete { grid-template-columns: auto minmax(0, 1fr); min-height: 44px; width: auto; padding-inline: 8px; }
+  .conn-body { padding-left: 14px; }
+  .setup-buttons .btn, .shfoot .btn, .choice { min-height: 44px; }
 }
 .sh { display: flex; align-items: baseline; gap: 8px; padding: 14px var(--gut) 6px; font-size: 11.5px; font-weight: 500; color: var(--mut); }
 .sh b { font: 600 11.5px var(--mono); color: var(--text); }
@@ -1171,7 +1169,11 @@ u.seen { background: var(--mark); }
 .srow > b em { font-weight: 400; }
 .srow em { flex: 1; min-width: 0; color: var(--mut); font-size: 12px; }
 .srow.bad em.why, .srow.model.bad > em { color: var(--bad); }
-.srow.conn > b { flex: none; width: 250px; }
+.srow.conn .conn-who { display: grid; flex: none; width: 300px; min-width: 0; }
+.srow.conn .conn-who b { font-weight: 500; }
+.srow.conn .conn-who em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow.conn .conn-who code { color: var(--sec); font-size: 11.5px; }
+.srow.conn .ws { color: var(--mut); font-size: 11.5px; }
 .srow.conn em.why { flex: none; }
 .cl { display: flex; flex: 1; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .facts .cl { flex: 0 1 auto; }
@@ -1264,8 +1266,7 @@ u.seen { background: var(--mark); }
   .log time { white-space: normal; }
   .wake .n { display: none; }
   /* A connection's account keeps to its line, cut where it must be. */
-  .srow.conn > b { flex: 1 1 0; min-width: 0; }
-  .srow.conn > b em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srow.conn .conn-who { flex: 1 1 0; width: auto; }
   /* A run's head on a phone: its method on a line of its own, and its facts one to a line. */
   .rt { flex-wrap: wrap; gap: 8px 12px; }
   .rt h1 { font-size: 21px; }
@@ -1340,7 +1341,8 @@ u.seen { background: var(--mark); }
   .grid4 .facts { grid-template-columns: auto minmax(0, 1fr); }
   /* A skill's chips go under its name where its button takes the line's end. */
   .srow { flex-wrap: wrap; }
-  .srow.conn > b { width: auto; flex: 1; }
+  .srow.conn .conn-who { width: auto; flex: 1; }
+  .srow.conn .cl { display: none; }
 }
 
 /* The link screen: not in round 9. It is the palette's box, with what to do
@@ -1402,6 +1404,7 @@ u.seen { background: var(--mark); }
 .pbox.wide .sform, .pbox.wide .picks { flex: 1 1 auto; min-height: 0; }
 .pbox.busy { opacity: 0.7; pointer-events: none; }
 .pin .ttl { flex: none; font-size: 15px; font-weight: 600; letter-spacing: -0.012em; white-space: nowrap; }
+.pin .pin-gap { flex: 1; }
 .pin code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mut); font-size: 12px; }
 .pin .change { padding: 3px 8px; border-radius: 6px; color: var(--sec); font-size: 12.5px; font-weight: 500; }
 .pin .change:hover { background: var(--raise); color: var(--text); }
@@ -1552,6 +1555,7 @@ img.tile { background: var(--raise); }
    skill run once draws in it too: what its method does, then its inputs as a new loop's form draws them. */
 .sheet-dialog { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; color: var(--text); }
 .sheet-dialog:not([open]) { display: none; }
+.sheet-dialog:focus { outline: none; }
 .sheet-dialog::backdrop { background: transparent; }
 .sheet-close { display: grid; place-items: center; flex: none; width: 28px; height: 28px; margin: 0 -6px 0 auto; border-radius: 7px; color: var(--mut); }
 .sheet-close:hover { background: var(--raise); color: var(--text); }
@@ -1854,6 +1858,10 @@ img.tile.cmark.xl { padding: 7.5px; }
 
 /* Views: a skill's page, framed whole; the page lays itself out. */
 .page.views .view-body { min-height: 0; overflow: auto; }
+.view-setup { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 11px 14px; border-radius: 10px; background: var(--amber-soft); color: var(--text); font-size: 13px; }
+.view-setup .ic { width: 14px; height: 14px; color: var(--amber); }
+.view-setup span { flex: 1; min-width: 0; }
+.view-setup a { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .views-none { padding: 24px var(--gut); color: var(--mut); font-size: 13.5px; }
 .view-frame { display: block; width: 100%; min-height: calc(100vh - 56px); border: 0; background: var(--bg); }
 .view-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; padding: 18px var(--gut); }

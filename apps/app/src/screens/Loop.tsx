@@ -181,7 +181,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
           {loop.can.includes("start") ? <Btn cls={loop.state === "new" || view?.pending_revision ? "go" : ""} disabled={!view || checking || !!currentSetup?.requirements.length} onClick={() => void start()}>Start</Btn> : null}
           {loop.can.includes("run_now") ? <Btn cls={loop.state === "new" ? "" : "ink"} onClick={act("loop_run_now")}><Icon name="run" />Run now</Btn> : null}
           {loop.can.includes("stop") ? <Btn onClick={act("loop_stop")}><Icon name="stop" />Stop</Btn> : null}
-          {inspect && view?.written && !currentSetup?.requirements.length ? <Btn disabled={checking} onClick={() => void check()}>{checking ? "Checking setup…" : "Check setup"}</Btn> : null}
+          {inspect && view?.written && loop.state !== "running" && !currentSetup?.requirements.length ? <Btn disabled={checking} onClick={() => void check()}>{checking ? "Checking setup…" : "Check setup"}</Btn> : null}
           {loop.can.includes("retry") ? <Btn title={PAUSED.retry} onClick={act("loop_retry")}>Retry</Btn> : null}
           {loop.can.includes("skip") ? <Btn title={PAUSED.skip} onClick={act("loop_skip")}>Resume</Btn> : null}
           {!view ? null : view.written ? <Btn onClick={() => { ui.sheet.value = { mode: "edit", workspace, loop: name }; }}>Edit</Btn>

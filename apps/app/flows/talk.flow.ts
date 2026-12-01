@@ -280,19 +280,18 @@ test("a search nothing can serve asks, in the thread, for any one of its slot's 
   await rows.nth(1).getByRole("button", { name: "Connect" }).click();
   const spend = asked.locator(".slot-spend");
   await expect(spend).toContainText("Talk to runx may spend up to");
-  await expect(asked.getByRole("textbox", { name: "Stored secret name" })).toBeVisible();
+  await expect(asked.getByRole("textbox", { name: "Key name" })).toBeVisible();
   // A limit that doesn't read, or of nothing, is refused where it's typed, and nothing can be connected until it reads.
   const limit = spend.getByRole("textbox");
   for (const typed of ["abc", "0", "-5"]) {
     await limit.fill(typed);
     await expect(spend.getByRole("alert")).toBeVisible();
-    await expect(asked.getByRole("button", { name: "Enter secret on host" })).toBeDisabled();
+    await expect(asked.getByRole("button", { name: "Open the secure prompt" })).toBeDisabled();
   }
   // A comma decimal reads as the person means it.
   await limit.fill("1,50");
   await expect(spend).toContainText("About 107 searches a day");
-  // What the card folds is drawn clear of what follows it once it's open.
-  await asked.getByText("Review permissions").click();
+  // The access it asks for is in sight, clear of what follows it.
   await expect(asked).toContainText("search.read");
   expect(await overlapping(page)).toEqual([]);
   // Changing their mind, the person uses runx's browser: it's connected at a press, and the turn goes on to answer,
@@ -308,10 +307,11 @@ test("a search nothing can serve asks, in the thread, for any one of its slot's 
 test("asked to use a connector, the conversation connects it in runx's own form, with what it may spend a day", async ({ page, open }) => {
   await open("heavy", "#talk");
   const asked = page.locator(".thread .t-turn").filter({ hasText: "use Exa for my web searches" }).locator(".asked");
-  await expect(asked).toContainText("Connect Exa");
+  await expect(asked).toContainText("Choose how this run reaches Exa.");
   await expect(asked.locator(".slot-spend")).toContainText("Talk to runx may spend up to");
   await expect(asked.locator(".slot-spend")).toContainText("$0.014 a search");
-  await expect(asked.getByRole("button", { name: "Use an API key" })).toBeVisible();
+  // A connector a key is the only way into opens its entry at once.
+  await expect(asked.getByRole("textbox", { name: "Key name" })).toBeVisible();
   expect(await overlapping(page)).toEqual([]);
 });
 

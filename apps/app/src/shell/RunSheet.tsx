@@ -15,7 +15,7 @@ import { Icon } from "../ui/icons.js";
 import { Btn, Chip, Tile } from "../ui/kit.js";
 import { runHref } from "../ui/runs.js";
 import { defaultMethod, inWorkspace, isLoopAction, loopSkill, MethodChoice, runMethods, setupInputs } from "../ui/skills.js";
-import { Modal, SheetClose } from "./Modal.js";
+import { Modal, SheetFoot, SheetHead } from "./Modal.js";
 
 type Action = Extract<SheetOpen, { mode: "action" }>;
 type Values = Args["skill_run"] | Args["loop_run"];
@@ -36,9 +36,9 @@ export function RunSheet() {
   if (open.configuration && open.configuration.digest !== skill.package_digest) {
     const close = () => { ui.sheet.value = null; };
     return <Modal label="Configuration changed" close={close}>
-      <div class="pin"><b class="ttl">Configuration changed</b><SheetClose onClick={close} /></div>
-      <div class="sform"><p role="alert">Reopen setup to see the requirements for the current package.</p></div>
-      <footer class="shfoot"><Btn onClick={close}>Close</Btn></footer>
+      <SheetHead title="Configuration changed" code={skill.name} tile={<Tile name={skill.name} mark={skill.mark} cls="md" />} close={close} />
+      <div class="sform"><p role="alert">{skill.name} changed since this setup was opened. Open its setup again to see what it needs now.</p></div>
+      <SheetFoot><Btn onClick={close}>Close</Btn></SheetFoot>
     </Modal>;
   }
   const methods = action ? skill.methods.filter((method) => method.name === action.method && isLoopAction(method)) : runMethods(skill).filter((method) => open.mode !== "run" || !open.method || method.name === open.method);
@@ -128,7 +128,7 @@ function Submit({ skill, workspace, command, methods, action, prefilled, loopInp
   const flags = method?.pauses || method?.spends ? <span class="flags">{method.pauses ? <Chip text="Can pause for you" cls="you" /> : null}{method.spends ? <Chip text="Can spend" cls="late" /> : null}</span> : null;
   const verb = configuration ? "Configure" : "Run";
   return <Modal label={action ? `${verb} ${action.method} on ${action.loop}` : `${verb} ${skill.name}`} close={close} busy={form.busy}>
-    <div class="pin"><Tile name={skill.name} mark={skill.mark} cls="md" /><b class="ttl">{verb}</b><code>{method ? `${action?.loop ?? skill.name}#${method.name}` : skill.name}</code><SheetClose onClick={close} disabled={form.busy} /></div>
+    <SheetHead title={verb} code={method ? `${action?.loop ?? skill.name}#${method.name}` : skill.name} tile={<Tile name={skill.name} mark={skill.mark} cls="md" />} close={close} busy={form.busy} />
     <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <div class="sform">
         {!waitingRun ? <>
@@ -144,14 +144,14 @@ function Submit({ skill, workspace, command, methods, action, prefilled, loopInp
           requirements={setup?.request.kind === "setup" ? setup.request.requirements : requirements}
           subject={setup && waitingRun ? { kind: "run", run: waitingRun, request_digest: setup.request_digest } : undefined} />}
       </div>
-      <footer class="shfoot">
-        {form.foot ? <span class="said" role="alert">{form.foot}</span> : <span class="said note" role="status">{draftSaved === true && !waitingRun ? "Draft saved on this device" : draftSaved === false && !waitingRun ? "Draft couldn’t be saved on this device" : `In ${wsName(workspace)}`}</span>}
-        {!waitingRun && (draftSaved || draft) ? <Btn cls="quiet" disabled={form.busy} onClick={() => {
+      <SheetFoot alert={!!form.foot || (draftSaved === false && !waitingRun)}
+        aside={!waitingRun && (draftSaved || draft) ? <Btn cls="quiet" disabled={form.busy} onClick={() => {
           writeDraft(draftScope, draftKey, undefined); close();
-        }}>Discard edits</Btn> : null}
+        }}>Discard edits</Btn> : undefined}
+        said={form.foot ? form.foot : draftSaved === true && !waitingRun ? "Draft saved on this device" : draftSaved === false && !waitingRun ? "Draft couldn’t be saved on this device" : `In ${wsName(workspace)}`}>
         {waitingRun ? <a class="btn" href={runHref(workspace, waitingRun)} onClick={close}>Open run</a> : <Btn disabled={form.busy} onClick={close}>{draftSaved || draft ? "Finish later" : "Cancel"}</Btn>}
-        <Btn cls="ink" kbd="⌘↵" disabled={form.busy || !method || (!!waitingRun && (!setup || !canContinue))} type="submit">{waitingRun ? (form.busy ? "Continuing…" : "Continue run") : configuration ? (form.busy ? "Saving…" : "Save configuration") : (form.busy ? "Starting…" : "Run")}</Btn>
-      </footer>
+        <Btn cls="go" kbd="⌘↵" disabled={form.busy || !method || (!!waitingRun && (!setup || !canContinue))} type="submit">{waitingRun ? (form.busy ? "Continuing…" : "Continue run") : configuration ? (form.busy ? "Saving…" : "Save configuration") : (form.busy ? "Starting…" : "Run")}</Btn>
+      </SheetFoot>
     </form>
   </Modal>;
 }

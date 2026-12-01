@@ -22,7 +22,7 @@ export function Tile({ name, mark, src, cls = "" }: { readonly name: string; rea
   return <span class={`tile ${cls}`} aria-hidden="true" style={{ "--hue": Math.floor(prng(name)() * 24) * 15 }}>{(parts[0][0] + (parts[1]?.[0] ?? parts[0][1] ?? "")).toLowerCase()}</span>;
 }
 
-export const Chip = ({ text, cls = "" }: { readonly text: string; readonly cls?: string }) => <span class={`chip ${cls}`}>{text}</span>;
+export const Chip = ({ text, cls = "" }: { readonly text: string; readonly cls?: string }) => <span class={`chip ${cls}`}><span class="button-label">{text}</span></span>;
 
 /** A row of Facts: a label, its value, and the value's class; a falsy row is left out. A value in pieces, as runx's
     words with their marks are, reads as one line. */

@@ -7,6 +7,25 @@ import type { Actor, LoopProposal, LoopSummary, Unready } from "../runx/views.js
 export const TALK = "Talk to runx";
 /** A connector by the name the person reads it by: `exa` is Exa, `google-calendar` is Google Calendar. */
 export const connectorWords = (id: string) => id.replace(/[\/_.-]+/g, " ").replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
+/** What a connector operation reaches, as a person would say it: `balance_transactions.list` is "Balance transactions"
+    and `support.summary` "Support summary". A verb that only reads is dropped; one that changes something is kept. */
+export function operationWords(operation: string): string {
+  const parts = operation.split(".");
+  const reads = new Set(["read", "list", "page", "get", "show", "inspect", "search"]);
+  const kept = parts.length > 1 && reads.has(parts[parts.length - 1]) ? parts.slice(0, -1) : parts;
+  const words = kept.join(" ").replace(/[_-]+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+const LOCAL_SECRET = "runx:principal:local-secret:", LOCAL_VARIABLE = "runx:principal:local-environment:";
+/** What a connection acts as, in words: the account it signed in as, or the name of the key or variable it reads on the
+    runx host, never runx's principal URI. */
+export function accountWords({ principal, account }: { readonly principal: string; readonly account?: string | null }): { readonly name: string; readonly kind: string } {
+  const named = (prefix: string) => principal.slice(prefix.length).split(":").slice(1).join(":");
+  if (account) return { name: account, kind: "Signed-in account" };
+  if (principal.startsWith(LOCAL_SECRET)) return { name: named(LOCAL_SECRET) || principal, kind: "Key stored on the runx host" };
+  if (principal.startsWith(LOCAL_VARIABLE)) return { name: named(LOCAL_VARIABLE) || principal, kind: "Variable set on the runx host" };
+  return { name: principal, kind: "Connection" };
+}
 export const KIND: Record<string, string> = { approval: "Approval", input: "Question", retry: "Retry", purchase: "Purchase", setup: "Setup", proposal: "Proposal" };
 /** What each way on from a paused loop does, said where its button is pointed at: runx calls the second a skip. */
 export const PAUSED = { retry: "Try what failed again", skip: "Leave what failed, and run again from its next wake" } as const;

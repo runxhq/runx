@@ -6,10 +6,13 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { useApp, useView } from "../store/app.js";
 import { uri, type RunView, type Skill, type SkillPage } from "../runx/views.js";
+import { Icon } from "./icons.js";
+import { runHref } from "./runs.js";
 import { runMethods } from "./skills.js";
 
 type Message = { readonly runx: "result"; readonly result: unknown } | { readonly runx: "error"; readonly message: string };
-type Asked = { readonly id: number; readonly run: string };
+/** A run a page asked for, and whether it waits on a connection before it can read. */
+type Asked = { readonly id: number; readonly run: string; readonly setup: boolean };
 
 /** The path of a workspace's own skill, from how a loop calls it. */
 export const skillPath = (skill: Skill) => skill.calls.replace(/^\.\//, "");
@@ -35,9 +38,11 @@ export function ViewFrame({ workspace, skill }: { readonly workspace: string; re
       const inputs = message.inputs && typeof message.inputs === "object" && !Array.isArray(message.inputs) ? (message.inputs as Record<string, unknown>) : {};
       try {
         const done = await commands.attempt("skill_run", { workspace, skill: skill.calls, method: method.name, package_digest: skill.package_digest, submission: crypto.randomUUID(), inputs });
-        if (done.setup?.length || !done.run) return answer({ runx: "error", message: `${skill.name} needs setting up first: open it in Skills.` });
-        const run = done.run;
-        setAsked((held) => [...held, { id, run }]);
+        if (!done.run) return answer({ runx: "error", message: `${skill.name} needs setting up before it can run: run it once from Skills to connect it.` });
+        // A run that waits on a connection is followed as any other: the page keeps waiting, told why above it, and is
+        // answered once the person has connected it and the run has read.
+        const run = done.run, setup = !!done.setup?.length;
+        setAsked((held) => [...held, { id, run, setup }]);
       } catch (error) {
         answer({ runx: "error", message: error instanceof Error ? error.message : String(error) });
       }
@@ -46,7 +51,9 @@ export function ViewFrame({ workspace, skill }: { readonly workspace: string; re
     return () => removeEventListener("message", listen);
   }, [workspace, skill.package_digest]);
   if (!page.data) return <p class="unread">{page.error ? `This view's page couldn't be read: ${page.error}` : "Reading the page…"}</p>;
+  const waiting = asked.find((one) => one.setup);
   return <>
+    {waiting ? <p class="view-setup" role="status"><Icon name="key" /><span>{skill.name} needs a connection before it can read.</span><a href={runHref(workspace, waiting.run)}>Connect it</a></p> : null}
     <iframe ref={frame} class="view-frame" title={skill.name} sandbox="allow-scripts" srcdoc={page.data.page}
       style={height ? { height: `${height}px` } : undefined} onLoad={() => post({ runx: "theme", theme })} />
     {asked.map(({ id, run }) => <Awaited key={id} workspace={workspace} run={run}

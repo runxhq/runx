@@ -7,7 +7,7 @@ import { useApp, useCore } from "../store/app.js";
 import type { SettingsView } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
 import { Btn, Chip, Facts, Seg, Tile, Toggle, Unread } from "../ui/kit.js";
-import { SERVING } from "../ui/labels.js";
+import { SERVING, accountWords } from "../ui/labels.js";
 import { ConnectorMark, useConnector } from "../ui/connector.js";
 
 const ConnectorTitle = ({ name }: { readonly name: string }) => <>{useConnector(name).title}</>;
@@ -41,6 +41,7 @@ function Notifications() {
   const box = (rows: preact.ComponentChildren) => <section><h2>Notifications</h2><div class="box">{rows}</div></section>;
   // A browser linked before its relay kept keys for notifying is linked again: said as what to do, with the way there.
   if (!n && notify.relink.value && linked) return box(<div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>It was linked before this relay sent notifications. Link it again to turn them on here.</em></span><Btn onClick={linked.relink}>Link again</Btn></div>);
+  if (!notify.offered.value) return box(<div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>This relay doesn't send notifications</em></span></div>);
   if (!n) return box(<div class="srow"><em class={notify.error.value ? "bad" : ""}>{notify.error.value ?? "…"}</em></div>);
   if (!n.key) return box(<div class="srow"><em>This relay doesn't send notifications</em></div>);
   const key = n.key, mine = n.browsers.find((b) => b.client === here), state = push.state.value, on = state === "on" && !!mine;
@@ -91,7 +92,14 @@ export function Settings() {
       </div></section> : null}
       <Notifications />
       <section><h2>Connections<span class="count">{s.connections.length}</span></h2><div class="box">
-        {s.connections.map((c) => <div class="srow conn"><ConnectorMark name={c.connector} cls="md" /><b><ConnectorTitle name={c.connector} /><em>{c.account ?? c.instance}</em></b><span class="cl"><code>{wsName(c.workspace)}</code></span>{c.selected ? <Chip text="default" cls="ok" /> : null}</div>)}
+        {s.connections.map((c) => {
+          const who = accountWords(c);
+          return <div class="srow conn" key={c.instance}><ConnectorMark name={c.connector} cls="md" />
+            <span class="conn-who"><b><ConnectorTitle name={c.connector} /></b><em><code>{who.name}</code>{` · ${who.kind}`}</em></span>
+            <span class="cl">{c.scopes?.map((scope) => <i key={scope}>{scope}</i>)}</span>
+            {s.workspaces.length > 1 ? <code class="ws">{wsName(c.workspace)}</code> : null}
+            {c.selected ? <Chip text="default" cls="ok" /> : null}</div>;
+        })}
         {s.connections.length ? null : <div class="srow"><em>None yet: <code>runx connector use</code> connects one</em></div>}
       </div></section>
       <section><h2>Linked clients<span class="count">{s.clients.length}</span></h2><div class="box">

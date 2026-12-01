@@ -8,7 +8,7 @@ import { Btn, Confirm } from "../ui/kit.js";
 import { Icon } from "../ui/icons.js";
 import { ConnectorMark, ConnectorRow, ConnectorStack, costOf, useConnector } from "../ui/connector.js";
 import { uri, type LoopView, type SlotSetup } from "../runx/views.js";
-import { connectorWords as words } from "../ui/labels.js";
+import { accountWords, operationWords } from "../ui/labels.js";
 import { loopHref } from "../ui/runs.js";
 import { inWorkspace } from "../ui/skills.js";
 import { Control, useForm } from "./Form.js";
@@ -72,7 +72,9 @@ export function SetupWait({ workspace, run, waited, who }: {
   // Connecting one of a slot's connectors takes the run on by itself, so there's nothing to continue by hand.
   const slotted = waited.request.requirements.some((row) => row.kind === "slot");
   return <>
+    {/* Each connection attached takes the run on at once: it checks again, and asks for whatever it still needs. */}
     <SetupConnections key={wait.request_digest} workspace={workspace} requirements={waited.request.requirements} subject={{ kind: "run", ...wait }} who={who}
+      verified={retry ? () => void commands.run("setup_retry", { workspace, ...wait }) : undefined}
       continues={retry ? () => void commands.run("setup_retry", { workspace, ...wait }) : undefined} />
     <div class="setup-buttons">
       {slotted ? null : <Btn disabled={!retry} onClick={() => void commands.run("setup_retry", { workspace, ...wait })}>Continue run</Btn>}
@@ -99,8 +101,31 @@ type SetupProps = {
 export function SetupConnections(props: SetupProps) {
   const slot = props.requirements.find((row): row is SlotSetup => row.kind === "slot");
   return slot
-    ? <section aria-label="Setup required" class="conn-setup"><SlotChoice workspace={props.workspace} slot={slot} subject={props.subject} who={props.who} verified={() => { props.verified?.(); props.continues?.(); }} /></section>
+    ? <section aria-label="Setup required" class="conn-setup"><SlotChoice workspace={props.workspace} slot={slot} subject={props.subject} who={props.who} verified={() => { if (props.verified) props.verified(); else props.continues?.(); }} /></section>
     : <ConnectorSetups {...props} />;
+}
+
+/** What each connection still needs, in a word or two beside its name. */
+const NEEDS: Record<Requirement["reason"], string> = {
+  missing_instance: "Not connected", missing_scopes: "Needs more access", stale_binding: "Connector changed",
+  revoked_instance: "Revoked", unusable_credential: "Can't read its key", ambiguous_credential: "Two keys set",
+};
+/** What one connection reaches for the loop or run: each operation it's asked for, in words, once. */
+const reaches = (checks: readonly AccessCheck[]) => [...new Set(checks.flatMap((check) => check.operations).map(operationWords))].join(", ");
+/** Why a connection is asked for, in one sentence, by what runx found. */
+function why(setup: Requirement, provider: string, subject: "loop" | "run"): string {
+  const held = setup.pinned ? accountWords(setup.pinned).name : undefined;
+  switch (setup.reason) {
+    case "missing_scopes": return `The ${provider} connection in use doesn't reach everything this ${subject} needs. Choose one that does.`;
+    case "stale_binding": return `${provider}'s connector changed since this ${subject} was connected. Choose its connection again.`;
+    case "revoked_instance": return `The ${provider} connection this ${subject} used${held ? `, ${held},` : ""} was revoked. Choose another.`;
+    case "unusable_credential": return `runx can't read ${held ?? `the ${provider} key`} on the host. Attach it again.`;
+    case "ambiguous_credential": return `More than one ${provider} key is set on the host. Choose the one this ${subject} uses.`;
+    default: return `Choose how this ${subject} reaches ${provider}.`;
+  }
+}
+function ConnectorName({ name }: { readonly name: string }) {
+  return <b>{useConnector(name).title}</b>;
 }
 
 function ConnectorSetups({ workspace, requirements, subject, verified, who }: SetupProps) {
@@ -137,7 +162,6 @@ function ConnectorSetups({ workspace, requirements, subject, verified, who }: Se
   const group = checks[0];
   const outstanding = new Set([...groups.values()].map(({ setup }) => progressOf(setup)));
   const completed = [...confirmed].filter(([key]) => !outstanding.has(key));
-  const showProgress = slots.size + completed.length > 1;
   const connectors = [...slots.values()].map((items) => items[0].setup.binding.connector);
   const useKey = group ? [group.setup.binding, group.setup.target, group.setup.scopes, group.setup.uses, group.setup.skill_scope] : [];
   const draftKey = [...namespace, "connection", ...useKey];
@@ -148,43 +172,45 @@ function ConnectorSetups({ workspace, requirements, subject, verified, who }: Se
   const [perDay, setPerDay] = useState(DEFAULT_PER_DAY_USD);
   const limit = limitOf(perDay);
   return requirements.length ? <section aria-label="Setup required" class="conn-setup">
-    {group ? <div class={`setup-grid${showProgress ? "" : " single"}`}>
-      {showProgress ? <aside class="setup-rail" aria-label="Connection progress">
-        <h3>Connections</h3>
-        {completed.map(([key, item]) => <div key={key} class="setup-rail-complete">
-          <ConnectorMark name={item.connector} cls="md" />
-          <span><strong>{words(item.connector)}</strong><small>{item.credential ? "Credential attached" : "Connected"}</small></span>
-        </div>)}
-        {[...slots].map(([key, items]) => <button key={key} type="button" aria-pressed={key === active} disabled={applying} onClick={() => pick(key)}>
-          <ConnectorMark name={items[0].setup.binding.connector} cls="md" />
-          <span><strong>{words(items[0].setup.binding.connector)}</strong>{connectors.indexOf(items[0].setup.binding.connector) !== connectors.lastIndexOf(items[0].setup.binding.connector)
-            ? <small>{items[0].setup.target ?? items[0].operations.map(words).join(", ")}</small> : null}</span>
-          <Icon name="chevron" />
-        </button>)}
-      </aside> : null}
-      <Connection key={group.key} workspace={workspace} setup={group.setup} checks={checks} subject={subject}
-        perDayUsd={priced && "ok" in limit ? limit.ok : undefined} held={priced && "error" in limit ? limit.error : undefined}
-        spend={priced ? <SlotSpend connector={group.setup.binding.connector} operation={checks[0].operations[0]} who={who} perDay={perDay} setPerDay={setPerDay} /> : undefined}
-        draft={drafts.get(group.key) ?? readDraft<ConnectionDraft>(draftScope, draftKey)} savedName={active ? saved.get(active) : undefined}
-        sessionKey={[...namespace, "authorization", ...useKey]}
-        keepDraft={(draft) => {
-          drafts.set(group.key, draft);
-          writeDraft(draftScope, draftKey, { ...draft, entryOpened: false });
-        }} busyChanged={setApplying}
-        verified={(name) => {
-          if (active) {
-            setConfirmed((prior) => {
-              const next = new Map(prior).set(progressOf(group.setup), { connector: group.setup.binding.connector, credential: name !== undefined });
-              writeDraft(draftScope, progressKey, Object.fromEntries(next));
-              return next;
-            });
-            drafts.delete(group.key);
-            writeDraft(draftScope, draftKey, undefined);
-            if (name) setSaved((prior) => new Map(prior).set(active, name));
-          }
-          verified?.();
-        }} />
-    </div> : null}
+    {group || completed.length ? <ol class="conns">
+      {completed.map(([key, item]) => <li key={key} class="conn done">
+        <div class="conn-row"><ConnectorMark name={item.connector} cls="md" />
+          <span class="conn-name"><ConnectorName name={item.connector} /><small>{item.credential ? "Key attached" : "Connected"}</small></span>
+          <span class="conn-state good"><Icon name="check" /></span></div>
+      </li>)}
+      {[...slots].map(([key, items]) => {
+        const open = key === active, setup = items[0].setup;
+        return <li key={key} class={`conn${open ? " open" : ""}`}>
+          <button type="button" class="conn-row" aria-expanded={open} disabled={applying || open} onClick={() => pick(key)}>
+            <ConnectorMark name={setup.binding.connector} cls="md" />
+            <span class="conn-name"><ConnectorName name={setup.binding.connector} /><small>{reaches(items)}{setup.target && connectors.indexOf(setup.binding.connector) !== connectors.lastIndexOf(setup.binding.connector) ? ` · ${setup.target}` : ""}</small></span>
+            <span class="conn-state">{NEEDS[setup.reason]}</span>
+          </button>
+          {open ? <div class="conn-body"><Connection key={group!.key} workspace={workspace} setup={group!.setup} checks={checks} subject={subject}
+            perDayUsd={priced && "ok" in limit ? limit.ok : undefined} held={priced && "error" in limit ? limit.error : undefined}
+            spend={priced ? <SlotSpend connector={group!.setup.binding.connector} operation={checks[0].operations[0]} who={who} perDay={perDay} setPerDay={setPerDay} /> : undefined}
+            draft={drafts.get(group!.key) ?? readDraft<ConnectionDraft>(draftScope, draftKey)} savedName={active ? saved.get(active) : undefined}
+            sessionKey={[...namespace, "authorization", ...useKey]}
+            keepDraft={(draft) => {
+              drafts.set(group!.key, draft);
+              writeDraft(draftScope, draftKey, { ...draft, entryOpened: false });
+            }} busyChanged={setApplying}
+            verified={(name) => {
+              if (active) {
+                setConfirmed((prior) => {
+                  const next = new Map(prior).set(progressOf(group!.setup), { connector: group!.setup.binding.connector, credential: name !== undefined });
+                  writeDraft(draftScope, progressKey, Object.fromEntries(next));
+                  return next;
+                });
+                drafts.delete(group!.key);
+                writeDraft(draftScope, draftKey, undefined);
+                if (name) setSaved((prior) => new Map(prior).set(active, name));
+              }
+              verified?.();
+            }} /></div> : null}
+        </li>;
+      })}
+    </ol> : null}
     {requirements.map((requirement) => {
       if (requirement.kind === "skill_record") return <SkillRecord key={`${requirement.skill}/${requirement.method}/${requirement.key}`} requirement={requirement} workspace={workspace} />;
       if (requirement.kind === "model") return <div class="sf" key="model"><span class="sl2">Model</span><p class="sh2">{requirement.guidance}</p></div>;
@@ -257,7 +283,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
   useEffect(() => () => { mounted.current = false; }, []);
   const [failure, setFailure] = useState("");
   // Under a choice's row, a connector a key is the only way into opens its entry at once.
-  const onlyKey = bare && !setup.instances?.length && setup.choices.every((choice) => choice.kind === "bind_credential");
+  const onlyKey = !setup.instances?.length && !setup.stored?.length && setup.choices.every((choice) => choice.kind === "bind_credential");
   const [keyEntry, showKeyEntry] = useState(draft?.keyEntry ?? (Boolean(savedName) || onlyKey));
   const [entryOpened, setEntryOpened] = useState(draft?.entryOpened ?? false);
   const [useStored, setUseStored] = useState(draft?.useStored ?? Boolean(savedName));
@@ -354,8 +380,14 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
   }, [session, ready, waitingForProvider, pollAfter, failure]);
   const credential = setup.choices.flatMap((choice) => "credential" in choice && choice.credential ? [choice.credential] : [])[0];
   const provider = useConnector(setup.binding.connector).title;
-  const useLabel = credential === "api_key" ? "Use an API key" : "Use a stored credential";
   const local = setup.choices.find((choice) => choice.kind === "bind_credential");
+  // A key the host already holds for this connector is offered by its name, beside any connection that already
+  // serves; one a connection reads is offered once, as that connection.
+  const offered = new Set(setup.instances?.map((instance) => accountWords(instance).name) ?? []);
+  const keys = local ? (setup.stored ?? []).filter((name) => !offered.has(name)) : [];
+  const useLabel = setup.instances?.length || keys.length ? "Use another key" : "Use a key";
+  // What the person most likely does is drawn darkest: a connection or a key already on the host when there is one.
+  const lead = setup.instances?.length || keys.length ? "" : "ink";
   const actions = applyTool?.properties?.action;
   const scopedChecks = (actions?.anyOf ?? actions?.oneOf)?.some((choice) => choice.properties?.kind?.const === "bind_secret" && !!choice.properties.checks)
     ? checks.slice(1).filter(({ setup: requirement }) => requirement.reason === setup.reason && requirement.choices.some((choice) => choice.kind === "bind_credential" && choice.credential === local?.credential))
@@ -363,16 +395,11 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     : [];
   const authorize = setup.choices.find((choice) => choice.kind === "begin_connect");
   const providerUrl = authorizationLink(pending?.authorization_url);
-  if (connected) return <div class="setup-action">
-    <header><ConnectorMark name={setup.binding.connector} cls="xl" /><h3 role="status">{connected === "credential" ? "Stored credential attached" : `${provider} connected`}</h3><span class="setup-done"><Icon name="check" /></span></header>
-  </div>;
+  if (connected) return <div class="setup-action"><p class="conn-done" role="status"><Icon name="check" />{connected === "credential" ? "Key attached" : `${provider} connected`}</p></div>;
   return <div class="setup-action">
-    {bare ? null : <header><ConnectorMark name={setup.binding.connector} cls="xl" /><h3>{pending ? "Authorize" : setup.pinned ? "Reconnect" : "Connect"} {provider}</h3></header>}
+    {bare || pending ? null : <p class="conn-why">{why(setup, provider, subject?.kind === "run" ? "run" : "loop")}</p>}
     {pending ? null : spend}
     {failure ? <p role="alert" class="setup-error">{failure}</p> : null}
-    {bare && !pending && !setup.pinned ? null : !pending ? setup.pinned ? <p>Restore access to <strong>{setup.pinned.account ?? setup.pinned.principal}</strong> to continue.</p>
-      : keyEntry && local ? <p>Choose the credential this {subject?.kind === "loop" ? "loop" : "run"} will use. Review the access it needs below.</p>
-        : <p>Choose the account this {subject?.kind === "loop" ? "loop" : "run"} will use.</p> : null}
     {pending ? <div class="setup-authorization">
       <div class="setup-authorization-status" role="status">
         {busy || !providerUrl || waitingForProvider ? <strong>{busy || !providerUrl ? "Checking connection…" : "Waiting for authorization"}</strong> : null}
@@ -391,38 +418,41 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
         setFailure("");
       }}>Back to connection choices</button>
     </div> : <>
-      {setup.instances?.map((instance) => <Btn key={instance.instance_id} cls="setup-account" disabled={!ready || busy} onClick={() => void run({ kind: "select_instance", instance_id: instance.instance_id })}><Icon name="key" />Use {instance.account ?? instance.principal}<Icon name="chevron" /></Btn>)}
+      {setup.instances?.length || keys.length ? <div class="choices">{setup.instances?.map((instance) => {
+        const who = accountWords(instance);
+        return <button type="button" key={instance.instance_id} class="choice" disabled={!ready || busy} onClick={() => void run({ kind: "select_instance", instance_id: instance.instance_id })}>
+          <Icon name="key" /><span><b>{who.name}</b><small>{who.kind}</small></span><span class="choice-go">Use</span>
+        </button>;
+      })}{local ? keys.map((name) => <button type="button" key={name} class="choice" disabled={!ready || busy}
+        onClick={() => void apply({ kind: "bind_secret", credential: local.credential, secret: name, ...(scopedChecks.length ? { checks: scopedChecks } : {}) })}>
+        <Icon name="key" /><span><b>{name}</b><small>Key stored on the runx host</small></span><span class="choice-go">Use</span>
+      </button>) : null}</div> : null}
       {setup.parameters ? <Control form={parameters} pointer="" /> : null}
       <div class="setup-buttons">
-        {authorize && !authorize.credential ? <Btn cls="ink" disabled={!ready || busy} onClick={() => void apply({ kind: "begin_connect" })}>{busy ? "Preparing sign-in…" : readDraft(draftScope, sessionKey) ? "Resume authorization" : "Connect account"} <Icon name="arrow" /></Btn> : null}
-        {credential && !keyEntry ? <Btn cls={authorize && !authorize.credential ? "" : "ink"} disabled={!ready || busy} onClick={() => { showKeyEntry(true); remember({ keyEntry: true }); }}>{useLabel}</Btn> : null}
-        {setup.choices.some((choice) => choice.kind === "confirm_local_session") ? <Btn cls="ink" disabled={!ready || busy} onClick={() => void apply({ kind: "confirm_local_session" })}>Use local session</Btn> : null}
+        {authorize && !authorize.credential ? <Btn cls={lead} disabled={!ready || busy} onClick={() => void apply({ kind: "begin_connect" })}>{busy ? "Preparing sign-in…" : readDraft(draftScope, sessionKey) ? "Resume authorization" : `Connect ${provider}`} <Icon name="arrow" /></Btn> : null}
+        {credential && !keyEntry ? <Btn cls={authorize && !authorize.credential ? "" : lead} disabled={!ready || busy} onClick={() => { showKeyEntry(true); remember({ keyEntry: true }); }}>{useLabel}</Btn> : null}
+        {setup.choices.some((choice) => choice.kind === "confirm_local_session") ? <Btn cls={lead} disabled={!ready || busy} onClick={() => void apply({ kind: "confirm_local_session" })}>Use local session</Btn> : null}
         {setup.choices.map((choice) => choice.kind === "restore_hosted_grant" ? <Btn key={choice.grant_id} cls="ink" disabled={!ready || busy} onClick={() => void apply({ kind: "select_hosted_grant", grant_id: choice.grant_id })}>Check connection</Btn> : null)}
       </div>
       {credential && keyEntry ? <div class="setup-key-entry">
-        <p>{useStored ? "Enter the name you saved on your runx host." : "Give the credential a name, then enter the secret on your runx host."}</p>
-        <label>Stored secret name <input autoComplete="off" spellcheck={false} value={secret} onInput={(event) => {
+        <p>{useStored ? "The name the key is stored under on the runx host." : "Name the key, then type it into the secure prompt on the runx host. It never passes through this browser."}</p>
+        <label>Key name <input autoComplete="off" spellcheck={false} value={secret} onInput={(event) => {
           const name = event.currentTarget.value;
           setSecret(name); remember({ name });
         }} /></label>
-        {entryOpened ? <p role="status">Finish the secure prompt on your host, then attach the credential here.</p> : null}
+        {entryOpened ? <p role="status">Type the key into the prompt on the runx host, then use it here.</p> : null}
         <div class="setup-buttons">
-          {!entryOpened && !useStored ? <Btn cls="ink" disabled={!ready || busy || !secret.trim()} onClick={() => void run({ kind: "open_secure_entry", credential, secret: secret.trim() })}>Enter secret on host</Btn>
-            : local ? <Btn cls="ink" disabled={!ready || busy || !secret.trim()} onClick={() => void apply({ kind: "bind_secret", credential: local.credential, secret: secret.trim(), ...(scopedChecks.length ? { checks: scopedChecks } : {}) })}>Attach credential</Btn>
+          {!entryOpened && !useStored ? <Btn cls="ink" disabled={!ready || busy || !secret.trim()} onClick={() => void run({ kind: "open_secure_entry", credential, secret: secret.trim() })}>Open the secure prompt</Btn>
+            : local ? <Btn cls="ink" disabled={!ready || busy || !secret.trim()} onClick={() => void apply({ kind: "bind_secret", credential: local.credential, secret: secret.trim(), ...(scopedChecks.length ? { checks: scopedChecks } : {}) })}>Use this key</Btn>
               : authorize?.credential ? <Btn cls="ink" disabled={!ready || busy || !secret.trim()} onClick={() => void apply({ kind: "begin_connect", secret: secret.trim() })}>Use for hosted connection</Btn> : null}
         </div>
-        {!entryOpened ? <button type="button" class="setup-text-button" disabled={busy} onClick={() => { setUseStored(!useStored); remember({ useStored: !useStored }); }}>{useStored ? "Enter a new credential" : "Use a credential already on this host"}</button>
+        {!entryOpened ? <button type="button" class="setup-text-button" disabled={busy} onClick={() => { setUseStored(!useStored); remember({ useStored: !useStored }); }}>{useStored ? "Store a new key instead" : "Use a key already on the host"}</button>
           : <button type="button" class="setup-text-button" disabled={!ready || busy || !secret.trim()} onClick={() => void run({ kind: "open_secure_entry", credential, secret: secret.trim() })}>Reopen secure prompt</button>}
         {local && authorize?.credential && (useStored || entryOpened) ? <button type="button" class="setup-text-button" disabled={!ready || busy || !secret.trim()} onClick={() => void apply({ kind: "begin_connect", secret: secret.trim() })}>Use for hosted connection</button> : null}
       </div> : null}
     </>}
-    <details class="setup-permissions"><summary>Review permissions</summary>
-      {checks.map((check) => <dl key={check.key}>
-        <dt>Operations</dt><dd>{check.operations.map(words).join(", ")}</dd>
-        <dt>Scopes</dt><dd>{check.setup.scopes.join(", ")}</dd>
-        {check.setup.target ? <><dt>Resource</dt><dd>{check.setup.target}</dd></> : null}
-      </dl>)}
-    </details>
+    <p class="conn-access"><span>Access</span>{[...new Set(checks.flatMap((check) => check.setup.scopes))].map((scope) => <code key={scope}>{scope}</code>)}
+      {[...new Set(checks.flatMap((check) => check.setup.target ? [check.setup.target] : []))].map((target) => <span key={target} class="conn-on">on <code>{target}</code></span>)}</p>
     {!applyTool || !subject ? <p class="setup-note">This action needs a connected runx host.</p> : null}
     {parameters.foot ? <p role="alert" class="setup-error">{parameters.foot}</p> : null}
   </div>;
