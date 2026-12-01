@@ -114,12 +114,18 @@ impl Control {
         }
     }
 
-    /// One session's server, as whom its channel vouches for.
+    /// One session's server, as whom its channel vouches for. What it
+    /// watches is let go as its server ends, when the last of it goes.
     pub(crate) fn session(&self, by: Answerers) -> ControlSession {
+        let id = SESSIONS.fetch_add(1, Ordering::Relaxed);
         ControlSession {
-            id: SESSIONS.fetch_add(1, Ordering::Relaxed),
+            id,
             by: Arc::new(by),
             control: self.clone(),
+            _ends: Arc::new(SessionEnds {
+                id,
+                subscribers: self.subscribers.clone(),
+            }),
         }
     }
 }
@@ -321,6 +327,13 @@ impl Watch {
         }
     }
 
+    /// When time alone changes what it shows, while its client hasn't been
+    /// told it moved: once told, nothing more is due of it until its client
+    /// reads it.
+    fn deadline(&self) -> Option<std::time::SystemTime> {
+        self.until.filter(|_| !self.told)
+    }
+
     /// Its client read it as `viewed`, begun when it had moved `began` times.
     /// Whether the read was overtaken by a move, and is told again.
     fn read(&mut self, viewed: Result<&Viewed, &str>, began: u64) -> bool {
@@ -434,13 +447,15 @@ impl Subscribers {
         }
     }
 
-    /// The first deadline to come of any view watched.
+    /// The first deadline to come of any view watched that its client
+    /// hasn't been told of: one told waits on its client's read, which a
+    /// client gone never makes.
     fn deadline(&self) -> Option<std::time::SystemTime> {
         self.held()
             .sessions
             .values()
             .flat_map(|subscribed| subscribed.watching.values())
-            .filter_map(|watch| watch.until)
+            .filter_map(Watch::deadline)
             .min()
     }
 
@@ -604,6 +619,20 @@ pub(crate) struct ControlSession {
     id: u64,
     by: Arc<Answerers>,
     control: Control,
+    _ends: Arc<SessionEnds>,
+}
+
+/// A session's end: as the last of its server goes, what it watched is let
+/// go, so a session that ended holds nothing and is told nothing.
+struct SessionEnds {
+    id: u64,
+    subscribers: Subscribers,
+}
+
+impl Drop for SessionEnds {
+    fn drop(&mut self) {
+        self.subscribers.held().sessions.remove(&self.id);
+    }
 }
 
 /// Run a host's `work` on a thread of its own, outside the server's
@@ -820,6 +849,63 @@ mod tests {
         Moved::Store(key.to_owned())
     }
 
+    /// A session's watches go as its server ends: a client gone holds
+    /// nothing here, and no deadline of a view it watched is waited on.
+    #[test]
+    #[expect(
+        deprecated,
+        reason = "the server serves protocol 2025-06-18, whose clients subscribe so"
+    )]
+    fn a_session_that_ends_lets_go_of_what_it_watched() -> Result<(), Box<dyn std::error::Error>> {
+        use rmcp::ServiceExt as _;
+        use std::sync::Arc;
+
+        struct Host;
+        impl crate::control::ControlHost for Host {
+            fn read(&self, _: &runx_contracts::Answerers, _: &str) -> Result<Viewed, String> {
+                Ok(viewed(1, 1, ViewMoves::Stores))
+            }
+            fn call(
+                &self,
+                _: &runx_contracts::Answerers,
+                _: &str,
+                _: serde_json::Map<String, Value>,
+            ) -> Result<Value, crate::control::ControlRefusal> {
+                Err("nothing to call".to_owned().into())
+            }
+        }
+        let control = super::Control::new(
+            super::ControlListing {
+                views: Vec::new(),
+                templates: Vec::new(),
+                commands: Vec::new(),
+            },
+            Arc::new(Host),
+        );
+        let watching = || control.subscribers.held().sessions.len();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let (theirs, ours) = tokio::io::duplex(64 * 1024);
+                let session = control.session(runx_contracts::Answerers::terminal("ada".into()));
+                let served = tokio::spawn(async move {
+                    if let Ok(running) = session.serve(theirs).await {
+                        let _ = running.waiting().await;
+                    }
+                });
+                let client = ().serve(ours).await?;
+                client
+                    .subscribe(rmcp::model::SubscribeRequestParams::new("runx://today"))
+                    .await?;
+                assert_eq!(watching(), 1);
+                client.cancel().await?;
+                served.await?;
+                assert_eq!(watching(), 0);
+                Ok::<_, Box<dyn std::error::Error>>(())
+            })
+    }
+
     #[test]
     fn two_reads_show_the_same_whatever_moment_they_were_read_at() {
         let left: Vec<Value> = vec![json!({"n": 1, "at": {"store_a": 3}, "now": "10:00"})];
@@ -874,6 +960,11 @@ mod tests {
         );
         assert_eq!(watch.moved(&Moved::Observed), Telling::Tell);
         assert_eq!(watch.moved(&Moved::Observed), Telling::Nothing);
+        // Told, its deadline is spent: a host waiting on deadlines waits on
+        // the next, not on one a client gone will never read past.
+        assert_eq!(watch.deadline(), None);
+        assert!(!watch.read(Ok(&until(later)), watch.moved));
+        assert_eq!(watch.deadline(), Some(later));
     }
 
     /// A file a person edits tells a view whose documents name its store,
