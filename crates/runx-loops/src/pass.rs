@@ -97,6 +97,24 @@ fn decisions_of(
     })
 }
 
+/// The model run `run`'s last model call was to, as it recorded it at the
+/// moment `read` reads.
+fn last_called(
+    read: &Read<'_>,
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    run: &str,
+) -> Option<String> {
+    runx_runtime::run_record::run_view(read, env, cwd, run)
+        .ok()?
+        .steps
+        .iter()
+        .flat_map(|step| &step.rounds)
+        .flat_map(|round| &round.model_calls)
+        .max_by(|left, right| left.ended_at.cmp(&right.ended_at))
+        .map(|call| call.model.as_str().to_owned())
+}
+
 /// A time as a loop's records write it.
 #[must_use]
 pub fn stamp(at: DateTime<Utc>) -> String {
@@ -1187,7 +1205,10 @@ impl Loops {
     /// drive on a model that can work it, and the person's while nothing
     /// drives it on any other, since only the person can drive it.
     fn turn_is_persons(&self, standing: &RunStanding) -> bool {
-        !standing.run.driven && self.unworkable(standing.money_limit.is_some()).is_some()
+        !standing.run.driven
+            && self
+                .unworkable(&standing.model, standing.money_limit.is_some())
+                .is_some()
     }
 
     /// How run `run`, whose `standing` says it's sealed with nothing it
@@ -1231,6 +1252,7 @@ impl Loops {
                     Ending::Unavailable {
                         outcome: label,
                         why,
+                        model: last_called(read, &self.env, &self.cwd, run),
                     }
                 }
                 (RunOutcome::Failed | RunOutcome::Killed | RunOutcome::TimedOut, _) => {
@@ -1434,15 +1456,26 @@ impl Loops {
         Ok(found.filter(|found| !found.is_null()))
     }
 
-    /// Why runx can't work a loop's model turns now, for a run that
-    /// `metered` says a money limit meters ([`runx_runtime::turn_model`]):
-    /// none when it can. A model's config moves with no commit, so it's read
-    /// again each time, and the runtime reads it again at every turn.
-    pub(crate) fn unworkable(&self, metered: bool) -> Option<String> {
-        runx_runtime::load_drive_config(&self.env, &self.cwd)
+    /// Why runx can't work turns on `model` now, for a run that `metered`
+    /// says a money limit meters ([`runx_runtime::turn_model`]): none when it
+    /// can. A model's config moves with no commit, so it's read again each
+    /// time, and the runtime reads it again at every turn.
+    pub(crate) fn unworkable(
+        &self,
+        model: &runx_runtime::ModelName,
+        metered: bool,
+    ) -> Option<String> {
+        runx_runtime::load_drive_config(&self.env, &self.cwd, model)
             .map_err(|error| error.to_string())
-            .and_then(|config| runx_runtime::turn_model(config, metered))
+            .and_then(|config| runx_runtime::turn_model(model, config, metered))
             .err()
+    }
+
+    /// The model runx's driver works `bound`'s turns on: the one the person
+    /// chose for its skill, else the default.
+    pub(crate) fn model_of(&self, bound: &Bound) -> Result<runx_runtime::ModelName, String> {
+        runx_runtime::chosen_model(&self.env, &self.cwd, &bound.owner, &bound.method)
+            .map_err(|error| error.to_string())
     }
 
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
@@ -1718,7 +1751,10 @@ impl Loops {
             .as_ref()
             .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
         if setup.needs_model
-            && let Some(guidance) = self.unworkable(metered)
+            && let Some(guidance) = match self.model_of(bound) {
+                Ok(model) => self.unworkable(&model, metered),
+                Err(why) => Some(why),
+            }
         {
             setup
                 .requirements
@@ -2443,25 +2479,26 @@ mod tests {
         assert!(metered(&budgeted)?);
 
         // Gemini with no price works a run nothing meters, and no metered one.
-        assert_eq!(loops.unworkable(false), None);
-        let unpriced = loops.unworkable(true).unwrap_or_default();
+        let default = runx_runtime::ModelName::Default;
+        assert_eq!(loops.unworkable(&default, false), None);
+        let unpriced = loops.unworkable(&default, true).unwrap_or_default();
         assert!(unpriced.contains("has no price"), "{unpriced}");
         runx_runtime::write_runx_config_file(
             &home.join("config.json"),
             &runx_runtime::RunxConfigFile {
-                agent: Some(runx_runtime::RunxAgentConfig {
+                agent: Some(runx_runtime::ModelConfig {
                     prices: Some(runx_runtime::ModelPrices {
                         model: "gemini-test".to_owned(),
                         input: Some(300_000),
                         output: Some(2_500_000),
                         cached_input: None,
                     }),
-                    ..runx_runtime::RunxAgentConfig::default()
+                    ..runx_runtime::ModelConfig::default()
                 }),
                 ..runx_runtime::RunxConfigFile::default()
             },
         )?;
-        assert_eq!(loops.unworkable(true), None, "priced, it meters");
+        assert_eq!(loops.unworkable(&default, true), None, "priced, it meters");
         Ok(())
     }
 

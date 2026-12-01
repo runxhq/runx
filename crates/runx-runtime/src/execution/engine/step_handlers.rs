@@ -859,6 +859,13 @@ where
         Some(crate::execution::run_record::Origin::Child(started)) => started.input_paths.clone(),
         _ => parent.input_paths.for_child(nested.inputs),
     };
+    // The package the child runs as, which the model it's worked on is
+    // chosen by.
+    let package = nested
+        .chain
+        .last()
+        .map(|link| link.package.as_str().to_owned())
+        .unwrap_or_else(|| nested.skill.to_owned());
     let child_options = super::RuntimeOptions {
         input_paths,
         current_context: nested.current_context,
@@ -922,11 +929,17 @@ where
         )?)
     };
     let runtime_alone = crate::implementation::runtime_alone();
-    // Who works the child's turns is fixed as it starts: every continuation
-    // reads its record, never today's setting (surface.md section 4).
+    // Who works the child's turns, and on which model, is fixed as it
+    // starts: every continuation reads its record, never today's setting
+    // (surface.md section 4).
     let driver = match recorded.as_ref().map(|record| &record.origin) {
-        Some(crate::execution::run_record::Origin::Child(started)) => started.driver,
-        _ => host.child_driver(nested.skill, nested.method)?,
+        Some(crate::execution::run_record::Origin::Child(started)) => {
+            started.driver.map(|driver| crate::host::ChildDriver {
+                driver,
+                model: started.model.clone(),
+            })
+        }
+        _ => host.child_driver(&package, nested.method)?,
     };
     let existing = log.start_child(crate::execution::run_record::ChildStart {
         existing: recorded.is_some(),
@@ -942,7 +955,10 @@ where
             .map_or(&runtime_alone, |start| &start.implementation),
         must_match: start.as_ref().is_some_and(|start| start.refusal.is_none()),
         reach,
-        driver,
+        driver: driver.as_ref().map(|driver| driver.driver),
+        model: driver
+            .as_ref()
+            .map_or_else(crate::ModelName::default, |driver| driver.model.clone()),
         created_at: &runtime.options.clock.now(),
     })?;
     if let Some(record) = existing.filter(|record| record.sealed.is_some()) {
@@ -950,7 +966,7 @@ where
     }
     // Its driver works its turns, fresh or entered again, and never a
     // sibling's or its parent's.
-    let parent = host.enter_child(driver, nested.skill, nested.method);
+    let parent = host.enter_child(driver, &package, nested.method);
     let ran = match start.and_then(|start| start.refusal) {
         Some(refusal) => Err(refusal),
         None => {

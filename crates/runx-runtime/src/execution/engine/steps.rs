@@ -190,19 +190,19 @@ impl Host for AnsweringHost<'_> {
 
     fn child_driver(
         &self,
-        skill: &str,
+        package: &str,
         method: &str,
-    ) -> Result<Option<runx_contracts::RunDriver>, RuntimeError> {
-        self.host.child_driver(skill, method)
+    ) -> Result<Option<crate::host::ChildDriver>, RuntimeError> {
+        self.host.child_driver(package, method)
     }
 
     fn enter_child(
         &mut self,
-        driver: Option<runx_contracts::RunDriver>,
-        skill: &str,
+        driver: Option<crate::host::ChildDriver>,
+        package: &str,
         method: &str,
     ) -> Option<crate::host::Working> {
-        self.host.enter_child(driver, skill, method)
+        self.host.enter_child(driver, package, method)
     }
 
     fn leave_child(&mut self, parent: Option<crate::host::Working>) {

@@ -3382,6 +3382,153 @@ fn a_managed_run_paused_inside_a_child_turn_goes_on_once_the_human_answers()
     Ok(())
 }
 
+/// A child skill the person chose a named model for has its turns worked on
+/// that model while its parent's are worked on the default, and keeps it
+/// across a resume though the choice changed since: a run's model is fixed
+/// as it starts and recorded on it (models.md).
+#[test]
+fn a_skill_chosen_onto_a_named_model_is_worked_on_it_and_keeps_it_across_a_resume()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let child_dir = temp.path().join("child");
+    fs::create_dir_all(&child_dir)?;
+    fs::write(
+        child_dir.join("SKILL.md"),
+        "---\nname: child\ndescription: Reports a status.\n---\n# Child\n\n## Agent task: report\n\nAsk, then finish with a status.\n",
+    )?;
+    fs::write(
+        child_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  report:\n    steps:\n      - id: report\n        agent: report\n        calls:\n          ask: true\n        inputs: $input\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let skill_dir = temp.path().join("parent");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: parent\ndescription: Asks its child.\n---\n# Parent\n\n## Agent task: proof\n\nRun the child, then finish.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  proof:\n    steps:\n      - id: proof\n        agent: proof\n        calls:\n          skills: [../child]\n        inputs: $input\n        outputs:\n          status: {type: string}\n",
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+    let server = std::thread::spawn(move || {
+        serve_responses(
+            listener,
+            [
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-child","type":"function","function":{"name":"skill__child","arguments":"{}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"child-ask","type":"function","function":{"name":"ask_human","arguments":"{\"reason\":\"Go on?\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"child-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"child done\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"status\":\"done\"}"}}]}}]}),
+            ],
+        )
+    });
+    let mut env = BTreeMap::from([
+        (
+            "RUNX_HOME".to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        ),
+        ("RUNX_AGENT_PROVIDER".to_owned(), "scripted".to_owned()),
+        (
+            "RUNX_AGENT_DIALECT".to_owned(),
+            "chat_completions".to_owned(),
+        ),
+        ("RUNX_AGENT_MODEL".to_owned(), "fixture-model".to_owned()),
+        ("RUNX_AGENT_AUTH_MODE".to_owned(), "local_none".to_owned()),
+        ("RUNX_AGENT_ENDPOINT_URL".to_owned(), endpoint.clone()),
+    ]);
+    crate::support::insert_test_signing_env(&mut env);
+    // The person sets up `lite` and chooses it for the child's package.
+    let package =
+        runx_runtime::package_named(&env, temp.path(), "child").ok_or("the child has a package")?;
+    let config_file = runx_runtime::RunxPaths::resolve(&env, temp.path()).config_file();
+    let mut config = runx_runtime::RunxConfigFile::default();
+    for (key, value) in [
+        ("model.lite.provider", "scripted"),
+        ("model.lite.dialect", "chat_completions"),
+        ("model.lite.model", "lite-model"),
+        ("model.lite.auth_mode", "local_none"),
+        ("model.lite.endpoint_url", endpoint.as_str()),
+    ] {
+        config = runx_runtime::update_runx_config_value(
+            config,
+            runx_runtime::parse_config_key(key)?,
+            value,
+        )?;
+    }
+    let chosen = format!("driver.skill.{package}");
+    config = runx_runtime::update_runx_config_value(
+        config,
+        runx_runtime::parse_config_key(&chosen)?,
+        "lite",
+    )?;
+    runx_runtime::write_runx_config_file(&config_file, &config)?;
+    let receipts = temp.path().join("receipts");
+    let paused = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill_dir,
+            receipt_dir: Some(receipts.clone()),
+            run_id: None,
+            answers: None,
+            inputs: JsonObject::new(),
+            env: env.clone(),
+            cwd: temp.path().to_path_buf(),
+            drive: DrivePolicy::inline(Some(3))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    let run_id = serde_json::to_value(&paused.output)?["run_id"]
+        .as_str()
+        .ok_or("missing run_id")?
+        .to_owned();
+    // The person chooses the default for the child since; the child started
+    // on lite, and is worked on it to its end.
+    let config = runx_runtime::clear_runx_config_value(
+        runx_runtime::load_runx_config_file(&config_file)?,
+        &runx_runtime::parse_config_key(&chosen)?,
+    )?;
+    runx_runtime::write_runx_config_file(&config_file, &config)?;
+    let ask = "proof/0#report/0";
+    let answers = crate::support::bind_resume(
+        &env,
+        temp.path(),
+        &run_id,
+        json!({"approvals": {ask: true}}),
+    )?;
+    let sealed = LocalOrchestrator::default().resume(&runx_runtime::ResumeRequest {
+        run_id,
+        answers: runx_runtime::Answers {
+            document: answers,
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
+        receipt_dir: Some(receipts),
+        env,
+        cwd: temp.path().to_path_buf(),
+        drive: DrivePolicy::inline(Some(3))?,
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    let output = serde_json::to_value(&sealed.output)?;
+    assert_eq!(output["status"], "sealed", "{output}");
+    assert_eq!(output["result"]["status"], "done", "{output}");
+    let models = finish_server(server)?
+        .iter()
+        .map(|request| request["model"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        models,
+        ["fixture-model", "lite-model", "lite-model", "fixture-model"],
+        "the parent on the default, its child on lite, before and after the resume"
+    );
+    Ok(())
+}
+
 /// A turn runx drove, from a fresh context and stating the
 /// model that answered, leaves its run an eligible source, whose reads this
 /// run may make and whose turn would be asked what it was: a later call
@@ -3775,14 +3922,14 @@ fn a_priced_models_calls_reserve_and_settle_against_the_runs_limit()
     runx_runtime::write_runx_config_file(
         &home.join("config.json"),
         &runx_runtime::RunxConfigFile {
-            agent: Some(runx_runtime::RunxAgentConfig {
+            agent: Some(runx_runtime::ModelConfig {
                 prices: Some(runx_runtime::ModelPrices {
                     model: "fixture-model".to_owned(),
                     input: Some(1_000_000),
                     output: Some(2_000_000),
                     cached_input: None,
                 }),
-                ..runx_runtime::RunxAgentConfig::default()
+                ..runx_runtime::ModelConfig::default()
             }),
             ..runx_runtime::RunxConfigFile::default()
         },

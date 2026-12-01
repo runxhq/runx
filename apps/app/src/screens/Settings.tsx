@@ -1,4 +1,4 @@
-/* Settings: runx itself, its model, what it tells the person and how, its
+/* Settings: runx itself, its models, what it tells the person and how, its
    connections and the clients linked to it. */
 import { useEffect, useState } from "preact/hooks";
 
@@ -13,7 +13,7 @@ import { ConnectorMark, useConnector } from "../ui/connector.js";
 const ConnectorTitle = ({ name }: { readonly name: string }) => <>{useConnector(name).title}</>;
 import { ago, instant, ms, num, stamp, when } from "../ui/time.js";
 
-type Model = NonNullable<SettingsView["model"]>;
+type Model = NonNullable<SettingsView["models"]>[number];
 /** How the model stands, from what runx carries: the last call a loop's wake made to it, else how runx serves it.
     With neither, runx hasn't said, and its dot says nothing. */
 export function modelState(m: Model, t: number): { dot: string; short: string; long: string; bad: boolean; run?: string } {
@@ -22,6 +22,12 @@ export function modelState(m: Model, t: number): { dot: string; short: string; l
   if (last) return { dot: "failing", short: "failed", long: `failed · ${when(instant(last.at), t)}`, bad: true, run: `#run/${encodeURIComponent(last.workspace)}/${encodeURIComponent(last.run)}` };
   if (serving) { const words = serving.state === "fails" ? serving.why ?? SERVING.fails : SERVING[serving.state] ?? ""; return { dot: serving.state === "answers" ? "ok" : serving.state === "fails" ? "failing" : "", short: words, long: [words, when(instant(serving.at), t)].filter(Boolean).join(" · "), bad: serving.state === "fails" }; }
   return { dot: "", short: "", long: "", bad: false };
+}
+
+/** The model runx's driver works `package`'s `method` on, as runx chooses it: the one chosen for that method, else for the package, else the default. */
+export function modelFor(settings: SettingsView | undefined, package_: string, method: string): Model | undefined {
+  const models = settings?.models ?? [];
+  return models.find((m) => m.skills?.includes(`${package_}#${method}`)) ?? models.find((m) => m.skills?.includes(package_)) ?? models.find((m) => m.name === "default");
 }
 
 /** How the last notification to a browser went. */
@@ -71,7 +77,7 @@ function Notifications() {
 export function Settings() {
   const { now, ui, here } = useApp(), { settings: s, wsName, unread } = useCore();
   if (!s) return <Unread title="Settings" error={unread.settings} cls="settings" />;
-  const t = now.value, m = s.model, state = m && modelState(m, t);
+  const t = now.value, models = s.models ?? [], unready = s.unready_models ?? [];
   const price = (micro: number) => `$${(micro / 1e6).toLocaleString(undefined, { maximumFractionDigits: 4 })} / M`;
   type Theme = "" | "light" | "dark";
   return <section class="page settings">
@@ -85,10 +91,17 @@ export function Settings() {
         {s.link ? <div class={`srow ${s.link.why ? "bad" : ""}`}><b>Relay</b><em>{s.link.connected_since ? `${s.link.relay} · connected since ${when(instant(s.link.connected_since), t)}` : s.link.why ?? s.link.relay}</em><i class={`dot ${s.link.connected_since ? "ok" : "failing"}`} /></div> : null}
         <div class="srow"><b>Appearance</b><em /><Seg<Theme> options={[["", "System"], ["light", "Light"], ["dark", "Dark"]]} value={ui.theme.value as Theme} pick={(value) => { ui.theme.value = value; }} /></div>
       </div></section>
-      {m && state ? <section><h2>Model</h2><div class="box">
-        <div class={`srow model ${state.bad ? "bad" : ""}`}><i class={`dot ${state.dot}`} /><b>{m.model}</b><em>{state.long}</em>{state.run ? <a class="btn" href={state.run}><span class="button-label">Open run</span></a> : null}</div>
-        <div class="grid4"><Facts rows={[["Provider", m.provider], ["Dialect", m.dialect], ["Endpoint", <code>{m.endpoint}</code>], ["Output cap", `${num(m.output_cap)} tokens`],
-          ["Price in", m.prices ? price(m.prices.input) : "none"], ["Price out", m.prices ? price(m.prices.output) : "none"], m.prices && ["Cached in", price(m.prices.cached_input)]]} /></div>
+      {models.length || unready.length ? <section><h2>{models.length + unready.length > 1 ? "Models" : "Model"}{models.length + unready.length > 1 ? <span class="count">{models.length + unready.length}</span> : null}</h2><div class="box">
+        {/* Each model a turn may be worked on: its name, the skills chosen for it, and how it stands. */}
+        {models.flatMap((m) => {
+          const state = modelState(m, t), works = m.skills?.length ? `works ${m.skills.join(", ")}` : null;
+          return [
+            <div class={`srow model ${state.bad ? "bad" : ""}`}><i class={`dot ${state.dot}`} /><b>{m.model}</b><em>{[m.name, works, state.long].filter(Boolean).join(" · ")}</em>{state.run ? <a class="btn" href={state.run}><span class="button-label">Open run</span></a> : null}</div>,
+            <div class="grid4"><Facts rows={[["Provider", m.provider], ["Dialect", m.dialect], ["Endpoint", <code>{m.endpoint}</code>], ["Output cap", `${num(m.output_cap)} tokens`],
+              ["Price in", m.prices ? price(m.prices.input) : "none"], ["Price out", m.prices ? price(m.prices.output) : "none"], m.prices && ["Cached in", price(m.prices.cached_input)]]} /></div>,
+          ];
+        })}
+        {unready.map((u) => <div class="srow model bad"><i class="dot failing" /><b>{u.name}</b><em>{[u.skills?.length ? `works ${u.skills.join(", ")}` : null, u.why].filter(Boolean).join(" · ")}</em></div>)}
       </div></section> : null}
       <Notifications />
       <section><h2>Connections<span class="count">{s.connections.length}</span></h2><div class="box">

@@ -20,8 +20,8 @@ mod shipped_loop;
 mod weighed;
 
 pub use weighed::{
-    WeighedSkill, bundled_skills, method_opens_turns, package_named, skill_connectors, skill_page,
-    workspace_skills,
+    WeighedSkill, bundled_skills, method_opens_turns, package_named, packages_named,
+    skill_connectors, skill_page, workspace_skills,
 };
 
 pub(crate) use inspection::{

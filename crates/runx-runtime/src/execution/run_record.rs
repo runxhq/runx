@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::engine::{StepOutcome, StepRun};
+use crate::config::ModelName;
 use crate::kernel::authority::RunAuthority;
 use crate::kernel::custody::Settlement;
 pub(crate) use crate::kernel::link::ClaimId;
@@ -333,6 +334,11 @@ pub(crate) struct Started {
     pub act: Option<CallAct>,
     /// Who works the run's turns, fixed when it starts.
     pub driver: RunDriver,
+    /// The model runx's driver works its turns on, fixed when it starts:
+    /// absent for the default, and for a run started before runx kept it,
+    /// which ran on the default.
+    #[serde(default, skip_serializing_if = "ModelName::is_default")]
+    pub model: ModelName,
     /// The operator context the run was prepared with, held for every pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<crate::execution::prepared_skill::PreparedContext>,
@@ -390,6 +396,10 @@ pub(crate) struct ChildStarted {
     /// before runx recorded it, which its root's driver works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver: Option<RunDriver>,
+    /// The model runx's driver works its turns on, fixed when it starts:
+    /// absent for the default, and for a child started before runx kept it.
+    #[serde(default, skip_serializing_if = "ModelName::is_default")]
+    pub model: ModelName,
     pub created_at: String,
 }
 
@@ -2148,6 +2158,7 @@ impl RunLog {
             run_authority: started.run_authority.cloned(),
             act: started.act.cloned(),
             driver: started.driver,
+            model: started.model.clone(),
             prepared: started.prepared.cloned(),
             purchase: started.purchase.map(str::to_owned),
             implementation: started.implementation.clone(),
@@ -2379,6 +2390,7 @@ impl RunLog {
             must_match,
             reach,
             driver,
+            model,
             created_at,
         } = started;
         let inputs = Blob::json(inputs)?;
@@ -2423,6 +2435,7 @@ impl RunLog {
             implementation: implementation.clone(),
             reach,
             driver,
+            model,
             created_at: created_at.to_owned(),
         };
         self.append_first(RunEvent::ChildStarted(Box::new(event)), vec![inputs])?;
@@ -3304,6 +3317,8 @@ pub(crate) struct StartRequest<'a> {
     pub run_authority: Option<&'a RunAuthority>,
     pub act: Option<&'a CallAct>,
     pub driver: RunDriver,
+    /// The model runx's driver works its turns on.
+    pub model: &'a ModelName,
     pub prepared: Option<&'a crate::execution::prepared_skill::PreparedContext>,
     pub purchase: Option<&'a str>,
     /// The implementation it runs on.
@@ -3336,6 +3351,9 @@ pub(crate) struct ChildStart<'a> {
     /// Who works its turns, which a new child records; an existing child
     /// keeps the driver it recorded.
     pub driver: Option<RunDriver>,
+    /// The model runx's driver works its turns on, which a new child
+    /// records.
+    pub model: ModelName,
     pub created_at: &'a str,
 }
 

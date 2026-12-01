@@ -952,9 +952,12 @@ fn hold_stores(
             store.keep_models();
             stores.insert(location.clone(), store);
             changed = true;
+            // The conversation's model: the one chosen for it, else the default.
             std::thread::spawn(move || {
-                let _room =
-                    runx_runtime::ConversationRoom::for_model(workspace.env(), workspace.cwd());
+                let (env, cwd) = (workspace.env(), workspace.cwd());
+                let model = runx_runtime::chosen_model(env, cwd, "runx/agent", "converse")
+                    .unwrap_or_default();
+                let _room = runx_runtime::ConversationRoom::for_model(env, cwd, &model);
             });
         }
     }

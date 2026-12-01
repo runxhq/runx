@@ -474,6 +474,7 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
             run_authority: None,
             act: None,
             driver: runx_contracts::RunDriver::Attached,
+            model: &crate::ModelName::Default,
             prepared: None,
             purchase: None,
             implementation: &runx_contracts::RunImplementation {
@@ -630,6 +631,7 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
         run_authority: None,
         act: None,
         driver: RunDriver::Attached,
+        model: &crate::ModelName::Default,
         prepared: None,
         purchase: None,
         implementation: &implementation,
@@ -657,6 +659,7 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver: Some(driver),
+                model: crate::ModelName::Default,
                 created_at: "2026-11-25T00:00:00.000Z",
             })
             .unwrap();

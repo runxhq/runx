@@ -147,7 +147,14 @@ impl Loops {
                 )
                 .map_err(refuse)?
                 .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
-            if let Some(why) = self.unworkable(metered) {
+            let model = runx_runtime::chosen_model(
+                &self.env,
+                &self.cwd,
+                &bound.owner,
+                &goal.evaluator.method,
+            )
+            .map_err(|error| refuse(error.to_string()))?;
+            if let Some(why) = self.unworkable(&model, metered) {
                 return Err(refuse(format!("it opens a model's turn, and {why}")));
             }
         }

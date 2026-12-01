@@ -40,6 +40,8 @@ pub struct RunStanding {
     /// The money limit its authority states, in millionths of a dollar,
     /// which meters its model calls (control.md §3).
     pub money_limit: Option<u64>,
+    /// The model runx's driver works its turns on, fixed when it started.
+    pub model: crate::ModelName,
 }
 
 /// What a host judges a run by beside how it stands, read only where its
@@ -262,6 +264,7 @@ fn standing_of(stood: &Stood, paths: &RunxPaths, run_id: &str, driven: bool) -> 
             .run_authority
             .as_ref()
             .and_then(|authority| authority.max_spend_micro_usd),
+        model: started.model.clone(),
     }
 }
 

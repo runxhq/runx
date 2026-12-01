@@ -90,23 +90,34 @@ impl Drive {
             .then(|| crate::execution::outcome::failed_answer(why(), None))
     }
 
-    /// Whether the configured model runs on this machine, at a loopback
-    /// endpoint. No configured model, or one that can't be read, is not.
-    pub(crate) fn is_local(&self) -> bool {
-        crate::agent_config::load_drive_config(&self.env, &self.skill_directory)
+    /// Whether `model` runs on this machine, at a loopback endpoint. A model
+    /// that isn't set up, or can't be read, is not.
+    pub(crate) fn is_local(&self, model: &crate::ModelName) -> bool {
+        crate::agent_config::load_drive_config(&self.env, &self.skill_directory, model)
             .ok()
             .flatten()
             .is_some_and(|config| local_endpoint(&config))
     }
 
-    /// Work `turn` with the configured model; `host` answers what its calls
-    /// ask. Returns the turn's answer when the model finishes, and `None` when
-    /// no model set up can work it ([`crate::agent_config::turn_model`]) or a
-    /// call waits on a human, before or while the model works it.
+    /// The model the person chose for `package`'s `method`, read from the
+    /// home this drive reads, as each child starts.
+    pub(crate) fn chosen_model(
+        &self,
+        package: &str,
+        method: &str,
+    ) -> Result<crate::ModelName, crate::ConfigError> {
+        crate::agent_config::chosen_model(&self.env, &self.skill_directory, package, method)
+    }
+
+    /// Work `turn` on `model`; `host` answers what its calls ask. Returns
+    /// the turn's answer when the model finishes, and `None` when the model
+    /// can't work it ([`crate::agent_config::turn_model`]) or a call waits on
+    /// a human, before or while the model works it.
     pub(crate) fn drive(
         &self,
         turn: &mut dyn Turn,
         host: &mut dyn Host,
+        model: &crate::ModelName,
     ) -> Result<Option<JsonValue>, RuntimeError> {
         let recorded_calls = turn.calls()?;
         if recorded_calls
@@ -120,22 +131,23 @@ impl Drive {
         let fail = |error: DriveError| {
             RuntimeError::drive_resolution(step_id.clone(), request_id.clone(), error)
         };
-        let config = crate::agent_config::load_drive_config(&self.env, &self.skill_directory)
-            .map_err(|error| {
-                fail(DriveError::sanitized(format!(
-                    "the drive's config is invalid: {error}"
-                )))
-            })?;
+        let config =
+            crate::agent_config::load_drive_config(&self.env, &self.skill_directory, model)
+                .map_err(|error| {
+                    fail(DriveError::sanitized(format!(
+                        "the drive's config is invalid: {error}"
+                    )))
+                })?;
         // The model set up now, at this turn, priced when the run's money
         // limit meters it: a turn none can work is the host's.
-        let config = match crate::agent_config::turn_model(config, turn.money_limit().is_some()) {
-            Ok(config) => config,
-            Err(why) => {
-                return Ok(
-                    self.unworkable(|| format!("{why}, and the calls made after it are worked"))
-                );
-            }
-        };
+        let config =
+            match crate::agent_config::turn_model(model, config, turn.money_limit().is_some()) {
+                Ok(config) => config,
+                Err(why) => {
+                    return Ok(self
+                        .unworkable(|| format!("{why}, and the calls made after it are worked")));
+                }
+            };
         // This agent harness starts each turn from its act alone, and has no tools
         // of its own and no second reviewer, so it meets only a fresh context.
         let requires = &turn.invocation().requires;

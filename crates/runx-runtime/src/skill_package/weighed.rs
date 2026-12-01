@@ -99,6 +99,30 @@ pub fn workspace_skills(
     Ok((skills, broken))
 }
 
+/// The packages of the skills named `name` that a run in the workspace at
+/// `cwd`, named `workspace`, can call: those runx bundles and those the
+/// workspace holds, its own and those a registry added to it.
+///
+/// # Errors
+///
+/// Returns why the skills here couldn't be read.
+pub fn packages_named(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    workspace: &NonEmptyString,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let mut packages = bundled_skills()?
+        .into_iter()
+        .chain(workspace_skills(env, cwd, workspace)?.0)
+        .filter(|weighed| weighed.skill.name.as_str() == name)
+        .map(|weighed| weighed.skill.package.as_str().to_owned())
+        .collect::<Vec<_>>();
+    packages.sort();
+    packages.dedup();
+    Ok(packages)
+}
+
 /// Who the skill a loop's `calls` names is, from what is here, as a run
 /// resolves it: a path's package by its identity, `runx/<name>` for one runx
 /// bundles, else a registry ref's `<publisher>/<name>`. Nothing is fetched,

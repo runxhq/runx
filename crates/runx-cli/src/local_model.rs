@@ -110,8 +110,8 @@ fn served(env: &BTreeMap<String, String>, cwd: &Path) -> Result<Option<Served>, 
     let Some(command) = config.agent.as_ref().and_then(|agent| agent.serve.clone()) else {
         return Ok(None);
     };
-    let Some(drive) =
-        runx_runtime::load_drive_config(env, cwd).map_err(|error| error.to_string())?
+    let Some(drive) = runx_runtime::load_drive_config(env, cwd, &runx_runtime::ModelName::Default)
+        .map_err(|error| error.to_string())?
     else {
         return Err("agent.serve is set, but no model is configured to serve".to_owned());
     };

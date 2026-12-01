@@ -8,10 +8,10 @@ use std::path::Path;
 use crate::cli_args::{os_arg, split_flag};
 use runx_runtime::settings::{EffectiveSetting, SettingSource};
 use runx_runtime::{
-    ConfigError, ConfigKey, RunxConfigFile, RunxPaths, clear_runx_agent_dialect,
-    clear_runx_agent_endpoint_url, clear_runx_agent_secret, clear_runx_agent_serve,
-    clear_runx_driver, clear_runx_setting, load_runx_config_file, lookup_runx_config_value,
-    mask_runx_config_file, parse_config_key, update_runx_config_value, write_runx_config_file,
+    ConfigError, ConfigKey, EffectiveModel, EffectiveModelField, ModelReadiness, RunxConfigFile,
+    RunxPaths, clear_runx_config_value, driver_skill_package, load_runx_config_file,
+    lookup_runx_config_value, mask_runx_config_file, parse_config_key, update_runx_config_value,
+    write_runx_config_file,
 };
 use serde::Serialize;
 
@@ -53,9 +53,18 @@ pub enum ConfigResult {
         #[serde(flatten)]
         setting: EffectiveSetting,
     },
+    /// A model's field, as a run here reads it.
+    ModelField {
+        action: ConfigAction,
+        #[serde(flatten)]
+        field: EffectiveModelField,
+    },
     List {
         action: ConfigAction,
         values: Box<RunxConfigFile>,
+        /// Every model as a run here reads it: each field and where it came
+        /// from, whether it makes a drive, and the skills worked on it.
+        models: Vec<EffectiveModel>,
         /// Every setting as a run here reads it, and where its value came
         /// from.
         settings: Vec<EffectiveSetting>,
@@ -98,8 +107,8 @@ impl From<serde_json::Error> for ConfigCliError {
     }
 }
 
-/// What a model key is set with now: it is a secret, which the agent names.
-const MODEL_KEY_IS_A_SECRET: &str = "the model key is a secret: set it with `runx secret set <name>`, then name it with `runx config set agent.secret <name>`";
+/// What a model key is set with now: it is a secret, which the model names.
+const MODEL_KEY_IS_A_SECRET: &str = "the model key is a secret: set it with `runx secret set <name>`, then name it with `runx config set agent.secret <name>`, or `model.<name>.secret` for a named model";
 
 // Function rationale: config set/get/list/unset share one small
 // flag grammar and keeping it adjacent avoids divergent command parsing.
@@ -166,23 +175,9 @@ pub fn parse_config_plan(args: &[OsString]) -> Result<ConfigPlan, String> {
             let [name] = positionals.as_slice() else {
                 return Err("runx config unset requires exactly one key".to_owned());
             };
-            let key = key(name)?;
-            if !matches!(
-                key.as_str(),
-                "agent.endpoint_url"
-                    | "agent.dialect"
-                    | "agent.secret"
-                    | "agent.serve"
-                    | "workspace.profile"
-            ) && !matches!(
-                parse_config_key(&key),
-                Ok(ConfigKey::Price(_) | ConfigKey::DriverSkill(_) | ConfigKey::Setting(_))
-            ) {
-                return Err(UNSET_ONLY.to_owned());
-            }
             Ok(ConfigPlan {
                 action,
-                key: Some(key),
+                key: Some(key(name)?),
                 value: None,
                 json,
             })
@@ -252,12 +247,14 @@ fn execute_config_plan(
         ConfigAction::List => Ok(ConfigResult::List {
             action: ConfigAction::List,
             values: Box::new(mask_runx_config_file(&config)),
+            models: runx_runtime::effective_models(env, cwd)?,
             settings: runx_runtime::settings::effective(env),
         }),
         ConfigAction::Get => {
-            let key = required_key(plan)?;
-            let parsed_key = parse_config_key(key)?;
-            // A setting reads as a run here reads it, wherever it was set.
+            let key = skill_package_key(required_key(plan)?, env, cwd)?;
+            let parsed_key = parse_config_key(&key)?;
+            // A setting and a model's field read as a run here reads them,
+            // wherever they were set.
             if let ConfigKey::Setting(setting) = parsed_key
                 && let Some(effective) = runx_runtime::settings::effective(env)
                     .into_iter()
@@ -268,50 +265,96 @@ fn execute_config_plan(
                     setting: effective,
                 });
             }
+            if let ConfigKey::Model { field: Some(_), .. } = parsed_key
+                && let Some(field) = runx_runtime::effective_models(env, cwd)?
+                    .into_iter()
+                    .flat_map(|model| model.fields)
+                    .find(|field| field.key == key)
+            {
+                return Ok(ConfigResult::ModelField {
+                    action: ConfigAction::Get,
+                    field,
+                });
+            }
             Ok(ConfigResult::Get {
                 action: ConfigAction::Get,
-                key: key.to_owned(),
                 value: lookup_runx_config_value(&config, &parsed_key),
+                key,
             })
         }
         ConfigAction::Set => {
-            let key = required_key(plan)?;
+            let key = skill_package_key(required_key(plan)?, env, cwd)?;
             let value = plan.value.as_deref().ok_or_else(|| {
                 ConfigCliError::InvalidArgs("config value is required.".to_owned())
             })?;
-            let parsed_key = parse_config_key(key)?;
+            let parsed_key = parse_config_key(&key)?;
             let next = update_runx_config_value(config, parsed_key.clone(), value)?;
             write_runx_config_file(&config_path, &next)?;
             Ok(ConfigResult::Set {
                 action: ConfigAction::Set,
-                key: key.to_owned(),
                 value: lookup_runx_config_value(&next, &parsed_key),
+                key,
             })
         }
         ConfigAction::Unset => {
-            let key = required_key(plan)?;
-            let next = match key {
-                "agent.endpoint_url" => clear_runx_agent_endpoint_url(config),
-                "agent.dialect" => clear_runx_agent_dialect(config),
-                "agent.secret" => clear_runx_agent_secret(config),
-                "agent.serve" => clear_runx_agent_serve(config),
-                key => match parse_config_key(key) {
-                    Ok(ConfigKey::Price(setting)) => {
-                        runx_runtime::clear_runx_price(config, setting)
-                    }
-                    Ok(ConfigKey::DriverSkill(skill)) => clear_runx_driver(config, &skill),
-                    Ok(ConfigKey::Setting(setting)) => clear_runx_setting(config, setting),
-                    _ => return Err(ConfigCliError::InvalidArgs(UNSET_ONLY.to_owned())),
-                },
-            };
+            let key = skill_package_key(required_key(plan)?, env, cwd)?;
+            let next = clear_runx_config_value(config, &parse_config_key(&key)?)?;
             write_runx_config_file(&config_path, &next)?;
             Ok(ConfigResult::Unset {
                 action: ConfigAction::Unset,
-                key: key.to_owned(),
+                key,
                 value: None,
             })
         }
     }
+}
+
+/// `key`, with a skill's own name in a `driver.skill` key put as the
+/// package it names, where exactly one skill runx bundles or the workspace
+/// holds has that name; refused where none does, or several, naming them.
+fn skill_package_key(
+    key: &str,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+) -> Result<String, ConfigCliError> {
+    let Some(skill) = key.strip_prefix("driver.skill.") else {
+        return Ok(key.to_owned());
+    };
+    if driver_skill_package(skill).is_some() {
+        return Ok(key.to_owned());
+    }
+    let (name, method) = match skill.split_once('#') {
+        Some((name, method)) => (name, Some(method)),
+        None => (skill, None),
+    };
+    let mut admitted = env.clone();
+    admitted.insert("RUNX_CWD".to_owned(), cwd.to_string_lossy().into_owned());
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(admitted)
+        .map_err(|error| ConfigCliError::InvalidArgs(error.to_string()))?;
+    let id = crate::workspace::id(&workspace).map_err(ConfigCliError::InvalidArgs)?;
+    let id = runx_contracts::schema::NonEmptyString::new(id)
+        .ok_or_else(|| ConfigCliError::InvalidArgs("the workspace has no id".to_owned()))?;
+    let packages =
+        runx_runtime::packages_named(env, cwd, &id, name).map_err(ConfigCliError::InvalidArgs)?;
+    let package = match packages.as_slice() {
+        [package] => package,
+        [] => {
+            return Err(ConfigCliError::InvalidArgs(format!(
+                "no skill here is named {name}: name its package, as driver.skill.<publisher>/<name> or driver.skill.project:<name>"
+            )));
+        }
+        several => {
+            return Err(ConfigCliError::InvalidArgs(format!(
+                "{} skills here are named {name}, {}: name the one you mean by its package, as driver.skill.<package>",
+                several.len(),
+                several.join(" and ")
+            )));
+        }
+    };
+    Ok(match method {
+        Some(method) => format!("driver.skill.{package}#{method}"),
+        None => format!("driver.skill.{package}"),
+    })
 }
 
 /// Read or explicitly replace this workspace's profile in the private config.
@@ -378,10 +421,6 @@ fn workspace_profile(
     }
 }
 
-/// The settings whose absence means something: the provider's own profile,
-/// or a drive whose model names no key.
-const UNSET_ONLY: &str = "runx config unset clears only endpoint-url, dialect, secret, serve, a price (agent.input_price, agent.output_price, agent.cached_input_price), a driver (driver.attached, driver.skill.<skill>) or one of the settings runx config list names; set another value with runx config set";
-
 fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
     plan.key
         .as_deref()
@@ -391,19 +430,24 @@ fn required_key(plan: &ConfigPlan) -> Result<&str, ConfigCliError> {
 fn render_config_result(result: &ConfigResult) -> String {
     match result {
         ConfigResult::List {
-            values, settings, ..
+            values,
+            models,
+            settings,
+            ..
         } => {
-            let entries = flatten_config(values)
-                .into_iter()
+            let entries = models
+                .iter()
+                .flat_map(modelled)
+                .chain(flatten_config(values))
                 .chain(
                     settings
                         .iter()
-                        .map(|setting| (setting.key, sourced(setting))),
+                        .map(|setting| (setting.key.to_owned(), sourced(setting))),
                 )
                 .collect::<Vec<_>>();
             let rows = entries
                 .iter()
-                .map(|(key, value)| (*key, Some(value.as_str())))
+                .map(|(key, value)| (key.as_str(), Some(value.as_str())))
                 .collect::<Vec<_>>();
             render_key_value("config", "success", &rows)
         }
@@ -412,12 +456,57 @@ fn render_config_result(result: &ConfigResult) -> String {
             "success",
             &[(setting.key, Some(sourced(setting).as_str()))],
         ),
+        ConfigResult::ModelField { field, .. } => render_key_value(
+            "config",
+            "success",
+            &[(field.key.as_str(), field_sourced(field).as_deref())],
+        ),
         ConfigResult::Get { key, value, .. }
         | ConfigResult::Set { key, value, .. }
         | ConfigResult::Unset { key, value, .. } => {
             render_key_value("config", "success", &[(key.as_str(), value.as_deref())])
         }
     }
+}
+
+/// A model as rows: whether it makes a drive and the skills worked on it,
+/// then each field set, with where it came from.
+fn modelled(model: &EffectiveModel) -> Vec<(String, String)> {
+    let name = match &model.name {
+        runx_runtime::ModelName::Default => "agent".to_owned(),
+        named => format!("model.{named}"),
+    };
+    let readiness = match &model.readiness {
+        ModelReadiness::Ready => "ready".to_owned(),
+        ModelReadiness::NotSetUp => "not set up".to_owned(),
+        ModelReadiness::Refused { why } => format!("refused: {why}"),
+    };
+    let state = if model.skills.is_empty() {
+        readiness
+    } else {
+        format!("{readiness}, working {}", model.skills.join(", "))
+    };
+    std::iter::once((name, state))
+        .chain(
+            model
+                .fields
+                .iter()
+                .filter_map(|field| field_sourced(field).map(|value| (field.key.clone(), value))),
+        )
+        .collect()
+}
+
+/// A model's field's value and where it came from: its variable, the
+/// config, or the provider's own profile. None when nothing sets it.
+fn field_sourced(field: &EffectiveModelField) -> Option<String> {
+    let value = field.value.as_deref()?;
+    Some(match field.source {
+        SettingSource::Default => format!("{value}  provider"),
+        SettingSource::Config => format!("{value}  config"),
+        SettingSource::Environment => {
+            format!("{value}  {}", field.variable.unwrap_or("environment"))
+        }
+    })
 }
 
 /// A setting's value, where it came from (runx's default, the config, or
@@ -436,57 +525,27 @@ fn sourced(setting: &EffectiveSetting) -> String {
     }
 }
 
-/// The settings as rows. The secrets are `runx secret list`'s to show.
-fn flatten_config(config: &RunxConfigFile) -> Vec<(&'static str, String)> {
-    let mut rows: Vec<(&'static str, &str)> = Vec::new();
-    let mut drive = Vec::new();
-    if let Some(agent) = config.agent.as_ref() {
-        // A price shows only while it's its model's: a changed model is
-        // unpriced until it's priced.
-        if let (Some(prices), Some(model)) = (agent.prices.as_ref(), agent.model.as_deref()) {
-            for setting in runx_runtime::PriceSetting::ALL {
-                if let Some(price) = setting.get(prices, model) {
-                    drive.push((setting.key(), runx_runtime::dollars(price)));
-                }
-            }
-        }
-        if let Some(provider) = agent.provider.as_deref() {
-            rows.push(("agent.provider", provider));
-        }
-        if let Some(dialect) = agent.dialect.as_deref() {
-            rows.push(("agent.dialect", dialect));
-        }
-        if let Some(model) = agent.model.as_deref() {
-            rows.push(("agent.model", model));
-        }
-        if let Some(endpoint_url) = agent.endpoint_url.as_deref() {
-            rows.push(("agent.endpoint_url", endpoint_url));
-        }
-        if let Some(auth_mode) = agent.auth_mode.as_deref() {
-            rows.push(("agent.auth_mode", auth_mode));
-        }
-        if let Some(thinking) = agent.thinking.as_deref() {
-            rows.push(("agent.thinking", thinking));
-        }
-        if let Some(serve) = agent.serve.as_deref() {
-            rows.push(("agent.serve", serve));
-        }
-        if let Some(secret) = agent.secret.as_ref() {
-            rows.push(("agent.secret", secret.as_str()));
-        }
-    }
-    if let Some(public) = config.public.as_ref() {
-        if let Some(api_token_material_id) = public.api_token_material_id.as_deref() {
-            rows.push(("public.api_token", api_token_material_id));
-        }
-        if let Some(api_token_material_id) = public.publish_api_token_material_id.as_deref() {
-            rows.push(("public.publish_api_token", api_token_material_id));
-        }
-    }
-    rows.into_iter()
-        .map(|(key, value)| (key, value.to_owned()))
-        .chain(drive)
-        .collect()
+/// What the config holds that's neither a model nor a setting: the model
+/// each skill is worked on, and the credentials it names. The secrets are
+/// `runx secret list`'s to show.
+fn flatten_config(config: &RunxConfigFile) -> Vec<(String, String)> {
+    let skills = config
+        .driver
+        .iter()
+        .flat_map(|driver| &driver.skills)
+        .map(|(skill, model)| (format!("driver.skill.{skill}"), model.to_string()));
+    let public = config.public.iter().flat_map(|public| {
+        [
+            ("public.api_token", public.api_token_material_id.as_deref()),
+            (
+                "public.publish_api_token",
+                public.publish_api_token_material_id.as_deref(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.to_owned())))
+    });
+    skills.chain(public).collect()
 }
 
 fn render_key_value(title: &str, status: &str, rows: &[(&str, Option<&str>)]) -> String {
@@ -528,6 +587,115 @@ mod tests {
         parse_config_plan(&args.iter().map(OsString::from).collect::<Vec<_>>())
     }
 
+    /// Every key runx has is in the reference, and every key the docs or
+    /// `runx config`'s help names is one runx takes: the words can't drift
+    /// from the definitions, `ModelField` and the settings table.
+    #[test]
+    fn the_reference_and_the_help_name_every_key_and_only_keys_runx_has() {
+        let reference = include_str!("../../../docs/reference.md");
+        let help = crate::command_spec::COMMAND_SPECS
+            .iter()
+            .find(|spec| spec.name == "config")
+            .map(|spec| {
+                spec.top_level_usage
+                    .iter()
+                    .chain(spec.usage)
+                    .chain(spec.notes)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let named = runx_runtime::ModelName::Named("lite".to_owned());
+        let mut missing = runx_runtime::ModelField::ALL
+            .into_iter()
+            .map(|field| runx_runtime::ModelName::Default.key(field))
+            .chain(runx_runtime::settings::Setting::all().map(|setting| setting.key().to_owned()))
+            .chain([
+                "model.<name>.<field>".to_owned(),
+                "driver.skill.<package>".to_owned(),
+            ])
+            .filter(|key| !reference.contains(&format!("`{key}")))
+            .collect::<Vec<_>>();
+        missing.sort();
+        assert!(missing.is_empty(), "the reference leaves out {missing:?}");
+        // A key as a sentence writes it: a placeholder for a name, a package
+        // or a method, and nothing after the key itself.
+        let as_key = |token: &str| {
+            token
+                .replace("<name>", "lite")
+                .replace("<package>", "runx/extract")
+                .replace("<method>", "extract")
+                .replace("<field>", "provider")
+                .replace("<model>", "lite")
+        };
+        let mut unknown = Vec::new();
+        let others = [
+            ("credentials", include_str!("../../../docs/credentials.md")),
+            ("glossary", include_str!("../../../docs/glossary.md")),
+            (
+                "agent skills",
+                include_str!("../../../docs/agent-skills.md"),
+            ),
+            (
+                "loop orchestration",
+                include_str!("../../../docs/loop-orchestration.md"),
+            ),
+        ];
+        for (source, text) in [("reference", reference), ("help", help.as_str())]
+            .into_iter()
+            .chain(others)
+        {
+            for (start, _) in text.match_indices(['a', 'm', 'd', 'p', 'b']) {
+                let rest = &text[start..];
+                let before = text[..start].chars().next_back();
+                if before.is_some_and(|before| {
+                    before.is_ascii_alphanumeric()
+                        || before == '_'
+                        || before == '.'
+                        || before == '/'
+                }) {
+                    continue;
+                }
+                let prefix = [
+                    "agent.",
+                    "model.",
+                    "driver.",
+                    "max.",
+                    "profile.",
+                    "purchase.",
+                    "browser.",
+                ]
+                .into_iter()
+                .find(|prefix| rest.starts_with(prefix));
+                let Some(prefix) = prefix else { continue };
+                let token = rest
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || "._<>#:/-".contains(c)))
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches(['.', ':']);
+                // A family of keys (`agent.*`) and a word that starts like one
+                // (`model.json`, `browser.network=held`'s value) aren't keys.
+                if token.len() <= prefix.len()
+                    || token.ends_with('*')
+                    || rest[token.len()..].starts_with('*')
+                {
+                    continue;
+                }
+                let key = as_key(token);
+                if runx_runtime::parse_config_key(&key).is_err() {
+                    unknown.push(format!("{source}: {token}"));
+                }
+            }
+        }
+        unknown.sort();
+        unknown.dedup();
+        assert!(unknown.is_empty(), "names no key runx has: {unknown:?}");
+        assert!(
+            runx_runtime::parse_config_key(&named.key(runx_runtime::ModelField::Model)).is_ok()
+        );
+    }
+
     #[test]
     fn parses_config_set_with_multi_word_value() {
         assert_eq!(
@@ -539,22 +707,6 @@ mod tests {
                 json: true,
             })
         );
-    }
-
-    #[test]
-    fn unset_is_limited_to_the_settings_whose_absence_means_something() {
-        assert_eq!(
-            plan(&["config", "unset", "endpoint-url"]),
-            Ok(ConfigPlan {
-                action: ConfigAction::Unset,
-                key: Some("agent.endpoint_url".to_owned()),
-                value: None,
-                json: false,
-            })
-        );
-        assert!(plan(&["config", "unset", "dialect"]).is_ok());
-        assert!(plan(&["config", "unset", "secret"]).is_ok());
-        assert!(plan(&["config", "unset", "model"]).is_err());
     }
 
     #[test]

@@ -25,7 +25,7 @@ export function Side({ at }: { readonly at: string }) {
   const turns = (loopsDocs ?? []).flatMap((doc) => (doc.conversation.live ? [doc.conversation.live.waits_on] : [])), talking = at === "talk" ? "" : turns.includes("person") ? "you" : turns.includes("nothing") ? "live" : "";
   const views = skills?.skills.filter((skill) => skill.view && skill.workspace).length;
   const nav: [string, string, number | undefined, string?][] = [["today", "Today", today && asked(today), "you"], ["views", "Views", views], ["loops", "Loops", served ? loops.length : undefined], ["skills", "Skills", skills?.skills.length], ["memory", "Memory", memory?.entries.length], ["settings", "Settings", undefined]];
-  const route = ui.route.value, model = s?.model, state = model && modelState(model, t);
+  const route = ui.route.value, model = s?.models?.find((m) => m.name === "default"), state = model && modelState(model, t);
   const spaces = [...new Set(loops.map((loop) => loop.workspace))];
   const row = (loop: Loop) => <a href={loopHref(loop.workspace, loop.name)} class={route.name === "loop" && route.workspace === loop.workspace && route.id === loop.name ? "on" : ""}>
     <StateDot loop={loop} /><span>{loop.name}</span>{waitingIn(loop) ? <i class="you">{waitingIn(loop)}</i> : loop.next_wake ? <em title={when(instant(loop.next_wake), t)}>{soon(instant(loop.next_wake), t)}</em> : null}

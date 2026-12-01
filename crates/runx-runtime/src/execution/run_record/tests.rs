@@ -51,6 +51,7 @@ fn start_waiting(log: &RunLog, inputs: &JsonObject, setup: Option<&JsonValue>) {
             run_authority: None,
             act: None,
             driver: RunDriver::Attached,
+            model: &crate::ModelName::Default,
             prepared: None,
             purchase: None,
             implementation: &implementation(),
@@ -274,6 +275,7 @@ fn a_second_driver_of_the_same_run_is_refused() {
                 run_authority: None,
                 act: None,
                 driver: RunDriver::Attached,
+                model: &crate::ModelName::Default,
                 prepared: None,
                 purchase: None,
                 implementation: &implementation(),
@@ -413,6 +415,7 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver: Some(driver),
+                model: crate::ModelName::Default,
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
@@ -473,6 +476,7 @@ fn a_mixed_tree_reads_each_childs_driver_and_an_older_reader_refuses_the_new_one
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver,
+                model: crate::ModelName::Default,
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
@@ -547,6 +551,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver: None,
+                model: crate::ModelName::Default,
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap()
@@ -575,6 +580,7 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
             must_match: true,
             reach: runx_contracts::Reach::default(),
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         }),
         Err(RunRecordError::IdentityMismatch { .. })
@@ -603,6 +609,7 @@ fn a_child_records_the_reach_it_runs_under() {
             must_match: true,
             reach: runx_contracts::Reach::Workspace,
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -661,6 +668,7 @@ fn the_run_listing_shows_top_level_runs_newest_first() {
             must_match: true,
             reach: runx_contracts::Reach::default(),
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -1043,6 +1051,7 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
             must_match: true,
             reach: runx_contracts::Reach::default(),
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -1141,6 +1150,7 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
             must_match: true,
             reach: runx_contracts::Reach::default(),
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -1766,6 +1776,7 @@ fn a_read_after_its_cursor_returns_only_new_events_in_every_stream() {
             must_match: true,
             reach: runx_contracts::Reach::default(),
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();
@@ -1890,6 +1901,7 @@ fn a_poll_reads_what_changed_since_its_cursor_not_the_tree() {
                     must_match: true,
                     reach: runx_contracts::Reach::default(),
                     driver: None,
+                    model: crate::ModelName::Default,
                     created_at: "2026-10-09T00:00:00.000Z",
                 })
                 .unwrap();
@@ -2326,6 +2338,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
                 implementation: &implementation(),
                 must_match: false,
                 driver: None,
+                model: crate::ModelName::Default,
                 created_at: "2026-10-09T00:00:00.000Z",
                 reach: runx_contracts::Reach::default(),
             })
@@ -2738,6 +2751,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
             run_authority: None,
             act: None,
             driver: RunDriver::Attached,
+            model: &crate::ModelName::Default,
             prepared: None,
             purchase: None,
             implementation: &crate::implementation::runtime_alone(),
@@ -2825,6 +2839,7 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver: None,
+                model: crate::ModelName::Default,
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
@@ -2871,6 +2886,7 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
                     must_match: true,
                     reach: runx_contracts::Reach::default(),
                     driver: None,
+                    model: crate::ModelName::Default,
                     created_at: "2026-10-09T00:00:00.000Z",
                 })
                 .unwrap();
@@ -2985,6 +3001,7 @@ fn what_the_person_did_is_read_from_a_run_at_any_depth_below() {
             must_match: true,
             reach: runx_contracts::Reach::default(),
             driver: None,
+            model: crate::ModelName::Default,
             created_at: "2026-10-09T00:00:00.000Z",
         })
         .unwrap();

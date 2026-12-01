@@ -3401,6 +3401,10 @@
               "const": "unavailable",
               "type": "string"
             },
+            "model": {
+              "description": "The model its last call was to, as its run recorded it: the model that didn't answer.",
+              "type": "string"
+            },
             "outcome": {
               "type": "string"
             },
@@ -7192,6 +7196,11 @@
         "model": {
           "type": "string"
         },
+        "name": {
+          "description": "`default`, which `agent.*` sets up, or the name the person gave it, set up under `model.<name>.*`.",
+          "minLength": 1,
+          "type": "string"
+        },
         "output_cap": {
           "description": "The most a call may write, in tokens.",
           "minimum": 0,
@@ -7208,9 +7217,19 @@
         "serving": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ModelServing",
           "description": "How the model served on this machine answers, when runx keeps it."
+        },
+        "skills": {
+          "description": "The skills chosen to be worked on it, as `driver.skill` names them: `<package>` or `<package>#<method>`.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
         }
       },
       "required": [
+        "name",
         "provider",
         "dialect",
         "model",
@@ -16571,6 +16590,35 @@
         "loops"
       ],
       "title": "Unready",
+      "type": "object"
+    },
+    "UnreadyModel": {
+      "additionalProperties": false,
+      "description": "A model set up in part, or so that it makes no drive.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "skills": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "why": {
+          "description": "What it lacks, or why what's set is refused, naming its key.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "why"
+      ],
+      "title": "UnreadyModel",
       "type": "object"
     },
     "UnreadyWhat": {

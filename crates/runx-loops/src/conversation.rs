@@ -280,7 +280,17 @@ impl Loops {
         };
         let workspace = self.workspace_id.as_deref();
         let mut entries = Vec::new();
-        let room = runx_runtime::ConversationRoom::for_model(&self.env, &self.cwd);
+        // Its room is the window of the model its turn is worked on: the
+        // one the person chose for its skill, else the default.
+        let model = match self.state(read, name)?.active_file() {
+            Some(Ok(file)) => {
+                let bound = self.bind(&file.calls).map_err(LoopError::Invalid)?;
+                runx_runtime::chosen_model(&self.env, &self.cwd, &bound.owner, &bound.method)
+                    .map_err(|error| LoopError::Runtime(error.to_string()))?
+            }
+            _ => runx_runtime::ModelName::Default,
+        };
+        let room = runx_runtime::ConversationRoom::for_model(&self.env, &self.cwd, &model);
         // A view names its workspace by its id: one the home hasn't given
         // an id is read by its loops' lines alone.
         if let Some(workspace) = workspace {

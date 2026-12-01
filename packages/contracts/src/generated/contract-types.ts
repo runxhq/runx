@@ -1239,6 +1239,8 @@ export type EndingContract = {
   readonly why?: string;
 } | {
   readonly as: "unavailable";
+  /** The model its last call was to, as its run recorded it: the model that didn't answer. */
+  readonly model?: string;
   readonly outcome: string;
   readonly why?: string;
 };
@@ -2556,6 +2558,8 @@ export type ModelSettingsContract = {
   /** The newest call a loop's wake made to the model in the last four weeks, as its run recorded it. Nothing probes a model, which on a priced one costs money. */
   readonly last_call?: LastModelCallContract;
   readonly model: string;
+  /** `default`, which `agent.*` sets up, or the name the person gave it, set up under `model.<name>.*`. */
+  readonly name: string;
   /** The most a call may write, in tokens. */
   readonly output_cap: number;
   /** What it costs, in micro-USD per million tokens, when it's priced. */
@@ -2563,6 +2567,8 @@ export type ModelSettingsContract = {
   readonly provider: string;
   /** How the model served on this machine answers, when runx keeps it. */
   readonly serving?: ModelServingContract;
+  /** The skills chosen to be worked on it, as `driver.skill` names them: `<package>` or `<package>#<method>`. */
+  readonly skills?: readonly string[];
 };
 
 export type NextWakeContract = {
@@ -4463,10 +4469,12 @@ export type SettingsViewContract = {
   readonly connections: readonly ConnectionContract[];
   /** Its relay, when it's linked. */
   readonly link?: LinkStatusContract;
-  /** The model a driven turn calls; absent when none is set. */
-  readonly model?: ModelSettingsContract;
+  /** Each model a driven turn may be worked on that makes a drive: the default first, then each the person named. */
+  readonly models?: readonly ModelSettingsContract[];
   readonly runx: RunxStatusContract;
   readonly schema: SettingsViewSchemaContract;
+  /** Each model the person set up something of that makes no drive, and why, so a turn chosen to be worked on it fails in view. */
+  readonly unready_models?: readonly UnreadyModelContract[];
   /** Each workspace this runx serves. */
   readonly workspaces: readonly ServedWorkspaceContract[];
 };
@@ -5910,6 +5918,14 @@ export type UnreadyContract = {
   /** Since the loops it stops last found it so; for a store or a workspace, the read that found it, since what it would say is in the store. */
   readonly since: string;
   readonly what: UnreadyWhatContract;
+  readonly why: string;
+};
+
+/** A model set up in part, or so that it makes no drive. */
+export type UnreadyModelContract = {
+  readonly name: string;
+  readonly skills?: readonly string[];
+  /** What it lacks, or why what's set is refused, naming its key. */
   readonly why: string;
 };
 
