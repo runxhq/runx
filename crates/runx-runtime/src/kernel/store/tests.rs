@@ -112,23 +112,26 @@ fn appends_read_back_in_order_with_versions() {
     assert!(store.latest::<Ledger>("missing").unwrap().is_none());
 }
 
+/// The store's position, read within `depth` more reads, each held while
+/// the next begins.
+fn within(store: &Arc<KernelStore>, depth: usize) -> u64 {
+    store
+        .read(|read| {
+            Ok::<_, KernelStoreError>(if depth == 0 {
+                read.at()
+            } else {
+                within(store, depth - 1)
+            })
+        })
+        .unwrap()
+}
+
 /// A read never waits on another: with more reads held at once than the
 /// machine has cores, the next still begins. Two loop passes on a two-core
 /// host each held a read and asked for another, and waited on each other
 /// for good, and every read after them with them.
 #[test]
 fn a_read_begins_however_many_reads_are_held() {
-    fn within(store: &Arc<KernelStore>, depth: usize) -> u64 {
-        store
-            .read(|read| {
-                Ok::<_, KernelStoreError>(if depth == 0 {
-                    read.at()
-                } else {
-                    within(store, depth - 1)
-                })
-            })
-            .unwrap()
-    }
     let (_root, store) = store();
     store
         .append(vec![
@@ -137,6 +140,32 @@ fn a_read_begins_however_many_reads_are_held() {
         .unwrap();
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     assert_eq!(within(&store, cores + 1), store.position().unwrap());
+}
+
+/// However many reads were held at once, as many readers stay idle as the
+/// machine runs threads at once, and a sweep closes them once no read took
+/// one since the sweep before.
+#[test]
+fn as_many_readers_stay_idle_as_the_machine_runs_at_once_until_none_is_taken() {
+    let (_root, store) = store();
+    store
+        .append(vec![
+            Append::kernel("a", Expected::Absent, &Ledger::Moved { amount: 1 }).unwrap(),
+        ])
+        .unwrap();
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    within(&store, cores + 3);
+    assert_eq!(store.readers.idle_count(), cores);
+    store.sweep();
+    assert_eq!(
+        store.readers.idle_count(),
+        cores,
+        "taken since the sweep before"
+    );
+    store.sweep();
+    assert_eq!(store.readers.idle_count(), 0);
+    within(&store, 0);
+    assert_eq!(store.readers.idle_count(), 1);
 }
 
 #[test]

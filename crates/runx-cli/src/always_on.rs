@@ -1236,7 +1236,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
         }) {
             swept_at = Some(now);
             for store in stores.values() {
-                store.sweep_models();
+                store.sweep();
             }
             runx_runtime::sweep_held();
         }

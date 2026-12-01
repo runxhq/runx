@@ -13,7 +13,7 @@
 //! ([`Read::model`]), whoever reads: a view, the scheduler, a pass, a run
 //! reading its views. A store that doesn't keep models works each one out
 //! at each read and keeps nothing: the one-shot CLI, a run in a process of
-//! its own. Whoever keeps them sweeps them ([`KernelStore::sweep_models`])
+//! its own. Whoever keeps them sweeps them ([`KernelStore::sweep`])
 //! on a clock that whoever reads again and again asks within, the
 //! always-on each longest wait, never on how fast turns come; a model no
 //! read asked for since the sweep before last is let go, so what's kept is
@@ -369,13 +369,16 @@ impl KernelStore {
         self.models.get_or_init(Models::default);
     }
 
-    /// A sweep of the models it keeps: what no read asked for since the
-    /// sweep before last is let go. Whoever keeps them sweeps them on a
-    /// clock every reader that reads again and again asks within.
-    pub fn sweep_models(&self) {
+    /// A sweep of what this opening keeps for its readers: the models no
+    /// read asked for since the sweep before last, and its idle connections
+    /// when none was taken since the sweep before, are let go. Whoever
+    /// keeps them sweeps them on a clock every reader that reads again and
+    /// again asks within.
+    pub fn sweep(&self) {
         if let Some(models) = self.models.get() {
             models.sweep();
         }
+        self.readers.sweep();
     }
 
     /// Run `read` at one moment of this store, working out every model it
@@ -563,7 +566,7 @@ mod tests {
         read("two")?;
         for _ in 0..3 {
             read("two")?;
-            store.sweep_models();
+            store.sweep();
         }
         assert_eq!(
             store.models_kept(),

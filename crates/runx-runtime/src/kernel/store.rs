@@ -326,7 +326,7 @@ impl Durability {
 /// standing approvals and effect custody travel together.
 pub struct KernelStore {
     path: PathBuf,
-    readers: Readers,
+    pub(super) readers: Readers,
     writer: Mutex<Connection>,
     /// The sequences this process committed to the store, in order, as
     /// runs of one after another, kept once something asks whether another
@@ -339,17 +339,69 @@ pub struct KernelStore {
 
 /// A store's idle read connections. A read takes one, or opens one when none
 /// is idle, and gives it back as it ends, so a read never waits on another:
-/// one begun while others are held, on its thread or any, has its own.
+/// one begun while others are held, on its thread or any, has its own. As
+/// many as the machine runs threads at once stay idle, and more given back
+/// close; a sweep closes them all once none was taken since the sweep
+/// before. Each holds its statements and its page cache.
 pub(crate) struct Readers {
-    idle: Mutex<Vec<Connection>>,
+    idle: Mutex<Idle>,
+}
+
+/// The idle connections, and whether any was taken since the last sweep.
+struct Idle {
+    connections: Vec<Connection>,
+    taken: bool,
 }
 
 impl Readers {
     const fn new() -> Self {
         Self {
-            idle: Mutex::new(Vec::new()),
+            idle: Mutex::new(Idle {
+                connections: Vec::new(),
+                taken: false,
+            }),
         }
     }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Idle> {
+        self.idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// An idle connection, if one is.
+    fn take(&self) -> Option<Connection> {
+        let mut idle = self.idle();
+        idle.taken = true;
+        idle.connections.pop()
+    }
+
+    /// Close every idle connection when none was taken since the sweep
+    /// before.
+    pub(super) fn sweep(&self) {
+        let gone = {
+            let mut idle = self.idle();
+            if std::mem::replace(&mut idle.taken, false) {
+                Vec::new()
+            } else {
+                std::mem::take(&mut idle.connections)
+            }
+        };
+        drop(gone);
+    }
+
+    /// How many are idle.
+    #[cfg(test)]
+    pub(super) fn idle_count(&self) -> usize {
+        self.idle().connections.len()
+    }
+}
+
+/// The idle readers a store keeps: as many as the machine runs threads at
+/// once, since no more read at once for long.
+fn readers_kept() -> usize {
+    static KEPT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *KEPT.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
 }
 
 /// A read connection for one read: lent from the store's readers until it
@@ -407,12 +459,16 @@ impl Drop for Reader<'_> {
 }
 
 impl Readers {
-    /// A connection back among the idle, for the next read.
+    /// A connection back among the idle, for the next read, or closed, out
+    /// of the lock, when as many as are kept are idle.
     fn give_back(&self, connection: Connection) {
-        self.idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(connection);
+        let mut idle = self.idle();
+        if idle.connections.len() < readers_kept() {
+            idle.connections.push(connection);
+            return;
+        }
+        drop(idle);
+        drop(connection);
     }
 }
 
@@ -821,12 +877,7 @@ impl KernelStore {
 
     /// A read connection of the store's own.
     fn lease(&self) -> Result<(&Readers, Connection), KernelStoreError> {
-        let idle = self
-            .readers
-            .idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop();
+        let idle = self.readers.take();
         let connection = match idle {
             Some(connection) => connection,
             None => schema::open_reader(&self.path)

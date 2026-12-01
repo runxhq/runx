@@ -3297,7 +3297,7 @@ fn a_model_no_read_asks_for_is_let_go_and_worked_out_whole_again() {
     let kept_of_one = store.models_kept();
     for _ in 0..3 {
         models(&env, at, "run_swept_b", true);
-        store.sweep_models();
+        store.sweep();
     }
     assert_eq!(
         store.models_kept(),
