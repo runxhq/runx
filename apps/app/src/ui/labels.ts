@@ -7,6 +7,24 @@ import type { Actor, LoopProposal, LoopSummary, Unready } from "../runx/views.js
 export const TALK = "Talk to runx";
 /** A connector by the name the person reads it by: `exa` is Exa, `google-calendar` is Google Calendar. */
 export const connectorWords = (id: string) => id.replace(/[\/_.-]+/g, " ").replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
+/** Each connector's own title, as runx serves its connectors, kept as the app reads them: a request names a connector by
+    it wherever no screen's hook can read it. One runx hasn't served yet is named by its id in words. */
+const TITLES = new Map<string, string>();
+export function knowConnectorTitles(connectors: readonly { readonly name: string; readonly title: string }[]) {
+  TITLES.clear();
+  for (const connector of connectors) TITLES.set(connector.name, connector.title);
+}
+export const connectorTitle = (id: string) => TITLES.get(id) ?? connectorWords(id);
+/** A value in words, never JSON: a text as it is, yes or no, a number, a list's items, and an object's fields each as
+    its name and its value. */
+export function valueWords(value: unknown): string {
+  if (value === null || value === undefined) return "none";
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "number") return value.toLocaleString();
+  if (Array.isArray(value)) return value.length ? value.map(valueWords).join(", ") : "none";
+  return Object.entries(value as Record<string, unknown>).map(([name, held]) => `${name.replace(/_/g, " ")} ${valueWords(held)}`).join(" · ");
+}
 /** What a connector operation reaches, as a person would say it: `balance_transactions.list` is "Balance transactions"
     and `support.summary` "Support summary". A verb that only reads is dropped; one that changes something is kept. */
 export function operationWords(operation: string): string {

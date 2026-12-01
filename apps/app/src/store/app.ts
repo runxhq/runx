@@ -7,7 +7,7 @@ import { useContext, useEffect, useMemo, useState } from "preact/hooks";
 
 import { answered, type Args, type Executed, type Source, type Tool } from "../runx/source.js";
 import { uri, type Connector, type ConnectorsView, type LoopsView, type LoopSummary, type MemoryView, type SettingsView, type Skill, type SkillsView, type StartCard, type TodayView } from "../runx/views.js";
-import { TALK } from "../ui/labels.js";
+import { TALK, knowConnectorTitles } from "../ui/labels.js";
 import { loopHref } from "../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../ui/time.js";
 import type { Notify } from "../notify/cloud.js";
@@ -176,13 +176,16 @@ export function useRunx() {
     const homeOf = (workspace: string, loop: string | undefined): "talk" | "loops" | "skills" => (!loop ? "skills" : isConversation(workspace, loop) ? "talk" : "loops");
     /** A workspace as the person named it: its directory's name. */
     const wsName = (id: string) => settings?.workspaces?.find((w) => w.id === id)?.name ?? id;
+    /** A workspace's name once runx has said it, and nothing before: a place that names it draws no id meanwhile. */
+    const wsNamed = (id: string): string | undefined => settings?.workspaces?.find((w) => w.id === id)?.name;
     /** The skill a name means here: a workspace's own before one runx bundles. */
     const skillNamed = (name: string): Skill | undefined => { const all = skills?.skills.filter((skill) => skill.name === name) ?? []; return all.find((skill) => skill.workspace) ?? all[0]; };
     /** Who it is: its publisher, or the workspace that holds it. */
     const publisherOf = (skill: Skill) => (skill.workspace ? wsName(skill.workspace) : skill.package.split("/")[0]);
     /** A connector by its name, as every screen draws it. */
     const connectorNamed = (name: string): Connector | undefined => connectors?.connectors.find((connector) => connector.name === name);
-    return { today, loopsDocs, loops, skills, memory, settings, unread, loopAt, isConversation, nameOf, hrefOf, homeOf, wsName, skillNamed, publisherOf, connectorNamed, served: loopsDocs !== undefined };
+    if (connectors) knowConnectorTitles(connectors.connectors);
+    return { today, loopsDocs, loops, skills, memory, settings, unread, loopAt, isConversation, nameOf, hrefOf, homeOf, wsName, wsNamed, skillNamed, publisherOf, connectorNamed, served: loopsDocs !== undefined };
   }, [today, loopsDocs, every, loops, conversations, skills, memory, settings, connectors, unread.today, unread.loops, unread.skills, unread.memory, unread.settings]);
 }
 export type Runx = ReturnType<typeof useRunx>;

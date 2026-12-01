@@ -146,7 +146,7 @@ function RunAsked({ view, workspace, loop, asks, go }: { readonly view: RunView;
   const waits = view.run.state === "sealed" ? [] : (asks?.requests ?? []).filter((q) => q.waited.request.kind !== "setup"), answers = view.answers ?? [];
   if (!waits.length && !answers.length) return null;
   return <section class="run-result run-asked" aria-label="What it asked">
-    <header><h2>What it asked</h2><span class="count">{waits.length + answers.length}</span></header>
+    <header><h2>What it asked<span class="count">{waits.length + answers.length}</span></h2></header>
     <ol class="rd-rows">
       {waits.map((q) => <li class="rd-row wait" key={q.waited.address}><button type="button" class="rd-head" onClick={() => go(qid(asks!, q))}>
         <i class="rd-n"><Icon name="proposal" /></i>

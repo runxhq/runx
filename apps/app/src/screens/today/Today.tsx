@@ -66,7 +66,11 @@ function Timeline({ today, only, loops: among, narrow }: { readonly today: Today
   const { loops, hrefOf } = useCore(), read = useSchedule(d0, d1);
   const every = read?.lanes ?? loops.map((loop): ScheduleLane => ({ name: loop.name, workspace: loop.workspace, calls: loop.calls, state: loop.state, listens: false, wakes: [] }));
   // A count that names no loop, a store that can't be read, narrows the list alone.
-  const lanes = among?.size ? every.filter((lane) => among.has(`${lane.workspace}/${lane.name}`)) : every;
+  const narrowed = among?.size ? every.filter((lane) => among.has(`${lane.workspace}/${lane.name}`)) : every;
+  // A loop that isn't running and has nothing in the span is folded into one line under the rest: the span shows
+  // what ran and what's due, and Loops lists the others.
+  const idle = (lane: ScheduleLane) => (lane.state === "new" || lane.state === "stopped") && !lane.wakes.length;
+  const lanes = among?.size ? narrowed : narrowed.filter((lane) => !idle(lane)), folded = narrowed.length - lanes.length;
   const x = (m: number) => `${((m - d0) / width) * 100}%`;
   const ruler: preact.JSX.Element[] = [];
   if (range === "6h") for (let m = d0; m < d1; m += 3600000) ruler.push(<span style={{ left: x(m) }}>{clock(m)}</span>);
@@ -92,7 +96,7 @@ function Timeline({ today, only, loops: among, narrow }: { readonly today: Today
       <div class="lanes">{lanes.map((lane) => <div class="lane">
         <a class="ll" href={hrefOf(lane.workspace, lane.name)}><LoopTile workspace={lane.workspace} name={lane.name} /><LoopName workspace={lane.workspace} name={lane.name} />{lane.wakes.some((w) => wakeClass(w) === "running") ? <i class="dot live" /> : null}{lane.state === "running" ? null : <Chip text={STATE[lane.state]} cls={lane.state} />}</a>
         <Track lane={lane} d0={d0} d1={d1} marked />
-      </div>)}</div>
+      </div>)}{folded ? <div class="lane fold"><a class="ll" href="#loops">{folded === 1 ? "1 loop isn't running" : `${folded} loops aren't running`}</a></div> : null}</div>
       {read ? <Usage wakes={lanes.flatMap((lane) => lane.wakes)} d0={d0} d1={d1} n={({ "6h": 72, day: 96, week: 168, month: 336 } as Record<string, number>)[range]} fold={(m) => (m - d0) / width} /> : null}
       {p < 1 ? <i class="future" /> : null}{p >= 0 && p <= 1 ? <i class="now"><b>{clock(t)}</b></i> : null}
     </div>

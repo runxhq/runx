@@ -65,7 +65,7 @@ export function Memory() {
   const chip = (e: MemoryEntry) => (e.disabled ? <Chip text="disabled" /> : e.kind === "said" && e.history ? <Chip text="edited" /> : null);
   const day = (e: { date?: string; kept: string }) => (e.date ? calendar(e.date) : yearDay(instant(e.kept)));
   return <section class="page memory">
-    <header class="ph"><h1>Memory</h1><span class="count">{all.length}</span><Seg<View> options={[["list", "Entries"], ["index", "As a turn reads it"]]} value={view} pick={(value) => { ui.memory.view.value = value; }} /></header>
+    <header class="ph"><h1>Memory<span class="count">{all.length}</span></h1><Seg<View> options={[["list", "Entries"], ["index", "As a turn reads it"]]} value={view} pick={(value) => { ui.memory.view.value = value; }} /></header>
     <div class="mem">
       <nav class="levels">
         <button type="button" class={level === "all" ? "on" : ""} onClick={() => pick("all")}><b>All levels</b><i>{all.length}</i></button>

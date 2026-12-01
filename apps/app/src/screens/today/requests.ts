@@ -7,7 +7,7 @@ import type {
   Call, Changed, Content, Decided, FailingLoop, NextWake, Overdue, Request, RunAfter, ScheduleLane, TodayView, Unready, Wake, WaitingProposal, WaitingRequest, WaitingRun,
 } from "../../runx/views.js";
 import type { Count } from "../../store/ui.js";
-import { APPROVE, ASKS, connectorWords, KIND, OUTCOME, proposedWords, SAID } from "../../ui/labels.js";
+import { APPROVE, ASKS, connectorTitle, KIND, OUTCOME, proposedWords, SAID } from "../../ui/labels.js";
 import { proposalTitle, targetOf, wakeClass } from "../../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../../ui/time.js";
 import { qid } from "../../ui/marks.js";
@@ -177,7 +177,7 @@ export function titleOf(r: Request, trail?: readonly Call[]): string {
   if (r.kind === "approval") return r.gate.reason;
   // A slot none of whose connectors can serve asks for any one of them (§7.2.5).
   if (r.kind === "setup") { const slot = r.requirements.find((req) => req.kind === "slot"); if (slot?.kind === "slot") return `Connect one for ${slot.slot}`; }
-  if (r.kind === "setup") { const named = [...new Set(r.requirements.flatMap((req) => (req.kind === "connector" ? [req.readiness.setup?.binding.connector ?? req.readiness.connector] : [])).filter(Boolean))]; return named.length ? `Connect ${named.map((id) => connectorWords(String(id))).join(" and ")}` : "Connect the accounts this run needs"; }
+  if (r.kind === "setup") { const named = [...new Set(r.requirements.flatMap((req) => (req.kind === "connector" ? [req.readiness.setup?.binding.connector ?? req.readiness.connector] : [])).filter(Boolean))]; return named.length ? `Connect ${named.map((id) => connectorTitle(String(id))).join(" and ")}` : "Connect the accounts this run needs"; }
   if (r.kind === "input") return r.questions[0]?.prompt ?? "";
   if (r.kind === "retry") { const failed = trail?.at(-1); return failed ? [targetOf(failed), failed.subject].filter(Boolean).join(" · ") : r.reason; }
   if (r.kind === "purchase") return money(r.purchase.amount_minor, r.purchase.currency);
@@ -255,7 +255,7 @@ export function options(r: Request): Option[] {
   const why = (reason?: string) => (reason ? { reason } : {});
   if (r.kind === "approval") {
     const c = content(r), named = connectorOf(r);
-    const yes = c?.kind === "payment" ? `Pay ${money(c.amount_minor ?? 0, c.currency ?? "")}` : named ? `Connect ${connectorWords(named)}` : APPROVE[c?.kind ?? ""] ?? "Approve";
+    const yes = c?.kind === "payment" ? `Pay ${money(c.amount_minor ?? 0, c.currency ?? "")}` : named ? `Connect ${connectorTitle(named)}` : APPROVE[c?.kind ?? ""] ?? "Approve";
     return [{ label: yes, primary: true, approval: (reason) => ({ approved: true, ...why(reason) }) }, { label: "Decline", approval: (reason) => ({ approved: false, ...why(reason) }) }];
   }
   // One question that takes only a choice is answered by its choices, as round 9 draws it; any other is a form (questionsOf).

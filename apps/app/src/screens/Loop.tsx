@@ -15,7 +15,7 @@ import { answered } from "../runx/source.js";
 import { Block, Btn, Chip, Confirm, Facts, Reading, Seg, StateDot, Unread } from "../ui/kit.js";
 import { inline } from "../ui/inline.js";
 import { goalFacts } from "../ui/goal.js";
-import { KIND, OUTCOME, PAUSED, SAID, STATE, TALK } from "../ui/labels.js";
+import { KIND, OUTCOME, PAUSED, SAID, STATE, TALK, valueWords } from "../ui/labels.js";
 import { qid, Track, Usage, waitingSel } from "../ui/marks.js";
 import { loopHref, proposalTitle, proposedFor, runHref, skillHref, skillOf } from "../ui/runs.js";
 import { laneOf, useMonth } from "../ui/schedule.js";
@@ -50,17 +50,17 @@ function LoopChart({ lane }: { readonly lane: ScheduleLane | undefined }) {
 /** A loop's page before anything of it is read, as when the app opens at its address: the page as it will stand, its
     name and where it lives, and quiet bars where the rest goes. */
 function LoopReading({ workspace, name }: { readonly workspace: string; readonly name: string }) {
-  const { wsName } = useCore();
+  const { wsNamed } = useCore();
   return <section class="page loop reading" aria-busy="true">
     <header class="lhead2">
-      <nav class="loop-path" aria-label="Breadcrumb"><a href="#loops">Loops</a><Icon name="chevron" /><span>{wsName(workspace)}</span></nav>
+      <nav class="loop-path" aria-label="Breadcrumb"><a href="#loops">Loops</a>{wsNamed(workspace) ? <><Icon name="chevron" /><span>{wsNamed(workspace)}</span></> : null}</nav>
       <div class="loop-heading"><div class="loop-identity"><LoopTile workspace={workspace} name={name} cls="xl" /><h1>{name}</h1></div><p class="brief"><Reading w="min(32em, 100%)" /></p></div>
     </header>
   </section>;
 }
 
 export function Loop({ workspace, name, resume = false }: { readonly workspace: string; readonly name: string; readonly resume?: boolean }) {
-  const { now, ui, commands, draftScope } = useApp(), { today, skills, wsName, skillNamed, isConversation, loopAt } = useCore(), month = useMonth();
+  const { now, ui, commands, draftScope } = useApp(), { today, skills, wsName, wsNamed, skillNamed, isConversation, loopAt } = useCore(), month = useMonth();
   const { data: view, error } = useView<LoopView>(uri.loop(workspace, name));
   const runAction = useTool("loop_run");
   const inspect = useLoopSetup();
@@ -168,7 +168,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
     <header class="lhead2">
       <nav class="loop-path" aria-label="Breadcrumb">
         {isConversation(workspace, name) ? <a href="#talk">{TALK}</a> : <a href="#loops">Loops</a>}
-        <Icon name="chevron" /><span>{wsName(workspace)}</span>
+        {wsNamed(workspace) ? <><Icon name="chevron" /><span>{wsNamed(workspace)}</span></> : null}
       </nav>
       <div class="loop-heading">
         <div class="loop-identity">
@@ -234,7 +234,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
           ["Since", when(instant(loop.runs.since), t)] as const]} /></Block> : null}
         {loop.goal || loop.ends ? <Block label="What it's for"><Facts rows={goalFacts(loop.goal, loop.ends?.written)} /></Block> : null}
         <Block label="Wakes on">{view ? <ul class="plain">{(file?.wakes_on ?? []).map((on) => <li><code>{on.feed ? "feed" : on.webhook ? "webhook" : "clock"}</code>{on.trigger}</li>)}</ul> : <Reading w="14em" />}</Block>
-        {file?.inputs && Object.keys(file.inputs).length ? <Block label="Inputs"><Facts rows={Object.entries(file.inputs).map(([key, value]) => [<code>{key}</code>, typeof value === "string" ? value : JSON.stringify(value)] as const)} /></Block> : null}
+        {file?.inputs && Object.keys(file.inputs).length ? <Block label="Inputs"><Facts rows={Object.entries(file.inputs).map(([key, value]) => [<code>{key}</code>, valueWords(value)] as const)} /></Block> : null}
         {file && (file.authority || file.per_day_usd !== undefined) ? <Block label="Authority"><Facts rows={[
           ["Acts under", file.authority ?? "Workspace default"],
           file.per_day_usd !== undefined && ["Daily spending limit", new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 6 }).format(file.per_day_usd)],

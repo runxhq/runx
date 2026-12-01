@@ -294,7 +294,7 @@ button.conn-row:disabled { cursor: default; opacity: 1; }
 .dense .lane span.tile, .dense .lane img.tile { width: 13px; height: 13px; font-size: 7px; border-radius: 3.5px; }
 .track { position: relative; height: 100%; min-width: 0; background: linear-gradient(to right, var(--hair) 1px, transparent 1px) 0 0 / calc(100% / var(--n, 8)) 100%; }
 .mk { position: absolute; top: 50%; height: 13px; margin-top: -6.5px; min-width: 3px; border-radius: 2px; background: var(--mark); cursor: pointer; }
-.dense .mk, .mini .mk { height: 9px; margin-top: -4.5px; min-width: 2px; border-radius: 1.5px; }
+.dense .mk:not(.sched), .mini .mk:not(.sched) { height: 9px; margin-top: -4.5px; min-width: 2px; border-radius: 1.5px; }
 .mk:hover, .mk.sel { box-shadow: 0 0 0 2px var(--under), 0 0 0 3.5px var(--text); z-index: 2; }
 .mk.failed { background: var(--bad); }
 .mk.couldnt_run { background: none; box-shadow: inset 0 0 0 1.5px var(--bad); min-width: 5px; }
@@ -303,7 +303,10 @@ button.conn-row:disabled { cursor: default; opacity: 1; }
 .mk.wait { border-radius: 2px; background: var(--wait); box-shadow: inset 3px 0 0 var(--orange); }
 .mk.wait:hover, .mk.wait.sel { box-shadow: inset 3px 0 0 var(--orange), 0 0 0 2px var(--under), 0 0 0 3.5px var(--text); }
 .mk.waited { border-radius: 2px; background: var(--waited); }
-.mk.sched { width: 5px; background: none; box-shadow: inset 0 0 0 1.25px var(--mut); }
+/* The fold's words run across its row, over the empty track, at any width. */
+.lane.fold .ll { position: absolute; inset: 0; z-index: 1; color: var(--mut); font-size: 12px; white-space: nowrap; }
+.lane.fold .ll:hover { color: var(--text); }
+.mk.sched { width: 7px; min-width: 0; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: none; box-shadow: inset 0 0 0 1.25px var(--mut); }
 .mk.you, .mk.flag { width: 8px; height: 8px; min-width: 0; margin: -4px 0 0 -4px; rotate: 45deg; border-radius: 1.5px; background: var(--orange); box-shadow: 0 0 0 2px var(--under); z-index: 1; }
 .mk.flag { background: var(--under); box-shadow: inset 0 0 0 2px var(--orange), 0 0 0 2px var(--under); }
 .mk.lead { height: 0; min-width: 0; margin-top: -1px; border-radius: 0; background: none; border-top: 2px dotted var(--amber); }
@@ -389,6 +392,7 @@ input:focus-visible { outline: 0; }
    longer than the window starts at its top and scrolls. */
 .ex { display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 0 var(--gut) 24px; }
 .ex::before { content: ""; flex: 0 1 12.5cqh; min-height: 24px; }
+.ex:has(> .ran)::before { flex: 0 0 18px; min-height: 18px; }
 .ex::after { content: ""; flex: 1 1 0; }
 .ex > * { flex: none; width: 100%; max-width: 640px; }
 .live-tab { margin: 0 0 16px; border: 1px solid var(--paper-line); border-radius: 12px; overflow: hidden; background: var(--paper); box-shadow: var(--shadow); }
@@ -584,7 +588,7 @@ input:focus-visible { outline: 0; }
 .tl .future { top: var(--head); }
 .tl { --lh: 32px; --rows: 9; }
 .tl.dense { --lh: 21px; --rows: 14; }
-.tl:not(.dense) .track > .mk:not(.you):not(.flag):not(.lead) { height: 14px; margin-top: -7px; }
+.tl:not(.dense) .track > .mk:not(.you):not(.flag):not(.lead):not(.sched) { height: 14px; margin-top: -7px; }
 .lane.use { height: 42px; }
 .lane.use .ll b { display: flex; align-items: baseline; gap: 8px; }
 .lane.use .ll b i { font: 400 10.5px var(--mono); color: var(--mut); }
@@ -703,7 +707,7 @@ input:focus-visible { outline: 0; }
 .lc { --rows: 14; }
 .lc.mid { --lh: 26px; }
 .lc.dense { --rows: 16; }
-.lc.mid .track > .mk:not(.you):not(.flag):not(.lead) { height: 12px; margin-top: -6px; }
+.lc.mid .track > .mk:not(.you):not(.flag):not(.lead):not(.sched) { height: 12px; margin-top: -6px; }
 .lc .lane .ll b { color: var(--sec); font-weight: 400; font-variant-numeric: tabular-nums; }
 .lc .lane.is-today .ll b { color: var(--text); font-weight: 600; }
 .lc .lane .ll em { font: 400 10.5px var(--mono); color: var(--mut); }
@@ -739,8 +743,9 @@ input:focus-visible { outline: 0; }
 .ph .scope { display: flex; }
 .ph .count + .seg { margin-left: auto; }
 .count { font: 500 12.5px var(--mono); color: var(--mut); }
+/* A count beside a heading is in it, on its baseline. */
+:is(h1, h2) > .count { margin-left: 9px; letter-spacing: 0; }
 /* A screen title's count sits on the title's baseline: centred beside the larger title it rides a pixel high. */
-.ph .count { translate: 0 1px; }
 .table { overflow: auto; padding-bottom: 40px; background: var(--panel); }
 .tr { display: grid; grid-template-columns: minmax(250px, 1.5fr) minmax(170px, 0.9fr) minmax(200px, 1.3fr) 150px 104px 104px 40px; gap: 0 22px; align-items: center; min-height: 62px; padding: 0 var(--gut); border-bottom: 1px solid var(--hair); }
 .tr.th { position: sticky; top: 0; z-index: 4; min-height: 34px; background: var(--panel); border-bottom-color: var(--line); font-size: 11.5px; font-weight: 500; color: var(--mut); }
@@ -781,7 +786,7 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 .c7r > span { font: 400 10.5px var(--mono); color: var(--mut); }
 .c7r.today > span { color: var(--text); font-weight: 600; }
 .c7r .track { background-image: linear-gradient(to right, var(--line) 1px, transparent 1px); }
-.c7r .mk { height: 12px; margin-top: -6px; min-width: 3px; border-radius: 2px; }
+.c7r .mk:not(.sched) { height: 12px; margin-top: -6px; min-width: 3px; border-radius: 2px; }
 .c7r .mk.you, .c7r .mk.flag { height: 8px; margin-top: -4px; }
 .card7::after { content: ""; position: absolute; top: 22px; bottom: 0; left: calc(var(--lab7) + (100% - var(--lab7)) * var(--p)); border-left: 1px solid color-mix(in oklch, var(--text) 26%, transparent); pointer-events: none; }
 .c7r.today .track::after { content: ""; position: absolute; top: -1px; bottom: -1px; left: calc(var(--p) * 100%); margin-left: -0.25px; border-left: 1.5px solid var(--text); pointer-events: none; }
@@ -1052,6 +1057,8 @@ i.transcript { --c: oklch(60% 0.15 318); }
 .skills.install .mdetail { width: 100%; max-width: 760px; }
 .skills.install .install-content { max-width: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); align-content: start; align-items: start; gap: clamp(20px, 6vw, 80px); padding: clamp(24px, 6vw, 76px); background: var(--bg); }
 .install-crumb { display: inline-flex; align-items: center; gap: 7px; color: var(--sec); font-weight: 600; }
+.ph .crumb-here { display: inline-flex; align-items: center; gap: 14px; color: var(--text); font-weight: 600; }
+.ph .crumb-here::before { content: "/"; color: var(--faint); font-weight: 400; }
 .install-crumb .ic { transform: rotate(180deg); }
 .install-intro > .tile { display: inline-grid; margin-bottom: 15px; }
 .install-intro h1 { font-size: clamp(32px, 5vw, 46px); line-height: 1.1; letter-spacing: -.05em; overflow-wrap: anywhere; }
@@ -1651,7 +1658,6 @@ button.rd-head:hover { background: color-mix(in oklch, var(--text) 3%, transpare
 .rd-table { max-height: 360px; overflow: auto; border-radius: 8px; }
 .rd-table th[scope="row"] { max-width: 46ch; padding-right: 12px; font-weight: 500; color: var(--sec); white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 /* What it asked: an answer's row is led by what it was given, a yes, a no or changes asked. */
-.run-asked .count { translate: 0 1px; }
 .run-asked .rd-says { -webkit-line-clamp: 1; font-size: 12px; color: var(--mut); }
 .rd-row.wait .rd-head > .ic { rotate: none; color: var(--orange-ink); }
 .asked-as { display: grid; gap: 14px; max-width: 720px; }
