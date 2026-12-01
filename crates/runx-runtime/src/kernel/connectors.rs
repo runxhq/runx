@@ -1139,6 +1139,70 @@ pub(crate) fn name_directory(root: &Path, name: &ConnectorName) -> PathBuf {
         .fold(root.to_path_buf(), |path, segment| path.join(segment))
 }
 
+/// What manifests parse to, by the digest of their bytes: a run consults its
+/// connectors at every step, and the same bytes always parse alike, so each
+/// is parsed once and never stale. What no read asked for since the sweep
+/// before is let go at the next ([`sweep_parsed_manifests`]).
+struct Parsed<T>(std::sync::Mutex<BTreeMap<[u8; 32], Kept<T>>>);
+
+/// One document's parse, and whether a read asked for it since the last sweep.
+struct Kept<T> {
+    parsed: Result<T, String>,
+    asked: bool,
+}
+
+impl<T: Clone> Parsed<T> {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(BTreeMap::new()))
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<[u8; 32], Kept<T>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What `document` parses to by `parse`, parsed once for its bytes.
+    fn of(
+        &self,
+        document: &str,
+        parse: impl FnOnce(&str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        use sha2::Digest as _;
+        let key: [u8; 32] = sha2::Sha256::digest(document.as_bytes()).into();
+        if let Some(kept) = self.held().get_mut(&key) {
+            kept.asked = true;
+            return kept.parsed.clone();
+        }
+        let parsed = parse(document);
+        self.held().insert(
+            key,
+            Kept {
+                parsed: parsed.clone(),
+                asked: true,
+            },
+        );
+        parsed
+    }
+
+    fn sweep(&self) {
+        self.held()
+            .retain(|_, kept| std::mem::replace(&mut kept.asked, false));
+    }
+}
+
+/// Each manifest's declared name, by its bytes.
+static NAMES: Parsed<ConnectorName> = Parsed::new();
+/// Each manifest, parsed and held to every rule, by its bytes.
+static MANIFESTS: Parsed<ValidatedConnector> = Parsed::new();
+
+/// Let go of every parsed manifest no read asked for since the last sweep:
+/// a host that runs for long calls it as it lets go of what else it holds.
+pub fn sweep_parsed_manifests() {
+    NAMES.sweep();
+    MANIFESTS.sweep();
+}
+
 /// The name the manifest in `directory` declares, read without validating the
 /// rest of it.
 fn manifest_name(directory: &Path) -> Result<ConnectorName, ConnectorRegistryError> {
@@ -1148,17 +1212,18 @@ fn manifest_name(directory: &Path) -> Result<ConnectorName, ConnectorRegistryErr
         name: ConnectorName,
     }
     let path = directory.join(MANIFEST_FILE);
-    let document =
-        read_bounded(&path).map_err(|message| ConnectorRegistryError::InvalidManifest {
-            path: path.clone(),
-            message,
-        })?;
-    runx_parser::parse_yaml_document::<Declared>(&document)
-        .map(|declared| declared.name)
-        .map_err(|error| ConnectorRegistryError::InvalidManifest {
-            path,
-            message: error.to_string(),
+    let invalid = |message| ConnectorRegistryError::InvalidManifest {
+        path: path.clone(),
+        message,
+    };
+    let document = read_bounded(&path).map_err(invalid)?;
+    NAMES
+        .of(&document, |document| {
+            runx_parser::parse_yaml_document::<Declared>(document)
+                .map(|declared| declared.name)
+                .map_err(|error| error.to_string())
         })
+        .map_err(invalid)
 }
 
 /// The connector whose manifest is `directory/connector.yaml`, loaded as a
@@ -1203,10 +1268,12 @@ fn load_directory(
         message,
     };
     let document = read_bounded(&path).map_err(&invalid)?;
-    let manifest =
-        parse_connector_manifest(&document).map_err(|error| invalid(error.to_string()))?;
-    let validated =
-        validate_connector_manifest(manifest).map_err(|errors| invalid(format!("{errors:?}")))?;
+    let validated = MANIFESTS
+        .of(&document, |document| {
+            let manifest = parse_connector_manifest(document).map_err(|error| error.to_string())?;
+            validate_connector_manifest(manifest).map_err(|errors| format!("{errors:?}"))
+        })
+        .map_err(&invalid)?;
     let tools = process_tools(&validated.manifest)
         .map(|tool| {
             ConnectorTool::in_plugin(directory, tool).map(|loaded| (tool.to_owned(), loaded))

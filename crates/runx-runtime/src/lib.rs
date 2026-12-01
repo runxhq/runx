@@ -202,6 +202,7 @@ pub use kernel::connectors::view::{
 };
 pub use kernel::connectors::{
     ConnectorOrigin, ConnectorRegistryError, ConnectorScope, LoadedConnector, OperationDigests,
+    sweep_parsed_manifests,
 };
 pub use kernel::instances::{InstanceError, InstanceRecord, Instances};
 pub use kernel::operation::feed::{

@@ -1235,6 +1235,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             for store in stores.values() {
                 store.sweep_models();
             }
+            runx_runtime::sweep_parsed_manifests();
         }
         link.kick();
         // What waits on the person is worked out again, apart, when a store

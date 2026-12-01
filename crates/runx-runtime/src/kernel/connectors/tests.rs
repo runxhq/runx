@@ -718,3 +718,30 @@ fn an_added_version_of_a_runtime_capability_is_its_own_revision() {
         ConnectorOrigin::RuntimeCapability
     ));
 }
+
+/// A manifest's bytes are parsed once, whatever directory holds them, and
+/// what nothing asked for since the sweep before is let go at the next.
+#[test]
+fn a_manifests_bytes_are_parsed_once_and_let_go_once_nothing_asks() {
+    let parsed = Parsed::<usize>::new();
+    let parses = std::cell::Cell::new(0);
+    let parse = |document: &str| {
+        parses.set(parses.get() + 1);
+        Ok(document.len())
+    };
+    assert_eq!(parsed.of("name: a", parse), Ok(7));
+    assert_eq!(parsed.of("name: a", parse), Ok(7));
+    assert_eq!(parses.get(), 1, "the same bytes are parsed once");
+    assert_eq!(parsed.of("name: bb", parse), Ok(8));
+    parsed.sweep();
+    assert_eq!(parsed.of("name: a", parse), Ok(7));
+    parsed.sweep();
+    assert_eq!(parses.get(), 2, "both held through the first sweep");
+    assert_eq!(parsed.of("name: bb", parse), Ok(8));
+    assert_eq!(
+        parses.get(),
+        3,
+        "unasked through a whole sweep, it was let go"
+    );
+    assert_eq!(parsed.held().len(), 2);
+}
