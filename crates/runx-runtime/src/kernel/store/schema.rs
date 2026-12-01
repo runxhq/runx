@@ -103,6 +103,7 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     connection
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(database("setting the busy timeout"))?;
+    connection.set_prepared_statement_cache_capacity(STATEMENTS);
     let (application_id, version) = connection
         .query_row(
             "SELECT application_id, user_version FROM pragma_application_id(), pragma_user_version()",
@@ -169,6 +170,10 @@ fn enable_wal(connection: &Connection) -> rusqlite::Result<()> {
 /// How soon a WAL switch that found the new store locked tries again.
 const WAL_RETRY_EVERY: Duration = Duration::from_millis(5);
 
+/// How many statements a connection keeps prepared: more than the store
+/// runs, so none is ever parsed and planned twice on one connection.
+const STATEMENTS: usize = 64;
+
 /// The writer has already identified the store and enabled WAL. The read
 /// handle takes a snapshot without taking its lock or changing its settings.
 pub(super) fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
@@ -177,6 +182,7 @@ pub(super) fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.set_prepared_statement_cache_capacity(STATEMENTS);
     Ok(connection)
 }
 

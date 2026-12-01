@@ -888,7 +888,7 @@ pub(crate) trait Source {
     fn first<E: StreamEvent>(&self, key: &str) -> Result<Option<Recorded<E>>, KernelStoreError> {
         let row = self
             .connection()?
-            .query_row(
+            .cached_row(
                 "SELECT event_type, data, chain, committed_at, sequence FROM kernel_events
                  WHERE stream = ?1 AND key = ?2 AND version = 1",
                 params![E::KIND, key],
@@ -1106,7 +1106,7 @@ pub(crate) trait Source {
     fn tree_sequence<E: StreamEvent>(&self, root: &str) -> Result<u64, KernelStoreError> {
         let sequence = self
             .connection()?
-            .query_row(
+            .cached_row(
                 "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
                 params![E::KIND, root],
                 |row| row.get::<_, i64>(0),
@@ -1203,7 +1203,7 @@ pub(crate) trait Source {
     fn blob_up_to(&self, digest: &str, limit: i64) -> Result<Option<Vec<u8>>, KernelStoreError> {
         let data = self
             .connection()?
-            .query_row(
+            .cached_row(
                 "SELECT CASE WHEN length(data) <= ?2 THEN data END FROM kernel_blobs WHERE digest = ?1",
                 params![digest, limit],
                 |row| row.get::<_, Option<Vec<u8>>>(0),
@@ -1228,7 +1228,7 @@ pub(crate) trait Source {
     fn receipts_beside(&self, id: &str) -> Result<Vec<(String, String)>, KernelStoreError> {
         let connection = self.connection()?;
         let tree = connection
-            .query_row(
+            .cached_row(
                 "SELECT tree FROM kernel_receipts WHERE receipt_id = ?1",
                 params![id],
                 |row| row.get::<_, String>(0),
@@ -1240,7 +1240,7 @@ pub(crate) trait Source {
             return Ok(Vec::new());
         };
         let mut statement = connection
-            .prepare("SELECT receipt_id, digest FROM kernel_receipts WHERE tree = ?1 ORDER BY receipt_id")
+            .prepare_cached("SELECT receipt_id, digest FROM kernel_receipts WHERE tree = ?1 ORDER BY receipt_id")
             .map_err(|source| self.store().database("listing a run's receipts", source))?;
         let rows = statement
             .query_map(params![tree], |row| {
@@ -1279,7 +1279,7 @@ pub(crate) trait Source {
 
     fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
         self.connection()?
-            .query_row(
+            .cached_row(
                 "SELECT digest FROM kernel_receipts AS receipt
                  JOIN kernel_keys AS head ON head.stream = 'run' AND head.key = receipt.tree
                  WHERE receipt_id = ?1 AND head.event_type = 'sealed'",
@@ -1451,7 +1451,7 @@ pub(crate) trait Source {
 
     fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
         self.connection()?
-            .query_row(
+            .cached_row(
                 "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
                 params![kind, key],
                 |row| {
@@ -1539,9 +1539,31 @@ impl Source for Arc<KernelStore> {
 }
 
 /// The store's position as `connection` reads it.
+/// A query of one row, its statement prepared once on its connection and
+/// kept there, so a read parses and plans no SQL it has run before.
+trait CachedRow {
+    fn cached_row<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        row: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T>;
+}
+
+impl CachedRow for Connection {
+    fn cached_row<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        row: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.prepare_cached(sql)?.query_row(params, row)
+    }
+}
+
 fn position_on(connection: &Connection, store: &KernelStore) -> Result<u64, KernelStoreError> {
     connection
-        .query_row(
+        .cached_row(
             "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events",
             [],
             |row| row.get::<_, i64>(0),
@@ -1799,7 +1821,7 @@ fn latest_kind_on<E: StreamEvent>(
     key: &str,
 ) -> Result<Option<Recorded<E>>, KernelStoreError> {
     let row = connection
-        .query_row(
+        .cached_row(
             "SELECT s.version, s.event_type, s.chain, e.event_type, e.data, e.chain, e.committed_at,
                     (SELECT p.chain FROM kernel_events p
                      WHERE p.stream = s.stream AND p.key = s.key AND p.version = s.version - 1),
@@ -1890,7 +1912,7 @@ pub(crate) fn sealed_root_keys(
     };
     let connection = schema::open_reader(path).map_err(database)?;
     crate::work_counts::count(crate::work_counts::Work::StoreRead);
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM kernel_keys WHERE stream = 'run' AND key = ?1 AND event_type = 'sealed')",
     ).map_err(database)?;
     let mut sealed = Vec::new();
