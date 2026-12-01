@@ -1042,6 +1042,9 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // runx says it's on once its port serves, token and all: what a runx
     // that ended without going off left says nothing until then.
     let _ = std::fs::remove_file(dir.join("state.json"));
+    // While it serves, stores' connections are held between the calls that
+    // reach them, and as it ends, however it ends, each is let go.
+    let _holding = runx_runtime::Holding::begin();
     // Each served workspace's store, held open while it's served, from
     // before anything can read it: a view, a command, a pass or what waits
     // on the person never opens it again.

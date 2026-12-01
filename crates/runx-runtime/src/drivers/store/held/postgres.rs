@@ -9,9 +9,9 @@ use std::sync::Arc;
 use postgres::{Client, Config, GenericClient, NoTls, Row, Transaction};
 use runx_contracts::JsonObject;
 
-use super::model::{self, Appended, EventRecord, KeyState, Listed, Writer};
-use super::request::{Append, Key, ListKeys, ReadEvents};
-use super::{Backend, StoreError, Streams, append_in};
+use crate::drivers::store::model::{self, Appended, EventRecord, KeyState, Listed, Writer};
+use crate::drivers::store::request::{Append, Key, ListKeys, ReadEvents};
+use crate::drivers::store::{Backend, StoreError, Streams, append_in};
 
 /// 0.12 raised it from 2, so an older runx refuses the store when it opens it,
 /// and 0.12 never reads a store from before it.
@@ -62,7 +62,7 @@ CREATE INDEX store_keys_standing_recent ON store_keys (stream, standing, committ
 
 const EVENT_COLUMNS: &str = "id, version, type, digest, idempotency_key, committed_at, data, writer_package, writer_digest, standing";
 
-pub(super) struct Postgres {
+pub(in crate::drivers::store) struct Postgres {
     client: Client,
 }
 
@@ -86,6 +86,21 @@ impl Postgres {
         let mut store = Self { client };
         store.ensure_schema()?;
         Ok(store)
+    }
+
+    /// Whether it still reaches the store it made sure of, at its schema: one
+    /// round trip, which a closed connection fails.
+    pub(super) fn stands(&mut self) -> bool {
+        let version = SCHEMA_VERSION.to_string();
+        self.client
+            .simple_query("SELECT version FROM runx_store_schema")
+            .is_ok_and(|messages| {
+                let mut rows = messages.iter().filter_map(|message| match message {
+                    postgres::SimpleQueryMessage::Row(row) => Some(row.get(0)),
+                    _ => None,
+                });
+                rows.next() == Some(Some(version.as_str())) && rows.next().is_none()
+            })
     }
 
     fn ensure_schema(&mut self) -> Result<(), StoreError> {

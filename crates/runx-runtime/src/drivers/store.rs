@@ -42,18 +42,15 @@ use runx_contracts::{JsonObject, JsonValue, sha256_prefixed};
 use crate::kernel::operation::AdmittedCall;
 use crate::kernel::operation::confirm::{Check, Driver, Observed, Unconfirmed, Unperformed};
 
+mod held;
 mod model;
-#[cfg(feature = "store")]
-mod postgres;
-#[cfg(feature = "store")]
-mod redis;
 mod request;
 mod series;
-mod sqlite;
 
+pub use held::Holding;
+pub(crate) use held::{Watched, observe, sweep};
 use model::{Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer};
 use request::{Append, Batch, Input, Key, ListKeys, ReadEvents, Request, SearchKeys, Selection};
-pub(crate) use sqlite::Watched;
 
 /// What confirms a store append: the store holds the reported event under
 /// the call's key, or nothing after a conflict.
@@ -99,11 +96,7 @@ pub(crate) fn file_holds(
                 .iter()
                 .map(|append| (append.at, append.idempotency_key.as_ref()))
                 .collect::<Vec<_>>();
-            let held = if path.is_file() {
-                sqlite::Sqlite::held(&path, kind, &keys)?
-            } else {
-                vec![None; keys.len()]
-            };
+            let held = held::look(&path, kind, &keys)?;
             let field = |value: &JsonValue, name: &str| {
                 value
                     .as_object()
@@ -226,7 +219,7 @@ impl std::fmt::Display for StoreError {
 
 /// Which of the runtime's two connectors an instance serves: they share the
 /// driver and the tables, and each keeps its own file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     /// A package's ordinary state, in the workspace.
     Store,
@@ -245,6 +238,7 @@ impl Kind {
 }
 
 /// Where an instance's streams live, from its `url` parameter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Location {
     Sqlite(PathBuf),
     #[cfg(feature = "store")]
@@ -576,32 +570,22 @@ fn proposed(
     model::record(request, version, committed_at)
 }
 
-fn open(call: &AdmittedCall<'_>) -> Result<Box<dyn Backend>, StoreError> {
+/// Run `work` on the store `call`'s instance names, reached through the
+/// hold.
+fn reach<T>(
+    call: &AdmittedCall<'_>,
+    work: impl FnOnce(&mut held::Connection) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
     let kind = Kind::of(call.connector);
     let password = call
         .credential
         .and_then(|secret| secret.field("password").ok());
-    open_location(kind, call.parameters, call.env, password)
-}
-
-fn open_location(
-    kind: Kind,
-    parameters: &JsonObject,
-    env: &std::collections::BTreeMap<String, String>,
-    password: Option<&str>,
-) -> Result<Box<dyn Backend>, StoreError> {
-    match Location::of(kind, parameters, env)? {
-        Location::Sqlite(path) => {
-            if password.is_some() {
-                return Err(StoreError::invalid("a sqlite store takes no password"));
-            }
-            Ok(Box::new(sqlite::Sqlite::open(&path, kind)?))
-        }
-        #[cfg(feature = "store")]
-        Location::Postgres(url) => Ok(Box::new(postgres::Postgres::connect(&url, password)?)),
-        #[cfg(feature = "store")]
-        Location::Redis(url) => Ok(Box::new(redis::Redis::connect(&url, password)?)),
-    }
+    held::reach(
+        kind,
+        Location::of(kind, call.parameters, call.env)?,
+        password,
+        work,
+    )
 }
 
 /// Read the head of a package's own key without returning record data.
@@ -621,10 +605,17 @@ pub(crate) fn observe_setup_record(
     let (event_type, validator) = record;
     request::validate_type(event_type)?;
     let stream = format!("{owner}/{stream}");
-    let state = open_location(Kind::Store, parameters, env, password)?.state(Key {
-        stream: &stream,
-        key,
-    })?;
+    let state = held::reach(
+        Kind::Store,
+        Location::of(Kind::Store, parameters, env)?,
+        password,
+        |connection| {
+            connection.backend().state(Key {
+                stream: &stream,
+                key,
+            })
+        },
+    )?;
     let valid = match state.last {
         Some(last) if last.event_type == event_type && last.writer.package == package => {
             let data = serde_json::to_value(last.data)
@@ -643,7 +634,12 @@ pub(crate) fn forget_private_streams(path: &Path, id: &str) -> Result<Vec<String
     if !path.exists() {
         return Ok(Vec::new());
     }
-    sqlite::Sqlite::open(path, Kind::Private)?.forget_streams_naming(id)
+    held::reach(
+        Kind::Private,
+        Location::Sqlite(path.to_path_buf()),
+        None,
+        |connection| connection.sqlite()?.forget_streams_naming(id),
+    )
 }
 
 /// One event a package's `private` stream holds, as a view reads it.
@@ -691,7 +687,12 @@ pub(crate) fn private_events(
     if !path.exists() {
         return Ok((path, 0, Vec::new()));
     }
-    let (position, events) = sqlite::Sqlite::open(&path, Kind::Private)?.owned_events(owner)?;
+    let (position, events) = held::reach(
+        Kind::Private,
+        Location::Sqlite(path.clone()),
+        None,
+        |connection| connection.sqlite()?.owned_events(owner),
+    )?;
     let prefix = format!("{owner}/");
     let events = events
         .into_iter()
@@ -733,10 +734,20 @@ pub(crate) fn private_standing(
     if !path.exists() || streams.is_empty() {
         return Ok(Vec::new());
     }
-    let store = sqlite::Sqlite::open(&path, Kind::Private)?;
+    let standing = held::reach(Kind::Private, Location::Sqlite(path), None, |connection| {
+        let store = connection.sqlite()?;
+        streams
+            .iter()
+            .map(|stream| {
+                store
+                    .standing_keys(&format!("{owner}/{stream}"))
+                    .map(|keys| (stream, keys))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()
+    })?;
     let mut events = Vec::new();
-    for stream in streams {
-        for (key, record) in store.standing_keys(&format!("{owner}/{stream}"))? {
+    for (stream, keys) in standing {
+        for (key, record) in keys {
             events.push(OwnedEvent {
                 stream: stream.clone(),
                 key,
@@ -785,7 +796,6 @@ pub(crate) fn lay_down_private_history(
     };
     #[cfg(not(feature = "store"))]
     let Location::Sqlite(path) = location;
-    let mut store = sqlite::Sqlite::open(&path, Kind::Private)?;
     let mut versions = std::collections::BTreeMap::<(&str, &str), u64>::new();
     let idempotency = history
         .iter()
@@ -826,7 +836,9 @@ pub(crate) fn lay_down_private_history(
             )
         })
         .collect::<Vec<_>>();
-    store.append_history(&appends)
+    held::reach(Kind::Private, Location::Sqlite(path), None, |connection| {
+        connection.sqlite()?.append_history(&appends)
+    })
 }
 
 /// A series read (`series.rs`): every day the stream keeps, by its newest
@@ -948,54 +960,64 @@ impl Store<'_> {
                 "valid_until, valid_at, searchable and prefix are private's: a store event is never dated or searchable, and a store's keys are never listed by their start",
             ));
         }
-        let mut backend = open(self.call)?;
-        let name = backend.name();
-        match request {
-            Request::Append(append) => {
-                let committed_at = crate::time::now_iso8601();
-                let appended = backend.append(&append, &committed_at)?;
-                let mut result = model::appended_result(name, append.at, &appended)?;
-                if let JsonValue::Object(object) = &mut result {
-                    object.insert(
-                        "landed".to_owned(),
-                        model::text(appended.landed().unwrap_or(NOTHING_LANDED)),
-                    );
-                }
-                Ok(result)
-            }
-            Request::AppendBatch(batch) => {
-                let committed_at = crate::time::now_iso8601();
-                let appended = backend.append_batch(&batch, &committed_at)?;
-                let mut result = model::batch_result(name, batch.stream, &appended)?;
-                if let JsonValue::Object(object) = &mut result {
-                    object.insert("landed".to_owned(), model::text(&appended.landed()));
-                }
-                Ok(result)
-            }
-            Request::Read(read) => {
-                let state = backend.state(read.at)?;
-                let (events, has_more) = backend.events(&read)?;
-                model::events_result(name, read.at, &state, &events, read.after_version, has_more)
-            }
-            Request::Inspect(at) => {
-                let state = backend.state(at)?;
-                model::inspected_result(name, at, &state)
-            }
-            Request::List(list) => {
-                let (keys, has_more) = backend.keys(&list)?;
-                model::listed_result(name, list.stream, &keys, has_more)
-            }
-            Request::Series(read) => read_series(&mut *backend, name, &read),
-            Request::Search(search) => {
-                if Kind::of(self.call.connector) != Kind::Private {
-                    return Err(StoreError::invalid(
-                        "keys.search searches private's streams only",
-                    ));
-                }
-                let (matches, has_more) = backend.search(&search)?;
-                model::matched_result(name, search.stream, &matches, has_more)
-            }
+        // Refused before the store is reached, so a refusal costs no connection.
+        if Kind::of(self.call.connector) != Kind::Private && matches!(request, Request::Search(_)) {
+            return Err(StoreError::invalid(
+                "keys.search searches private's streams only",
+            ));
         }
+        reach(self.call, |connection| {
+            let backend = connection.backend();
+            let name = backend.name();
+            match request {
+                Request::Append(append) => {
+                    let committed_at = crate::time::now_iso8601();
+                    let appended = backend.append(&append, &committed_at)?;
+                    let mut result = model::appended_result(name, append.at, &appended)?;
+                    if let JsonValue::Object(object) = &mut result {
+                        object.insert(
+                            "landed".to_owned(),
+                            model::text(appended.landed().unwrap_or(NOTHING_LANDED)),
+                        );
+                    }
+                    Ok(result)
+                }
+                Request::AppendBatch(batch) => {
+                    let committed_at = crate::time::now_iso8601();
+                    let appended = backend.append_batch(&batch, &committed_at)?;
+                    let mut result = model::batch_result(name, batch.stream, &appended)?;
+                    if let JsonValue::Object(object) = &mut result {
+                        object.insert("landed".to_owned(), model::text(&appended.landed()));
+                    }
+                    Ok(result)
+                }
+                Request::Read(read) => {
+                    let state = backend.state(read.at)?;
+                    let (events, has_more) = backend.events(&read)?;
+                    model::events_result(
+                        name,
+                        read.at,
+                        &state,
+                        &events,
+                        read.after_version,
+                        has_more,
+                    )
+                }
+                Request::Inspect(at) => {
+                    let state = backend.state(at)?;
+                    model::inspected_result(name, at, &state)
+                }
+                Request::List(list) => {
+                    let (keys, has_more) = backend.keys(&list)?;
+                    model::listed_result(name, list.stream, &keys, has_more)
+                }
+                Request::Series(read) => read_series(backend, name, &read),
+                Request::Search(search) => {
+                    let (matches, has_more) = backend.search(&search)?;
+                    model::matched_result(name, search.stream, &matches, has_more)
+                }
+            }
+        })
     }
 
     fn landed(&self) -> Result<JsonValue, StoreError> {
@@ -1003,16 +1025,21 @@ impl Store<'_> {
         let writer = self.writer();
         let landed =
             match input.request(self.call.target, self.call.idempotency_key, writer.as_ref())? {
-                Request::Append(append) => open(self.call)?
-                    .landed(append.at, &append.idempotency_key)?
-                    .unwrap_or_else(|| NOTHING_LANDED.to_owned()),
+                Request::Append(append) => reach(self.call, |connection| {
+                    connection
+                        .backend()
+                        .landed(append.at, &append.idempotency_key)
+                })?
+                .unwrap_or_else(|| NOTHING_LANDED.to_owned()),
                 Request::AppendBatch(batch) => {
                     let keys = batch
                         .events
                         .iter()
                         .map(|append| (append.at, append.idempotency_key.as_ref()))
                         .collect::<Vec<_>>();
-                    let held = open(self.call)?.landed_all(&keys)?;
+                    let held = reach(self.call, |connection| {
+                        connection.backend().landed_all(&keys)
+                    })?;
                     model::batch_landed(held.iter().map(Option::as_deref))
                 }
                 _ => return Err(StoreError::invalid("only an append is read back")),

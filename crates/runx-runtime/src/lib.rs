@@ -314,11 +314,15 @@ pub(crate) fn mint_id(prefix: &str) -> Result<String, ()> {
     ))
 }
 
-/// Let go of what this process holds of what it derived and no read asked
-/// for since the sweep before: parsed manifests, the copies of runx's own
-/// connectors, workspaces' weighed skills and held bindings. A host that runs
-/// for long calls it as it lets go of what else it holds.
+pub use drivers::store::Holding;
+
+/// Let go of what this process holds and no one asked for since the sweep
+/// before: parsed manifests, the copies of runx's own connectors, workspaces'
+/// weighed skills, held bindings and, while it's [`Holding`], stores' idle
+/// connections. A host that runs for long calls it as it lets go of what
+/// else it holds.
 pub fn sweep_held() {
     kernel::connectors::sweep();
     skill_package::sweep_held();
+    drivers::store::sweep();
 }

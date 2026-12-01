@@ -10,9 +10,9 @@
 use redis::{Commands, IntoConnectionInfo};
 use runx_contracts::{JsonObject, JsonValue, sha256_prefixed};
 
-use super::model::{self, Appended, EventRecord, KeyState, Listed};
-use super::request::{Append, Key, ListKeys, ReadEvents};
-use super::{Backend, StoreError};
+use crate::drivers::store::model::{self, Appended, EventRecord, KeyState, Listed};
+use crate::drivers::store::request::{Append, Key, ListKeys, ReadEvents};
+use crate::drivers::store::{Backend, StoreError};
 
 const KEY_PAGE: isize = 100;
 /// Where the store keeps its schema version.
@@ -57,7 +57,7 @@ redis.call('HSET', KEYS[4], ARGV[8], ARGV[6])
 return {'committed', ''}
 "#;
 
-pub(super) struct Redis {
+pub(in crate::drivers::store) struct Redis {
     connection: redis::Connection,
 }
 
@@ -124,6 +124,14 @@ impl Redis {
         let mut store = Self { connection };
         store.ensure_schema()?;
         Ok(store)
+    }
+
+    /// Whether it still reaches the store it made sure of, at its schema: one
+    /// read of the schema's mark, which a closed connection fails.
+    pub(super) fn stands(&mut self) -> bool {
+        self.connection
+            .get::<_, Option<String>>(SCHEMA_KEY)
+            .is_ok_and(|version| version.as_deref() == Some(SCHEMA_VERSION))
     }
 
     /// The store at this schema version: a new one is marked with it, and a
@@ -243,7 +251,7 @@ impl Backend for Redis {
             let next_version = current.version.checked_add(1).ok_or_else(|| {
                 StoreError::invalid("the key's version exceeds the supported range")
             })?;
-            let proposed = super::proposed(request, next_version, committed_at)?;
+            let proposed = crate::drivers::store::proposed(request, next_version, committed_at)?;
             let next = model::advance(&current, &proposed)?;
             let record = encoded(&JsonValue::Object(model::record_object(&proposed)))?;
             let (outcome, existing): (String, String) = script

@@ -908,7 +908,7 @@ fn a_key_listing_walks_its_index_with_no_scan_and_no_sort() {
     ] {
         for after_cursor in [false, true] {
             walks(
-                super::sqlite::keys_query(standing, after_cursor),
+                super::held::keys_query(standing, after_cursor),
                 1 + usize::from(standing) + if after_cursor { 3 } else { 0 },
                 index,
                 format!("standing {standing}, after a cursor {after_cursor}"),
@@ -917,7 +917,7 @@ fn a_key_listing_walks_its_index_with_no_scan_and_no_sort() {
     }
     for after_cursor in [false, true] {
         walks(
-            super::sqlite::prefix_query(after_cursor),
+            super::held::prefix_query(after_cursor),
             3 + usize::from(after_cursor),
             "sqlite_autoindex_store_keys_1",
             format!("a prefix, after a cursor {after_cursor}"),
@@ -959,10 +959,8 @@ fn keep_at(
     valid_until: Option<&str>,
     second: u32,
 ) {
-    use super::Backend as _;
     let env = Test::private(root).env;
     let path = crate::paths::RunxPaths::resolve(&env, root).private_store();
-    let mut store = super::sqlite::Sqlite::open(&path, super::Kind::Private).unwrap();
     let data = JsonObject::from([("text".to_owned(), JsonValue::String(text.to_owned()))]);
     let idempotency_key = format!("{key}:{expected_version}");
     let append = super::request::Append {
@@ -982,10 +980,28 @@ fn keep_at(
         valid_until,
         searchable: Some(vec!["text"]),
     };
-    let appended = store
-        .append(&append, &format!("2026-01-01T00:00:{second:02}.000Z"))
-        .unwrap();
+    let appended = on_store(super::Kind::Private, &path, |store| {
+        store
+            .backend()
+            .append(&append, &format!("2026-01-01T00:00:{second:02}.000Z"))
+    });
     assert!(matches!(appended, super::model::Appended::Committed { .. }));
+}
+
+/// What `work` gives on the store of `kind` in the file at `path`, reached as
+/// runx reaches every store: through its hold.
+fn on_store<T>(
+    kind: super::Kind,
+    path: &std::path::Path,
+    work: impl FnOnce(&mut super::held::Connection) -> Result<T, super::StoreError>,
+) -> T {
+    super::held::reach(
+        kind,
+        super::Location::Sqlite(path.to_path_buf()),
+        None,
+        work,
+    )
+    .unwrap()
 }
 
 /// The file memory is kept in, held, says it moved only as something
@@ -1000,7 +1016,7 @@ fn memorys_file_moves_only_as_something_commits_to_it() {
     assert!(!memory.moved().unwrap(), "no file yet");
     keep_at(root.path(), "a", 0, "first", false, None, 1);
     assert!(memory.moved().unwrap(), "a file came");
-    drop(super::sqlite::Sqlite::open(&path, super::Kind::Private).unwrap());
+    on_store(super::Kind::Private, &path, |_| Ok(()));
     assert!(!memory.moved().unwrap(), "a reader commits nothing");
     keep_at(root.path(), "b", 0, "second", false, None, 2);
     assert!(memory.moved().unwrap());
@@ -1828,11 +1844,13 @@ fn searchable_names_distinct_fields_of_the_data() {
 fn a_sqlite_store_syncs_its_commits_and_checkpoints_with_the_full_flush() {
     let root = tempfile::tempdir().unwrap();
     for kind in [super::Kind::Store, super::Kind::Private] {
-        let store =
-            super::sqlite::Sqlite::open(&root.path().join(format!("{kind:?}.sqlite")), kind)
-                .unwrap();
-        for pragma in ["fullfsync", "checkpoint_fullfsync"] {
-            assert_eq!(store.pragma(pragma), 1, "{kind:?} {pragma}");
+        let path = root.path().join(format!("{kind:?}.sqlite"));
+        let synced = on_store(kind, &path, |store| {
+            let store = store.sqlite()?;
+            Ok(["fullfsync", "checkpoint_fullfsync"].map(|pragma| (pragma, store.pragma(pragma))))
+        });
+        for (pragma, set) in synced {
+            assert_eq!(set, 1, "{kind:?} {pragma}");
         }
     }
 }
@@ -1843,7 +1861,6 @@ fn a_sqlite_store_syncs_its_commits_and_checkpoints_with_the_full_flush() {
 /// begins the same way.
 #[test]
 fn forgetting_a_workspace_removes_the_streams_that_name_it_and_no_others() {
-    use super::Backend as _;
     let root = tempfile::tempdir().unwrap();
     let env = Test::private(root.path()).env;
     let path = crate::paths::RunxPaths::resolve(&env, root.path()).private_store();
@@ -1858,7 +1875,6 @@ fn forgetting_a_workspace_removes_the_streams_that_name_it_and_no_others() {
         format!("said:brand:{gone}:acme"),
     ];
     {
-        let mut store = super::sqlite::Sqlite::open(&path, super::Kind::Private).unwrap();
         let data = JsonObject::from([("text".to_owned(), JsonValue::String("tea".to_owned()))]);
         for stream in named.iter().chain(&kept) {
             let append = super::request::Append {
@@ -1875,7 +1891,9 @@ fn forgetting_a_workspace_removes_the_streams_that_name_it_and_no_others() {
                 valid_until: None,
                 searchable: Some(vec!["text"]),
             };
-            let appended = store.append(&append, "2026-01-01T00:00:00.000Z").unwrap();
+            let appended = on_store(super::Kind::Private, &path, |store| {
+                store.backend().append(&append, "2026-01-01T00:00:00.000Z")
+            });
             assert!(matches!(appended, super::model::Appended::Committed { .. }));
         }
     }

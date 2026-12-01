@@ -18,9 +18,11 @@ use runx_contracts::JsonObject;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::model::{self, Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer};
-use super::request::{Append, Batch, Key, ListKeys, ReadEvents, SearchKeys};
-use super::{Backend, Kind, StoreError, Streams, append_batch_in, append_in};
+use crate::drivers::store::model::{
+    self, Appended, BatchAppended, EventRecord, KeyState, Listed, Matched, Writer,
+};
+use crate::drivers::store::request::{Append, Batch, Key, ListKeys, ReadEvents, SearchKeys};
+use crate::drivers::store::{Backend, Kind, StoreError, Streams, append_batch_in, append_in};
 
 /// "RUNS": a `store` file, distinct from the kernel store's "RUNK".
 const STORE_APPLICATION_ID: i64 = 0x5255_4e53;
@@ -30,9 +32,11 @@ const PRIVATE_APPLICATION_ID: i64 = 0x5255_4e50;
 /// to open, and a released runx refuses a store whose version isn't its own
 /// rather than misreading a changed event.
 const SCHEMA_VERSION: i64 = 3;
+/// How many statements a connection keeps prepared: more than the store runs.
+const STATEMENTS: usize = 64;
 
 /// An event with the stream and key it's on.
-pub(super) type KeyedEvent = (String, String, EventRecord);
+pub(in crate::drivers::store) type KeyedEvent = (String, String, EventRecord);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = r#"
@@ -87,11 +91,29 @@ CREATE VIRTUAL TABLE store_search USING fts5(text);
 
 const EVENT_COLUMNS: &str = "id, version, type, digest, idempotency_key, committed_at, data, writer_package, writer_digest, standing, valid_until, searchable";
 
-pub(super) struct Sqlite {
+pub(in crate::drivers::store) struct Sqlite {
     connection: Connection,
     kind: Kind,
     /// Its database file.
     path: std::path::PathBuf,
+    /// The file it opened, which a file put in its place isn't.
+    file: same_file::Handle,
+    /// Its write-ahead log and the log's index as it made sure of the
+    /// store: a file put back without them has others, or none.
+    logs: Logs,
+}
+
+/// A store file's write-ahead log and the log's index, each as the file it
+/// is, if it is.
+type Logs = [Option<same_file::Handle>; 2];
+
+/// The logs of the store file at `path` as they are now.
+fn logs_of(path: &Path) -> Logs {
+    ["-wal", "-shm"].map(|suffix| {
+        let mut log = path.as_os_str().to_owned();
+        log.push(suffix);
+        same_file::Handle::from_path(log).ok()
+    })
 }
 
 impl Sqlite {
@@ -99,7 +121,7 @@ impl Sqlite {
     /// `committed_at` and at the version it expects, as a probe lays down a
     /// long record. A call appends one event in a transaction of its own.
     #[cfg(feature = "probe-fixtures")]
-    pub(super) fn append_history(
+    pub(in crate::drivers::store) fn append_history(
         &mut self,
         history: &[(Append<'_>, String)],
     ) -> Result<(), StoreError> {
@@ -137,19 +159,55 @@ impl Sqlite {
         let connection = Connection::open(path).map_err(|error| {
             StoreError::unavailable(format!("opening {}: {error}", path.display()))
         })?;
+        // Held for many calls, so each statement is prepared once.
+        connection.set_prepared_statement_cache_capacity(STATEMENTS);
+        let file = same_file::Handle::from_path(path).map_err(|error| {
+            StoreError::unavailable(format!("opening {}: {error}", path.display()))
+        })?;
         restrict(path)?;
         connection
             .busy_timeout(BUSY_TIMEOUT)
             .map_err(|error| database("setting the busy timeout", &error))?;
         crate::durable::sync_in_full(&connection)
             .map_err(|error| database("syncing in full", &error))?;
+        // What the person forgets is overwritten as it's removed, by every
+        // connection to their store alike.
+        if kind == Kind::Private {
+            connection
+                .pragma_update(None, "secure_delete", true)
+                .map_err(|error| database("overwriting what's removed", &error))?;
+        }
         let mut store = Self {
             connection,
             kind,
             path: path.to_path_buf(),
+            file,
+            logs: [None, None],
         };
         store.ensure_schema(path)?;
+        store.logs = logs_of(path);
         Ok(store)
+    }
+
+    /// Whether it's still the store it made sure of: its path names the file
+    /// and the logs it opened, a file put back by a copy keeping its own
+    /// but never theirs, and the file is still this kind of store at this
+    /// schema.
+    pub(super) fn stands(&mut self) -> bool {
+        let own = self.application_id();
+        same_file::Handle::from_path(&self.path).is_ok_and(|now| now == self.file)
+            && logs_of(&self.path) == self.logs
+            && self
+                .connection
+                .prepare_cached(
+                    "SELECT (SELECT application_id FROM pragma_application_id), \
+                     (SELECT user_version FROM pragma_user_version)",
+                )
+                .and_then(|mut statement| {
+                    statement
+                        .query_row([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+                })
+                .is_ok_and(|marked| marked == (own, SCHEMA_VERSION))
     }
 
     /// The id and digest of the event the store file at `path` holds under
@@ -195,19 +253,19 @@ impl Sqlite {
     /// parts, whole: its events, its keys and their search rows, in one
     /// transaction. What's removed is overwritten and the log checkpointed,
     /// so none of it stays in the file. The streams removed, in order.
-    pub(super) fn forget_streams_naming(&mut self, part: &str) -> Result<Vec<String>, StoreError> {
+    pub(in crate::drivers::store) fn forget_streams_naming(
+        &mut self,
+        part: &str,
+    ) -> Result<Vec<String>, StoreError> {
         const NAMES: &str = "instr(':' || stream || ':', ':' || ?1 || ':') > 0";
         let kind = self.kind;
-        self.connection
-            .pragma_update(None, "secure_delete", true)
-            .map_err(|error| database("overwriting what's removed", &error))?;
         let _open = crate::work_counts::OpenTransaction::begin();
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| database("starting to forget", &error))?;
         let streams = transaction
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT DISTINCT stream FROM store_events WHERE {NAMES} ORDER BY stream"
             ))
             .and_then(|mut statement| {
@@ -243,7 +301,10 @@ impl Sqlite {
 
     /// Every event of every stream `owner` keeps, by stream, key and
     /// version, and the store's position: the highest event row it holds.
-    pub(super) fn owned_events(&self, owner: &str) -> Result<(u64, Vec<KeyedEvent>), StoreError> {
+    pub(in crate::drivers::store) fn owned_events(
+        &self,
+        owner: &str,
+    ) -> Result<(u64, Vec<KeyedEvent>), StoreError> {
         let position = self
             .connection
             .query_row(
@@ -254,7 +315,7 @@ impl Sqlite {
             .map_err(|error| database("reading the store's position", &error))?;
         let mut statement = self
             .connection
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT stream, key, {EVENT_COLUMNS} FROM store_events WHERE substr(stream, 1, length(?1)) = ?1 ORDER BY stream, key, version"
             ))
             .map_err(|error| database("reading a package's streams", &error))?;
@@ -270,13 +331,13 @@ impl Sqlite {
     /// Every standing key of `stream`, by its newest event, oldest commit
     /// first, from the keys table's own index: the person's rules there,
     /// which a run reads whole as it starts.
-    pub(super) fn standing_keys(
+    pub(in crate::drivers::store) fn standing_keys(
         &self,
         stream: &str,
     ) -> Result<Vec<(String, EventRecord)>, StoreError> {
         let mut statement = self
             .connection
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT key, {EVENT_COLUMNS} FROM store_keys WHERE stream = ?1 AND standing = 1 ORDER BY committed_at ASC, key ASC"
             ))
             .map_err(|error| database("reading a stream's standing keys", &error))?;
@@ -286,9 +347,29 @@ impl Sqlite {
             .map_err(|error| database("reading a stream's standing keys", &error))
     }
 
+    /// Mark this connection, as only it is: a temporary table is its own.
+    #[cfg(test)]
+    pub(in crate::drivers::store) fn mark(&self) {
+        self.connection
+            .execute_batch("CREATE TEMP TABLE IF NOT EXISTS held_mark (n)")
+            .unwrap_or_default();
+    }
+
+    /// Whether this connection is one [`Self::mark`] marked.
+    #[cfg(test)]
+    pub(in crate::drivers::store) fn marked(&self) -> bool {
+        self.connection
+            .query_row(
+                "SELECT count(*) FROM temp.sqlite_schema WHERE name = 'held_mark'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .is_ok_and(|count| count == 1)
+    }
+
     /// The value of `pragma` on this store's connection.
     #[cfg(test)]
-    pub(super) fn pragma(&self, pragma: &str) -> i64 {
+    pub(in crate::drivers::store) fn pragma(&self, pragma: &str) -> i64 {
         self.connection
             .pragma_query_value(None, pragma, |row| row.get(0))
             .unwrap_or(-1)
@@ -375,7 +456,7 @@ pub(crate) struct Watched {
 
 impl Watched {
     /// Hold the store file at `path`.
-    pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
+    pub(super) fn open(path: &Path) -> Result<Self, StoreError> {
         let unavailable = |error: &dyn std::fmt::Display| {
             StoreError::unavailable(format!("opening {}: {error}", path.display()))
         };
@@ -501,7 +582,7 @@ impl Backend for Sqlite {
             .collect::<std::collections::BTreeSet<_>>();
         let named_elsewhere = {
             let mut statement = transaction
-                .prepare(
+                .prepare_cached(
                     "SELECT key, idempotency_key FROM store_events WHERE stream = ?1 AND (idempotency_key = ?2 OR (idempotency_key >= ?3 AND idempotency_key < ?4))",
                 )
                 .map_err(|error| database("reading the call's key", &error))?;
@@ -549,7 +630,7 @@ impl Backend for Sqlite {
         );
         let mut statement = self
             .connection
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|error| database("reading events", &error))?;
         let mut events = statement
             .query_map(
@@ -606,7 +687,7 @@ impl Backend for Sqlite {
         };
         let mut statement = self
             .connection
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|error| database("reading keys", &error))?;
         let mut rows = statement
             .query(rusqlite::params_from_iter(values.iter()))
@@ -699,7 +780,7 @@ impl Backend for Sqlite {
         values.push(SqlValue::Integer(integer(request.limit as u64 + 1)?));
         let mut statement = self
             .connection
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|error| database("searching keys", &error))?;
         let mut matches = statement
             .query_map(rusqlite::params_from_iter(values.iter()), |row| {
@@ -908,7 +989,7 @@ fn existing(
 /// its standing keys or the others when `by_standing`, after a cursor when it
 /// has one. It filters nothing else and limits nothing, so the listing that
 /// steps it sees every row it visits.
-pub(super) fn keys_query(by_standing: bool, after_cursor: bool) -> String {
+pub(in crate::drivers::store) fn keys_query(by_standing: bool, after_cursor: bool) -> String {
     let mut sql = format!("SELECT key, {EVENT_COLUMNS} FROM store_keys WHERE stream = ?");
     if by_standing {
         sql.push_str(" AND standing = ?");
@@ -923,7 +1004,7 @@ pub(super) fn keys_query(by_standing: bool, after_cursor: bool) -> String {
 /// The query a page of the keys a prefix begins steps, in key order, as a
 /// range on the keys table's primary key, after a cursor's key when it has
 /// one. Like [`keys_query`], it filters nothing else and limits nothing.
-pub(super) fn prefix_query(after_cursor: bool) -> String {
+pub(in crate::drivers::store) fn prefix_query(after_cursor: bool) -> String {
     let mut sql = format!(
         "SELECT key, {EVENT_COLUMNS} FROM store_keys WHERE stream = ? AND key >= ? AND key < ?"
     );

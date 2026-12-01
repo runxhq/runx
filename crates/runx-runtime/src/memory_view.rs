@@ -105,7 +105,8 @@ impl MemoryFile {
         if !self.path.exists() {
             return Ok(false);
         }
-        self.held = Some(Watched::open(&self.path).map_err(|error| error.to_string())?);
+        self.held =
+            Some(crate::drivers::store::observe(&self.path).map_err(|error| error.to_string())?);
         Ok(true)
     }
 }
