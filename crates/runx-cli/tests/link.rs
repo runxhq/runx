@@ -371,6 +371,34 @@ fn a_linked_client_can_wake_a_loop_after_simulation_advances() -> TestResult {
     exercised
 }
 
+/// A session the relay closes ends at runx: its server goes with what it
+/// watched, and runx says so, where before it ran on, told of every move,
+/// for as long as runx stayed on.
+#[test]
+fn a_session_the_relay_closes_ends_at_runx() -> TestResult {
+    let root = temp_root("runx-link-close");
+    let _on = AlwaysOn::of(&root);
+    fs::create_dir_all(&root)?;
+    let on = runx(&root, &["on", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let exercised = (|| -> TestResult {
+        let (socket, code) = linked(&root, &[])?;
+        let mut session = Session::open(socket, &code)?;
+        session.request("resources/subscribe", json!({"uri": "runx://loops"}))?;
+        session.request("resources/read", json!({"uri": "runx://loops"}))?;
+        send(&mut session.socket, json!({"close": "s1"}))?;
+        while next(&mut session.socket)? != json!({"close": "s1"}) {}
+        Ok(())
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert!(off.status.success());
+    exercised
+}
+
 #[test]
 fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> TestResult {
     let root = temp_root("runx-link");

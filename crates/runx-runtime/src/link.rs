@@ -660,6 +660,10 @@ impl Linked {
                     break;
                 }
             }
+            // The session closed: its server hears its input end, and ends
+            // with what it watched. The duplex ends only once shut, since its
+            // other half reads on until the server goes.
+            let _ = writes.shutdown().await;
         });
         tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(reads).lines();
