@@ -398,9 +398,9 @@ impl Why {
 
     fn words(self) -> &'static str {
         match self {
-            Self::NotKept => "not kept",
-            Self::ByDayOnly => "kept by UTC day only",
-            Self::NotByTheHour => "not kept by the hour",
+            Self::NotKept => "has no reading",
+            Self::ByDayOnly => "is counted by whole UTC day only",
+            Self::NotByTheHour => "has no hourly reading",
         }
     }
 }
@@ -522,13 +522,21 @@ fn standing(
     year: i16,
 ) -> (Option<f64>, String, String) {
     let named = |at: i64| day_words(at, civil(at).0 != year);
-    let unkept = || {
-        (
-            None,
-            format!("not kept at {} {} UTC", named(at), clock(at)),
-            String::new(),
-        )
+    let close = |at: i64| {
+        if at.rem_euclid(DAY) == 0 {
+            (
+                format!("at the close of {}", named(at - 1)),
+                format!("the close of {}", named(at - 1)),
+            )
+        } else {
+            (
+                format!("at {} {} UTC", named(at), clock(at)),
+                format!("{} {} UTC", named(at), clock(at)),
+            )
+        }
     };
+    // A moment nothing was kept for is said in the words a kept one would be.
+    let unkept = || (None, format!("no reading {}", close(at).0), String::new());
     let Some(held) = days.get(&start_of_day(at - 1)) else {
         return unkept();
     };
@@ -546,19 +554,6 @@ fn standing(
             "now".to_owned(),
         );
     }
-    let close = |at: i64| {
-        if at.rem_euclid(DAY) == 0 {
-            (
-                format!("at the close of {}", named(at - 1)),
-                format!("the close of {}", named(at - 1)),
-            )
-        } else {
-            (
-                format!("at {} {} UTC", named(at), clock(at)),
-                format!("{} {} UTC", named(at), clock(at)),
-            )
-        }
-    };
     let hourly = held
         .hours
         .get(key)

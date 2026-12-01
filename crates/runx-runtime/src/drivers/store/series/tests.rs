@@ -273,7 +273,7 @@ fn a_change_only_when_both_spans_are_kept_whole() {
     let words = first(&daily)["words"].as_str().unwrap().to_owned();
     assert!(
         words.starts_with("nothing kept for 29 Nov 12:00 to 30 Nov 10:00 UTC: ")
-            && words.contains("kept by UTC day only"),
+            && words.contains("is counted by whole UTC day only"),
         "{words}"
     );
 }

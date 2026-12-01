@@ -538,12 +538,19 @@ pub(super) fn said(value: &JsonValue) -> Said {
     }
 }
 
-/// A result as a line reads it, never as JSON: a text as it is, a list by
-/// how many it holds, and an object's fields as `name: value` in its order,
-/// each a text, a number or a yes or no as it is and a list by its count,
-/// an empty one or one that's an object left out, which its run's view
-/// holds whole.
+/// A result as a line reads it, never as JSON: what it `said`, when it
+/// says what it did in words, as an operation's `said` is its call's line;
+/// else a text as it is, a list by how many it holds, and an object's
+/// fields as `name: value` in its order, each a text, a number or a yes or
+/// no as it is and a list by its count, an empty one or one that's an object
+/// left out, which its run's view holds whole.
 fn in_words(value: &JsonValue) -> String {
+    if let JsonValue::Object(fields) = value
+        && let Some(JsonValue::String(said)) = fields.get("said")
+        && !said.trim().is_empty()
+    {
+        return said.clone();
+    }
     let counted = |items: &[JsonValue]| match items.len() {
         1 => "1 item".to_owned(),
         count => format!("{count} items"),
@@ -597,6 +604,11 @@ mod tests {
             in_words(&result),
             "note: Sam wrote: invoice 1042 is overdue.; count: 2; findings: 2 items"
         );
+        // One that says what it did is said by that, whatever else it holds.
+        let said = serde_json::from_value(serde_json::json!({
+            "measured": ["2026-11-30"], "said": "Measured 30 Nov, every source read.",
+        }))?;
+        assert_eq!(in_words(&said), "Measured 30 Nov, every source read.");
         Ok(())
     }
 
