@@ -1223,7 +1223,8 @@ methods:
         let inspected = super::inspect_skill_package(&root, None, Some(&env))?;
         let package = crate::load_validated_skill_package(&root)?
             .package
-            .package_digest;
+            .package_digest
+            .clone();
         let subject = root.to_string_lossy();
         let packaged = crate::registry::prepare_registry_publish_package(
             crate::registry::RegistryPublishPackageRequest {

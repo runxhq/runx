@@ -557,6 +557,13 @@ impl<'a> ClosureInspector<'a> {
         self.inspect_root_method_accumulator(method).map(weigh)
     }
 
+    /// Every package this walk read: its root, and each a reference reached.
+    pub(crate) fn packages_read(&self) -> Vec<Arc<LoadedSkillPackage>> {
+        std::iter::once(Arc::clone(&self.root))
+            .chain(self.reached.values().map(|(loaded, _)| Arc::clone(loaded)))
+            .collect()
+    }
+
     fn connector_scope(
         &mut self,
         package_root: &Path,

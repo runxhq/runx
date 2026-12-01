@@ -57,6 +57,25 @@ use steps::WorkflowExecution;
 
 pub const RUNX_RUN_ID_ENV: &str = "RUNX_RUN_ID";
 
+/// `env` as its workspace gives it, without what a run adds to its skill's
+/// environment for itself alone: its id and its prepared context. No package
+/// a run binds and no weighing of a workspace's skills reads those, so what
+/// this process holds for an environment is held across its runs, never once
+/// for each run.
+pub(crate) fn workspace_env(
+    env: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    const RUN_ONLY: [&str; 3] = [
+        RUNX_RUN_ID_ENV,
+        super::prepared_skill::PREPARED_CONTEXT_DIGEST_ENV,
+        super::prepared_skill::PREPARED_ARTIFACT_GUARDS_ENV,
+    ];
+    env.iter()
+        .filter(|(key, _)| !RUN_ONLY.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
 /// One crash model for workflow steps and turn calls: what reaches the world
 /// (an operation, a native tool, a trusted host process) is claimed before it
 /// runs, so one that never settles waits on its retry instead of running
@@ -506,7 +525,7 @@ impl RuntimeOptions {
         };
         let admitted = admitted.get(directory)?;
         let current = crate::load_validated_skill_package(directory)
-            .map(|current| current.package.package_digest);
+            .map(|current| current.package.package_digest.clone());
         if current.as_deref().ok() == Some(admitted.package.package_digest.as_str()) {
             return Ok(());
         }

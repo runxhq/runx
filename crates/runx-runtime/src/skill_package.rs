@@ -45,11 +45,13 @@ pub struct LoadedSkillPackage {
     pub directory: PathBuf,
     pub package_root: PathBuf,
     pub profile_path: Option<String>,
-    pub package: ValidatedSkillPackage,
+    /// The package as validated, shared by every holder of this load: a
+    /// loaded package never changes, so a copy of it is never made.
+    pub package: Arc<ValidatedSkillPackage>,
     /// Exact packet schema documents admitted for packet-valued inputs. Inspection
     /// and publication reuse these bytes instead of rereading mutable files.
     pub(crate) resolved_input_packet_schemas:
-        BTreeMap<runx_contracts::PacketId, crate::packet_schemas::PacketSchemaEntry>,
+        Arc<BTreeMap<runx_contracts::PacketId, crate::packet_schemas::PacketSchemaEntry>>,
     /// For a package a kept closure gives, the signature kept with its bytes,
     /// when it carried one: its identity is verified against these bytes,
     /// never against what's on disk now (E5).
@@ -239,6 +241,13 @@ fn verify_binding(
     })
 }
 
+/// Let go of the weighings and bindings no read asked for since the sweep
+/// before.
+pub(crate) fn sweep_held() {
+    weighed::sweep();
+    held::sweep();
+}
+
 pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, RuntimeError> {
     let unresolved_directory = resolve_skill_package_directory(path)?;
     // Runtime-owned package identity is absolute. Keeping caller-relative paths
@@ -279,8 +288,8 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         directory,
         package_root,
         profile_path,
-        package,
-        resolved_input_packet_schemas,
+        package: Arc::new(package),
+        resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
         kept_signature: None,
     };
     // Kept only when nothing moved while it was read: a file written between
@@ -341,8 +350,8 @@ pub(crate) fn own_loaded(
         package_root: directory.clone(),
         directory,
         profile_path,
-        package,
-        resolved_input_packet_schemas,
+        package: Arc::new(package),
+        resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
         kept_signature: None,
     })
 }
@@ -646,9 +655,19 @@ pub(crate) fn read_tool_package(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>,
 pub(crate) fn discover_workspace_skill_package_dirs(
     root: &Path,
 ) -> Result<Vec<PathBuf>, RuntimeError> {
+    discover_workspace_skill_packages(root).map(|(packages, _)| packages)
+}
+
+/// The skill packages the workspace at `root` holds, and every directory
+/// finding them listed: what says, without reading a package, that one came
+/// or went.
+pub(crate) fn discover_workspace_skill_packages(
+    root: &Path,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), RuntimeError> {
     let skills_root = root.join("skills");
     let mut directories = Vec::new();
-    collect_skill_package_roots(&skills_root, &mut directories)?;
+    let mut listed = Vec::new();
+    collect_skill_package_roots(&skills_root, &mut directories, &mut listed)?;
     if root.join("SKILL.md").is_file()
         && (!skills_root.is_dir() || root.join(runx_parser::PROFILE_FILE).is_file())
     {
@@ -656,13 +675,15 @@ pub(crate) fn discover_workspace_skill_package_dirs(
     }
     directories.sort();
     directories.dedup();
-    Ok(directories)
+    Ok((directories, listed))
 }
 
 fn collect_skill_package_roots(
     directory: &Path,
     packages: &mut Vec<PathBuf>,
+    listed: &mut Vec<PathBuf>,
 ) -> Result<(), RuntimeError> {
+    listed.push(directory.to_path_buf());
     let entries = read_dir_sorted(directory)?;
     if entries
         .iter()
@@ -688,7 +709,7 @@ fn collect_skill_package_roots(
                 ".git" | ".runx" | "node_modules" | "target" | "fixtures"
             )
         {
-            collect_skill_package_roots(&entry.path, packages)?;
+            collect_skill_package_roots(&entry.path, packages, listed)?;
         }
     }
     Ok(())

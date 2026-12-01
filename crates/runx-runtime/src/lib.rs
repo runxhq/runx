@@ -32,6 +32,7 @@ pub mod execution;
 mod execution_environment;
 pub mod failure;
 mod filesystem;
+mod holds;
 pub mod host;
 mod hosted_api;
 mod http;
@@ -202,7 +203,6 @@ pub use kernel::connectors::view::{
 };
 pub use kernel::connectors::{
     ConnectorOrigin, ConnectorRegistryError, ConnectorScope, LoadedConnector, OperationDigests,
-    sweep_parsed_manifests,
 };
 pub use kernel::instances::{InstanceError, InstanceRecord, Instances};
 pub use kernel::operation::feed::{
@@ -312,4 +312,13 @@ pub(crate) fn mint_id(prefix: &str) -> Result<String, ()> {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     ))
+}
+
+/// Let go of what this process holds of what it derived and no read asked
+/// for since the sweep before: parsed manifests, the copies of runx's own
+/// connectors, workspaces' weighed skills and held bindings. A host that runs
+/// for long calls it as it lets go of what else it holds.
+pub fn sweep_held() {
+    kernel::connectors::sweep();
+    skill_package::sweep_held();
 }

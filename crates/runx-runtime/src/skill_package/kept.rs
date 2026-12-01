@@ -383,8 +383,8 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 directory: kept.directory,
                 package_root: kept.package_root,
                 profile_path: kept.profile_path,
-                package,
-                resolved_input_packet_schemas,
+                package: Arc::new(package),
+                resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
                 kept_signature,
             }),
         );

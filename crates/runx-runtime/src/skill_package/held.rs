@@ -7,9 +7,8 @@
 //! their listings. So the wake, the run and a child that bind the same method
 //! bind it once, and a message's binding is a lookup.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::{ExecutionBinding, LoadedSkillPackage, PackageStamp, kept::Pins};
 
@@ -36,10 +35,12 @@ pub(super) enum Read {
         from: PathBuf,
         root: Option<PathBuf>,
     },
+    /// One file, by its stamp: none of it while it isn't there.
+    File { path: PathBuf, stamp: PackageStamp },
 }
 
 impl Read {
-    fn stands(&self) -> bool {
+    pub(super) fn stands(&self) -> bool {
         match self {
             Self::Package {
                 root,
@@ -59,6 +60,9 @@ impl Read {
             Self::Plugin { from, root } => {
                 crate::kernel::connectors::plugin_root(from).ok().as_ref() == Some(root)
             }
+            Self::File { path, stamp } => {
+                super::file_stamp(path).ok().flatten().as_ref() == Some(stamp)
+            }
         }
     }
 }
@@ -66,20 +70,20 @@ impl Read {
 /// The digests a binding was pinned to, as it's kept.
 type Pinned = (Option<String>, Option<String>, Option<String>);
 
-struct Held {
-    env: BTreeMap<String, String>,
-    project: PathBuf,
-    root_digest: String,
-    pinned: Pinned,
-    binding: ExecutionBinding,
-    read: Vec<Read>,
-}
+/// Whose binding it is: its root's directory and method, the workspace's
+/// environment ([`crate::execution::engine::workspace_env`]), its project
+/// and its pins. One binding is held for each; a newer replaces it.
+type Key = (PathBuf, String, BTreeMap<String, String>, PathBuf, Pinned);
 
-type Key = (PathBuf, String);
+/// A binding as held: the digest of the root it was made from, the binding,
+/// and what it read.
+type Held = (String, ExecutionBinding, Vec<Read>);
 
-fn held() -> &'static Mutex<HashMap<Key, Vec<Held>>> {
-    static HELD: OnceLock<Mutex<HashMap<Key, Vec<Held>>>> = OnceLock::new();
-    HELD.get_or_init(Mutex::default)
+static HELD: crate::holds::Holds<Key, Held> = crate::holds::Holds::new();
+
+/// Let go of every binding no run asked for since the sweep before.
+pub(crate) fn sweep() {
+    HELD.sweep();
 }
 
 fn pinned(pins: Pins<'_>) -> Pinned {
@@ -87,6 +91,22 @@ fn pinned(pins: Pins<'_>) -> Pinned {
         pins.package_digest.map(str::to_owned),
         pins.closure_digest.map(str::to_owned),
         pins.bundled.map(str::to_owned),
+    )
+}
+
+fn key(
+    root: &LoadedSkillPackage,
+    method: &str,
+    env: &BTreeMap<String, String>,
+    project: &Path,
+    pins: Pins<'_>,
+) -> Key {
+    (
+        root.directory.clone(),
+        method.to_owned(),
+        crate::execution::engine::workspace_env(env),
+        project.to_path_buf(),
+        pinned(pins),
     )
 }
 
@@ -99,22 +119,8 @@ pub(super) fn binding(
     project: &Path,
     pins: Pins<'_>,
 ) -> Option<ExecutionBinding> {
-    let pinned = pinned(pins);
-    let held = held().lock().unwrap_or_else(PoisonError::into_inner);
-    let found = held
-        .get(&(root.directory.clone(), method.to_owned()))?
-        .iter()
-        .find(|held| {
-            held.root_digest == root.package.package_digest
-                && held.pinned == pinned
-                && held.project == project
-                && held.env == *env
-        })?;
-    found
-        .read
-        .iter()
-        .all(Read::stands)
-        .then(|| found.binding.clone())
+    let (root_digest, binding, read) = HELD.get(&key(root, method, env, project, pins))?;
+    (root_digest == root.package.package_digest && read.iter().all(Read::stands)).then_some(binding)
 }
 
 /// The directories any binding in `env`'s project reads beside its packages:
@@ -146,42 +152,60 @@ pub(super) fn hold(
     let Some(read) = what_it_read(binding, env, paths, before) else {
         return;
     };
-    let project = paths.project();
-    let pinned = pinned(pins);
-    let mut held = held().lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = held
-        .entry((root.directory.clone(), method.to_owned()))
-        .or_default();
-    // One binding a method, env, project and pins: a newer replaces it.
-    kept.retain(|held| !(held.pinned == pinned && held.project == project && held.env == *env));
-    kept.push(Held {
-        env: env.clone(),
-        project: project.to_path_buf(),
-        root_digest: root.package.package_digest.clone(),
-        pinned,
-        binding: binding.clone(),
-        read,
-    });
+    HELD.hold(
+        key(root, method, env, paths.project(), pins),
+        (root.package.package_digest.clone(), binding.clone(), read),
+    );
 }
 
-/// What `binding` read that can change: every package it binds that isn't
-/// runx's own, as the stamp its bytes were read under; the plugin each
-/// unbundled package's connector scope found, and what its `connectors/`
-/// lists; and the listings in `before`, none of which moved since. None when
-/// any of it can't be stamped, or moved while the binding was made.
+/// What `binding` read that can change: what its packages read
+/// ([`packages_read`]), and the listings in `before`, none of which moved
+/// since. None when any of it can't be stamped, or moved while the binding
+/// was made.
 fn what_it_read(
     binding: &ExecutionBinding,
     env: &BTreeMap<String, String>,
     paths: &crate::RunxPaths,
     before: Vec<Read>,
 ) -> Option<Vec<Read>> {
-    fn once(read: &mut Vec<Read>, found: Read) {
+    let mut read = packages_read(binding.packages.packages.values().map(AsRef::as_ref), env)?;
+    // A closure of runx's own skills alone resolved nothing in the project's
+    // skills: only its connectors bear on it.
+    let all_own = read
+        .iter()
+        .all(|read| !matches!(read, Read::Package { .. }));
+    let connectors = paths.added_connectors();
+    for listing in before {
+        let Read::Listing { dir, .. } = &listing else {
+            continue;
+        };
+        if all_own && *dir != connectors {
+            continue;
+        }
+        if !listing.stands() {
+            return None;
+        }
+        read.push(listing);
+    }
+    Some(read)
+}
+
+/// What reading `packages` rests on that can change: each that isn't runx's
+/// own, as the stamp its bytes were read under, which still stands; and the
+/// plugin each unbundled one's connector scope found, with what its
+/// `connectors/` lists. None when any of it can't be stamped, or moved since
+/// it was read.
+pub(super) fn packages_read<'a>(
+    packages: impl IntoIterator<Item = &'a LoadedSkillPackage>,
+    env: &BTreeMap<String, String>,
+) -> Option<Vec<Read>> {
+    let mut read = Vec::new();
+    let mut once = |found: Read| {
         if !read.contains(&found) {
             read.push(found);
         }
-    }
-    let mut read = Vec::new();
-    for package in binding.packages.packages.values() {
+    };
+    for package in packages {
         let own = super::own_package(&package.directory).is_some();
         if !own {
             // The stamp its bytes were read under, which still stands.
@@ -192,7 +216,7 @@ fn what_it_read(
             let signature =
                 super::file_stamp(&package.package_root.join(crate::registry::SIGNATURE_FILE))
                     .ok()??;
-            read.push(Read::Package {
+            once(Read::Package {
                 root: package.package_root.clone(),
                 files,
                 signature,
@@ -215,40 +239,21 @@ fn what_it_read(
         if let Some(root) = &root {
             let dir = root.join("connectors");
             let stamp = super::listing_stamp(&dir, 3).ok()??;
-            once(
-                &mut read,
-                Read::Listing {
-                    dir,
-                    depth: 3,
-                    stamp,
-                },
-            );
+            once(Read::Listing {
+                dir,
+                depth: 3,
+                stamp,
+            });
         }
-        once(&mut read, Read::Plugin { from, root });
-    }
-    // A closure of runx's own skills alone resolved nothing in the project's
-    // skills: only its connectors bear on it.
-    let all_own = read
-        .iter()
-        .all(|read| !matches!(read, Read::Package { .. }));
-    let connectors = paths.added_connectors();
-    for listing in before {
-        let Read::Listing { dir, .. } = &listing else {
-            continue;
-        };
-        if all_own && *dir != connectors {
-            continue;
-        }
-        if !listing.stands() {
-            return None;
-        }
-        read.push(listing);
+        once(Read::Plugin { from, root });
     }
     Some(read)
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
@@ -264,6 +269,63 @@ mod tests {
                 "schema: runx.connector.v1\nname: acme-weather\ntitle: Acme\ndescription: {description}\nauth: {{none: {{}}}}\nplacements: {{local: {{auth: [none]}}}}\noperations:\n  record.read:\n    description: Read a record.\n    verb: read\n    scopes: [record.read]\n    target: {{template: \"acme://records\"}}\n"
             ),
         )
+    }
+
+    /// A binding made for one run is the next run's: what a run adds to its
+    /// environment for itself alone never keys what's held, so a load step
+    /// in each run binds once, and a process that runs for long holds one
+    /// binding however many runs it drove.
+    #[test]
+    fn a_binding_is_held_across_runs_whatever_their_own_ids() {
+        let test = concat!(
+            module_path!(),
+            "::a_binding_is_held_across_runs_whatever_their_own_ids"
+        );
+        let walks = crate::work_counts::alone(test, || {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            connector(&root.join("work/connectors"), "Near.").unwrap();
+            let skill = root.join("work/skills/forecast");
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: forecast\ndescription: Read the forecast.\n---\n\nRead.\n",
+            )
+            .unwrap();
+            fs::write(
+                skill.join("run.yaml"),
+                "minimum_runx: 0.12.0\nmethods:\n  read:\n    steps:\n      - id: read\n        operation: acme-weather/record.read\n        inputs: {}\n",
+            )
+            .unwrap();
+            let paths_env = BTreeMap::from([
+                (
+                    "RUNX_HOME".to_owned(),
+                    root.join("home").display().to_string(),
+                ),
+                (
+                    "RUNX_CWD".to_owned(),
+                    root.join("work").display().to_string(),
+                ),
+                (
+                    "RUNX_PROJECT_DIR".to_owned(),
+                    root.join("project").display().to_string(),
+                ),
+            ]);
+            let paths = crate::RunxPaths::resolve(&paths_env, &root.join("work"));
+            let bind = |run: &str| {
+                let mut env = paths_env.clone();
+                env.insert(crate::RUNX_RUN_ID_ENV.to_owned(), run.to_owned());
+                let before = crate::work_counts::snapshot().closure_walks;
+                package(&skill, paths.project(), Pins::default())
+                    .unwrap()
+                    .bind("read", &env, &paths, Pins::default())
+                    .unwrap();
+                crate::work_counts::snapshot().closure_walks - before
+            };
+            vec![bind("run_one"), bind("run_two"), bind("run_three")]
+        });
+        assert!(walks[0] > 0, "the first run binds: {walks:?}");
+        assert_eq!(&walks[1..], [0, 0], "each later run is given it: {walks:?}");
     }
 
     /// A held binding stands only while its connector scope would find the
