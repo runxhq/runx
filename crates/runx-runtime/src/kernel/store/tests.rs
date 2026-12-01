@@ -966,3 +966,103 @@ fn the_store_syncs_its_commits_and_checkpoints_with_the_full_flush() {
         assert_eq!(on, 1, "{pragma}");
     }
 }
+
+/// Heads laid down straight in the store, `stream`'s `count` of them, the
+/// `n`th committed `n`th and advanced `n` seconds into 2026.
+fn heads(store: &KernelStore, stream: &str, count: u32) {
+    store
+        .lock()
+        .execute(
+            "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < ?2)
+             INSERT INTO kernel_keys
+             SELECT ?1, 'run-' || n, 1, 'started', '',
+                    strftime('%Y-%m-%dT%H:%M:%fZ', 1767225600 + n, 'unixepoch'), n FROM n",
+            rusqlite::params![stream, count],
+        )
+        .unwrap();
+}
+
+/// A listing back to a time pages through the heads that advanced since
+/// it, newest commit first, from the first commit of any of them: a head a
+/// writer stamped before the time it committed after is passed over, and a
+/// time no head advanced since lists none.
+#[test]
+fn a_listing_back_to_a_time_reads_the_heads_from_the_first_that_moved_since() {
+    let (_root, store) = store();
+    heads(&store, Ledger::KIND, 10);
+    // Stamped at the third second, committed eighth.
+    store
+        .lock()
+        .execute(
+            "UPDATE kernel_keys SET updated_at = '2026-01-01T00:00:03.000Z' WHERE key = 'run-8'",
+            [],
+        )
+        .unwrap();
+    let since = store
+        .moved_since::<Ledger>("2026-01-01T00:00:05.000Z")
+        .unwrap();
+    assert_eq!(since.from, Some(5));
+    let mut listed = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store
+            .recent_heads::<Ledger>(cursor.as_ref(), 2, Some(&since), false)
+            .unwrap();
+        let Some(last) = page.last().cloned() else {
+            break;
+        };
+        listed.extend(page.into_iter().map(|head| head.sequence));
+        cursor = Some(last);
+    }
+    assert_eq!(listed, [10, 9, 7, 6, 5]);
+    let none = store
+        .moved_since::<Ledger>("2026-01-02T00:00:00.000Z")
+        .unwrap();
+    assert_eq!(none.from, None);
+    assert!(
+        store
+            .recent_heads::<Ledger>(None, 2, Some(&none), false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A page of heads is one range of them by commit: the last page of a long
+/// history costs what the first does, and a listing back to a time reads no
+/// head before the first that moved since it.
+#[test]
+fn a_page_of_heads_costs_the_same_however_deep_or_far_back() {
+    use rusqlite::StatementStatus;
+    let (_root, store) = store();
+    heads(&store, Ledger::KIND, 20_000);
+    let page_work = |from: i64, before: i64, since: Option<&str>| {
+        let connection = store.lock();
+        let mut statement = connection.prepare(RECENT_HEADS).unwrap();
+        let rows = statement
+            .query_map(
+                rusqlite::params![Ledger::KIND, from, before, false, since, 200],
+                |row| row.get::<_, i64>(4),
+            )
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        (rows.len(), statement.get_status(StatementStatus::VmStep))
+    };
+    let (first, first_work) = page_work(0, i64::MAX, None);
+    let (last, last_work) = page_work(0, 201, None);
+    assert_eq!((first, last), (200, 200));
+    assert_eq!(last_work, first_work, "the last page walks no newer head");
+    let since = store
+        .moved_since::<Ledger>("2026-01-01T05:30:00.000Z")
+        .unwrap();
+    let from = i64::try_from(since.from.unwrap()).unwrap();
+    let (back, back_work) = page_work(from, i64::MAX, Some(since.at));
+    assert_eq!(back, 200);
+    assert!(
+        back_work <= first_work * 2,
+        "{back_work} against {first_work}"
+    );
+    let (rest, rest_work) = page_work(from, from + 50, Some(since.at));
+    assert_eq!(rest, 50);
+    assert!(rest_work < first_work, "the history before is never read");
+}

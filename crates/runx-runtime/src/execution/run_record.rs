@@ -4617,6 +4617,10 @@ pub fn list_runs(
     let open = state
         .as_deref()
         .is_some_and(|state| matches!(state, "paused" | "running" | "stopped"));
+    let moved = match scanned_back_to.as_deref() {
+        Some(at) if !open => Some(read.moved_since::<RunEvent>(at)?),
+        _ => None,
+    };
     let mut runs = Vec::new();
     let mut unreadable = Vec::new();
     let mut cursor: Option<Head> = None;
@@ -4627,12 +4631,8 @@ pub fn list_runs(
             (heads, true)
         } else {
             // Child runs share the kind; they are listed through their parent.
-            let heads = read.recent_heads::<RunEvent>(
-                cursor.as_ref(),
-                RUN_PAGE,
-                scanned_back_to.as_deref(),
-                true,
-            )?;
+            let heads =
+                read.recent_heads::<RunEvent>(cursor.as_ref(), RUN_PAGE, moved.as_ref(), true)?;
             let exhausted = heads.len() < RUN_PAGE;
             (heads, exhausted)
         };

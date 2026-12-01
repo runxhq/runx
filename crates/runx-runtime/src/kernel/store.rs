@@ -225,6 +225,14 @@ pub struct Head {
     pub sequence: u64,
 }
 
+/// Where a listing of heads back to a time begins: the time, and the first
+/// commit of any head that advanced at or after it, none when none did.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MovedSince<'a> {
+    at: &'a str,
+    from: Option<u64>,
+}
+
 /// One event of a stream tree: the stream it's in, and its place in the
 /// store's commit order.
 #[derive(Clone, Debug, PartialEq)]
@@ -901,6 +909,15 @@ impl KernelStore {
     }
 }
 
+/// A page of one kind's heads, newest commit first: one range of the heads
+/// by commit, from `?2` to before `?3`, whatever filters it.
+const RECENT_HEADS: &str = "
+SELECT key, version, event_type, updated_at, sequence
+  FROM kernel_keys INDEXED BY kernel_keys_recent
+ WHERE stream = ?1 AND sequence >= ?2 AND sequence < ?3
+   AND (?4 = 0 OR instr(key, '/') = 0) AND (?5 IS NULL OR updated_at >= ?5)
+ ORDER BY sequence DESC LIMIT ?6";
+
 const OPEN_RUN_HEADS: &str = "
 SELECT head.key, head.version, head.event_type, head.updated_at, head.sequence
   FROM kernel_keys AS head INDEXED BY kernel_open_runs
@@ -1177,40 +1194,69 @@ pub(crate) trait Source {
         self.read_range(E::KIND, key, after, Some(limit))
     }
 
+    /// Where a listing of one kernel kind's heads back to `at`, a time as
+    /// the store writes one, begins: the first commit of any head that
+    /// advanced at or after it, read from the heads by when they advanced.
+    /// Not every head after that commit advanced since `at`, since a writer
+    /// stamps its time before it commits.
+    fn moved_since<'a, E: StreamEvent>(
+        &self,
+        at: &'a str,
+    ) -> Result<MovedSince<'a>, KernelStoreError> {
+        let from = self
+            .connection()?
+            .cached_row(
+                "SELECT MIN(sequence) FROM kernel_keys INDEXED BY kernel_keys_moved
+                  WHERE stream = ?1 AND updated_at >= ?2",
+                params![E::KIND, at],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .map_err(|source| {
+                self.store()
+                    .database("finding the heads moved since", source)
+            })?;
+        crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        Ok(MovedSince {
+            at,
+            from: from.map(|sequence| sequence as u64),
+        })
+    }
+
     /// Stream heads of one kernel kind, its root streams alone when `roots`
     /// says so, their keys holding no `/`: most recently advanced first by the
     /// store's commit order, strictly before the `before` head when one is
-    /// given, and only those advanced at or after `since`, a time as the store
-    /// writes one, when it's given, so a listing back to a time reads the heads
-    /// since it and no row before. Heads advanced in one instant still page
-    /// once each.
+    /// given, and only those advanced since a time when `since` gives one,
+    /// reading from the first commit of any of them and no row before. Each
+    /// page is one range of the heads by commit, however deep the cursor.
+    /// Heads advanced in one instant still page once each.
     fn recent_heads<E: StreamEvent>(
         &self,
         before: Option<&Head>,
         limit: usize,
-        since: Option<&str>,
+        since: Option<&MovedSince<'_>>,
         roots: bool,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        let from = match since {
+            Some(MovedSince { from: None, .. }) => return Ok(Vec::new()),
+            Some(MovedSince {
+                from: Some(from), ..
+            }) => *from as i64,
+            None => 0,
+        };
         let connection = self.connection()?;
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT key, version, event_type, updated_at, sequence FROM kernel_keys
-                 WHERE stream = ?1 AND (?5 = 0 OR instr(key, '/') = 0)
-                   AND (?2 IS NULL OR sequence < ?2) AND (?4 IS NULL OR updated_at >= ?4)
-                 ORDER BY sequence DESC LIMIT ?3",
-            )
-            .map_err(|source| {
-                self.store()
-                    .database("preparing a recent head listing", source)
-            })?;
+        let mut statement = connection.prepare_cached(RECENT_HEADS).map_err(|source| {
+            self.store()
+                .database("preparing a recent head listing", source)
+        })?;
         statement
             .query_map(
                 params![
                     E::KIND,
-                    before.map(|head| head.sequence as i64),
+                    from,
+                    before.map_or(i64::MAX, |head| head.sequence as i64),
+                    roots,
+                    since.map(|since| since.at),
                     limit.min(1000) as i64,
-                    since,
-                    roots
                 ],
                 head_row,
             )

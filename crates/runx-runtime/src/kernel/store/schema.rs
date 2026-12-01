@@ -36,11 +36,16 @@ const EARLIEST_CARRIED: i64 = 6;
 /// less often. SQLite still checkpoints when the last connection closes.
 const WAL_CHECKPOINT_FRAMES: u32 = 16 * 1024;
 
-/// A projection of the existing heads. The runtime still judges a run from
-/// its record, including when an answer has advanced its head.
-const OPEN_RUN_INDEX: &str = "
+/// Projections of the existing heads, which a store from before them gains
+/// as it opens. The open runs: the runtime still judges a run from its
+/// record, including when an answer has advanced its head. And each
+/// stream's heads by when they last advanced, with their commit, so a
+/// listing back to a time begins at the first commit of any head that
+/// advanced since it, and reads no head before.
+const HEAD_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS kernel_open_runs ON kernel_keys (sequence, key)
  WHERE stream = 'run' AND instr(key, '/') = 0 AND event_type <> 'sealed';
+CREATE INDEX IF NOT EXISTS kernel_keys_moved ON kernel_keys (stream, updated_at, sequence);
 ";
 
 /// `sequence` is the store's commit order: one number per event across every
@@ -130,19 +135,20 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
         .pragma_update(None, "synchronous", "FULL")
         .map_err(database("requiring durable commits"))?;
     crate::durable::sync_in_full(&connection).map_err(database("syncing in full"))?;
-    // A current-format store from before the index keeps its events and its
-    // version. SQLite builds the index atomically from the existing heads.
+    // A current-format store from before an index keeps its events and its
+    // version. SQLite builds each index atomically from the existing heads.
     let indexed: bool = connection
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'kernel_open_runs' AND type = 'index')",
+            "SELECT count(*) = 2 FROM sqlite_schema
+              WHERE type = 'index' AND name IN ('kernel_open_runs', 'kernel_keys_moved')",
             [],
             |row| row.get(0),
         )
-        .map_err(database("checking the open-run index"))?;
+        .map_err(database("checking the head indexes"))?;
     if !indexed {
         connection
-            .execute_batch(OPEN_RUN_INDEX)
-            .map_err(database("indexing open runs"))?;
+            .execute_batch(HEAD_INDEXES)
+            .map_err(database("indexing the heads"))?;
     }
     Ok(connection)
 }
@@ -349,8 +355,8 @@ fn initialize(connection: &mut Connection, path: &Path) -> Result<Marks, KernelS
         .execute_batch(SCHEMA)
         .map_err(database("creating the schema"))?;
     transaction
-        .execute_batch(OPEN_RUN_INDEX)
-        .map_err(database("indexing open runs"))?;
+        .execute_batch(HEAD_INDEXES)
+        .map_err(database("indexing the heads"))?;
     transaction
         .pragma_update(None, "application_id", APPLICATION_ID)
         .map_err(database("marking the store"))?;
