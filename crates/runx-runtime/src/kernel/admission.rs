@@ -1828,6 +1828,9 @@ fn exact_setup(
     if !limit_to_stated_grant(&mut setup, evaluation.run_authority, reason) {
         return None;
     }
+    if let Some(declared) = &evaluation.step.declared {
+        serve_the_whole_use(&mut setup, connector, &declared.operations);
+    }
     let (cwd, env) = (evaluation.context.cwd, evaluation.context.env);
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
     setup.skill_scope = evaluation.chain.last().map(|link| paths.named(&link.root));
@@ -1893,6 +1896,25 @@ fn limit_to_stated_grant(
     true
 }
 
+/// Every operation of one declared use runs under the use's one selection,
+/// so what's set up for any of them is asked to serve the scopes of each:
+/// set up for one alone, it would stand in for the others and fail them,
+/// and setting up for those would fail this one again.
+fn serve_the_whole_use(
+    setup: &mut runx_contracts::admission::ConnectorSetupRequirement,
+    connector: &LoadedConnector,
+    operations: &[OperationName],
+) {
+    setup.scopes.extend(
+        operations
+            .iter()
+            .filter_map(|operation| connector.operation(operation.as_str()))
+            .flat_map(|(_, spec, _)| spec.scopes.iter().cloned()),
+    );
+    setup.scopes.sort();
+    setup.scopes.dedup();
+}
+
 fn setup_candidates(
     setup: &mut runx_contracts::admission::ConnectorSetupRequirement,
     context: Context<'_>,
@@ -1923,6 +1945,24 @@ fn setup_candidates(
         ..UseOptions::default()
     };
     if let Ok(records) = context.instances.list() {
+        // The keys this connector's instances already read, for a credential this use can bind.
+        let mut stored = records
+            .iter()
+            .filter(|record| !record.revoked && record.instance.connector == connector.name)
+            .filter_map(|record| match &record.instance.authority {
+                InstanceAuthority::Secret { credential, secret, .. }
+                    if setup.choices.iter().any(|choice| matches!(choice,
+                        runx_contracts::admission::ConnectorSetupChoice::BindCredential { credential: offered, .. }
+                            if offered == credential)) =>
+                {
+                    Some(secret.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        stored.sort();
+        stored.dedup();
+        setup.stored = stored;
         setup.instances = records
             .into_iter()
             .filter_map(|record| {
@@ -2148,6 +2188,7 @@ fn readiness(
         if !limit_to_stated_grant(&mut setup, authority, reason) {
             return None;
         }
+        serve_the_whole_use(&mut setup, &connector, &requirement.operations);
         setup
             .uses
             .push(connection_use(run_id, requirement_key, &connector));

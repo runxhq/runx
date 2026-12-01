@@ -612,6 +612,10 @@ export type ConnectionContract = {
   readonly instance: string;
   /** The loops whose skill may call its connector, its child skills' included. */
   readonly loops?: readonly string[];
+  /** Who it acts as, as runx names it: a stored key or a variable on the host by its name, or a provider account. */
+  readonly principal: string;
+  /** What the person granted it, where they chose: none says everything its authority can serve. */
+  readonly scopes?: readonly string[];
   /** Whether it's the connector's default here. */
   readonly selected: boolean;
   readonly workspace: string;
@@ -805,6 +809,8 @@ export type ConnectorSetupRequirementContract = {
   readonly scopes: readonly string[];
   /** The package scope in which this connector resolved, when acting from a skill. */
   readonly skill_scope?: string;
+  /** The keys the runx host already holds for this connector's credential, by the names they're stored under: one its instances bound before is offered to bind again for everything this use asks, so nobody types its name. */
+  readonly stored?: readonly string[];
   /** The operation's exact rendered target, when it is known at launch. */
   readonly target?: string;
   /** Stable requirement addresses under the subject's pinned method or feed. */

@@ -166,9 +166,16 @@ pub struct Connection {
     pub workspace: NonEmptyString,
     pub connector: NonEmptyString,
     pub instance: NonEmptyString,
+    /// Who it acts as, as runx names it: a stored key or a variable on the
+    /// host by its name, or a provider account.
+    pub principal: NonEmptyString,
     /// The provider account it acts as, pinned when it was confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// What the person granted it, where they chose: none says everything its
+    /// authority can serve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<NonEmptyString>,
     /// Whether it's the connector's default here.
     pub selected: bool,
     /// The loops whose skill may call its connector, its child skills'

@@ -761,6 +761,31 @@ fn usd(micro: u64) -> String {
     }
 }
 
+/// Each requirement's lines, with a consent several operations share
+/// offered once: under the first of them, and each after it set up with that
+/// one.
+pub(crate) fn setup_lines(
+    requirements: &[runx_contracts::SetupRequirement],
+    scope: &serde_json::Value,
+    receipt_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    let mut offered = Vec::<(&runx_contracts::admission::ConnectorSetupRequirement, &str)>::new();
+    requirements
+        .iter()
+        .map(|requirement| {
+            if let runx_contracts::SetupRequirement::Connector { readiness } = requirement
+                && let Some(setup) = &readiness.setup
+            {
+                if let Some((_, first)) = offered.iter().find(|(shown, _)| *shown == setup) {
+                    return format!("{}  set up with {first} above\n", readiness_line(readiness));
+                }
+                offered.push((setup, readiness.operation.as_str()));
+            }
+            setup_line(requirement, scope, receipt_dir)
+        })
+        .collect()
+}
+
 pub(crate) fn setup_line(
     requirement: &runx_contracts::SetupRequirement,
     scope: &serde_json::Value,
@@ -798,6 +823,18 @@ pub(crate) fn setup_line(
                     ),
                     serde_json::json!({"kind":"select_instance","instance_id":instance.instance_id}),
                 );
+            }
+            // A key the host already stores for the connector is offered by its name, ready to bind.
+            if let Some(credential) = needed.choices.iter().find_map(|choice| match choice {
+                ConnectorSetupChoice::BindCredential { credential, .. } => Some(credential),
+                _ => None,
+            }) {
+                for secret in &needed.stored {
+                    append_action(
+                        &format!("Use the key stored as {secret}"),
+                        serde_json::json!({"kind":"bind_secret","credential":credential,"secret":secret}),
+                    );
+                }
             }
             for choice in &needed.choices {
                 let (label, action) = match choice {

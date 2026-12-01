@@ -2826,6 +2826,20 @@ export const runxSchemaArtifacts = {
             "minItems": 1,
             "type": "array"
           },
+          "principal": {
+            "description": "Who it acts as, as runx names it: a stored key or a variable on the host by its name, or a provider account.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "scopes": {
+            "description": "What the person granted it, where they chose: none says everything its authority can serve.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "selected": {
             "description": "Whether it's the connector's default here.",
             "type": "boolean"
@@ -2839,6 +2853,7 @@ export const runxSchemaArtifacts = {
           "workspace",
           "connector",
           "instance",
+          "principal",
           "selected"
         ],
         "title": "Connection",
@@ -3316,6 +3331,16 @@ export const runxSchemaArtifacts = {
           "skill_scope": {
             "description": "The package scope in which this connector resolved, when acting from a skill.",
             "type": "string"
+          },
+          "stored": {
+            "description": "The keys the runx host already holds for this connector's credential, by the names they're stored under: one its instances bound before is offered to bind again for everything this use asks, so nobody types its name.",
+            "items": {
+              "maxLength": 256,
+              "pattern": "^[^\\s\\x00-\\x1f\\x7f]([^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "target": {
             "description": "The operation's exact rendered target, when it is known at launch.",

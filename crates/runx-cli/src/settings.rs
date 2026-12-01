@@ -126,10 +126,18 @@ fn of_workspace(
             workspace: id.into(),
             connector: record.instance.connector.to_string().into(),
             instance: record.instance.instance_id.to_string().into(),
+            principal: record.instance.principal_uri.clone(),
             account: record
                 .instance
                 .account_id
+                .clone()
                 .map(|account| account.to_string()),
+            scopes: match &record.instance.authority {
+                runx_contracts::InstanceAuthority::Secret { scopes, .. }
+                | runx_contracts::InstanceAuthority::Environment { scopes, .. }
+                | runx_contracts::InstanceAuthority::Session { scopes, .. } => scopes.clone(),
+                _ => Vec::new(),
+            },
             selected: record.selected,
             loops,
         });

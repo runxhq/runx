@@ -273,10 +273,7 @@ pub fn run_native_loops(plan: LoopsPlan, workspace: &WorkspaceEnv) -> ExitCode {
                 crate::cli_io::write_stdout_code(&format!("{output}\n"), status)
             } else {
                 let scope = serde_json::json!({"subject": {"kind": "loop", "loop": name, "revision": revision}});
-                let rows = requirements
-                    .iter()
-                    .map(|row| crate::skill::setup_line(row, &scope, None))
-                    .collect::<String>();
+                let rows = crate::skill::setup_lines(&requirements, &scope, None).concat();
                 let output = format!("{said}\n{rows}");
                 if message_queued {
                     crate::cli_io::write_stdout_code(&output, status)

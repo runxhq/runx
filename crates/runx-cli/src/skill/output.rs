@@ -492,12 +492,8 @@ fn write_pending_requests(
                 let scope = serde_json::json!({"subject": {"kind": "run",
                     "run": object_string(object, "run_id"), "request_digest": digest,
                 }});
-                for row in rows {
-                    write!(
-                        writer,
-                        "  {}",
-                        super::setup_line(&row, &scope, resume.receipt_dir)
-                    )?;
+                for line in super::setup_lines(&rows, &scope, resume.receipt_dir) {
+                    write!(writer, "  {line}")?;
                 }
             }
             if let Some(purchase) = request.get("purchase").and_then(JsonValue::as_object) {

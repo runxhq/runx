@@ -197,20 +197,26 @@ impl SetupRequirement {
     }
 }
 
-/// One consent covers the compatible operations of one declared use: the
-/// same connector, target and setup choice. Each operation stays visible
-/// while that consent is offered once. A use keeps its own account, so two
-/// uses of one provider can each name a different one.
+/// One consent covers every operation of one declared use: the use runs
+/// under one selection, so its operations are asked for together, whatever
+/// each one's target, and only what serves all of them is offered. Each
+/// operation stays visible while that consent is offered once. A target is
+/// kept where every operation names the same one; a consent that must serve
+/// several isn't narrowed to one. A use keeps its own account, so two uses
+/// of one provider can each name a different one. Operations no use names
+/// group only where they agree in full.
 pub fn group_setup_requirements(requirements: &mut [SetupRequirement]) {
     let mut groups = Vec::<ConnectorSetupRequirement>::new();
     let compatible = |a: &ConnectorSetupRequirement, b: &ConnectorSetupRequirement| {
         a.uses == b.uses
             && a.binding == b.binding
-            && a.target == b.target
             && a.parameters == b.parameters
-            && a.choices == b.choices
             && a.pinned == b.pinned
-            && a.reason == b.reason
+            && if a.uses.is_empty() {
+                a.target == b.target && a.choices == b.choices && a.reason == b.reason
+            } else {
+                a.choices.iter().any(|choice| b.choices.contains(choice))
+            }
     };
     for setup in requirements.iter().filter_map(SetupRequirement::connector) {
         if let Some(group) = groups.iter_mut().find(|group| compatible(group, setup)) {
@@ -220,6 +226,15 @@ pub fn group_setup_requirements(requirements: &mut [SetupRequirement]) {
             group
                 .instances
                 .retain(|candidate| setup.instances.contains(candidate));
+            group
+                .choices
+                .retain(|choice| setup.choices.contains(choice));
+            group.stored.extend(setup.stored.iter().cloned());
+            group.stored.sort();
+            group.stored.dedup();
+            if group.target != setup.target {
+                group.target = None;
+            }
         } else {
             groups.push(setup.clone());
         }
@@ -283,6 +298,10 @@ pub struct ConnectorSetupRequirement {
     pub pinned: Option<ConnectionSelection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<ConnectionSelection>,
+    /// The keys the runx host already holds for this connector's credential, by the names they're stored under: one
+    /// its instances bound before is offered to bind again for everything this use asks, so nobody types its name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stored: Vec<crate::connector::SecretName>,
     /// The package scope in which this connector resolved, when acting from a skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_scope: Option<String>,
@@ -416,6 +435,56 @@ mod tests {
                 (strings(&setup.uses), strings(&setup.scopes))
             })
             .collect()
+    }
+
+    /// Two operations of one use with their own targets are one consent,
+    /// asked for both scopes and narrowed to neither target, and offered
+    /// only an instance that serves both.
+    #[test]
+    fn a_use_is_one_consent_whatever_each_operation_targets() -> serde_json::Result<()> {
+        let mut activity = row("operator", "activity.read", "activity.read")?;
+        let mut onboarding = row("operator", "onboarding.read", "onboarding.read")?;
+        let both = serde_json::json!({
+            "instance_id": "setup.both", "principal": "runx:principal:both",
+            "binding_digest": format!("sha256:{}", "b".repeat(64)),
+        });
+        let one = serde_json::json!({
+            "instance_id": "setup.one", "principal": "runx:principal:one",
+            "binding_digest": format!("sha256:{}", "c".repeat(64)),
+        });
+        for (requirement, target, offered) in [
+            (
+                &mut activity,
+                "operator://activity",
+                vec![both.clone(), one],
+            ),
+            (&mut onboarding, "operator://onboarding", vec![both.clone()]),
+        ] {
+            let setup = match requirement {
+                SetupRequirement::Connector { readiness } => readiness.setup.as_mut(),
+                _ => None,
+            }
+            .ok_or_else(|| <serde_json::Error as serde::de::Error>::custom("no setup"))?;
+            setup.target = crate::schema::NonEmptyString::new(target.to_owned());
+            setup.instances = serde_json::from_value(serde_json::Value::Array(offered))?;
+        }
+        let mut requirements = vec![activity, onboarding];
+        group_setup_requirements(&mut requirements);
+        let setups = requirements
+            .iter()
+            .filter_map(SetupRequirement::connector)
+            .collect::<Vec<_>>();
+        assert_eq!(setups[0], setups[1]);
+        assert_eq!(setups[0].target, None);
+        assert_eq!(
+            shown(&requirements)[0].1,
+            ["activity.read".to_owned(), "onboarding.read".to_owned()]
+        );
+        assert_eq!(
+            setups[0].instances,
+            serde_json::from_value::<Vec<super::ConnectionSelection>>(serde_json::json!([both]))?
+        );
+        Ok(())
     }
 
     #[test]

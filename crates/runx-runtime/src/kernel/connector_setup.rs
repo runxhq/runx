@@ -304,6 +304,7 @@ pub(crate) fn operation_setup(
         binding: connector.binding(),
         uses: Vec::new(),
         instances: Vec::new(),
+        stored: Vec::new(),
         pinned: None,
         skill_scope: None,
         reason,
