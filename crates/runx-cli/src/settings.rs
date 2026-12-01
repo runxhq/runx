@@ -227,6 +227,7 @@ fn newest_model_wake(
             from: now - Duration::days(28),
             until: now,
         },
+        runx_loops::Coming::Nothing,
     )
     .map_err(|error| error.to_string())?;
     Ok(lanes

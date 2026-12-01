@@ -18,7 +18,7 @@ use runx_runtime::run_record::{RunFilter, glance, list_runs, run_standing, run_v
 
 use crate::pass::stamp;
 use crate::records::Ending;
-use crate::schedule::{Range, schedule_lanes};
+use crate::schedule::{Coming, Range, schedule_lanes};
 use crate::view::position;
 use crate::{Host, LoopError, LoopName, Loops, Status};
 use runx_runtime::Read;
@@ -205,20 +205,18 @@ pub fn today_part(
     changed.sort_by(|left, right| right.at.cmp(&left.at));
     let unready = unready_models(outages);
     let (waiting, stranded) = waiting(loops, read, workspace, &runs_of)?;
-    // The day's wakes, and the week ahead's.
-    let ahead = Range {
-        from: day.from,
-        until: day.until.max(now + Duration::days(NEXT_WITHIN_DAYS)),
+    // The day's wakes, and each loop's next within the week ahead, asked
+    // of its clock and its proposals.
+    let coming = Coming::First {
+        after: now,
+        until: now + Duration::days(NEXT_WITHIN_DAYS),
     };
-    let (_, lanes) = schedule_lanes(loops, read, workspace, ahead)?;
+    let (_, lanes) = schedule_lanes(loops, read, workspace, day, coming)?;
     let decided = decided(loops, read, workspace, &lanes, day)?;
     let mut next = lanes
         .iter()
         .filter_map(|lane| {
-            let coming = lane
-                .coming
-                .iter()
-                .find(|wake| instant(wake.at.as_str()).is_some_and(|at| at >= now))?;
+            let coming = lane.coming.first()?;
             Some(NextWake {
                 workspace: workspace.into(),
                 loop_name: lane.name.clone(),

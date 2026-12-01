@@ -18,7 +18,7 @@ use runx_runtime::control::{ViewMoves, Viewed};
 use runx_runtime::{Read, WorkspaceEnv};
 use serde_json::Value;
 
-use crate::schedule::{Range, schedule_lanes};
+use crate::schedule::{Coming, Range, schedule_lanes};
 use crate::today::today_part;
 use crate::view::{loop_view, loops_view};
 use crate::{Host, LoopName, Loops, stamp};
@@ -485,7 +485,7 @@ fn schedule(
     for (id, workspace) in home.served()? {
         let loops = home.loops(&workspace)?;
         let (at, lanes) = read_in(&loops, until, |read| {
-            schedule_lanes(&loops, read, &id, range)
+            schedule_lanes(&loops, read, &id, range, Coming::InRange)
         })
         .map_err(|error| error.to_string())?;
         view.at.extend(at);

@@ -51,7 +51,9 @@ fn schedule_lanes(
     ),
     LoopError,
 > {
-    loops.moment(|read| runx_loops::schedule_lanes(loops, read, workspace, range))
+    loops.moment(|read| {
+        runx_loops::schedule_lanes(loops, read, workspace, range, runx_loops::Coming::InRange)
+    })
 }
 
 /// The person these tests act as, at this machine's terminal.
@@ -4264,7 +4266,8 @@ fn a_loops_views_from_its_models_are_its_views_worked_out_whole() -> TestResult 
     store.keep_models();
     let views = |now: DateTime<Utc>, kept: bool| -> TestResult<String> {
         let read = |read: &runx_runtime::Read<'_>| {
-            let (_, lanes) = runx_loops::schedule_lanes(&loops, read, "work", day)?;
+            let (_, lanes) =
+                runx_loops::schedule_lanes(&loops, read, "work", day, runx_loops::Coming::InRange)?;
             let view = runx_loops::loop_view(&loops, read, "work", &acme, &off(), now)?;
             let today = runx_loops::today_part(&loops, read, "work", &off(), day, None, now)?;
             serde_json::to_string(&(lanes, view, today))

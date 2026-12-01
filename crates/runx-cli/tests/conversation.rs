@@ -270,6 +270,7 @@ fn a_run_starts_a_loops_method_with_inputs_and_its_loops_pass_drives_it() -> Tes
                     from: runx_loops::now() - chrono::Duration::hours(1),
                     until: runx_loops::now() + chrono::Duration::hours(1),
                 },
+                runx_loops::Coming::Nothing,
             )
         })?
         .1
@@ -725,7 +726,9 @@ fn a_persons_message_to_a_loop_that_answers_none_makes_the_conversation() -> Tes
         from: now - chrono::Duration::days(1),
         until: now + chrono::Duration::days(1),
     };
-    let (_, lanes) = loops.moment(|read| runx_loops::schedule_lanes(&loops, read, "ws", range))?;
+    let (_, lanes) = loops.moment(|read| {
+        runx_loops::schedule_lanes(&loops, read, "ws", range, runx_loops::Coming::Nothing)
+    })?;
     let lane = lanes
         .iter()
         .find(|lane| lane.name.as_str() == "runx")
@@ -956,6 +959,7 @@ fn running_out_of_rounds_gives_each_reader_its_next_step() -> TestResult {
                 from: now - chrono::Duration::hours(1),
                 until: now + chrono::Duration::hours(1),
             },
+            runx_loops::Coming::Nothing,
         )
     })?;
     let message = lanes

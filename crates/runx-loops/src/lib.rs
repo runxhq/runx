@@ -43,7 +43,7 @@ pub use file::{
 pub use pass::{Passed, PersonRunStart, stamp};
 pub use proposals::{AskedLoop, GIVE_WHY, NewLoop};
 pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
-pub use schedule::{Range, line_of, schedule_lanes, wake_of};
+pub use schedule::{Coming, Range, line_of, schedule_lanes, wake_of};
 pub use state::{
     Answer, Checking, Frontier, GoalFailure, GoalState, Last, LastCheck, Live, LoopState, Notice,
     OwedRevise, Pending, PersonRun, ProposedWake, Reservation, Status,

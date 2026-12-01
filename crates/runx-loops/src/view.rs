@@ -149,6 +149,7 @@ fn latest_wakes(
             from: from.min(now),
             until: now,
         },
+        crate::schedule::Coming::Nothing,
     )?
     .wakes)
 }

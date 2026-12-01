@@ -32,8 +32,26 @@ impl Range {
     }
 }
 
-/// Every loop of the workspace `loops` keeps as a lane over `range`, at the
-/// moment `read` reads, under the name the workspace is shown by.
+/// Which of a loop's wakes to come a lane shows: each is worked out from
+/// its clock's rule and its runs' proposals, so a lane asks only for what
+/// it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coming {
+    /// None: the lane shows what ran.
+    Nothing,
+    /// Each in the lane's range.
+    InRange,
+    /// The first at or after `after` and before `until`, wherever the
+    /// lane's range ends.
+    First {
+        after: DateTime<Utc>,
+        until: DateTime<Utc>,
+    },
+}
+
+/// Every loop of the workspace `loops` keeps as a lane over `range`, with
+/// the wakes to come `coming` asks for, at the moment `read` reads, under
+/// the name the workspace is shown by.
 ///
 /// # Errors
 ///
@@ -44,11 +62,12 @@ pub fn schedule_lanes(
     read: &Read<'_>,
     workspace: &str,
     range: Range,
+    coming: Coming,
 ) -> Result<(Position, Vec<ScheduleLane>), LoopError> {
     let at = position(loops, read)?;
     let mut lanes = Vec::new();
     for name in loops.names(read)? {
-        lanes.push(lane(loops, read, workspace, &name, range)?);
+        lanes.push(lane(loops, read, workspace, &name, range, coming)?);
     }
     Ok((at, lanes))
 }
@@ -59,6 +78,7 @@ pub(crate) fn lane(
     workspace: &str,
     name: &LoopName,
     range: Range,
+    coming: Coming,
 ) -> Result<ScheduleLane, LoopError> {
     let state = loops.state(read, name)?;
     let (file, invalid) = runs(loops, name, &state)?;
@@ -160,31 +180,43 @@ pub(crate) fn lane(
     }
     answers.sort_by(|left, right| left.at.cmp(&right.at));
     let running = state.status == Status::Running;
+    let (after, until, first) = match coming {
+        Coming::Nothing => (range.until, range.until, false),
+        Coming::InRange => (range.from, range.until, false),
+        Coming::First { after, until } => (after, until, true),
+    };
     // Nothing comes past the loop's end, which stops it (§20).
-    let end = file
+    let until = file
         .as_ref()
         .map(crate::LoopFile::end)
         .transpose()?
         .flatten()
-        .unwrap_or(range.until);
+        .map_or(until, |end| end.min(until));
     let mut coming = Vec::new();
-    if running && let Some(file) = &file {
-        for trigger in file.on.iter().filter(|trigger| trigger.is_clock()) {
+    if running && after < until {
+        let clocks = file
+            .iter()
+            .flat_map(|file| file.on.iter().filter(|trigger| trigger.is_clock()));
+        for trigger in clocks {
             if let Some(frontier) = state.frontiers.get(&trigger.id()) {
+                // A wake at `after` itself comes: the clock's rule names
+                // the first strictly after the moment before it.
+                let from = frontier
+                    .covered_until
+                    .max(after - chrono::Duration::milliseconds(1));
                 coming.extend(clock_wakes(
                     trigger,
                     frontier.anchor,
-                    frontier.covered_until.max(range.from),
-                    range.until.min(end),
+                    from,
+                    until,
+                    if first { 1 } else { COMING_BOUND },
                 ));
             }
         }
-    }
-    if running {
         for wake in state
             .wakes
             .values()
-            .filter(|wake| range.holds(wake.at) && wake.at < end)
+            .filter(|wake| after <= wake.at && wake.at < until)
         {
             coming.push(ComingWake {
                 at: stamp(wake.at).into(),
@@ -194,6 +226,9 @@ pub(crate) fn lane(
         }
     }
     coming.sort_by(|left, right| left.at.cmp(&right.at));
+    if first {
+        coming.truncate(1);
+    }
     // Its messages with how each is answered: those it took, and those said
     // about it that the conversation took.
     let mut messages = Vec::new();
@@ -301,16 +336,18 @@ pub fn wake_of(
     Ok(None)
 }
 
-/// The occurrences of clock `trigger` after `after` and before `until`.
+/// The first `most` occurrences of clock `trigger` after `after` and before
+/// `until`.
 fn clock_wakes(
     trigger: &Trigger,
     anchor: DateTime<Utc>,
     after: DateTime<Utc>,
     until: DateTime<Utc>,
+    most: usize,
 ) -> Vec<ComingWake> {
     let mut coming = Vec::new();
     let mut at = after;
-    while coming.len() < COMING_BOUND {
+    while coming.len() < most {
         match clock::next_after(trigger, anchor, at) {
             Some(next) if next < until => {
                 coming.push(ComingWake {
