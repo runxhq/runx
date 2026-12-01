@@ -1138,7 +1138,7 @@ impl Loops {
         self.moment(|read| {
             let standing = self.standing(read, run)?;
             match self.waits(read, &standing)? {
-                (RunWaits::Ended, judged) => self.sealed(run, &standing, &judged),
+                (RunWaits::Ended, judged) => self.sealed(read, run, &standing, &judged),
                 (waits, _) => Ok(Judged::Open(waits)),
             }
         })
@@ -1191,9 +1191,10 @@ impl Loops {
     }
 
     /// How run `run`, whose `standing` says it's sealed with nothing it
-    /// changed unknown, ended for its loop.
+    /// changed unknown, ended for its loop, read at the moment `read` reads.
     fn sealed(
         &self,
+        read: &Read<'_>,
         run: &str,
         standing: &RunStanding,
         judged: &RunJudged,
@@ -1254,7 +1255,7 @@ impl Loops {
             // part. Read from the seal, never from how the ending is
             // classified.
             let result = if outcome == RunOutcome::Completed {
-                self.loop_output(run)?
+                self.loop_output(read, run)?
             } else {
                 Value::Null
             };
@@ -1281,10 +1282,8 @@ impl Loops {
             };
             let spent = runx_runtime::committed_spend(&self.env, &self.cwd, run)
                 .map_err(LoopError::Runtime)?;
-            let glance = self.moment(|read| {
-                runx_runtime::run_record::glance(read, run)
-                    .map_err(|error| LoopError::Runtime(error.to_string()))
-            })?;
+            let glance = runx_runtime::run_record::glance(read, run)
+                .map_err(|error| LoopError::Runtime(error.to_string()))?;
             // A run the person said no in that then failed has had their
             // answer: it moves past its batch, as one their no ended does.
             let refused_by_person =
@@ -1375,9 +1374,10 @@ impl Loops {
     }
 
     /// The run's declared `loop` output: the last one a step of the run
-    /// itself recorded, as `{"loop": …}`, or nothing when none did.
-    fn loop_output(&self, run: &str) -> Result<Value, LoopError> {
-        Ok(match self.last_output(run, "loop")? {
+    /// itself recorded, as `{"loop": …}`, or nothing when none did, at the
+    /// moment `read` reads.
+    fn loop_output(&self, read: &Read<'_>, run: &str) -> Result<Value, LoopError> {
+        Ok(match self.last_output_at(read, run, "loop")? {
             Some(found) => json!({ "loop": found }),
             None => Value::Null,
         })

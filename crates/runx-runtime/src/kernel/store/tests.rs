@@ -112,6 +112,33 @@ fn appends_read_back_in_order_with_versions() {
     assert!(store.latest::<Ledger>("missing").unwrap().is_none());
 }
 
+/// A read never waits on another: with more reads held at once than the
+/// machine has cores, the next still begins. Two loop passes on a two-core
+/// host each held a read and asked for another, and waited on each other
+/// for good, and every read after them with them.
+#[test]
+fn a_read_begins_however_many_reads_are_held() {
+    fn within(store: &Arc<KernelStore>, depth: usize) -> u64 {
+        store
+            .read(|read| {
+                Ok::<_, KernelStoreError>(if depth == 0 {
+                    read.at()
+                } else {
+                    within(store, depth - 1)
+                })
+            })
+            .unwrap()
+    }
+    let (_root, store) = store();
+    store
+        .append(vec![
+            Append::kernel("a", Expected::Absent, &Ledger::Moved { amount: 1 }).unwrap(),
+        ])
+        .unwrap();
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    assert_eq!(within(&store, cores + 1), store.position().unwrap());
+}
+
 #[test]
 fn a_read_sees_committed_state_while_the_local_writer_holds_a_transaction() {
     use std::sync::mpsc;

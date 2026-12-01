@@ -337,20 +337,17 @@ pub struct KernelStore {
     pub(super) models: OnceLock<super::models::Models>,
 }
 
-/// A store's read connections: those idle, how many are open, and as many as
-/// may be.
+/// A store's idle read connections. A read takes one, or opens one when none
+/// is idle, and gives it back as it ends, so a read never waits on another:
+/// one begun while others are held, on its thread or any, has its own.
 pub(crate) struct Readers {
-    idle: Mutex<(Vec<Connection>, usize)>,
-    freed: std::sync::Condvar,
-    most: usize,
+    idle: Mutex<Vec<Connection>>,
 }
 
 impl Readers {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
-            idle: Mutex::new((Vec::new(), 0)),
-            freed: std::sync::Condvar::new(),
-            most: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+            idle: Mutex::new(Vec::new()),
         }
     }
 }
@@ -415,9 +412,7 @@ impl Readers {
         self.idle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0
             .push(connection);
-        self.freed.notify_one();
     }
 }
 
@@ -826,36 +821,18 @@ impl KernelStore {
 
     /// A read connection of the store's own.
     fn lease(&self) -> Result<(&Readers, Connection), KernelStoreError> {
-        let readers = &self.readers;
-        let mut idle = readers
+        let idle = self
+            .readers
             .idle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            if let Some(connection) = idle.0.pop() {
-                return Ok((readers, connection));
-            }
-            if idle.1 < readers.most {
-                idle.1 += 1;
-                drop(idle);
-                return match schema::open_reader(&self.path) {
-                    Ok(connection) => Ok((readers, connection)),
-                    Err(source) => {
-                        readers
-                            .idle
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .1 -= 1;
-                        readers.freed.notify_one();
-                        Err(self.database("opening a reader", source))
-                    }
-                };
-            }
-            idle = readers
-                .freed
-                .wait(idle)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
+        let connection = match idle {
+            Some(connection) => connection,
+            None => schema::open_reader(&self.path)
+                .map_err(|source| self.database("opening a reader", source))?,
+        };
+        Ok((&self.readers, connection))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -1599,7 +1576,7 @@ impl<'a> Read<'a> {
     ) -> Result<Self, KernelStoreError> {
         let (_, connection) = store.lease()?;
         // Held before its transaction begins, so a connection that can't
-        // begin one goes back to the readers as it closes.
+        // begin one is closed as the read drops.
         let mut read = Self {
             store,
             connection: Some(connection),
@@ -1684,19 +1661,10 @@ impl Drop for Read<'_> {
         let Some(connection) = self.connection.take() else {
             return;
         };
-        let readers = &self.store.readers;
+        // A connection that can't end its transaction is closed; a read
+        // that needs one opens another.
         if connection.execute_batch("COMMIT").is_ok() {
-            readers.give_back(connection);
-        } else {
-            // A connection that can't end its transaction is closed, and a
-            // new one is opened in its place when a read needs one.
-            drop(connection);
-            readers
-                .idle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .1 -= 1;
-            readers.freed.notify_one();
+            self.store.readers.give_back(connection);
         }
     }
 }
