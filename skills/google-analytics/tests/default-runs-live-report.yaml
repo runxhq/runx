@@ -9,53 +9,47 @@ inputs:
   metrics:
     - sessions
     - keyEvents
+setup:
+  connections: [google/analytics]
 providers:
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: ga-report-fixture
-      provider: google/analytics
-      scopes:
-        - reports.read
-    operations:
-      - operation: reports.run
-        target: properties/123456
-        access: read
-        result:
-          property: properties/123456
-          request:
-            property: properties/123456
-            date_ranges:
-              - start_date: 30daysAgo
-                end_date: yesterday
-            dimensions:
-              - landingPagePlusQueryString
-            metrics:
-              - sessions
-              - keyEvents
-          dimension_headers:
-            - name: landingPagePlusQueryString
-          metric_headers:
-            - name: sessions
-              type: TYPE_INTEGER
-            - name: keyEvents
-              type: TYPE_FLOAT
-          rows:
-            - dimension_values:
-                - /guides/runx
-              metric_values:
-                - "120"
-                - "9"
-          row_count: 1
-          pagination:
-            complete: true
-            returned_rows: 1
-          metadata:
-            time_zone: Australia/Sydney
-            subject_to_thresholding: false
-            data_loss_from_other_row: false
-          property_quota: {}
-          fetched_at: 2026-07-01T03:00:00Z
+  processes:
+  - tool: google.analytics
+    arguments: {"connector_operation": "reports.run", "property": "properties/123456", "dimensions": ["landingPagePlusQueryString"], "metrics": ["sessions", "keyEvents"], "date_ranges": [{"start_date": "30daysAgo", "end_date": "yesterday"}], "limit": 1000, "offset": 0}
+    result:
+      property: properties/123456
+      request:
+        property: properties/123456
+        date_ranges:
+          - start_date: 30daysAgo
+            end_date: yesterday
+        dimensions:
+          - landingPagePlusQueryString
+        metrics:
+          - sessions
+          - keyEvents
+      dimension_headers:
+        - name: landingPagePlusQueryString
+      metric_headers:
+        - name: sessions
+          type: TYPE_INTEGER
+        - name: keyEvents
+          type: TYPE_FLOAT
+      rows:
+        - dimension_values:
+            - /guides/runx
+          metric_values:
+            - "120"
+            - "9"
+      row_count: 1
+      pagination:
+        complete: true
+        returned_rows: 1
+      metadata:
+        time_zone: Australia/Sydney
+        subject_to_thresholding: false
+        data_loss_from_other_row: false
+      property_quota: {}
+      fetched_at: 2026-07-01T03:00:00Z
 expect:
   status: sealed
   steps:

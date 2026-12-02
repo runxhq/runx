@@ -3,36 +3,30 @@ inputs:
   calendar_id: primary
   time_min: 2026-10-04T00:00:00Z
   time_max: 2026-10-05T00:00:00Z
+setup:
+  connections: [google/calendar]
 providers:
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: calendar-events-fixture
-      provider: google/calendar
-      scopes:
-        - events.read
-    operations:
-      - operation: events.list
-        target: primary
-        access: read
-        result:
-          calendar_id: primary
-          time_min: 2026-10-04T00:00:00Z
-          time_max: 2026-10-05T00:00:00Z
-          fetched_at: 2026-10-04T01:00:00Z
-          complete: true
-          events:
-            - event_id: instance-1
-              revision: v1
-              status: confirmed
-              visibility: default
-              transparency: opaque
-              summary: Review
-              all_day: false
-              start: 2026-10-04T09:00:00Z
-              end: 2026-10-04T10:00:00Z
-          page_token: ""
-          next_page_token: ""
+  processes:
+  - tool: google.calendar
+    arguments: {"connector_operation": "events.list", "calendar_id": "primary", "time_min": "2026-10-04T00:00:00Z", "time_max": "2026-10-05T00:00:00Z", "page_size": 100, "page_token": ""}
+    result:
+      calendar_id: primary
+      time_min: 2026-10-04T00:00:00Z
+      time_max: 2026-10-05T00:00:00Z
+      fetched_at: 2026-10-04T01:00:00Z
+      complete: true
+      events:
+        - event_id: instance-1
+          revision: v1
+          status: confirmed
+          visibility: default
+          transparency: opaque
+          summary: Review
+          all_day: false
+          start: 2026-10-04T09:00:00Z
+          end: 2026-10-04T10:00:00Z
+      page_token: ""
+      next_page_token: ""
 expect:
   status: sealed
   steps:

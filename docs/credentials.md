@@ -146,7 +146,7 @@ to that variable exactly as `runx connector use` would bind it, and nothing
 is stored. Two of a connector's credentials set at once could be two
 accounts, so that run refuses and names both, and `--credential` picks one;
 a connector that pins parameters is set up once with them. Otherwise `runx
-connector use` is the one place an instance is made. Six sources can back it:
+connector use` is the one place an instance is made. Seven sources can back it:
 
 ```bash
 # The credential's variable, as the connector declares it, set in the
@@ -179,6 +179,12 @@ runx connector use twitter secret.4f2a...
 # The command comes from the connector's manifest, so binding it takes
 # --session; each call through the bound instance runs it again for a token.
 runx connector use github --session --scope repo.read
+
+# A connection: your OAuth grant to the provider, which this runx holds.
+# Signed in with `runx login`, use prints the provider's consent link, waits
+# up to two minutes, and binds the connection; past that it prints the
+# command that finishes it. See Connections.
+runx connector use google/gmail --connect
 
 # A new runx Connect grant: prints the authorization link, waits up to two
 # minutes, and binds the grant. If it is not authorized yet, use prints the
@@ -268,6 +274,32 @@ runx secret list
 `connector list` shows each connector in reach with the instance it uses, then
 every instance and the signed-in account's Connect grants; `secret list` shows
 the secrets the instances name.
+
+## Connections
+
+A connection is a person's OAuth grant to one provider account, held by their
+own runx (`plans/connections.md`). Its tokens are sealed in the runx home under
+the home key, as secrets are, and never reach a record, a receipt or a skill;
+the kernel gives the access token to the connector's declared request or its
+tool as the credential it declares.
+
+- **Refreshing.** An access token with less than a minute left is refreshed
+  before it's used. A provider that refuses one gets it renewed once and the
+  call sent again, which nothing performed under before. One refresh runs at
+  a time per connection, across every runx process in the home, and a
+  rotated refresh token is written before the new access token is used.
+- **Keeping alive.** While runx is on, the always-on refreshes each
+  connection whose refresh token ends after a stretch unused, halfway through
+  what's left of it.
+- **Ending.** A grant the provider ended (`invalid_grant`) ends the
+  connection, said with the provider's reason; connect it again with
+  `--connect`. A failure for now leaves it as it was for the next use.
+- **runx.ai's part.** For runx's own apps, runx.ai holds the app's client
+  secret, exchanges the code only when this runx collects it with its PKCE
+  verifier, and refreshes on request, signed by this home's connect key
+  (`<home>/connections/key.p8`). It stores no token.
+- **Disconnecting.** `runx connector revoke <instance>` revokes the grant at
+  the provider, then forgets the tokens.
 
 ## Readiness
 

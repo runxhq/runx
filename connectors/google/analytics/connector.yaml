@@ -4,40 +4,63 @@ title: Google Analytics
 description: Read Google Analytics 4 properties, metadata and reports.
 category: analytics
 auth:
-  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}}
+  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
+  credentials:
+    token:
+      kind: access_token
+      fields:
+        - {name: token, label: The connection's Google access token}
+      delivery: {env: GOOGLE_ACCESS_TOKEN}
+      audience: [analyticsadmin.googleapis.com, analyticsdata.googleapis.com, openidconnect.googleapis.com]
 placements:
-  hosted:
-    auth: delegated
+  local:
+    auth: [delegated]
 operations:
   properties.list:
     description: List the Analytics properties the connected account can read.
     verb: read
     scopes: [properties.read]
+    credentials: [token]
     target:
       template: "google-analytics://properties"
     result_fields: [properties]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.analytics
   metadata.get:
     description: Read the dimensions and metrics available on a property.
     verb: read
     scopes: [metadata.read]
+    credentials: [token]
     target:
       template: {"$argument": "/property"}
     result_fields: [property, dimensions, metrics, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.analytics
   reports.run:
     description: Run a standard report on a property.
     verb: read
     scopes: [reports.read]
+    credentials: [token]
     target:
       template: {"$argument": "/property"}
     result_fields: [property, request, dimension_headers, metric_headers, rows, row_count, pagination, metadata, property_quota, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.analytics
   reports.run_realtime:
     description: Run a realtime report on a property.
     verb: read
     scopes: [reports.realtime.read]
+    credentials: [token]
     target:
       template: {"$argument": "/property"}
     result_fields: [property, request, dimension_headers, metric_headers, rows, row_count, pagination, metadata, property_quota, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.analytics

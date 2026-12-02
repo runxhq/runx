@@ -1,0 +1,18 @@
+{
+  "schema": "runx.tool.manifest.v1",
+  "name": "google.calendar",
+  "version": "0.1.0",
+  "description": "Every operation of the google/calendar connector, against Google Calendar's API with the person's connection token, which runx gives it in GOOGLE_ACCESS_TOKEN.",
+  "process": {
+    "command": "node",
+    "args": ["./calendar.mjs"]
+  },
+  "inputs": {
+    "connector_operation": {"type": "string", "description": "The operation runx performs, which runx supplies."},
+    "calendar_id": {"type": "string", "optional": true},
+    "time_min": {"type": "string", "optional": true},
+    "time_max": {"type": "string", "optional": true},
+    "page_size": {"type": "integer", "optional": true},
+    "page_token": {"type": "string", "optional": true}
+  }
+}

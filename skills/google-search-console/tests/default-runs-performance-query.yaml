@@ -6,35 +6,30 @@ inputs:
   dimensions: [query, page]
   search_type: web
   data_state: final
+setup:
+  connections: [google/search-console]
 providers:
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: gsc-performance-fixture
-      provider: google/search-console
-      scopes: [search.analytics.read]
-    operations:
-      - operation: search.analytics.query
-        target: sc-domain:example.com
-        access: read
-        result:
-          property: sc-domain:example.com
-          start_date: "2026-07-01"
-          end_date: "2026-07-31"
-          dimensions: [query, page]
-          search_type: web
-          data_state: final
-          rows:
-            - keys: [runx agent skills, https://example.com/runx]
-              clicks: 42
-              impressions: 600
-              ctr: 0.07
-              position: 4.2
-          row_count: 1
-          aggregation_type: byPage
-          metadata: {}
-          pagination: {complete: true, returned_rows: 1}
-          fetched_at: "2026-08-01T03:00:00Z"
+  processes:
+  - tool: google.search-console
+    arguments: {"connector_operation": "search.analytics.query", "property": "sc-domain:example.com", "start_date": "2026-07-01", "end_date": "2026-07-31", "dimensions": ["query", "page"], "search_type": "web", "data_state": "final", "row_limit": 1000, "start_row": 0}
+    result:
+      property: sc-domain:example.com
+      start_date: "2026-07-01"
+      end_date: "2026-07-31"
+      dimensions: [query, page]
+      search_type: web
+      data_state: final
+      rows:
+        - keys: [runx agent skills, https://example.com/runx]
+          clicks: 42
+          impressions: 600
+          ctr: 0.07
+          position: 4.2
+      row_count: 1
+      aggregation_type: byPage
+      metadata: {}
+      pagination: {complete: true, returned_rows: 1}
+      fetched_at: "2026-08-01T03:00:00Z"
 expect:
   status: sealed
   steps: [read, normalize, digest, finalize]

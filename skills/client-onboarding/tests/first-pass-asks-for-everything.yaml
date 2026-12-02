@@ -19,32 +19,24 @@ inputs:
     times: ["2026-12-01T23:00:00Z", "2026-12-02T23:00:00Z", "2026-12-03T23:00:00Z"]
   facts: ["The kickoff covers goals, timeline and who does what."]
   as_of: "2026-11-26T00:00:00Z"
+setup:
+  connections: [google/calendar]
 providers:
   processes:
   - tool: mailsim.mail
     arguments: {connector_operation: inbox.read, limit: 100}
     result: {cursor: "1", more: false, events: []}
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: calendar-fixture
-      provider: google/calendar
-      scopes: [freebusy.read]
-    operations:
-      - operation: freebusy.query
-        target: primary
-        access: read
-        input:
-          subset: {calendar_id: primary}
-        result:
-          calendar_id: primary
-          time_min: "2026-11-26T00:00:00.000Z"
-          time_max: "2026-12-03T23:30:00.000Z"
-          fetched_at: "2026-11-26T00:00:01Z"
-          complete: true
-          errors: []
-          busy:
-            - {start: "2026-12-02T22:30:00Z", end: "2026-12-03T00:00:00Z"}
+  - tool: google.calendar
+    arguments: {"connector_operation": "freebusy.query", "calendar_id": "primary", "time_min": "2026-11-26T00:00:00.000Z", "time_max": "2026-12-03T23:30:00.000Z"}
+    result:
+      calendar_id: primary
+      time_min: "2026-11-26T00:00:00.000Z"
+      time_max: "2026-12-03T23:30:00.000Z"
+      fetched_at: "2026-11-26T00:00:01Z"
+      complete: true
+      errors: []
+      busy:
+        - {start: "2026-12-02T22:30:00Z", end: "2026-12-03T00:00:00Z"}
 host:
   answers:
     reader:

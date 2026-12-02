@@ -4,56 +4,93 @@ title: Google Search Console
 description: Read Search Console performance, URL inspections and sitemaps, and submit sitemaps.
 category: analytics
 auth:
-  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}}
+  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
+  credentials:
+    token:
+      kind: access_token
+      fields:
+        - {name: token, label: The connection's Google access token}
+      delivery: {env: GOOGLE_ACCESS_TOKEN}
+      audience: [www.googleapis.com, searchconsole.googleapis.com, openidconnect.googleapis.com]
 placements:
-  hosted:
-    auth: delegated
+  local:
+    auth: [delegated]
 operations:
   sites.list:
     description: List the Search Console properties the connected account can access.
     verb: read
     scopes: [sites.read]
+    credentials: [token]
     target:
       template: "google-search-console://sites"
     result_fields: [sites]
     provider_scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.search-console
   search.analytics.query:
     description: Query search performance rows for a property.
     verb: read
     scopes: [search.analytics.read]
+    credentials: [token]
     target:
       template: {"$argument": "/property"}
     result_fields: [property, start_date, end_date, dimensions, search_type, data_state, rows, row_count, aggregation_type, metadata, pagination, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.search-console
   url.inspect:
     description: Inspect the index status of one URL within a property.
     verb: read
     scopes: [url.inspect]
+    credentials: [token]
     target:
       template: {"$argument": "/inspection_url"}
     result_fields: [property, inspection_url, verdict, coverage_state, robots_txt_state, indexing_state, page_fetch_state, crawled_as, last_crawl_time, referring_urls, sitemap, amp, mobile_usability, rich_results, inspection_link, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.search-console
   sitemaps.list:
     description: List the sitemaps submitted for a property.
     verb: read
     scopes: [sitemaps.read]
+    credentials: [token]
     target:
       template: {"$argument": "/property"}
     result_fields: [property, sitemaps]
     provider_scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.search-console
   sitemaps.get:
     description: Read the status of one sitemap within a property.
     verb: read
     scopes: [sitemaps.read]
+    credentials: [token]
     target:
       template: {"$argument": "/sitemap_url"}
     result_fields: [property, sitemap_url, status, last_submitted, last_downloaded, error_count, warning_count]
     provider_scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.search-console
   sitemaps.submit:
     description: Submit a sitemap for a property.
     verb: write
     scopes: [sitemaps.submit]
+    credentials: [token]
     target:
       template: {"$argument": "/sitemap_url"}
     result_fields: [property, sitemap_url, accepted_at, idempotency_key]
     provider_scopes: ["https://www.googleapis.com/auth/webmasters", "openid"]
+    guarantees:
+      provider_idempotency: inherent
+    implementation:
+      process:
+        tool: google.search-console
+        readback:
+          matches:
+            - {expected: {source: argument, path: sitemap_url}, observed: sitemap_url}
+            - {expected: {source: argument, path: property}, observed: property}

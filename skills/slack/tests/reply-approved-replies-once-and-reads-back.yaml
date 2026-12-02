@@ -7,34 +7,34 @@ inputs:
 host:
   approvals:
     reply: true
+setup:
+  connections: [slack]
 providers:
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: slack-reply-fixture
-      provider: slack
-      scopes: [thread.reply, thread.reply.read]
-    operations:
-      - operation: thread.reply
-        target: slack://T123/C123/1750000000.000001
-        access: mutate
-        input:
-          subset: {thread_locator: slack://T123/C123/1750000000.000001, text: "Fixed in 1.4.1, thanks for the report."}
-        result:
-          message_locator: slack://T123/C123/1750000000.000002
-          conversation_locator: slack://T123/C123
-          thread_locator: slack://T123/C123/1750000000.000001
-          content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
-          occurred_at: "2026-11-25T05:00:00Z"
-      - operation: thread.reply.read
-        target: slack://T123/C123/1750000000.000001
-        access: read
-        result:
-          message_locator: slack://T123/C123/1750000000.000002
-          conversation_locator: slack://T123/C123
-          thread_locator: slack://T123/C123/1750000000.000001
-          content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
-          occurred_at: "2026-11-25T05:00:00Z"
+  processes:
+  - tool: slack.api
+    arguments: {"connector_operation": "thread.reply", "phase": "perform", "idempotency_key": "runx:sha256:5d0aa4692d3dadfb7dbdc69542c11bfa7360efa9962e6927feacb715c04715ad", "thread_locator": "slack://T123/C123/1750000000.000001", "text": "Fixed in 1.4.1, thanks for the report."}
+    result:
+      message_locator: slack://T123/C123/1750000000.000002
+      conversation_locator: slack://T123/C123
+      thread_locator: slack://T123/C123/1750000000.000001
+      content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
+      occurred_at: "2026-11-25T05:00:00Z"
+  - tool: slack.api
+    arguments: {"connector_operation": "thread.reply", "phase": "readback", "idempotency_key": "runx:sha256:5d0aa4692d3dadfb7dbdc69542c11bfa7360efa9962e6927feacb715c04715ad", "acknowledgement": {"message_locator": "slack://T123/C123/1750000000.000002", "conversation_locator": "slack://T123/C123", "thread_locator": "slack://T123/C123/1750000000.000001", "content_digest": "sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1", "occurred_at": "2026-11-25T05:00:00Z"}, "thread_locator": "slack://T123/C123/1750000000.000001", "text": "Fixed in 1.4.1, thanks for the report."}
+    result:
+      message_locator: slack://T123/C123/1750000000.000002
+      conversation_locator: slack://T123/C123
+      thread_locator: slack://T123/C123/1750000000.000001
+      content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
+      occurred_at: "2026-11-25T05:00:00Z"
+  - tool: slack.api
+    arguments: {"connector_operation": "thread.reply.read", "thread_locator": "slack://T123/C123/1750000000.000001", "message_locator": "slack://T123/C123/1750000000.000002", "expected_text": "Fixed in 1.4.1, thanks for the report."}
+    result:
+      message_locator: slack://T123/C123/1750000000.000002
+      conversation_locator: slack://T123/C123
+      thread_locator: slack://T123/C123/1750000000.000001
+      content_digest: sha256:56bab9c24dc5d7228746292520b44f7e5d093e29a7292ad9cb2c167a3089ffa1
+      occurred_at: "2026-11-25T05:00:00Z"
 expect:
   status: sealed
   steps: [digest, reply, readback]

@@ -9,13 +9,9 @@ inputs:
 host:
   approvals:
     post: false
+setup:
+  connections: [slack]
 providers:
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: slack-post-fixture
-      provider: slack
-      scopes: [channel.post, channel.post.read]
-    operations: []
+  processes: []
 expect:
   status: declined

@@ -4,26 +4,41 @@ title: Google Calendar
 description: Read Google Calendar events and busy intervals.
 category: productivity
 auth:
-  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}}
+  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
+  credentials:
+    token:
+      kind: access_token
+      fields:
+        - {name: token, label: The connection's Google access token}
+      delivery: {env: GOOGLE_ACCESS_TOKEN}
+      audience: [www.googleapis.com, openidconnect.googleapis.com]
 placements:
-  hosted:
-    auth: delegated
+  local:
+    auth: [delegated]
 operations:
   events.list:
     description: Read one bounded page of expanded calendar events within a selected window. Pass page_token to continue the same query.
     verb: read
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/calendar/api/guides/quota'}
     scopes: [events.read]
+    credentials: [token]
     target:
       template: {"$argument": "/calendar_id"}
     result_fields: [calendar_id, time_min, time_max, events, page_token, complete, next_page_token, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/calendar.events.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.calendar
   freebusy.query:
     description: Read busy intervals on a calendar within a selected positive window.
     verb: read
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/calendar/api/guides/quota'}
     scopes: [freebusy.read]
+    credentials: [token]
     target:
       template: {"$argument": "/calendar_id"}
     result_fields: [calendar_id, time_min, time_max, complete, errors, busy, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/calendar.events.freebusy", "openid"]
+    implementation:
+      process:
+        tool: google.calendar

@@ -4,7 +4,7 @@ title: GitHub
 description: Read and update issues, pull requests and comments in GitHub repositories, and push branches to them.
 category: dev-tools
 auth:
-  delegated: {principal: {url: "https://api.github.com/user", id: id, login: login}}
+  delegated: {principal: {url: "https://api.github.com/user", id: id, login: login}, credential: token}
   credentials:
     token:
       kind: api_key
@@ -28,7 +28,7 @@ placements:
   hosted:
     auth: delegated
   local:
-    auth: [session, credentials]
+    auth: [session, credentials, delegated]
 operations:
   issue.read:
     description: Read one issue or pull request as an issue.

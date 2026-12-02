@@ -1,0 +1,27 @@
+{
+  "schema": "runx.tool.manifest.v1",
+  "name": "google.search-console",
+  "version": "0.1.0",
+  "description": "Every operation of the google/search-console connector, against Search Console's API with the person's connection token, which runx gives it in GOOGLE_ACCESS_TOKEN.",
+  "process": {
+    "command": "node",
+    "args": ["./search-console.mjs"]
+  },
+  "inputs": {
+    "connector_operation": {"type": "string", "description": "The operation runx performs, which runx supplies."},
+    "phase": {"type": "string", "description": "perform or readback, for a write.", "optional": true},
+    "idempotency_key": {"type": "string", "optional": true},
+    "acknowledgement": {"type": "object", "optional": true},
+    "property": {"type": "string", "optional": true},
+    "start_date": {"type": "string", "optional": true},
+    "end_date": {"type": "string", "optional": true},
+    "dimensions": {"type": "array", "optional": true},
+    "search_type": {"type": "string", "optional": true},
+    "data_state": {"type": "string", "optional": true},
+    "row_limit": {"type": "integer", "optional": true},
+    "start_row": {"type": "integer", "optional": true},
+    "inspection_url": {"type": "string", "optional": true},
+    "language_code": {"type": "string", "optional": true},
+    "sitemap_url": {"type": "string", "optional": true}
+  }
+}

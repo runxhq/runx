@@ -4,10 +4,17 @@ title: Slack
 description: Search, read and post messages in Slack workspaces.
 category: communication
 auth:
-  delegated: {principal: {url: "https://slack.com/api/auth.test", id: user_id, login: user}}
+  delegated: {principal: {url: "https://slack.com/api/auth.test", id: user_id, login: user}, credential: token}
+  credentials:
+    token:
+      kind: access_token
+      fields:
+        - {name: token, label: The connection's Slack user token}
+      delivery: {env: SLACK_ACCESS_TOKEN}
+      audience: [slack.com, files.slack.com]
 placements:
-  hosted:
-    auth: delegated
+  local:
+    auth: [delegated]
 references:
   - {kind: thread, locator: "slack://[^/]+/[^/]+/[0-9]+\\.[0-9]+"}
 operations:
@@ -15,46 +22,71 @@ operations:
     description: Search messages the connected member can see.
     verb: read
     scopes: [messages.search]
+    credentials: [token]
     target:
       template: "slack://messages"
     result_fields: [provider, external_tenant_ref, connected_subject_ref, messages, next_cursor]
     provider_scopes: ["search:read.public", "search:read.private", "search:read.im", "search:read.mpim"]
+    implementation:
+      process:
+        tool: slack.api
   thread.read:
     description: Read one page of messages in a thread.
     verb: read
     scopes: [thread.read]
+    credentials: [token]
     target:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, thread_locator, messages, next_cursor]
     provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    implementation:
+      process:
+        tool: slack.api
   thread.reply:
     description: Reply in a thread.
     verb: write
     scopes: [thread.reply]
+    credentials: [token]
     target:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, thread_locator, message_locator, occurred_at, content_digest, idempotency_key]
     provider_scopes: ["chat:write"]
+    implementation:
+      process:
+        tool: slack.api
+        readback:
+          matches:
+            - {expected: {source: acknowledgement, path: message_locator}, observed: message_locator}
+            - {expected: {source: acknowledgement, path: content_digest}, observed: content_digest}
   thread.reply.read:
     description: Read back one reply in a thread.
     verb: read
     scopes: [thread.reply.read]
+    credentials: [token]
     target:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, thread_locator, message_locator, occurred_at, content_digest]
     provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    implementation:
+      process:
+        tool: slack.api
   file.read:
     description: Read one image file attached to a message.
     verb: read
     scopes: [file.read]
+    credentials: [token]
     target:
       template: {"$argument": "/file_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, file_locator, name, mimetype, size_bytes, image_width, image_height, content_digest, data_base64]
     provider_scopes: ["files:read"]
+    implementation:
+      process:
+        tool: slack.api
   channel.post:
     description: Post a message to a channel.
     verb: write
     scopes: [channel.post]
+    credentials: [token]
     target:
       template: {"$argument": "/channel_locator"}
       pattern: "slack://[^/]+/[^/]+"
@@ -65,11 +97,22 @@ operations:
       kind: thread
       locator: {"$result": "/message_locator"}
     provider_scopes: ["chat:write"]
+    implementation:
+      process:
+        tool: slack.api
+        readback:
+          matches:
+            - {expected: {source: acknowledgement, path: message_locator}, observed: message_locator}
+            - {expected: {source: acknowledgement, path: content_digest}, observed: content_digest}
   channel.post.read:
     description: Read back one message posted to a channel.
     verb: read
     scopes: [channel.post.read]
+    credentials: [token]
     target:
       template: {"$argument": "/conversation_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, message_locator, occurred_at, content_digest]
     provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    implementation:
+      process:
+        tool: slack.api

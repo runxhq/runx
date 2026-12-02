@@ -11,6 +11,8 @@ inputs:
   as_of: "2026-11-26T07:00:00Z"
   mail: {connector: mailsim}
   calendar_id: primary
+setup:
+  connections: [google/calendar]
 providers:
   processes:
   - tool: mailsim.mail
@@ -31,28 +33,18 @@ providers:
           type: email.received
           timestamp: "2026-11-26T05:00:00Z"
           data: {from: news@letters.example, thread_id: thr_2, subject: Weekly digest, text: Ten links this week.}
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: calendar-fixture
-      provider: google/calendar
-      scopes: [events.read]
-    operations:
-      - operation: events.list
-        target: primary
-        access: read
-        input:
-          subset: {calendar_id: primary}
-        result:
-          calendar_id: primary
-          time_min: "2026-11-26T07:00:00.000Z"
-          time_max: "2026-11-27T07:00:00.000Z"
-          fetched_at: "2026-11-26T07:00:01Z"
-          complete: true
-          events:
-            - {event_id: e1, revision: v1, status: confirmed, visibility: default, transparency: opaque, summary: Design review with Priya, all_day: false, start: "2026-11-26T10:00:00+11:00", end: "2026-11-26T10:30:00+11:00"}
-          page_token: ""
-          next_page_token: ""
+  - tool: google.calendar
+    arguments: {"connector_operation": "events.list", "calendar_id": "primary", "time_min": "2026-11-26T07:00:00.000Z", "time_max": "2026-11-27T07:00:00.000Z", "page_size": 250, "page_token": ""}
+    result:
+      calendar_id: primary
+      time_min: "2026-11-26T07:00:00.000Z"
+      time_max: "2026-11-27T07:00:00.000Z"
+      fetched_at: "2026-11-26T07:00:01Z"
+      complete: true
+      events:
+        - {event_id: e1, revision: v1, status: confirmed, visibility: default, transparency: opaque, summary: Design review with Priya, all_day: false, start: "2026-11-26T10:00:00+11:00", end: "2026-11-26T10:30:00+11:00"}
+      page_token: ""
+      next_page_token: ""
 host:
   answers:
     reader:

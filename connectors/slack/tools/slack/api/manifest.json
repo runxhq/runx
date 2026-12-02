@@ -1,0 +1,35 @@
+{
+  "schema": "runx.tool.manifest.v1",
+  "name": "slack.api",
+  "version": "0.1.0",
+  "description": "Every operation of the slack connector, against Slack's Web API with the person's connection token, which runx gives it in SLACK_ACCESS_TOKEN.",
+  "process": {
+    "command": "node",
+    "args": ["./slack.mjs"]
+  },
+  "inputs": {
+    "connector_operation": {"type": "string", "description": "The operation runx performs, which runx supplies."},
+    "phase": {"type": "string", "description": "perform or readback, for a write.", "optional": true},
+    "idempotency_key": {"type": "string", "optional": true},
+    "acknowledgement": {"type": "object", "optional": true},
+    "author_external_id": {"type": "string", "optional": true},
+    "channel_id": {"type": "string", "optional": true},
+    "mentions_external_id": {"type": "string", "optional": true},
+    "mentions_connected_subject": {"type": "boolean", "optional": true},
+    "keywords": {"type": "string", "optional": true},
+    "expression": {"type": "string", "optional": true},
+    "after": {"type": "string", "optional": true},
+    "before": {"type": "string", "optional": true},
+    "channel_types": {"type": "array", "optional": true},
+    "include_bots": {"type": "boolean", "optional": true},
+    "limit": {"type": "integer", "optional": true},
+    "cursor": {"type": "string", "optional": true},
+    "thread_locator": {"type": "string", "optional": true},
+    "message_locator": {"type": "string", "optional": true},
+    "channel_locator": {"type": "string", "optional": true},
+    "conversation_locator": {"type": "string", "optional": true},
+    "file_locator": {"type": "string", "optional": true},
+    "text": {"type": "string", "optional": true},
+    "expected_text": {"type": "string", "optional": true}
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "runx.tool.manifest.v1",
+  "name": "google.analytics",
+  "version": "0.1.0",
+  "description": "Every operation of the google/analytics connector, against Google Analytics' admin and data APIs with the person's connection token, which runx gives it in GOOGLE_ACCESS_TOKEN.",
+  "process": {
+    "command": "node",
+    "args": ["./analytics.mjs"]
+  },
+  "inputs": {
+    "connector_operation": {"type": "string", "description": "The operation runx performs, which runx supplies."},
+    "property": {"type": "string", "optional": true},
+    "dimensions": {"type": "array", "optional": true},
+    "metrics": {"type": "array", "optional": true},
+    "date_ranges": {"type": "array", "optional": true},
+    "minute_ranges": {"type": "array", "optional": true},
+    "dimension_filter": {"type": "object", "optional": true},
+    "metric_filter": {"type": "object", "optional": true},
+    "order_bys": {"type": "array", "optional": true},
+    "currency_code": {"type": "string", "optional": true},
+    "limit": {"type": "integer", "optional": true},
+    "offset": {"type": "integer", "optional": true}
+  }
+}

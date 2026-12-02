@@ -7,34 +7,31 @@ inputs:
 host:
   approvals:
     post: true
+setup:
+  connections: [slack]
 providers:
-  hosted:
-    principal_id: operator-fixture
-    grant:
-      grant_id: slack-post-fixture
-      provider: slack
-      scopes: [channel.post, channel.post.read]
-    operations:
-      - operation: channel.post
-        target: slack://T123/C456
-        access: mutate
-        input:
-          subset: {channel_locator: slack://T123/C456, text: Release 0.8.2 is live.}
-        result:
-          message_locator: slack://T123/C456/1750000000.000001
-          conversation_locator: slack://T123/C456
-          content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
-          occurred_at: "2026-11-25T05:00:00Z"
-      - operation: channel.post.read
-        target: slack://T123/C456
-        access: read
-        input:
-          subset: {conversation_locator: slack://T123/C456, message_locator: slack://T123/C456/1750000000.000001, expected_text: Release 0.8.2 is live.}
-        result:
-          message_locator: slack://T123/C456/1750000000.000001
-          conversation_locator: slack://T123/C456
-          content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
-          occurred_at: "2026-11-25T05:00:00Z"
+  processes:
+  - tool: slack.api
+    arguments: {"connector_operation": "channel.post", "phase": "perform", "idempotency_key": "af972d83-bfe5-4e0e-88be-3d17a4e69cb7", "channel_locator": "slack://T123/C456", "text": "Release 0.8.2 is live."}
+    result:
+      message_locator: slack://T123/C456/1750000000.000001
+      conversation_locator: slack://T123/C456
+      content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
+      occurred_at: "2026-11-25T05:00:00Z"
+  - tool: slack.api
+    arguments: {"connector_operation": "channel.post", "phase": "readback", "idempotency_key": "af972d83-bfe5-4e0e-88be-3d17a4e69cb7", "acknowledgement": {"message_locator": "slack://T123/C456/1750000000.000001", "conversation_locator": "slack://T123/C456", "content_digest": "sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb", "occurred_at": "2026-11-25T05:00:00Z"}, "channel_locator": "slack://T123/C456", "text": "Release 0.8.2 is live."}
+    result:
+      message_locator: slack://T123/C456/1750000000.000001
+      conversation_locator: slack://T123/C456
+      content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
+      occurred_at: "2026-11-25T05:00:00Z"
+  - tool: slack.api
+    arguments: {"connector_operation": "channel.post.read", "message_locator": "slack://T123/C456/1750000000.000001", "conversation_locator": "slack://T123/C456", "expected_text": "Release 0.8.2 is live."}
+    result:
+      message_locator: slack://T123/C456/1750000000.000001
+      conversation_locator: slack://T123/C456
+      content_digest: sha256:2497ff7c585df614f84f034872869ceff21afbaaab7230fb9b1fa0d271a122fb
+      occurred_at: "2026-11-25T05:00:00Z"
 expect:
   status: sealed
   steps: [digest, post, readback]
