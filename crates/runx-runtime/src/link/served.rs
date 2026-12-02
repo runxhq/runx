@@ -694,12 +694,15 @@ impl Served {
         } else {
             "no-cache"
         };
+        // The app writes its own content policy; no other site may frame it,
+        // which a policy written in the page can't say.
         Response::builder()
             .status(StatusCode::OK)
             .header("content-type", media_type(&relative))
             .header("cache-control", cache)
             .header("x-content-type-options", "nosniff")
             .header("referrer-policy", "no-referrer")
+            .header("x-frame-options", "DENY")
             .body(full(bytes))
             .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))
     }

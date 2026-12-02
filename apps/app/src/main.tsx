@@ -24,7 +24,8 @@ const BASE = import.meta.env.BASE_URL;
 /** This build of the app, as Vite names it: views kept by another build aren't drawn. */
 declare const __BUILD__: string;
 const params = new URLSearchParams(location.search);
-const relay = params.get("relay") ?? location.origin;
+/** The app's relay is its own origin: its runx, or a host that forwards to it. */
+const relay = location.origin;
 const root = document.getElementById("app")!;
 
 /** The app's service worker: its files kept for offline, and runx's pushes shown. Development serves it as a module. */
@@ -74,7 +75,7 @@ function drawLink(previous?: Link) {
     history.replaceState(null, "", pairingUrl(false));
     drawRunx(made);
   };
-  render(<LinkScreen relay={params.get("relay") ?? previous?.relay ?? relay} linked={resume}
+  render(<LinkScreen relay={relay} linked={resume}
     cancel={previous ? () => resume(previous) : undefined} />, root);
 }
 

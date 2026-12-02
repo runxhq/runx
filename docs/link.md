@@ -114,7 +114,7 @@ That address serves only what a browser needs:
 
 | Path | What it is |
 |---|---|
-| `/app/` | The app, from the `app` folder beside the runx binary |
+| `/app/` | The app, from the `app` folder beside the runx binary. It writes its own content policy, connecting only to its own origin, and no other site may frame it |
 | `/link/clients` | Linking, as above |
 | `/link/mcp` | Sessions, as above |
 | `/link/notify…` | Notifications, as below |

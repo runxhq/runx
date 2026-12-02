@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- The app's policy, wherever it's served. It talks only to its own origin, which is its runx or forwards to it.
+     A skill's page is a frame of the app's that inherits this policy and writes its own, stricter, after it: inline
+     scripts and styles are allowed for those pages, and each page's own policy narrows them to themselves. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>runx</title>
 <link rel="icon" href="/app/favicon.svg" type="image/svg+xml">
