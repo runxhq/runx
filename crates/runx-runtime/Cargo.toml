@@ -108,7 +108,7 @@ jsonschema = { version = "0.56.0", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-root-certs = "1.0.9"
 # `pty` and `termios`: the terminal a detached `tty` process runs in.
-rustix = { version = "1.1.4", features = ["fs", "process", "pty", "termios"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "process", "pty", "termios"] }
 rmcp = { version = "=3.9.0", default-features = false, features = ["client", "server"], optional = true }
 # The link's one WebSocket to its relay.
 futures-util = { version = "0.3.33", default-features = false, features = ["sink"], optional = true }
@@ -163,6 +163,11 @@ winsafe = { version = "=0.0.29", features = ["kernel"] }
 # them; win32job owns the outer kill-on-close job that covers abrupt runx exit.
 process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "tokio1", "job-object"] }
 win32job = "2.0.3"
+
+# A process's end, which a process that ends with it waits on: a kqueue
+# here, a pidfd on Linux.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+kqueue = "1.2.1"
 
 [build-dependencies]
 sha2.workspace = true

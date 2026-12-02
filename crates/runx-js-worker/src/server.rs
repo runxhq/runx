@@ -19,6 +19,8 @@ pub enum WorkerServerError {
     Protocol(#[from] ProtocolError),
     #[error("worker request thread could not be created: {0}")]
     Thread(std::io::Error),
+    #[error("the runtime that started the worker can't be watched: {0}")]
+    Watch(std::io::Error),
     #[error("worker invocation thread panicked")]
     InvocationThreadPanicked,
 }
@@ -42,30 +44,115 @@ pub fn serve(allocated: fn() -> usize, bound: fn(usize) -> bool) -> Result<(), W
         .map_err(|_| WorkerServerError::InvocationThreadPanicked)?
 }
 
-/// How often a worker checks that the runtime that started it is there.
-#[cfg(unix)]
-const RUNTIME_CHECK_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
-
 /// A worker serves the runtime that started it, which alone reads its answers
 /// and bounds its CPU time. Once that runtime is gone, as when it is killed,
-/// the worker goes too, even in the middle of a script that never returns.
+/// the worker goes too, even in the middle of a script that never returns:
+/// it waits on the runtime's end as the OS tells it, as the runtime's own
+/// `process/exits.rs` waits on its host's. A worker whose runtime can't be
+/// watched doesn't start.
 #[cfg(unix)]
 fn exit_with_the_runtime() -> Result<(), WorkerServerError> {
-    use std::os::unix::process::parent_id;
-
-    let runtime = parent_id();
+    let runtime = std::os::unix::process::parent_id();
+    let watched = runtime_exit::watch(runtime).map_err(WorkerServerError::Watch)?;
+    // Begun, then checked: a runtime that ended before the watch began left
+    // this worker another's, and its pid may name another process now.
+    if std::os::unix::process::parent_id() != runtime {
+        std::process::exit(0);
+    }
+    let Some(watched) = watched else {
+        std::process::exit(0);
+    };
     thread::Builder::new()
         .name("runx-js-worker-runtime".to_owned())
         .spawn(move || {
-            loop {
-                thread::sleep(RUNTIME_CHECK_EVERY);
-                if parent_id() != runtime {
-                    std::process::exit(0);
-                }
+            if watched.wait().is_ok() {
+                std::process::exit(0);
             }
         })
         .map(drop)
         .map_err(WorkerServerError::Thread)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod runtime_exit {
+    use std::io;
+
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::fd::OwnedFd;
+    use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+    pub(super) struct Watch(OwnedFd);
+
+    pub(super) fn watch(pid: u32) -> io::Result<Option<Watch>> {
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a process id"))?;
+        match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => Ok(Some(Watch(fd))),
+            Err(rustix::io::Errno::SRCH) => Ok(None),
+            Err(rustix::io::Errno::NOSYS) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this Linux can't tell a process's end: runx needs Linux 5.3 or later",
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    impl Watch {
+        pub(super) fn wait(self) -> io::Result<()> {
+            loop {
+                let mut ready = [PollFd::new(&self.0, PollFlags::IN)];
+                match poll(&mut ready, None) {
+                    Ok(_) => return Ok(()),
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+mod runtime_exit {
+    use std::io;
+
+    use kqueue::{EventData, EventFilter, FilterFlag, Proc, Watcher};
+
+    pub(super) struct Watch(Watcher);
+
+    pub(super) fn watch(pid: u32) -> io::Result<Option<Watch>> {
+        let pid = i32::try_from(pid)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "not a process id"))?;
+        let mut watcher = Watcher::new()?;
+        watcher.add_pid(pid, EventFilter::EVFILT_PROC, FilterFlag::NOTE_EXIT)?;
+        match watcher.watch() {
+            Ok(()) => Ok(Some(Watch(watcher))),
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    impl Watch {
+        pub(super) fn wait(self) -> io::Result<()> {
+            loop {
+                if let Some(event) = self.0.poll_forever(None)
+                    && matches!(event.data, EventData::Proc(Proc::Exit(_)))
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
 }
 
 fn serve_requests(

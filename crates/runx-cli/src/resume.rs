@@ -186,8 +186,9 @@ pub fn run_native_resume_with_workspace(
         Ok(answers) => answers,
         Err(error) => return write_resume_failure(&error, plan.json, 1),
     };
-    crate::runtime::end_with_host();
-    if let Err(error) = crate::runtime::stop_on_terminate() {
+    if let Err(error) =
+        crate::runtime::end_with_host().and_then(|()| crate::runtime::stop_on_terminate())
+    {
         return write_resume_failure(&error, plan.json, 1);
     }
     let orchestrator = match crate::runtime::local_orchestrator(workspace.env()) {

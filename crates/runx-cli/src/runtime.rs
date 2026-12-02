@@ -25,8 +25,9 @@ pub fn runtime_effect_registry() -> Result<RuntimeEffectRegistry, runx_runtime::
 /// A process that drives a run its host named ends with that host, so a
 /// host that dies leaves no driver behind and its successor can see that.
 /// The runtime holds the run's driver lock while it drives.
-pub(crate) fn end_with_host() {
-    runx_runtime::interrupt::end_with_parent();
+pub(crate) fn end_with_host() -> Result<(), String> {
+    runx_runtime::interrupt::end_with_parent()
+        .map_err(|error| format!("can't end with the process that started it: {error}"))
 }
 
 /// A process that drives a run to where it next waits stops gracefully on

@@ -33,6 +33,15 @@ criterion = "0.8.2"
 [target.'cfg(unix)'.dependencies]
 rlimit = "0.11.0"
 
+# The runtime's end, which a worker ends with: a pidfd on Linux, a kqueue on
+# macOS and the BSDs, as the runtime's own process/exits.rs watches one.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1.1.6", features = ["event", "process"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+kqueue = "1.2.1"
+rustix = { version = "1.1.6" }
+
 [target.'cfg(windows)'.dependencies]
 win32job = "2.0.3"
 

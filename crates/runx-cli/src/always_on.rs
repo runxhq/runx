@@ -648,14 +648,39 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
         // Its own process group, so the terminal's signals don't end it.
         command.process_group(0);
     }
-    command
+    // It's on once its port serves, token and all, and it holds the home's
+    // lock: looked at again as each of the home's files changes, and for
+    // the last time once the runx started ends, as one that found another
+    // on does.
+    let (moved, heard) = std::sync::mpsc::channel::<bool>();
+    let mut watcher = {
+        let moved = moved.clone();
+        notify::recommended_watcher(move |_| {
+            let _ = moved.send(false);
+        })
+        .map_err(|error| format!("watching {}: {error}", dir.display()))?
+    };
+    notify::Watcher::watch(&mut watcher, &dir, notify::RecursiveMode::NonRecursive)
+        .map_err(|error| format!("watching {}: {error}", dir.display()))?;
+    let mut started = command
         .spawn()
         .map_err(|error| format!("starting runx: {error}"))?;
-    for _ in 0..50 {
+    std::thread::spawn(move || {
+        let _ = started.wait();
+        let _ = moved.send(true);
+    });
+    let until = std::time::Instant::now() + ON_WITHIN;
+    loop {
         if read_serving(&dir).is_some() && running(&dir) {
             return Ok(login + &status_line(workspace) + "\n");
         }
-        std::thread::sleep(StdDuration::from_millis(100));
+        match heard.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+            Ok(false) => {}
+            Ok(true) | Err(_) => break,
+        }
+    }
+    if read_serving(&dir).is_some() && running(&dir) {
+        return Ok(login + &status_line(workspace) + "\n");
     }
     Err(format!(
         "runx didn't come on; its log is {}",
@@ -663,18 +688,34 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
     ))
 }
 
+/// How long `runx on` waits for the runx it starts to come on.
+const ON_WITHIN: StdDuration = StdDuration::from_secs(5);
+/// How long `runx off` waits for runx to finish the wake it's in.
+const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
+
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     let dir = dir(workspace);
     if !running(&dir) || !send(&dir, "off") {
         return Ok("runx is off\n".to_owned());
     }
-    for _ in 0..600 {
-        if !running(&dir) {
-            return Ok("runx is off\n".to_owned());
+    // It's off once the home's lock is free, which it holds until it ends.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))
+        .map_err(|error| format!("opening its lock: {error}"))?;
+    let (freed, off) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if lock.lock_exclusive().is_ok() {
+            let _ = FileExt::unlock(&lock);
+            let _ = freed.send(());
         }
-        std::thread::sleep(StdDuration::from_millis(100));
-    }
-    Ok("runx is finishing the wake it's in, then goes off\n".to_owned())
+    });
+    Ok(match off.recv_timeout(OFF_WITHIN) {
+        Ok(()) => "runx is off\n".to_owned(),
+        Err(_) => "runx is finishing the wake it's in, then goes off\n".to_owned(),
+    })
 }
 
 #[derive(Default)]

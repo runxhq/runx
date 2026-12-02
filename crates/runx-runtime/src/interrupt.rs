@@ -242,24 +242,45 @@ pub fn interrupt() {
     }
 }
 
-/// End the process through [`interrupt`] once the process that started it is
-/// gone, checked every second, so a host that dies leaves no driver behind.
-/// A process whose parent is already init has nothing to outlive.
-pub fn end_with_parent() {
-    #[cfg(unix)]
-    {
-        let parent = std::os::unix::process::parent_id();
-        if parent > 1 {
-            let _watch = std::thread::Builder::new()
-                .name("runx-parent-watch".to_owned())
-                .spawn(move || {
-                    while std::os::unix::process::parent_id() == parent {
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                    }
-                    interrupt();
-                });
-        }
-    }
+/// End the process through [`interrupt`] as the process that started it
+/// ends, as the OS tells it, so a host that dies leaves no driver behind. A
+/// process whose parent is already init has nothing to outlive.
+///
+/// # Errors
+///
+/// Returns why the OS can't tell of its parent's end, as a Linux before 5.3
+/// can't, so no driver runs unwatched.
+#[cfg(unix)]
+pub fn end_with_parent() -> std::io::Result<()> {
+    let (begun, watching) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("runx-parent-watch".to_owned())
+        .spawn(move || {
+            let ended = crate::process::exits::parent(|| {
+                let _ = begun.send(Ok(()));
+            });
+            match ended {
+                Ok(true) => interrupt(),
+                Ok(false) => {}
+                // Said if the watch never began; after, there's no one to tell.
+                Err(error) => {
+                    let _ = begun.send(Err(error));
+                }
+            }
+        })?;
+    watching
+        .recv()
+        .unwrap_or_else(|_| Err(std::io::Error::other("the parent's watch ended")))
+}
+
+/// A process on Windows is in a job that closes with runx: nothing to watch.
+///
+/// # Errors
+///
+/// None.
+#[cfg(not(unix))]
+pub fn end_with_parent() -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

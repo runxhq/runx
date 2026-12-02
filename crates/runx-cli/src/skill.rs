@@ -208,10 +208,12 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
         (Some(_), Some(skill_id), Some(version)) => Some(format!("registry:{skill_id}@{version}")),
         _ => None,
     };
-    if plan.run_id.is_some() {
-        crate::runtime::end_with_host();
-    }
-    if let Err(error) = crate::runtime::stop_on_terminate() {
+    let ends = if plan.run_id.is_some() {
+        crate::runtime::end_with_host()
+    } else {
+        Ok(())
+    };
+    if let Err(error) = ends.and_then(|()| crate::runtime::stop_on_terminate()) {
         return write_skill_failure(
             &error,
             plan.json,

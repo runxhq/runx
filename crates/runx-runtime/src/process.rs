@@ -5,6 +5,8 @@ mod windows_host_job;
 
 mod capture;
 pub(crate) mod detached;
+#[cfg(unix)]
+pub(crate) mod exits;
 mod launch;
 mod spec;
 mod supervisor;

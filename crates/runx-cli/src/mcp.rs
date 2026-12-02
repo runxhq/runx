@@ -105,7 +105,10 @@ pub fn run_native_mcp_with_workspace(mut plan: McpPlan, workspace: &WorkspaceEnv
         .receipt_dir
         .take()
         .map(|dir| workspace.typed_path(&dir));
-    crate::runtime::end_with_host();
+    if let Err(error) = crate::runtime::end_with_host() {
+        let _ignored = writeln!(std::io::stderr(), "runx: {error}");
+        return ExitCode::from(1);
+    }
     let session = if plan.run.is_none() {
         match session(&plan, workspace) {
             Ok(session) => Some(session),
