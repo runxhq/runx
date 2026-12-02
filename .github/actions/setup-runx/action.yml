@@ -38,7 +38,7 @@ runs:
     # A commit's binaries are built once per repository and runner platform.
     - name: Restore the binaries built from this commit
       id: binaries
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.source.outputs.bin }}
         key: runx-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.source.outputs.commit }}
@@ -53,7 +53,7 @@ runs:
     # Dependencies carry over between commits; only runx's own crates rebuild.
     - name: Cache the Rust dependencies
       if: steps.binaries.outputs.cache-hit != 'true'
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: ${{ steps.source.outputs.dir }}/crates -> target
         shared-key: setup-runx
@@ -75,7 +75,7 @@ runs:
 
     - name: Save the binaries built from this commit
       if: steps.binaries.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.source.outputs.bin }}
         key: runx-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.source.outputs.commit }}

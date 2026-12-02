@@ -33,7 +33,7 @@ jobs:
       light: ${{ steps.changes.outputs.light }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -95,13 +95,13 @@ jobs:
 
       - name: Setup pnpm for light checks
         if: steps.changes.outputs.light == 'true' || steps.changes.outputs.release == 'true'
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
 
       - name: Setup Node for light checks
         if: steps.changes.outputs.light == 'true' || steps.changes.outputs.release == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -147,17 +147,17 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -172,7 +172,7 @@ jobs:
       - name: Restore Rust CI tools
         if: needs.classify.outputs.full == 'true'
         id: rust-ci-tools
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/cargo-nextest
@@ -184,7 +184,7 @@ jobs:
         if: >-
           needs.classify.outputs.full == 'true' &&
           steps.rust-ci-tools.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@v2.87.30
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           # Prebuilt binaries avoid compiling CI-only tools on cache misses.
           # Keep cargo-public-api aligned with check-rust-kernel-parity.mjs.
@@ -198,7 +198,7 @@ jobs:
           cargo public-api --version
 
       - name: Restore check caches
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules/.cache/tsc
@@ -210,7 +210,7 @@ jobs:
       # The one Linux debug cache: main writes it, and the release verify and
       # runtime quality jobs, which build the same workspace, restore it.
       - name: Cache Rust workspace
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates
           shared-key: linux-debug
@@ -279,15 +279,15 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Setup pinned Rust toolchain
         run: rustup show
       - name: Cache Rust workspace
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates
       - name: Prove Windows process trees and private files

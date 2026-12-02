@@ -64,13 +64,13 @@ jobs:
       channel_manifests_id: ${{ steps.candidate.outputs.channel_manifests_id }}
       channel_input_id: ${{ steps.candidate.outputs.channel_input_id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -153,7 +153,7 @@ jobs:
           bash scripts/publish-npm-tarball.sh --check "$RUNNER_TEMP"/typescript-packages/*.tgz
       - name: Download the exact candidate npm tarballs
         if: steps.resolve.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           digest-mismatch: error
           artifact-ids: ${{ steps.candidate.outputs.npm_tarballs_id }}
@@ -168,7 +168,7 @@ jobs:
             .runx/npm-tarballs/native/*.tgz .runx/npm-tarballs/selector/*.tgz .runx/npm-tarballs/typescript/*.tgz
       - name: Retain the checked TypeScript tarballs
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-tarballs
           path: ${{ runner.temp }}/typescript-packages/
@@ -196,13 +196,13 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -211,7 +211,7 @@ jobs:
         run: rustup show
       # A tag cannot read another tag's cache, only main's: restore CI's
       # Linux debug cache and save nothing no later run could read.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates
           shared-key: linux-debug
@@ -231,11 +231,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -317,7 +317,7 @@ jobs:
           cargo deb --no-build --target ${{ matrix.target }} -p runx-cli --output "../dist/archives/"
         working-directory: crates
       - name: Upload npm artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-${{ matrix.platform }}
           path: |
@@ -326,7 +326,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Upload release archives
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.platform }}
           path: dist/archives/
@@ -340,24 +340,24 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Download native npm packages
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: npm-*
           merge-multiple: true
           path: .runx/rust-cli-artifacts
       - name: Download checked TypeScript tarballs
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: typescript-tarballs
           path: ${{ runner.temp }}/npm-tarballs/typescript
@@ -387,7 +387,7 @@ jobs:
             "$RUNNER_TEMP"/npm-tarballs/selector/*.tgz \
             "$RUNNER_TEMP"/npm-tarballs/typescript/*.tgz
       - name: Retain publishable tarballs
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-tarballs
           path: ${{ runner.temp }}/npm-tarballs/
@@ -402,11 +402,11 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.platform_matrix) }}
     runs-on: ${{ matrix.host }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -418,7 +418,7 @@ jobs:
           pnpm install --frozen-lockfile
           node scripts/build-workspace.mjs
       - name: Download built archive
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archive-${{ matrix.platform }}
           path: dist
@@ -460,17 +460,17 @@ jobs:
       id-token: write # build provenance attestation
       attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download archives
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: archive-*
           merge-multiple: true
           path: dist/archives
       - name: Generate SBOM (CycloneDX)
         if: github.event_name == 'workflow_dispatch'
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
           path: crates
           format: cyclonedx-json
@@ -486,7 +486,7 @@ jobs:
           mv "$RUNNER_TEMP/release-checksums.txt" checksums.txt
       - name: Retain the rehearsed release assets
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
           path: dist/archives/
@@ -494,7 +494,7 @@ jobs:
           retention-days: 30
       - name: Download rehearsed release assets
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           digest-mismatch: error
           artifact-ids: ${{ needs.prepare.outputs.release_assets_id }}
@@ -506,12 +506,12 @@ jobs:
         run: sha256sum -c checksums.txt
       - name: Attest build provenance for released binaries
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/archives/runx-*.tar.gz, dist/archives/runx-*.zip"
       - name: Create GitHub release
         if: needs.prepare.outputs.publish == 'true'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
           body_path: release/notes/${{ needs.prepare.outputs.version }}.md
@@ -525,7 +525,7 @@ jobs:
       contents: read
       id-token: write # npm trusted publishing and provenance
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Resolve the package the tag names
         id: package
         run: |
@@ -539,10 +539,10 @@ jobs:
           fi
           echo "package=$package" >> "$GITHUB_OUTPUT"
           echo "tarball=runxhq-$package-$version.tgz" >> "$GITHUB_OUTPUT"
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -567,18 +567,18 @@ jobs:
       actions: read
       id-token: write # npm trusted publishing and provenance
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
           registry-url: https://registry.npmjs.org
       - name: Download rehearsed npm tarballs
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           digest-mismatch: error
           artifact-ids: ${{ needs.prepare.outputs.npm_tarballs_id }}
@@ -610,11 +610,11 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: pnpm
@@ -623,7 +623,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Download archives (for checksums)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: archive-*
           merge-multiple: true
@@ -648,7 +648,7 @@ jobs:
         run: pnpm exec tsx scripts/gen-channel-manifests.ts --input dist/channel-input.json --out-dir dist/channels
       - name: Download rehearsed archives
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           digest-mismatch: error
           artifact-ids: ${{ needs.prepare.outputs.release_assets_id }}
@@ -657,7 +657,7 @@ jobs:
           path: dist/archives
       - name: Download rehearsed channel manifests
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           digest-mismatch: error
           artifact-ids: ${{ needs.prepare.outputs.channel_manifests_id }}
@@ -669,7 +669,7 @@ jobs:
         run: tar -xzf dist/channel-manifests.tar.gz -C dist
       - name: Download rehearsed artifact index
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           digest-mismatch: error
           artifact-ids: ${{ needs.prepare.outputs.channel_input_id }}
@@ -689,7 +689,7 @@ jobs:
           gh release upload "${{ github.ref_name }}" dist/channel-manifests.tar.gz --clobber
       - name: Retain the rehearsed channel archive
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: channel-manifests
           path: dist/channel-manifests.tar.gz
@@ -697,7 +697,7 @@ jobs:
           retention-days: 30
       - name: Forward the retained channel files to publishers
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: channel-manifests
           path: dist/channels
@@ -705,7 +705,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
       - name: Upload verified artifact index
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: channel-input
           path: dist/channel-input.json
@@ -717,12 +717,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download rendered manifests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: channel-manifests
           path: channels
       - name: Check out tap
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: runxhq/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -742,12 +742,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download rendered manifests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: channel-manifests
           path: channels
       - name: Check out bucket
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: runxhq/scoop-bucket
           token: ${{ secrets.SCOOP_BUCKET_TOKEN }}
@@ -775,11 +775,11 @@ jobs:
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Skipping winget publish because WINGET_TOKEN is not configured."
           fi
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.publish == 'true'
       - name: Download rendered manifests
         if: steps.gate.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: channel-manifests
           path: channels
@@ -799,7 +799,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download rendered manifests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: channel-manifests
           path: channels
@@ -847,7 +847,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Download rendered manifests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: channel-manifests
           path: channels
@@ -891,9 +891,9 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download verified artifact index
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: channel-input
           path: dist
@@ -951,16 +951,16 @@ jobs:
             throw new Error(`GHCR manifest lookup returned HTTP ${manifest.status}; refusing to build without an absence proof`);
           }
           NODE
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
         id: image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: packaging/docker
           file: packaging/docker/Dockerfile
@@ -985,7 +985,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Smoke the published image on the native runner
         run: node scripts/smoke-runx-image.mjs --image "ghcr.io/runxhq/runx@${{ needs.publish-docker.outputs.digest }}" --expected-version "${{ needs.prepare.outputs.version }}"
 
@@ -996,9 +996,9 @@ jobs:
     permissions:
       packages: write
     steps:
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
