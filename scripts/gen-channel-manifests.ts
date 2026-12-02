@@ -230,7 +230,7 @@ arch=('x86_64' 'aarch64')
 url="${m.homepage}"
 license=('Apache-2.0')
 depends=('gcc-libs' 'glibc')
-makedepends=('cargo')
+makedepends=('cargo' 'nodejs' 'pnpm')
 conflicts=('runx-bin')
 # The release profile strips symbols, so a debug package would be empty, and
 # full debug info makes the whole-program link exceed 7 GB. rustc links with
@@ -244,12 +244,16 @@ prepare() {
   cd "${m.source.root}"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --manifest-path crates/Cargo.toml --target "$(rustc -vV | sed -n 's/host: //p')"
+  pnpm install --frozen-lockfile --filter ./apps/app
 }
 
 build() {
   cd "${m.source.root}"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  # runx carries the app it serves.
+  pnpm --dir apps/app build
+  export RUNX_APP_DIR="$PWD/apps/app/dist"
   cargo build --frozen --release --manifest-path crates/Cargo.toml -p runx-cli -p runx-js-worker
 }
 
@@ -274,6 +278,8 @@ function renderAurSrcinfo(m: Manifest): string {
 \tarch = aarch64
 \tlicense = Apache-2.0
 \tmakedepends = cargo
+\tmakedepends = nodejs
+\tmakedepends = pnpm
 \tdepends = gcc-libs
 \tdepends = glibc
 \tconflicts = runx-bin

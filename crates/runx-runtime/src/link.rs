@@ -565,9 +565,21 @@ impl LinkHolder {
     }
 }
 
+/// One file of the app runx serves at `/app/`: its path within the app, such
+/// as `index.html` or `assets/index-…js`, and its bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct AppFile {
+    pub path: &'static str,
+    pub bytes: &'static [u8],
+}
+
+/// The app runx serves, as the binary carries it; none when it was built
+/// without one.
+pub type App = &'static [AppFile];
+
 /// Hold `home`'s link on the port's runtime, how it stands written to
-/// `standing`, serving each client's session `port`'s control server as
-/// `person`, the person the client acts for.
+/// `standing`, serving `app` and each client's session `port`'s control
+/// server as `person`, the person the client acts for.
 #[must_use]
 pub fn hold(
     port: &ControlPort,
@@ -575,6 +587,7 @@ pub fn hold(
     standing: PathBuf,
     person: HomePerson,
     told: LinkTold,
+    app: App,
 ) -> LinkHolder {
     let kick = Arc::new(Notify::new());
     let woken = Arc::clone(&kick);
@@ -586,6 +599,7 @@ pub fn hold(
             notifier: Notifier::new(notify_path(&home)),
             home,
             standing,
+            app,
             person,
             control,
             attending: attended,
@@ -627,13 +641,14 @@ pub fn hold(
     LinkHolder { kick, attending }
 }
 
-/// The link being held: its home, where how it stands is written, the
-/// person its clients act for, the control server their sessions reach, and
-/// the notifier that tells the person what waits.
+/// The link being held: its home, where how it stands is written, the app it
+/// serves, the person its clients act for, the control server their sessions
+/// reach, and the notifier that tells the person what waits.
 #[derive(Clone)]
 struct Linked {
     home: WorkspaceEnv,
     standing: PathBuf,
+    app: App,
     person: HomePerson,
     control: Control,
     notifier: Arc<Notifier>,
@@ -690,14 +705,9 @@ impl Linked {
         }
     }
 
-    /// The handler for `link`'s clients, with the app beside runx, as its
-    /// worker ships.
+    /// The handler for `link`'s clients, serving the app runx carries.
     fn handler(&self, link: &Link) -> Arc<Handler> {
-        let app = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("app")))
-            .filter(|app| app.is_dir());
-        Handler::new(self.clone(), link, app, Arc::clone(&self.notifier))
+        Handler::new(self.clone(), link, self.app, Arc::clone(&self.notifier))
     }
 
     /// Whether `link` is still this home's link, and the notifier told what
@@ -722,7 +732,7 @@ impl Linked {
         true
     }
 
-    /// Serve the link at `address`, until it changes: the app beside runx,
+    /// Serve the link at `address`, until it changes: the app runx carries,
     /// linking, and each client's sessions.
     async fn serve_at(&self, link: &Link, address: &str, woken: &Notify) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(address)

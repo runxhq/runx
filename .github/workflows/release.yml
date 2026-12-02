@@ -257,8 +257,13 @@ jobs:
           cargo test --locked -p runx-js-worker
           cargo test --locked -p runx-runtime --test integration 'javascript_worker::' -- --nocapture
           cargo test --locked -p runx-runtime --test integration 'javascript_worker_hostile::' -- --nocapture
+      - name: Build the app runx serves
+        run: pnpm --dir apps/app build
       - name: Build release binary
         working-directory: crates
+        env:
+          # runx carries the app it serves; a release built without it fails here.
+          RUNX_APP_DIR: ${{ github.workspace }}/apps/app/dist
         run: cargo build --release --locked --target ${{ matrix.target }} -p runx-cli -p runx-js-worker
       - name: Inspect macOS SDK and deployment targets
         if: startsWith(matrix.platform, 'darwin-')

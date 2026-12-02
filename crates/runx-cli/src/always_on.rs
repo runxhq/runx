@@ -1269,6 +1269,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             dir.join(LINK),
             Arc::new(move || crate::person::actor(&home)),
             Arc::new(|line: &str| log(line)),
+            APP,
         )
     };
     // runx weighs the skills it bundles once a process; doing it now spares
@@ -2695,6 +2696,9 @@ fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
 }
 
 /// The most a request to the always-on runx may carry.
+/// The app runx serves at `/app/`, carried in runx (`build.rs`).
+static APP: runx_runtime::link::App = include!(concat!(env!("OUT_DIR"), "/app.rs"));
+
 const BODY_MOST: usize = 1 << 20;
 
 /// Serve the always-on's one port: runx's views and commands over MCP at

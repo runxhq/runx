@@ -18,6 +18,10 @@ const DELAY_TLS: &str =
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    if let Err(why) = carry_app() {
+        println!("cargo::error={why}");
+        return;
+    }
     for key in ["MACOSX_DEPLOYMENT_TARGET", "RUSTC_LINKER", "SDKROOT"] {
         println!("cargo:rerun-if-env-changed={key}");
     }
@@ -32,6 +36,66 @@ fn main() {
     if linker_supports_delay() {
         println!("cargo:rustc-link-arg-bin=runx={DELAY_TLS}");
     }
+}
+
+/// The app runx serves at `/app/`, carried in runx: every file of the built
+/// app `RUNX_APP_DIR` names (`apps/app/dist` once `pnpm --dir apps/app build`
+/// ran), written to `app.rs` for the binary to include. A release sets it; a
+/// build that doesn't carries no app, and one naming a directory that holds
+/// no built app fails rather than ship without it.
+fn carry_app() -> Result<(), String> {
+    println!("cargo:rerun-if-env-changed=RUNX_APP_DIR");
+    let out_dir = env::var_os("OUT_DIR")
+        .map(PathBuf::from)
+        .ok_or("cargo sets OUT_DIR for a build script")?;
+    let mut files = Vec::new();
+    if let Some(app) = env::var_os("RUNX_APP_DIR").map(PathBuf::from) {
+        println!("cargo:rerun-if-changed={}", app.display());
+        let app = app
+            .canonicalize()
+            .map_err(|error| format!("RUNX_APP_DIR {}: {error}", app.display()))?;
+        app_files(&app, &app, &mut files)?;
+        if !files.iter().any(|(path, _)| path == "index.html") {
+            return Err(format!(
+                "RUNX_APP_DIR {} holds no built app: run `pnpm --dir apps/app build` first",
+                app.display()
+            ));
+        }
+    }
+    files.sort();
+    let mut carried = String::from("&[\n");
+    for (path, file) in files {
+        carried.push_str(&format!(
+            "    runx_runtime::link::AppFile {{ path: {path:?}, bytes: include_bytes!({:?}) }},\n",
+            file.display().to_string()
+        ));
+    }
+    carried.push(']');
+    std::fs::write(out_dir.join("app.rs"), carried)
+        .map_err(|error| format!("writing app.rs: {error}"))
+}
+
+/// Each file under `dir`, by its path within `app` written with `/`.
+fn app_files(
+    app: &std::path::Path,
+    dir: &std::path::Path,
+    files: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+    let reading = |error: std::io::Error| format!("reading {}: {error}", dir.display());
+    for entry in std::fs::read_dir(dir).map_err(reading)? {
+        let path = entry.map_err(reading)?.path();
+        if path.is_dir() {
+            app_files(app, &path, files)?;
+        } else if let Ok(relative) = path.strip_prefix(app) {
+            let relative = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            files.push((relative, path));
+        }
+    }
+    Ok(())
 }
 
 fn linker_supports_delay() -> bool {

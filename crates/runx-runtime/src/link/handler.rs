@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -26,8 +25,8 @@ use tokio::sync::{mpsc, oneshot};
 use super::notify::{Notifier, Refused};
 use super::seal::{self, Ephemeral, Keys, Side, SigningKey};
 use super::{
-    Client, Link, Linked, SENDING, SESSIONS_EACH, SKEW_SECONDS, WAITING_EACH, clients_path, digest,
-    link_path, read_clients, read_link, write,
+    App, Client, Link, Linked, SENDING, SESSIONS_EACH, SKEW_SECONDS, WAITING_EACH, clients_path,
+    digest, link_path, read_clients, read_link, write,
 };
 use crate::time::{iso8601_from_unix_millis, millis_of, wall_millis};
 
@@ -110,7 +109,7 @@ impl Open {
     }
 }
 
-/// The link's handler: the link it answers for, the app beside runx, the
+/// The link's handler: the link it answers for, the app runx carries, the
 /// notifier, runx's link key, and the sessions open.
 pub(super) struct Handler {
     linked: Linked,
@@ -118,7 +117,7 @@ pub(super) struct Handler {
     /// runx's link key, which a link made before sessions were sealed lacks
     /// until `runx link` issues a code.
     key: Option<SigningKey>,
-    app: Option<PathBuf>,
+    app: App,
     notifier: Arc<Notifier>,
     open: Mutex<BTreeMap<String, Open>>,
     counted: AtomicU64,
@@ -126,15 +125,9 @@ pub(super) struct Handler {
 }
 
 impl Handler {
-    /// Answer for `linked`'s home, as `link` names it, with the app at `app`:
-    /// each session's server says what it sends through the channel `route`
-    /// reads.
-    pub(super) fn new(
-        linked: Linked,
-        link: &Link,
-        app: Option<PathBuf>,
-        notifier: Arc<Notifier>,
-    ) -> Arc<Self> {
+    /// Answer for `linked`'s home, as `link` names it, serving `app`: each
+    /// session's server says what it sends through the channel `route` reads.
+    pub(super) fn new(linked: Linked, link: &Link, app: App, notifier: Arc<Notifier>) -> Arc<Self> {
         let (sends, said) = mpsc::channel(SENDING);
         let handler = Arc::new(Self {
             linked,
@@ -202,7 +195,7 @@ impl Handler {
                 .body(empty())
                 .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR)),
             (Method::GET | Method::HEAD, path) if path.starts_with("/app/") => {
-                self.app_file(path).await
+                app_file(self.app, path)
             }
             (Method::POST, "/link/clients") => self.link_client(&body),
             (Method::POST, "/link/mcp") => match header(&parts.headers, "mcp-session-id") {
@@ -732,58 +725,6 @@ impl Handler {
             signature,
         })
     }
-
-    /// `GET /app/…`: the app's file, from the folder beside runx.
-    async fn app_file(&self, path: &str) -> Response<Body> {
-        let Some(app) = &self.app else {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "link_app_absent",
-                "the app isn't beside this runx",
-            );
-        };
-        let relative = path.trim_start_matches("/app/");
-        let relative = if relative.is_empty() || relative.ends_with('/') {
-            format!("{relative}index.html")
-        } else {
-            relative.to_owned()
-        };
-        // Only a plain path within the app's folder is read.
-        if Path::new(&relative)
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "link_app_unknown",
-                "no such file of the app",
-            );
-        }
-        let file = app.join(&relative);
-        let Ok(bytes) = tokio::fs::read(&file).await else {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "link_app_unknown",
-                "no such file of the app",
-            );
-        };
-        let cache = if relative.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
-        // The app writes its own content policy; no other site may frame it,
-        // which a policy written in the page can't say.
-        Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", media_type(&relative))
-            .header("cache-control", cache)
-            .header("x-content-type-options", "nosniff")
-            .header("referrer-policy", "no-referrer")
-            .header("x-frame-options", "DENY")
-            .body(full(bytes))
-            .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))
-    }
 }
 
 /// A client linked: its id, and the code it proved.
@@ -1009,6 +950,48 @@ fn media_type(file: &str) -> &'static str {
     }
 }
 
+/// `GET /app/…`: the file of `app` at `path`, as runx carries it.
+fn app_file(app: App, path: &str) -> Response<Body> {
+    if app.is_empty() {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "link_app_absent",
+            "this runx was built without its app",
+        );
+    }
+    let relative = path.trim_start_matches("/app/");
+    let relative = if relative.is_empty() || relative.ends_with('/') {
+        format!("{relative}index.html")
+    } else {
+        relative.to_owned()
+    };
+    // Only a file the app holds, by its exact path.
+    let Some(file) = app.iter().find(|file| file.path == relative) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "link_app_unknown",
+            "no such file of the app",
+        );
+    };
+    let bytes = Bytes::from_static(file.bytes);
+    let cache = if relative.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    // The app writes its own content policy; no other site may frame it,
+    // which a policy written in the page can't say.
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", media_type(&relative))
+        .header("cache-control", cache)
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .header("x-frame-options", "DENY")
+        .body(full(bytes))
+        .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
 fn full(bytes: impl Into<Bytes>) -> Body {
     BodyExt::boxed(Full::new(bytes.into()))
 }
@@ -1114,7 +1097,49 @@ fn time_off() -> Response<Body> {
 
 #[cfg(test)]
 mod tests {
-    use super::Heard;
+    use http::StatusCode;
+
+    use super::{Heard, app_file};
+    use crate::link::AppFile;
+
+    /// The app runx carries is served by each file's exact path, its index
+    /// for the app's root, and nothing else; a runx built without it says so.
+    #[test]
+    fn the_app_runx_carries_is_served_by_each_files_path() {
+        static APP: &[AppFile] = &[
+            AppFile {
+                path: "index.html",
+                bytes: b"<!doctype html>",
+            },
+            AppFile {
+                path: "assets/index-a1.js",
+                bytes: b"run()",
+            },
+        ];
+        let index = app_file(APP, "/app/");
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(index.headers()["content-type"], "text/html; charset=utf-8");
+        assert_eq!(index.headers()["cache-control"], "no-cache");
+        assert_eq!(index.headers()["x-frame-options"], "DENY");
+        let script = app_file(APP, "/app/assets/index-a1.js");
+        assert_eq!(script.status(), StatusCode::OK);
+        assert_eq!(
+            script.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        for unknown in [
+            "/app/assets/other.js",
+            "/app/../index.html",
+            "/app/assets/../index.html",
+        ] {
+            assert_eq!(
+                app_file(APP, unknown).status(),
+                StatusCode::NOT_FOUND,
+                "{unknown}"
+            );
+        }
+        assert_eq!(app_file(&[], "/app/").status(), StatusCode::NOT_FOUND);
+    }
 
     /// A number is taken once; numbers may arrive out of order, and once more
     /// are remembered than are kept, the oldest and all below it are refused.
