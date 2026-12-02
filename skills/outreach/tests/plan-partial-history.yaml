@@ -1,0 +1,30 @@
+name: A missing history row does not hold a different verified person
+method: plan
+inputs:
+  brand: {reference: example-voice-v3, name: Example Brand, voice: ["Use one request."]}
+  brief: {goal: Win a design partner, audience: Retail founders, offer: A workflow review, desired_reply: Permission to send the review, proof: []}
+  route: import
+  state:
+    stage: approve
+    history_coverage: partial
+    people:
+      - {reference: known, eligibility: eligible, history: new}
+      - {reference: missing, eligibility: unknown, history: unknown}
+host:
+  answers:
+    propose:
+      proposal:
+        angle: A concrete workflow review
+        reason: The known person can reach review and the missing person still needs their own read.
+        proof_ids: []
+        open_questions: [Can we refresh history?]
+expect:
+  status: sealed
+  output:
+    subset:
+      plan:
+        brand_ref: example-voice-v3
+        next: request_send_approval
+        people:
+          - {reference: known, disposition: eligible}
+          - {reference: missing, disposition: check_history}
