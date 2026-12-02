@@ -587,9 +587,50 @@ fn said(body: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The connections whose idle window closes before `within` from now, by
-/// id, with when to refresh each: halfway through what's left of its
-/// window, so a transient failure has time to be tried again.
+/// Refresh the connection `id` now, to keep it alive, over the wire its
+/// issuer takes: runx.ai's API, or the provider.
+///
+/// # Errors
+///
+/// Returns why it couldn't be refreshed: ended by its provider, failed for
+/// now, or this home's files.
+pub fn keep_alive(
+    paths: &RunxPaths,
+    env: &BTreeMap<String, String>,
+    id: &str,
+) -> Result<(), ConnectionFault> {
+    let Some(connection) = read(paths, id)? else {
+        return Ok(());
+    };
+    let unreachable = |why: String| ConnectionFault::Transient {
+        id: id.to_owned(),
+        why,
+    };
+    let transport: Box<dyn RuntimeHttpTransport + Send + Sync> = match &connection.issuer {
+        Issuer::RunxAi { api, .. } => {
+            let (_, local) = crate::hosted_api::hosted_address(api)
+                .map_err(|error| unreachable(error.to_string()))?;
+            Box::new(
+                crate::hosted_api_transport(local)
+                    .map_err(|error| unreachable(error.to_string()))?,
+            )
+        }
+        Issuer::Direct { .. } => Box::new(
+            crate::http::ReqwestHttpTransport::for_provider_operation(
+                crate::hosted_private_network_allowed(false, env),
+            )
+            .map_err(|error| unreachable(error.to_string()))?,
+        ),
+    };
+    access_token(paths, id, Need::Renewed, transport.as_ref(), &|| {
+        ConnectKey::of(paths)
+    })
+    .map(drop)
+}
+
+/// Each connection whose refresh token idles out, by id, with when to
+/// refresh it to keep it alive: halfway through what's left of its window,
+/// so a refresh that fails for now has time to be tried again.
 #[must_use]
 pub fn keep_alive_due(connections: &[Connection], now: i64) -> BTreeMap<String, i64> {
     connections

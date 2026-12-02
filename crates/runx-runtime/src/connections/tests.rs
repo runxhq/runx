@@ -304,3 +304,34 @@ fn two_asking_at_once_send_one_refresh() -> Result<(), String> {
     assert_eq!(provider.sent().len(), 1);
     Ok(())
 }
+
+/// A connection whose refresh token idles out is kept alive halfway through
+/// what's left of its window; one with a fixed lifetime, or one its provider
+/// ended, isn't.
+#[test]
+fn only_an_idle_window_is_kept_alive_halfway_through_what_is_left() -> Result<(), String> {
+    use super::{Connection, Ended, Lifetime, LifetimeKind, keep_alive_due};
+    let (_dir, paths) = home()?;
+    made(&paths, direct(), 3_600)?;
+    let kept = read(&paths, "connection_1")
+        .map_err(|f| f.to_string())?
+        .ok_or("kept")?;
+    let refreshed = crate::time::millis_of(&kept.refreshed_at).ok_or("a time")?;
+    let with = |kind, ended: Option<Ended>| Connection {
+        facts: Facts {
+            refresh_lifetime: Some(Lifetime { kind, seconds: 100 }),
+            ..Facts::default()
+        },
+        ended,
+        ..kept.clone()
+    };
+    let due = keep_alive_due(&[with(LifetimeKind::Idle, None)], refreshed);
+    assert_eq!(due.get("connection_1"), Some(&(refreshed + 50_000)));
+    assert!(keep_alive_due(&[with(LifetimeKind::Fixed, None)], refreshed).is_empty());
+    let ended = Ended {
+        at: kept.refreshed_at.clone(),
+        why: "revoked".to_owned(),
+    };
+    assert!(keep_alive_due(&[with(LifetimeKind::Idle, Some(ended))], refreshed).is_empty());
+    Ok(())
+}

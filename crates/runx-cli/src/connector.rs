@@ -463,6 +463,13 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
             };
             match setup.use_connector(&connector, request, &options)? {
                 UseOutcome::Selected(instance) => {
+                    // A connection just made is kept alive by the host.
+                    if matches!(
+                        instance.authority,
+                        runx_contracts::InstanceAuthority::Connection { .. }
+                    ) {
+                        crate::always_on::ring_connections(workspace);
+                    }
                     if plan.json {
                         return render_json(&Output::Use {
                             selected: &instance,
@@ -675,6 +682,13 @@ pub(crate) fn apply_setup(
     match outcome {
         UseOutcome::Selected(instance) => {
             let instance = setup.verify_selection(&connector, &instance.instance_id, &options)?;
+            // A connection just made is kept alive by the host.
+            if matches!(
+                instance.authority,
+                runx_contracts::InstanceAuthority::Connection { .. }
+            ) {
+                crate::always_on::ring_connections(workspace);
+            }
             for needed in coverage.iter().skip(1) {
                 let exact = UseOptions {
                     scopes: needed.scopes.iter().map(ToString::to_string).collect(),

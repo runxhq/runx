@@ -318,6 +318,11 @@ pub(crate) fn ring(workspace: &WorkspaceEnv) {
     send(&dir(workspace), "ring");
 }
 
+/// Tell the host a connection was made, so it keeps it alive.
+pub(crate) fn ring_connections(workspace: &WorkspaceEnv) {
+    send(&dir(workspace), "ring/connections");
+}
+
 /// Wake the host for an admitted standalone submission from a run's own
 /// connector. The run record owns the work even if the host is offline.
 pub(crate) fn ring_submission(workspace: &WorkspaceEnv, run: String) {
@@ -767,6 +772,9 @@ struct Bell {
     heard: bool,
     /// A slot opened or a standalone run was queued.
     dispatch_changed: bool,
+    /// A connection was made or refreshed: when each is kept alive is read
+    /// again.
+    connections: bool,
     /// Loops a feed put events in the inbox of: each is passed.
     due: BTreeSet<Key>,
     off: bool,
@@ -787,6 +795,38 @@ struct Bell {
     /// When it last wasn't running, from and until: off, stopped or asleep.
     /// A clock's wake that came due in between is late for that.
     away: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// When the next of this home's connections is due a refresh to keep it
+/// alive, when any is.
+fn keep_alive_next(workspace: &WorkspaceEnv) -> Option<DateTime<Utc>> {
+    let connections = runx_runtime::connections::list(workspace.paths()).ok()?;
+    let now = Utc::now().timestamp_millis();
+    runx_runtime::connections::keep_alive_due(&connections, now)
+        .into_values()
+        .min()
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+}
+
+/// Refresh each connection whose time to be kept alive came, saying any its
+/// provider ended.
+fn keep_connections_alive(workspace: &WorkspaceEnv) {
+    use runx_runtime::connections::{ConnectionFault, keep_alive, keep_alive_due, list};
+    let paths = workspace.paths();
+    let Ok(connections) = list(paths) else {
+        return;
+    };
+    let now = Utc::now().timestamp_millis();
+    for (id, due) in keep_alive_due(&connections, now) {
+        if due > now {
+            continue;
+        }
+        match keep_alive(paths, workspace.env(), &id) {
+            Ok(()) => {}
+            Err(fault @ ConnectionFault::Ended { .. }) => log(&fault.to_string()),
+            Err(fault) => log(&format!("keeping {id} alive: {fault}")),
+        }
+    }
 }
 
 /// A trouble as a line of `runx status`.
@@ -1261,6 +1301,11 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     };
     let in_pass = |served: &BTreeMap<Key, Served>| served.values().any(|entry| entry.in_pass);
     let mut rung = true;
+    // When the next connection is kept alive, read as it starts and each
+    // time one is made or refreshed.
+    let mut connections_moved = true;
+    let mut keep_alive: Option<DateTime<Utc>> = None;
+    let keeping = Arc::new(AtomicBool::new(false));
     // With just one slot, a due loop and a queued run take turns.
     let mut prefer_run = false;
     // When it last ran, as the last runx here noted it, then as this one
@@ -1547,11 +1592,31 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             )
             .min()
             .map(DateTime::<Utc>::from);
+        // Each connection is kept alive before its idle window closes, on a
+        // thread of its own, which rings the bell as it ends.
+        if std::mem::take(&mut connections_moved) {
+            keep_alive = keep_alive_next(workspace);
+        }
+        if keep_alive.is_some_and(|at| at <= Utc::now()) && !keeping.swap(true, Ordering::AcqRel) {
+            keep_alive = None;
+            let (home, keeping, bell) =
+                (workspace.clone(), Arc::clone(&keeping), Arc::clone(&bell));
+            std::thread::spawn(move || {
+                keep_connections_alive(&home);
+                keeping.store(false, Ordering::Release);
+                let (state, signal) = &*bell;
+                if let Ok(mut state) = state.lock() {
+                    state.connections = true;
+                }
+                signal.notify_all();
+            });
+        }
         let earliest = served
             .values()
             .filter(|entry| !entry.in_pass)
             .map(|entry| entry.next)
             .chain(shown_until)
+            .chain(keep_alive)
             .min();
         // In sim mode nothing waits on the wall clock: the next due time is
         // taken at once, unless a pass is in hand, the person has something
@@ -1580,12 +1645,14 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
                 !bell.rung
                     && !bell.heard
                     && !bell.dispatch_changed
+                    && !bell.connections
                     && !bell.off
                     && bell.due.is_empty()
             })
             .map_err(|_| "its bell broke".to_owned())?
             .0;
         rung = std::mem::take(&mut held.rung);
+        connections_moved |= std::mem::take(&mut held.connections);
         held.heard = false;
         held.dispatch_changed = false;
         let now = runx_loops::now();
@@ -2723,20 +2790,28 @@ fn route(
     // A command here reads the home's token from the home, as only its
     // user can: another process that reaches the port can't stop or wake
     // what it serves.
-    if matches!(path, "/ring" | "/off" | "/ring/submission")
-        && !headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("authorization")
-                && value.strip_prefix("Bearer ").is_some_and(|token| {
-                    runx_loops::digest(token.as_bytes()) == control_token_digest
-                })
-        })
-    {
+    if matches!(
+        path,
+        "/ring" | "/off" | "/ring/submission" | "/ring/connections"
+    ) && !headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("authorization")
+            && value
+                .strip_prefix("Bearer ")
+                .is_some_and(|token| runx_loops::digest(token.as_bytes()) == control_token_digest)
+    }) {
         return (401, "control authorization required\n".to_owned());
     }
     if path == "/ring" || path == "/off" {
         if let Ok(mut state) = state.lock() {
             state.rung = true;
             state.off |= path == "/off";
+        }
+        signal.notify_all();
+        return (204, String::new());
+    }
+    if path == "/ring/connections" {
+        if let Ok(mut state) = state.lock() {
+            state.connections = true;
         }
         signal.notify_all();
         return (204, String::new());
