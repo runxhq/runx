@@ -1719,7 +1719,7 @@ pub(crate) fn execute(
         // Its result is the credential's it went with: one a local secret or
         // environment variable presents now is shown to be that one first.
         if pins_its_credential(&admitted.instance) {
-            let session = prepare(context, env, cwd, tools).map_err(|reason| {
+            let session = prepare(context, env, cwd, tools, crate::connections::Need::Fresh).map_err(|reason| {
                 failed(
                     context,
                     format!(
@@ -1833,7 +1833,8 @@ pub(crate) fn execute(
         }
         None => tools,
     };
-    let session = prepare(context, env, cwd, tools).map_err(preflight)?;
+    let session =
+        prepare(context, env, cwd, tools, crate::connections::Need::Fresh).map_err(preflight)?;
     let credential = presented(context, &session, env, cwd);
     // An unsettled attempt is taken further only under the credential it
     // presented, which a local secret or environment variable shows by its
@@ -1938,7 +1939,7 @@ pub(crate) fn execute(
 
     // An answer the connector cannot describe as it declares, its effect
     // included, is not trusted: the call holds for reconciliation.
-    let outcome = crate::work_counts::provider_call(|| {
+    let mut sent = crate::work_counts::provider_call(|| {
         dispatch(
             context,
             session,
@@ -1949,8 +1950,30 @@ pub(crate) fn execute(
             },
             dispatched,
         )
-    })
-    .and_then(|readback| {
+    });
+    // A connection's token the provider refused, under which nothing ran:
+    // renewed once, and the call sent once more.
+    if matches!(
+        admitted.instance.authority,
+        InstanceAuthority::Connection { .. }
+    ) && matches!(&sent, Err(Failure::Rejected { code, release: true, .. }) if code == "unauthorized")
+    {
+        let renewed = prepare(context, env, cwd, tools, crate::connections::Need::Renewed)
+            .map_err(preflight)?;
+        sent = crate::work_counts::provider_call(|| {
+            dispatch(
+                context,
+                renewed,
+                env,
+                Local {
+                    tools,
+                    tool: tool.as_deref(),
+                },
+                dispatched,
+            )
+        });
+    }
+    let outcome = sent.and_then(|readback| {
         readback
             .verify(&Expected {
                 connector: admitted.connector.manifest.name.as_str(),
@@ -2108,6 +2131,7 @@ fn prepare(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     tools: &dyn Tools,
+    need: crate::connections::Need,
 ) -> Result<Session, String> {
     let admitted = &context.admitted;
     let instance = &admitted.instance;
@@ -2137,7 +2161,7 @@ fn prepare(
                 ..
             } => signed_in(context, env, cwd).map(|secret| Session::Local(Some(secret))),
             // A connection's token, refreshed first when it has less than a
-            // minute left.
+            // minute left, or renewed when the provider refused the last.
             InstanceAuthority::Connection { .. } => {
                 let transport = context
                     .placements
@@ -2148,7 +2172,7 @@ fn prepare(
                     cwd,
                     &admitted.connector,
                     instance,
-                    crate::connections::Need::Fresh,
+                    need,
                     transport.as_ref(),
                 )
                 .map(|secret| Session::Local(Some(secret)))

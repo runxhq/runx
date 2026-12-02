@@ -156,6 +156,12 @@ impl AuthoritySources {
 pub enum Revoked {
     Instance(String),
     Grant(String),
+    /// A connection's instance, its connection revoked and forgotten; why
+    /// its provider wasn't told, when it wasn't.
+    Connection {
+        instance: String,
+        untold: Option<String>,
+    },
 }
 
 /// One command that sets a connector up on a placement it declares.
@@ -534,16 +540,50 @@ impl<'a> ConnectorSetup<'a> {
     /// revokes the instances that stand for it. A secret is removed with
     /// `runx secret rm`, which is the home's, not a project's.
     pub fn revoke(&self, name: &str) -> Result<Revoked, String> {
-        if self
+        if let Some(record) = self
             .instances
             .get(name)
             .map_err(|error| error.to_string())?
-            .is_some()
         {
+            // A connection's grant is revoked at its provider and its tokens
+            // forgotten, before its instance goes.
+            let untold = match &record.instance.authority {
+                InstanceAuthority::Connection { connection, .. } => {
+                    let paths = self.workspace.paths();
+                    let api = match crate::connections::read(paths, connection.as_str())
+                        .map_err(|fault| fault.to_string())?
+                        .map(|held| held.issuer)
+                    {
+                        Some(crate::connections::Issuer::RunxAi { api, .. }) => api,
+                        _ => String::new(),
+                    };
+                    let transport = if api.is_empty() {
+                        self.provider_transport()?
+                    } else {
+                        self.api_transport(&api)?
+                    };
+                    Some(
+                        crate::connections::revoke(
+                            paths,
+                            connection.as_str(),
+                            transport.as_ref(),
+                            &|| crate::connections::ConnectKey::of(paths),
+                        )
+                        .map_err(|fault| fault.to_string())?,
+                    )
+                }
+                _ => None,
+            };
             self.instances
                 .revoke(name)
                 .map_err(|error| error.to_string())?;
-            return Ok(Revoked::Instance(name.to_owned()));
+            return Ok(match untold {
+                Some(untold) => Revoked::Connection {
+                    instance: name.to_owned(),
+                    untold,
+                },
+                None => Revoked::Instance(name.to_owned()),
+            });
         }
         self.session()?
             .connect(HostedConnectAction::Revoke { grant_id: name })

@@ -396,9 +396,12 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
         }
         ConnectorAction::Revoke { name } => {
             let revoked = ConnectorSetup::new(&instances, workspace).revoke(name)?;
-            let (kind, name) = match &revoked {
-                Revoked::Instance(name) => ("instance", name),
-                Revoked::Grant(name) => ("grant", name),
+            let (kind, name, untold) = match &revoked {
+                Revoked::Instance(name) => ("instance", name, None),
+                Revoked::Grant(name) => ("grant", name, None),
+                Revoked::Connection { instance, untold } => {
+                    ("connection", instance, untold.as_deref())
+                }
             };
             if plan.json {
                 return render_json(&Output::Revoke {
@@ -406,7 +409,12 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
                     name,
                 });
             }
-            Ok(format!("revoked {kind} {name}\n"))
+            Ok(match untold {
+                None => format!("revoked {kind} {name}\n"),
+                Some(why) => format!(
+                    "revoked {kind} {name}; its provider wasn't told ({why}), so it may still list runx's app until you remove it there\n"
+                ),
+            })
         }
         ConnectorAction::Use {
             connector,

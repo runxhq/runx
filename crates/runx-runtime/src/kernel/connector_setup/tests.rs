@@ -92,6 +92,9 @@ impl crate::http::RuntimeHttpTransport for Connect {
                 self.statuses.lock().unwrap().pop_front().unwrap()
             }
             (HttpMethod::Post, "/v1/connections") => self.start.clone(),
+            (HttpMethod::Post, "/v1/connections/revoke") => {
+                return Ok(RuntimeHttpResponse::new(204, ""));
+            }
             (HttpMethod::Post, "/v1/connections/connection_1/collect") => {
                 let next = self.statuses.lock().unwrap().pop_front().unwrap();
                 if next.get("tokens").is_none() {
@@ -1037,5 +1040,34 @@ fn a_connection_not_yet_consented_is_finished_by_its_id() -> Result<(), String> 
         instance.authority,
         InstanceAuthority::Connection { .. }
     ));
+    Ok(())
+}
+
+/// Revoking a connection's instance revokes its grant through runx.ai, with
+/// its ticket and the refresh token, then forgets the connection here.
+#[test]
+fn a_revoked_connection_is_revoked_at_its_provider_and_forgotten() -> Result<(), String> {
+    let project = Project::new();
+    let connector = fixture_scope().connector("fixture/forge").unwrap();
+    let connect = Connect::new(connection_started(), &[consented()]);
+    let setup = project.setup(&connect);
+    let instance = selected(setup.use_connector(
+        &connector,
+        UseRequest::Connect,
+        &options(Duration::from_secs(5)),
+    )?)?;
+    let revoked = setup.revoke(instance.instance_id.as_str())?;
+    assert!(
+        matches!(&revoked, super::Revoked::Connection { untold: None, .. }),
+        "{revoked:?}"
+    );
+    let sent = connect.sent("/v1/connections/revoke");
+    assert_eq!(sent[0]["ticket"], "ticket-1");
+    assert_eq!(sent[0]["token"], "r1");
+    assert!(
+        crate::connections::read(project.workspace.paths(), "connection_1")
+            .map_err(|fault| fault.to_string())?
+            .is_none()
+    );
     Ok(())
 }

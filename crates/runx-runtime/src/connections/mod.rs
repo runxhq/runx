@@ -281,6 +281,49 @@ pub fn forget(paths: &RunxPaths, id: &str) -> Result<bool, ConnectionFault> {
     Ok(true)
 }
 
+/// Revoke the connection `id` at its provider, through runx.ai when runx.ai
+/// holds the app, then forget it here either way. Why the provider wasn't
+/// told, when it wasn't: it may still list runx's app, which the person can
+/// remove there.
+///
+/// # Errors
+///
+/// Returns why this home's files couldn't be read or removed.
+pub fn revoke(
+    paths: &RunxPaths,
+    id: &str,
+    transport: &(dyn RuntimeHttpTransport + Send + Sync),
+    key: &dyn Fn() -> Result<ConnectKey, String>,
+) -> Result<Option<String>, ConnectionFault> {
+    let Some(connection) = read(paths, id)? else {
+        return Ok(None);
+    };
+    let untold = match &connection.issuer {
+        Issuer::RunxAi { api, ticket } => {
+            let held = tokens(paths, &connection)?;
+            let token = held.refresh_token().unwrap_or(held.access_token());
+            let body = serde_json::json!({"ticket": ticket, "token": token}).to_string();
+            match key()
+                .and_then(|key| key.signed(HttpMethod::Post, api, "/v1/connections/revoke", body))
+            {
+                Ok(request) => match transport.send(request) {
+                    Ok(response) if (200..300).contains(&response.status) => None,
+                    Ok(response) => Some(format!(
+                        "runx.ai answered {}: {}",
+                        response.status,
+                        said(&response.body).unwrap_or_default()
+                    )),
+                    Err(error) => Some(error.to_string()),
+                },
+                Err(why) => Some(why),
+            }
+        }
+        Issuer::Direct { .. } => Some("runx doesn't revoke at this provider".to_owned()),
+    };
+    forget(paths, id)?;
+    Ok(untold)
+}
+
 /// The connection's tokens, unsealed now.
 ///
 /// # Errors

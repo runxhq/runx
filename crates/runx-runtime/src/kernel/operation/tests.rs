@@ -233,6 +233,33 @@ impl crate::http::RuntimeHttpTransport for Provider {
                 r#"{"access_token":"oauth-access-must-not-persist","token_type":"Bearer","expires_in":3600}"#,
             ));
         }
+        if request.url == "https://api.forge.fixture.invalid/oauth/refresh" {
+            self.calls.lock().unwrap().push(
+                serde_json::from_value(
+                    serde_json::json!({"http_method": "POST", "url": request.url}),
+                )
+                .unwrap(),
+            );
+            return Ok(RuntimeHttpResponse::new(
+                200,
+                r#"{"access_token":"renewed","expires_in":3600}"#,
+            ));
+        }
+        // A connection's token the forge stopped taking.
+        if request.url == "https://api.forge.fixture.invalid/repos/acme/app/issues/7"
+            && request
+                .headers
+                .iter()
+                .any(|header| header.name == "authorization" && header.value == "Bearer stale")
+        {
+            self.calls.lock().unwrap().push(
+                serde_json::from_value(serde_json::json!({
+                    "method": request.method.as_str(), "url": request.url, "refused": true,
+                }))
+                .unwrap(),
+            );
+            return Ok(RuntimeHttpResponse::new(401, "{}"));
+        }
         if request.url == "https://api.forge.fixture.invalid/repos/acme/app/issues/7" {
             self.calls.lock().unwrap().push(
                 serde_json::from_value(serde_json::json!({
@@ -546,6 +573,51 @@ impl Fixture {
             &crate::services::WorkspaceEnv::new(self.env.clone(), self.root.path().to_path_buf())
                 .unwrap(),
         );
+    }
+
+    /// Keep a connection for `connector` whose access token is `token`,
+    /// refreshed at the forge's own token endpoint, and select its instance,
+    /// as `runx connector use --connect` would.
+    fn connect(&self, connector: &str, token: &str) {
+        let workspace =
+            crate::services::WorkspaceEnv::new(self.env.clone(), self.root.path().to_path_buf())
+                .unwrap();
+        let connector = crate::kernel::connectors::ConnectorScope::at(self.root.path())
+            .unwrap()
+            .connector(connector)
+            .unwrap();
+        let connection = crate::connections::keep(
+            workspace.paths(),
+            crate::connections::Made {
+                id: "connection_1".to_owned(),
+                connector: connector.name.to_string(),
+                account: crate::connections::Account {
+                    id: "7".to_owned(),
+                    login: "octo".to_owned(),
+                },
+                scopes: Vec::new(),
+                issuer: crate::connections::Issuer::Direct {
+                    token_url: "https://api.forge.fixture.invalid/oauth/refresh".to_owned(),
+                    client_id: "forge-app".to_owned(),
+                    client_secret: None,
+                },
+                facts: crate::connections::Facts::default(),
+                tokens: crate::connections::Tokens::from_answer(serde_json::json!({
+                    "access_token": token, "refresh_token": "r1", "expires_in": 3600,
+                }))
+                .unwrap(),
+            },
+        )
+        .unwrap();
+        crate::kernel::setup::confirm_connection(
+            &Instances::new(KernelStore::for_project(workspace.paths()).unwrap()),
+            &connector,
+            &connection,
+            &[],
+            JsonObject::new(),
+            &workspace,
+        )
+        .unwrap();
     }
 
     fn admit(
@@ -4764,4 +4836,31 @@ fn a_claim_counts_against_a_bound_on_the_runs_store_authority() {
         1,
         "the claim takes a use of the store's bound"
     );
+}
+
+/// A connection's token the provider refuses is renewed once and the read
+/// sent once more, and nothing else is sent: one refresh, two reads.
+#[test]
+fn a_refused_connection_token_is_renewed_once_and_the_call_sent_again() {
+    let fixture = Fixture::for_connector("fixture/forge", &["repo.read"]);
+    fixture.connect("fixture/forge", "stale");
+    let inputs: JsonObject = serde_json::from_value(
+        serde_json::json!({"inputs": {"repository": "acme/app", "numbers": [7]}}),
+    )
+    .unwrap();
+    let (_, outcome) = fixture.run("issues", &inputs, None).expect("reads");
+    assert_eq!(
+        packet(&outcome)["access"],
+        JsonValue::String("read".to_owned())
+    );
+    let calls = sent(&fixture);
+    let refreshes = calls
+        .iter()
+        .filter(|call| call["url"] == "https://api.forge.fixture.invalid/oauth/refresh")
+        .count();
+    let reads = calls
+        .iter()
+        .filter(|call| call["url"] == "https://api.forge.fixture.invalid/repos/acme/app/issues/7")
+        .count();
+    assert_eq!((refreshes, reads), (1, 2), "{calls:?}");
 }
