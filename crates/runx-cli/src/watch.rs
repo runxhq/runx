@@ -294,15 +294,13 @@ impl Watch {
 }
 
 impl Drop for Watch {
-    /// The thread ends before the burst in hand is acted on, then the OS's
-    /// watcher is let go, and every workspace held with it.
+    /// The thread ends before the burst in hand is acted on; the OS's
+    /// watcher and every workspace held go with the watch.
     fn drop(&mut self) {
         let _ = self.shared.sender.send(Message::End);
         if let Some(hearing) = locked(&self.hearing).take() {
             let _ = hearing.join();
         }
-        *locked(&self.shared.watcher) = Err("the watch ended".to_owned());
-        *self.shared.held() = Held::default();
     }
 }
 

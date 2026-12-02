@@ -20,13 +20,14 @@ impl Exit {
         Ok(os::watch(pid)?.map(Self))
     }
 
-    /// Block until the process has ended.
+    /// Block until the process has ended, or `within` passes: whether it
+    /// ended.
     ///
     /// # Errors
     ///
     /// Returns why the watch failed.
-    pub(crate) fn wait(self) -> io::Result<()> {
-        self.0.wait()
+    pub(crate) fn wait(self, within: Option<Duration>) -> io::Result<bool> {
+        self.0.wait(within)
     }
 }
 
@@ -52,7 +53,7 @@ pub(crate) fn parent(began: impl FnOnce()) -> io::Result<bool> {
         return Ok(true);
     }
     match watched {
-        Some(exit) => exit.wait().map(|()| true),
+        Some(exit) => exit.wait(None),
         None => Ok(true),
     }
 }
@@ -64,14 +65,10 @@ pub(crate) fn parent(began: impl FnOnce()) -> io::Result<bool> {
 ///
 /// Returns why the OS can't watch it.
 pub fn ended_within(pid: u32, within: Duration) -> io::Result<bool> {
-    let Some(exit) = Exit::watch(pid)? else {
-        return Ok(true);
-    };
-    let (ended, heard) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = ended.send(exit.wait().is_ok());
-    });
-    Ok(heard.recv_timeout(within).unwrap_or(false))
+    match Exit::watch(pid)? {
+        Some(exit) => exit.wait(Some(within)),
+        None => Ok(true),
+    }
 }
 
 /// A child's end and a file's writes, waited on at once, with a time to
@@ -104,7 +101,7 @@ impl EndOrWrite {
 mod os {
     use std::io;
     use std::path::Path;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::fd::OwnedFd;
@@ -170,12 +167,17 @@ mod os {
     }
 
     impl Watch {
-        pub(super) fn wait(self) -> io::Result<()> {
+        pub(super) fn wait(self, within: Option<Duration>) -> io::Result<bool> {
             // A pidfd reads ready once its process ends.
+            let by = within.map(|within| Instant::now() + within);
             loop {
+                let timeout = by
+                    .map(|by| Timespec::try_from(by.saturating_duration_since(Instant::now())))
+                    .transpose()
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too long a wait"))?;
                 let mut ready = [PollFd::new(&self.0, PollFlags::IN)];
-                match poll(&mut ready, None) {
-                    Ok(_) => return Ok(()),
+                match poll(&mut ready, timeout.as_ref()) {
+                    Ok(ready) => return Ok(ready > 0),
                     Err(rustix::io::Errno::INTR) => {}
                     Err(error) => return Err(error.into()),
                 }
@@ -195,7 +197,7 @@ mod os {
 mod os {
     use std::io;
     use std::path::Path;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use kqueue::{EventData, EventFilter, FilterFlag, Proc, Watcher};
 
@@ -266,12 +268,17 @@ mod os {
     }
 
     impl Watch {
-        pub(super) fn wait(self) -> io::Result<()> {
+        pub(super) fn wait(self, within: Option<Duration>) -> io::Result<bool> {
+            let by = within.map(|within| Instant::now() + within);
             loop {
-                if let Some(event) = self.0.poll_forever(None)
-                    && matches!(event.data, EventData::Proc(Proc::Exit(_)))
-                {
-                    return Ok(());
+                let left = by.map(|by| by.saturating_duration_since(Instant::now()));
+                match self.0.poll_forever(left) {
+                    Some(event) if matches!(event.data, EventData::Proc(Proc::Exit(_))) => {
+                        return Ok(true);
+                    }
+                    Some(_) => {}
+                    None if left.is_some() => return Ok(false),
+                    None => {}
                 }
             }
         }
@@ -293,10 +300,10 @@ mod tests {
             .unwrap();
         let exit = Exit::watch(child.id()).unwrap().unwrap();
         let (ended, waited) = std::sync::mpsc::channel();
-        std::thread::spawn(move || ended.send(exit.wait().is_ok()));
+        std::thread::spawn(move || ended.send(exit.wait(None).ok()));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(waited.recv().ok(), Some(true));
+        assert_eq!(waited.recv().ok(), Some(Some(true)));
         assert!(Exit::watch(child.id()).unwrap().is_none());
     }
 }
