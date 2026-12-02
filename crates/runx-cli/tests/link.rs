@@ -1759,6 +1759,9 @@ fn a_browser_links_to_and_talks_with_the_runx_that_serves_its_link() -> TestResu
         .ok_or("a code")?
         .replace('-', "");
     until(&|line| line.ends_with(&format!("serving its link at {address}")))?;
+    // A probe's HEAD is answered as its GET is, with no body.
+    let (probed, _, body) = http(&address, "HEAD", "/health", &[], "")?;
+    assert_eq!((probed, body.as_str()), (200, ""));
 
     // Pairing: the proof only the code's holder can make.
     let client = Client::new()?;

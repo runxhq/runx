@@ -127,17 +127,21 @@ impl Served {
 
     async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Response<Body> {
         let path = request.uri().path().to_owned();
+        // What anyone may read is answered to a probe's HEAD as to GET, its
+        // body left off by hyper; a session's stream is opened by GET alone.
         match (request.method().clone(), path.as_str()) {
-            (Method::GET, "/health") => json_response(
+            (Method::GET | Method::HEAD, "/health") => json_response(
                 StatusCode::OK,
                 &json!({"status": "ok", "service": "runx-link"}),
             ),
-            (Method::GET, "/app") => Response::builder()
+            (Method::GET | Method::HEAD, "/app") => Response::builder()
                 .status(StatusCode::FOUND)
                 .header("location", "/app/")
                 .body(empty())
                 .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR)),
-            (Method::GET, path) if path.starts_with("/app/") => self.app_file(path).await,
+            (Method::GET | Method::HEAD, path) if path.starts_with("/app/") => {
+                self.app_file(path).await
+            }
             (Method::POST, "/link/clients") => self.link_client(request).await,
             (Method::POST, "/link/mcp") => self.message(request).await,
             (Method::GET, "/link/mcp") => self.stream(&request),
