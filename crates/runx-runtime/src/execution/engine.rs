@@ -57,23 +57,30 @@ use steps::WorkflowExecution;
 
 pub const RUNX_RUN_ID_ENV: &str = "RUNX_RUN_ID";
 
-/// `env` as its workspace gives it, without what a run adds to its skill's
-/// environment for itself alone: its id and its prepared context. No package
-/// a run binds and no weighing of a workspace's skills reads those, so what
-/// this process holds for an environment is held across its runs, never once
-/// for each run.
-pub(crate) fn workspace_env(
-    env: &std::collections::BTreeMap<String, String>,
-) -> std::collections::BTreeMap<String, String> {
+/// The digest of `env` as its workspace gives it, without what a run adds to
+/// its skill's environment for itself alone: its id and its prepared
+/// context. No package a run binds and no weighing of a workspace's skills
+/// reads those, so what this process holds for an environment is held across
+/// its runs, never once for each run, and by the digest alone, so no value of
+/// the environment is kept with it.
+pub(crate) fn workspace_env_digest(env: &std::collections::BTreeMap<String, String>) -> [u8; 32] {
+    use sha2::Digest as _;
     const RUN_ONLY: [&str; 3] = [
         RUNX_RUN_ID_ENV,
         super::prepared_skill::PREPARED_CONTEXT_DIGEST_ENV,
         super::prepared_skill::PREPARED_ARTIFACT_GUARDS_ENV,
     ];
-    env.iter()
+    let mut digest = sha2::Sha256::new();
+    for (key, value) in env
+        .iter()
         .filter(|(key, _)| !RUN_ONLY.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
+    {
+        for part in [key, value] {
+            digest.update((part.len() as u64).to_le_bytes());
+            digest.update(part.as_bytes());
+        }
+    }
+    digest.finalize().into()
 }
 
 /// One crash model for workflow steps and turn calls: what reaches the world

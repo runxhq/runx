@@ -68,7 +68,7 @@ pub fn workspace_skills(
 ) -> Result<WorkspaceSkills, String> {
     let paths = RunxPaths::resolve(env, cwd);
     let key = (
-        crate::execution::engine::workspace_env(env),
+        crate::execution::engine::workspace_env_digest(env),
         cwd.to_path_buf(),
         workspace.as_str().to_owned(),
     );
@@ -109,10 +109,11 @@ struct Weighing {
     read: Vec<Read>,
 }
 
-/// Each workspace's weighing this process holds, by the workspace's
-/// environment, directory and name, while everything it read stands: so a
+/// Each workspace's weighing this process holds, by the digest of the
+/// workspace's environment, its directory and name, while everything it read
+/// stands: so a
 /// view that shows a workspace's skills reads their stamps, not their bytes.
-static WEIGHED: Holds<(BTreeMap<String, String>, PathBuf, String), Arc<Weighing>> = Holds::new();
+static WEIGHED: Holds<([u8; 32], PathBuf, String), Arc<Weighing>> = Holds::new();
 
 /// Let go of every weighing no read asked for since the sweep before.
 pub(crate) fn sweep() {
@@ -630,7 +631,7 @@ fn method_weight(
             .map_or(Weight::NoMethod, Weight::Of));
     }
     let key = (
-        crate::execution::engine::workspace_env(env),
+        crate::execution::engine::workspace_env_digest(env),
         cwd.to_path_buf(),
         skill.to_owned(),
         method.to_owned(),
@@ -663,9 +664,9 @@ fn method_weight(
 /// read, and its weight.
 static WEIGHTS: Holds<WeightKey, Arc<(Vec<Read>, Weight)>> = Holds::new();
 
-/// Whose weight it is: the workspace's environment and directory, the skill
-/// as a loop's `calls` names it, and the method.
-type WeightKey = (BTreeMap<String, String>, PathBuf, String, String);
+/// Whose weight it is: the digest of the workspace's environment, its
+/// directory, the skill as a loop's `calls` names it, and the method.
+type WeightKey = ([u8; 32], PathBuf, String, String);
 
 /// `skill`'s method `method` weighed, from `local` when it's a path here,
 /// and every package the weighing read.

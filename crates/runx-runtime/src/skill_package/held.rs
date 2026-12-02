@@ -70,10 +70,11 @@ impl Read {
 /// The digests a binding was pinned to, as it's kept.
 type Pinned = (Option<String>, Option<String>, Option<String>);
 
-/// Whose binding it is: its root's directory and method, the workspace's
-/// environment ([`crate::execution::engine::workspace_env`]), its project
-/// and its pins. One binding is held for each; a newer replaces it.
-type Key = (PathBuf, String, BTreeMap<String, String>, PathBuf, Pinned);
+/// Whose binding it is: its root's directory and method, the digest of the
+/// workspace's environment
+/// ([`crate::execution::engine::workspace_env_digest`]), its project and its
+/// pins. One binding is held for each; a newer replaces it.
+type Key = (PathBuf, String, [u8; 32], PathBuf, Pinned);
 
 /// A binding as held: the digest of the root it was made from, the binding,
 /// and what it read.
@@ -104,7 +105,7 @@ fn key(
     (
         root.directory.clone(),
         method.to_owned(),
-        crate::execution::engine::workspace_env(env),
+        crate::execution::engine::workspace_env_digest(env),
         project.to_path_buf(),
         pinned(pins),
     )
