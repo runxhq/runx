@@ -2,17 +2,21 @@
 //! given the child's environment and nothing else, detached from its caller.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, BufRead as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
 use super::supervisor::SUPERVISOR_FLAG;
 
+/// Start the supervisor of process `id`, and hear on what this returns once
+/// it confirmed the start, or ended before: the line it writes as it
+/// confirms, or the end of its output.
 pub(super) fn supervisor(
     project: &Path,
     id: &str,
     env: &BTreeMap<String, String>,
-) -> io::Result<()> {
+) -> io::Result<mpsc::Receiver<()>> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .arg(SUPERVISOR_FLAG)
@@ -22,7 +26,7 @@ pub(super) fn supervisor(
         .envs(env)
         .current_dir(project)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -36,9 +40,17 @@ pub(super) fn supervisor(
         );
     }
     let mut child = crate::process::with_spawn_lock(|| command.spawn())?;
+    let said = child.stdout.take();
     // Reaped when it exits, so a long-lived caller collects no zombies.
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(())
+    let (confirmed, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(said) = said {
+            let _ = io::BufReader::new(said).read_line(&mut String::new());
+        }
+        let _ = confirmed.send(());
+    });
+    Ok(heard)
 }

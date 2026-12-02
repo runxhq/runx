@@ -22,6 +22,11 @@ pub(super) enum Control {
     Stop,
 }
 
+/// The mailbox of the process in `directory`.
+pub(super) fn path(directory: &Path) -> std::path::PathBuf {
+    directory.join(MAILBOX)
+}
+
 /// Send `control` to the supervisor of the process in `directory`.
 pub(super) fn send(directory: &Path, control: &Control) -> io::Result<()> {
     let mut line = serde_json::to_vec(control).map_err(io::Error::other)?;

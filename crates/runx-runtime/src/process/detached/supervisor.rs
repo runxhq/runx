@@ -27,7 +27,6 @@ use crate::process::ProcessSignal;
 /// The first argument that runs the binary as a supervisor.
 pub const SUPERVISOR_FLAG: &str = "--runx-supervisor";
 
-const TICK: Duration = Duration::from_millis(20);
 /// How long a terminated process has to exit before it is killed.
 pub(super) const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -80,7 +79,13 @@ pub(super) fn supervise(project: &Path, id: &str) -> Result<(), String> {
     let record = processes
         .confirmed(record, child.pid)
         .map_err(|error| error.to_string())?;
-    let (status, reason) = child.run(&mut mailbox, record.started.max_seconds);
+    // Its starter waits to hear it confirmed; nothing else is written here.
+    let _ = writeln!(std::io::stdout()).and_then(|()| std::io::stdout().flush());
+    let (status, reason) = child.run(
+        &mut mailbox,
+        &super::control::path(&directory),
+        record.started.max_seconds,
+    );
     child.finish();
     let exit = match status {
         Ok(status) => super::record::exit_of(&status, reason),
@@ -92,12 +97,13 @@ pub(super) fn supervise(project: &Path, id: &str) -> Result<(), String> {
 }
 
 /// A child under supervision: its pid, how input reaches it, and the threads
-/// that copy its output to the log.
+/// that copy its output to the log, each saying on `copied` as it ends.
 struct Supervised {
     pid: u32,
     root: Root,
     input: mpsc::Sender<Vec<u8>>,
     readers: Vec<JoinHandle<()>>,
+    copied: mpsc::Receiver<()>,
 }
 
 enum Root {
@@ -127,14 +133,16 @@ impl Supervised {
         let stdin = process.take_stdin().ok_or_else(missing)?;
         let stdout = process.take_stdout().ok_or_else(missing)?;
         let stderr = process.take_stderr().ok_or_else(missing)?;
+        let (done, copied) = mpsc::channel();
         Ok(Self {
             pid: process.id(),
             root: Root::Piped(process),
             input: feed(stdin),
             readers: vec![
-                copy(stdout, ProcessStream::Stdout, log),
-                copy(stderr, ProcessStream::Stderr, log),
+                copy(stdout, ProcessStream::Stdout, log, done.clone()),
+                copy(stderr, ProcessStream::Stderr, log, done),
             ],
+            copied,
         })
     }
 
@@ -145,11 +153,13 @@ impl Supervised {
         log: &Arc<Mutex<LogWriter>>,
     ) -> std::io::Result<Self> {
         let (terminal, child) = super::terminal::Terminal::spawn(started, size)?;
+        let (done, copied) = mpsc::channel();
         Ok(Self {
             pid: child.id(),
             input: feed(terminal.writer()?),
-            readers: vec![copy(terminal.reader()?, ProcessStream::Terminal, log)],
+            readers: vec![copy(terminal.reader()?, ProcessStream::Terminal, log, done)],
             root: Root::Terminal(child, terminal),
+            copied,
         })
     }
 
@@ -162,16 +172,25 @@ impl Supervised {
         Err(std::io::Error::other("a terminal needs a Unix host"))
     }
 
-    /// Run until the child exits, applying what the mailbox brings, and
-    /// stopping it at `max_seconds` when its start asked for a bound.
+    /// Run until the child exits, applying what the mailbox at `mailed`
+    /// brings, and stopping it at `max_seconds` when its start asked for a
+    /// bound. It wakes as the child ends, as the mailbox is written, or at
+    /// the next time it set, as the OS tells it, and looks at all three.
     fn run(
         &mut self,
         mailbox: &mut Mailbox,
+        mailed: &Path,
         max_seconds: Option<u64>,
     ) -> (std::io::Result<ExitStatus>, ProcessExitReason) {
         let deadline = max_seconds
             .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)));
-        let mut stopping: Option<(Instant, ProcessExitReason)> = None;
+        let mut wakes = match Wakes::watch(self.pid, mailed) {
+            Ok(wakes) => wakes,
+            Err(error) => return (Err(error), ProcessExitReason::Failed),
+        };
+        // When it was asked to stop, why, and when it's killed if it hasn't;
+        // none once it was.
+        let mut stopping: Option<(Option<Instant>, ProcessExitReason)> = None;
         let mut written = BTreeSet::new();
         loop {
             match self.try_wait() {
@@ -195,7 +214,10 @@ impl Supervised {
                     Control::Resize { rows, cols } => self.resize(TerminalSize { rows, cols }),
                     Control::Stop if stopping.is_none() => {
                         self.signal(ProcessSignal::Terminate);
-                        stopping = Some((Instant::now() + STOP_GRACE, ProcessExitReason::Stopped));
+                        stopping = Some((
+                            Some(Instant::now() + STOP_GRACE),
+                            ProcessExitReason::Stopped,
+                        ));
                     }
                     Control::Stop => {}
                 }
@@ -203,14 +225,21 @@ impl Supervised {
             let now = Instant::now();
             if stopping.is_none() && deadline.is_some_and(|deadline| now >= deadline) {
                 self.signal(ProcessSignal::Terminate);
-                stopping = Some((now + STOP_GRACE, ProcessExitReason::TimedOut));
+                stopping = Some((Some(now + STOP_GRACE), ProcessExitReason::TimedOut));
             }
-            if let Some((kill_at, _)) = stopping
-                && now >= kill_at
+            if let Some((kill_at, _)) = &mut stopping
+                && kill_at.is_some_and(|at| now >= at)
             {
                 self.signal(ProcessSignal::Force);
+                *kill_at = None;
             }
-            thread::sleep(TICK);
+            let next = match stopping {
+                Some((kill_at, _)) => kill_at,
+                None => deadline,
+            };
+            if let Err(error) = wakes.wait(next.map(|at| at.saturating_duration_since(now))) {
+                return (Err(error), ProcessExitReason::Failed);
+            }
         }
     }
 
@@ -222,23 +251,30 @@ impl Supervised {
             root,
             input,
             readers,
+            copied,
         } = self;
         drop(input);
         crate::process::signal_process_group_id(pid, ProcessSignal::Terminate);
-        let copied = |readers: &[JoinHandle<()>], within: Duration| {
+        // Each reader says as it ends: they're waited on, not looked at.
+        let mut left = readers.len();
+        let mut copied_within = |within: Duration| {
             let until = Instant::now() + within;
-            while Instant::now() < until {
-                if readers.iter().all(JoinHandle::is_finished) {
-                    return true;
+            while left > 0 {
+                if copied
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                    .is_err()
+                {
+                    return false;
                 }
-                thread::sleep(TICK);
+                left -= 1;
             }
-            false
+            true
         };
-        if !copied(&readers, STOP_GRACE) {
+        if !copied_within(STOP_GRACE) {
             crate::process::signal_process_group_id(pid, ProcessSignal::Force);
-            copied(&readers, Duration::from_secs(1));
+            copied_within(Duration::from_secs(1));
         }
+        drop(readers);
         drop(root);
     }
 
@@ -298,9 +334,11 @@ fn copy(
     mut output: impl Read + Send + 'static,
     stream: ProcessStream,
     log: &Arc<Mutex<LogWriter>>,
+    done: mpsc::Sender<()>,
 ) -> JoinHandle<()> {
     let log = Arc::clone(log);
     thread::spawn(move || {
+        let _said = Said(done);
         let mut buffer = [0_u8; 8192];
         let mut pending = Pending::default();
         loop {
@@ -322,4 +360,49 @@ fn copy(
             }
         }
     })
+}
+
+/// Says on its sender as it drops, however the thread holding it ends.
+struct Said(mpsc::Sender<()>);
+
+impl Drop for Said {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// What the supervisor wakes for: its child's end and its mailbox's writes,
+/// as the OS tells of them. Windows has no such word here, so it looks
+/// again each moment.
+#[cfg(unix)]
+struct Wakes(crate::process::exits::EndOrWrite);
+
+#[cfg(unix)]
+impl Wakes {
+    fn watch(pid: u32, mailbox: &Path) -> std::io::Result<Self> {
+        crate::process::exits::EndOrWrite::watch(pid, mailbox).map(Self)
+    }
+
+    fn wait(&mut self, within: Option<Duration>) -> std::io::Result<()> {
+        self.0.wait(within)
+    }
+}
+
+#[cfg(not(unix))]
+struct Wakes;
+
+#[cfg(not(unix))]
+impl Wakes {
+    /// How often a supervisor without the OS's word looks again.
+    const EVERY: Duration = Duration::from_millis(20);
+
+    fn watch(_pid: u32, _mailbox: &Path) -> std::io::Result<Self> {
+        Ok(Self)
+    }
+
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    fn wait(&mut self, within: Option<Duration>) -> std::io::Result<()> {
+        thread::sleep(within.map_or(Self::EVERY, |within| within.min(Self::EVERY)));
+        Ok(())
+    }
 }

@@ -29,8 +29,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use runx_contracts::{
     ProcessExit, ProcessKind, ProcessList, ProcessOutput, ProcessOutputChunk, RunxProcess,
@@ -162,21 +161,21 @@ impl Processes {
             }
             started => started?,
         }
-        if let Err(error) = launch::supervisor(&self.project, &id, &start.env) {
-            let record = self.known(&id)?;
-            self.exited(
-                &record,
-                record::failed(format!("its supervisor could not be started: {error}")),
-            )?;
-        }
-        let until = Instant::now() + CONFIRM_WINDOW;
-        loop {
-            let record = self.known(&id)?;
-            if record.confirmed.is_some() || record.exit.is_some() || Instant::now() >= until {
-                return Ok(self.settled(record)?.view());
+        match launch::supervisor(&self.project, &id, &start.env) {
+            // Its supervisor says once it confirmed the start, or ends first.
+            Ok(said) => {
+                let _ = said.recv_timeout(CONFIRM_WINDOW);
             }
-            thread::sleep(Duration::from_millis(10));
+            Err(error) => {
+                let record = self.known(&id)?;
+                self.exited(
+                    &record,
+                    record::failed(format!("its supervisor could not be started: {error}")),
+                )?;
+            }
         }
+        let record = self.known(&id)?;
+        Ok(self.settled(record)?.view())
     }
 
     /// What process `id` wrote after the cursor `after`, about `max_bytes`
@@ -273,14 +272,13 @@ impl Processes {
             return Ok(record.view());
         }
         self.send(&record, &Control::Stop)?;
-        let until = Instant::now() + supervisor::STOP_GRACE + Duration::from_secs(2);
-        loop {
-            let record = self.find(id, reach)?;
-            if record.exit.is_some() || Instant::now() >= until {
-                return Ok(record.view());
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+        // Its exit is recorded before its lock is let go, which is waited
+        // for, with time for its grace.
+        lock::freed(
+            &self.directory(id)?,
+            supervisor::STOP_GRACE + Duration::from_secs(2),
+        )?;
+        Ok(self.find(id, reach)?.view())
     }
 
     /// The processes `reach` may see, most recently changed first.
