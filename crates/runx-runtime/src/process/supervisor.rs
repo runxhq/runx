@@ -585,6 +585,10 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a Windows child starts only with the host's PATH, SystemRoot and PATHEXT"
+    )]
     fn windows_process_env() -> std::collections::BTreeMap<String, String> {
         ["PATH", "SystemRoot", "PATHEXT"]
             .into_iter()

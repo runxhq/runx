@@ -253,6 +253,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the baseline is taken from the host's own environment, as Windows hands it over"
+    )]
     fn windows_process_baseline_starts_node_from_an_uppercase_host_snapshot()
     -> Result<(), Box<dyn std::error::Error>> {
         let environment = std::env::vars()

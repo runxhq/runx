@@ -1,9 +1,13 @@
 //! A run's browser, live (control.md §12): the host reads the run's tab from
 //! the browser executor serving its binding, and gives the person's input to
-//! it, over the executor's own socket, which only this user can reach.
+//! it, over the executor's own socket, which only this user can reach. The
+//! executor keeps its socket on Unix only, so elsewhere there's none to read.
 
+#[cfg(unix)]
 use std::io::{Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
@@ -128,6 +132,7 @@ fn refused(body: &[u8]) -> String {
 
 /// Each running browser executor's socket: in the directory only this user
 /// can open, owned by them, as the connector's own tool trusts it.
+#[cfg(unix)]
 fn executors() -> Result<Vec<PathBuf>, String> {
     let uid = rustix::process::getuid().as_raw();
     let tmp = std::fs::canonicalize("/tmp").map_err(|error| error.to_string())?;
@@ -158,8 +163,30 @@ fn executors() -> Result<Vec<PathBuf>, String> {
     Ok(sockets)
 }
 
+/// No executor keeps a socket here.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it answers as the Unix lookup does"
+)]
+fn executors() -> Result<Vec<PathBuf>, String> {
+    Ok(Vec::new())
+}
+
+/// No executor answers here, as none is listed.
+#[cfg(not(unix))]
+fn exchange(
+    _socket: &PathBuf,
+    _method: &str,
+    _path: &str,
+    _body: Option<&[u8]>,
+) -> Result<(u16, Vec<u8>), String> {
+    Err("a browser executor keeps its socket on Unix only".to_owned())
+}
+
 /// One request on an executor's socket. An executor answers a view's read
 /// by the wait it was given, so one silent for twice that is gone.
+#[cfg(unix)]
 fn exchange(
     socket: &PathBuf,
     method: &str,

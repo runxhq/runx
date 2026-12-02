@@ -336,11 +336,13 @@ fn invocation(source: &str, cpu_milliseconds: Option<u64>) -> WorkerInvocation {
 
 /// A clock that moves on 30 seconds each time it is read, so a worker that
 /// spends nothing is idle past the unresponsive window within a few readings.
+#[cfg(unix)]
 struct Advancing {
     started: std::time::Instant,
     readings: std::sync::atomic::AtomicU32,
 }
 
+#[cfg(unix)]
 impl super::watch::Clock for Advancing {
     fn now(&self) -> std::time::Instant {
         let readings = self

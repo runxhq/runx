@@ -7,7 +7,7 @@ use super::read_receipt_claim;
 use crate::adapter::{EphemeralValue, InvocationOutput};
 use crate::execution::engine::StepRun;
 use crate::execution::run_record::RunLog;
-use crate::kernel::store::{KERNEL_STORE_FILE, KernelStore};
+use crate::kernel::store::KernelStore;
 use crate::paths::{RUNX_CWD_ENV, RUNX_HOME_ENV, RUNX_PROJECT_DIR_ENV, RunxPaths};
 use crate::receipts::store::LocalReceiptStore;
 use crate::receipts::{RunScope, RuntimeReceiptSignatureConfig, step_receipt, workflow_receipt};
@@ -435,8 +435,15 @@ fn receipt_read_follows_the_kernel_owners_database_alias_semantics() -> TestResu
     let other = tempfile::tempdir()?;
     std::fs::create_dir_all(other.path().join(".runx"))?;
     std::os::unix::fs::symlink(
-        fixture.root.path().join(".runx").join(KERNEL_STORE_FILE),
-        other.path().join(".runx").join(KERNEL_STORE_FILE),
+        fixture
+            .root
+            .path()
+            .join(".runx")
+            .join(crate::kernel::store::KERNEL_STORE_FILE),
+        other
+            .path()
+            .join(".runx")
+            .join(crate::kernel::store::KERNEL_STORE_FILE),
     )?;
     let mut env = fixture.env.clone();
     env.insert(

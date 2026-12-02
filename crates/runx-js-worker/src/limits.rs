@@ -72,7 +72,7 @@ fn install_platform_limits() -> Result<(), WorkerLimitError> {
     limits
         .limit_working_memory(1024 * 1024, maximum)
         .limit_priority_class(PriorityClass::BelowNormal);
-    let job = Job::create_with_limit_info(&mut limits)
+    let job = Job::create_with_limit_info(&limits)
         .map_err(|error| WorkerLimitError::Installation(error.to_string()))?;
     job.assign_current_process()
         .map_err(|error| WorkerLimitError::Installation(error.to_string()))?;

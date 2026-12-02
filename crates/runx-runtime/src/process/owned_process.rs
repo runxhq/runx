@@ -200,6 +200,10 @@ mod tests {
     const PID_PREFIX: &str = "RUNX_WINDOWS_DESCENDANT=";
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture runs only when CI names it and the node it starts in its environment"
+    )]
     fn windows_host_job_fixture() -> Result<(), String> {
         if std::env::var_os(FIXTURE_ENV).is_none() {
             return Ok(());

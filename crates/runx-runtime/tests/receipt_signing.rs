@@ -10,10 +10,9 @@ use runx_receipts::{
 };
 use runx_runtime::receipts::{
     Ed25519ReceiptSigner, Ed25519ReceiptVerifier, RUNX_RECEIPT_SIGN_ED25519_SEED_BASE64_ENV,
-    RUNX_RECEIPT_SIGN_ISSUER_TYPE_ENV, RUNX_RECEIPT_SIGN_KID_ENV, ReceiptTrust,
-    RuntimeReceiptSignatureConfig, RuntimeReceiptSignaturePolicy, RuntimeReceiptSigner,
-    RuntimeReceiptSigningError, TrustedReceiptKey, receipt_verifier, step_receipt,
-    workflow_receipt,
+    RUNX_RECEIPT_SIGN_ISSUER_TYPE_ENV, RUNX_RECEIPT_SIGN_KID_ENV, RuntimeReceiptSignatureConfig,
+    RuntimeReceiptSignaturePolicy, RuntimeReceiptSigner, RuntimeReceiptSigningError,
+    TrustedReceiptKey, step_receipt, workflow_receipt,
 };
 use runx_runtime::{EphemeralValue, InvocationOutput, InvocationStatus, RunxPaths, StepRun};
 
@@ -110,7 +109,11 @@ fn local_step_and_workflow_receipts_use_real_ed25519() -> Result<(), Box<dyn Err
         assert!(receipt.issuer.kid.starts_with("local-"));
         assert!(receipt.signature.value.starts_with("base64:"));
     }
-    let verifier = receipt_verifier(&env, &paths, ReceiptTrust::HomeAndConfigured)?;
+    let verifier = runx_runtime::receipts::receipt_verifier(
+        &env,
+        &paths,
+        runx_runtime::receipts::ReceiptTrust::HomeAndConfigured,
+    )?;
     assert!(
         runx_runtime::validate_runtime_receipt_tree(
             &workflow,
@@ -291,6 +294,7 @@ fn home_env(home: &std::path::Path) -> std::collections::BTreeMap<String, String
     )])
 }
 
+#[cfg(unix)]
 fn step_run(step_id: &str, receipt: Receipt) -> StepRun {
     StepRun {
         step_id: step_id.to_owned(),

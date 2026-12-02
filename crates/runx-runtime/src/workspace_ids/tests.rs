@@ -46,16 +46,14 @@ fn a_workspace_is_minted_one_id_in_the_home_and_keeps_it() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_workspace_reached_through_a_link_is_the_same_workspace() -> TestResult {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
     let real = workspace(temp.path(), "real")?;
     let link = temp.path().join("link");
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &link)?;
-    #[cfg(not(unix))]
-    return Ok(());
     assert_eq!(
         workspace_id(&paths(&home, &real), NOW)?,
         workspace_id(&paths(&home, &link), NOW)?
