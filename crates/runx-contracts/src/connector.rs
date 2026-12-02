@@ -308,8 +308,9 @@ pub struct ReferenceDeclaration {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorAuth {
-    /// A hosted grant brokered by runx Connect. Valid only on the hosted
-    /// placement; the OSS contract never describes the brokerage.
+    /// An OAuth grant the person makes to the provider's app: a connection
+    /// the runx holds and refreshes (`plans/connections.md`), or, on the
+    /// hosted placement, a grant runx Connect brokers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegated: Option<DelegatedAuth>,
     /// Named keys the principal supplies.
@@ -332,12 +333,17 @@ impl ConnectorAuth {
     }
 }
 
-/// A grant runx Connect brokers. Its principal request names whose
+/// An OAuth grant to the provider's app. Its principal request names whose
 /// authorization it holds, so one provider account holds one binding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DelegatedAuth {
     pub principal: PrincipalRequest,
+    /// The one-field credential a connection's access token stands in for,
+    /// as a command session's token does: its delivery and audience are the
+    /// token's. A local placement that takes a connection names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<CredentialName>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
@@ -559,6 +565,9 @@ pub struct LocalPlacement {
 pub enum LocalAuth {
     Credentials,
     Session,
+    /// A connection the runx holds: the person's OAuth grant, refreshed by
+    /// the runx.
+    Delegated,
     None,
 }
 

@@ -74,6 +74,11 @@ impl HostedSession {
             .as_bytes(),
         )
     }
+    /// The runx API the session is signed in to.
+    pub(crate) fn api(&self) -> &str {
+        self.environment.base_url()
+    }
+
     /// One runx Connect request as the session's principal.
     pub(crate) fn connect(
         &self,

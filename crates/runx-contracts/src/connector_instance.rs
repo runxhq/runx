@@ -132,6 +132,20 @@ pub enum InstanceAuthority {
         session: SessionKind,
         scopes: Vec<NonEmptyString>,
     },
+    /// The named connector credential, filled on every call by the
+    /// connection `connection` this runx home holds: the person's OAuth
+    /// grant, its access token refreshed as it's used
+    /// (`plans/connections.md`). The instance holds the connection's id,
+    /// never a token. `proof` is an HMAC keyed by the binding operator's
+    /// home over the whole binding, as a secret binding's is, so a project
+    /// store can neither name the operator's connection nor widen a
+    /// binding. `scopes` is what the operator grants it.
+    Connection {
+        credential: CredentialName,
+        connection: NonEmptyString,
+        scopes: Vec<NonEmptyString>,
+        proof: NonEmptyString,
+    },
     /// What a purchase bought (S10, N11): one resource's credential, held by
     /// runx Connect for the principal and presented only to the requests of
     /// operations on that resource. Admission pins it for one call, by the
@@ -153,6 +167,7 @@ impl InstanceAuthority {
             Self::Secret { .. } => "secret",
             Self::Environment { .. } => "environment",
             Self::Session { .. } => "session",
+            Self::Connection { .. } => "connection",
             Self::Held { .. } => "held",
             Self::Public => "public",
         }

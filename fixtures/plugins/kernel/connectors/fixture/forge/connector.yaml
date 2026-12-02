@@ -3,7 +3,7 @@ name: fixture/forge
 title: Fixture Forge
 description: Read and update issues in repositories of a forge fixture, and push branches to them.
 auth:
-  delegated: {principal: {url: "https://api.forge.fixture.invalid/user", id: id, login: login}}
+  delegated: {principal: {url: "https://api.forge.fixture.invalid/user", id: id, login: login}, credential: token}
   credentials:
     token:
       kind: api_key
@@ -27,7 +27,7 @@ placements:
   hosted:
     auth: delegated
   local:
-    auth: [session, credentials]
+    auth: [session, credentials, delegated]
 operations:
   branch.push:
     description: Push an exact local commit to a branch of the repository, never forcing it.

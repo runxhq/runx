@@ -165,18 +165,106 @@ pub(crate) fn binding_proof(
         );
     }
     let mut covered = instance.clone();
-    let InstanceAuthority::Secret { proof, .. } = &mut covered.authority else {
-        return Err(format!("{} binds no secret", instance.instance_id));
+    let label = match &mut covered.authority {
+        InstanceAuthority::Secret { proof, .. } => {
+            *proof =
+                runx_contracts::schema::NonEmptyString::new(UNPROVEN).ok_or("an empty proof")?;
+            "runx.secret_binding.v1"
+        }
+        InstanceAuthority::Connection { proof, .. } => {
+            *proof =
+                runx_contracts::schema::NonEmptyString::new(UNPROVEN).ok_or("an empty proof")?;
+            "runx.connection_binding.v1"
+        }
+        _ => {
+            return Err(format!(
+                "{} binds no secret or connection",
+                instance.instance_id
+            ));
+        }
     };
-    *proof = runx_contracts::schema::NonEmptyString::new(UNPROVEN).ok_or("an empty proof")?;
     let digest = covered
         .binding_digest()
         .map_err(|error| error.to_string())?;
     crate::secrets::prove(
         &RunxPaths::resolve(env, cwd),
-        format!("runx.secret_binding.v1:{digest}").as_bytes(),
+        format!("{label}:{digest}").as_bytes(),
     )
     .map_err(|error| error.to_string())
+}
+
+/// Whether this runx home made `instance`'s connection binding, exactly as
+/// it stands, and still holds the connection, unended. Admission checks
+/// this and refreshes nothing; every call checks it again before it asks for
+/// a token.
+pub(crate) fn check_connection(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    instance: &ConnectorInstance,
+) -> Result<(), String> {
+    let InstanceAuthority::Connection {
+        connection, proof, ..
+    } = &instance.authority
+    else {
+        return Ok(());
+    };
+    let connector = &instance.connector;
+    if binding_proof(env, cwd, instance)? != proof.as_str() {
+        return Err(format!(
+            "{connector} names the connection {connection} through a binding this runx home did not make, or that changed since; connect it with `runx connector use {connector} --connect`"
+        ));
+    }
+    match crate::connections::read(&RunxPaths::resolve(env, cwd), connection)
+        .map_err(|fault| fault.to_string())?
+    {
+        None => Err(format!(
+            "{connector} names the connection {connection}, which this runx home doesn't hold; connect it with `runx connector use {connector} --connect`"
+        )),
+        Some(held) => match held.ended {
+            Some(ended) => Err(format!(
+                "{connector}'s connection {connection} was ended by its provider ({}); connect it again with `runx connector use {connector} --connect`",
+                ended.why
+            )),
+            None => Ok(()),
+        },
+    }
+}
+
+/// The credential a connection instance fills: the connector's one-field
+/// credential its delegated auth names, as the connection's access token,
+/// refreshed first as `need` says, through `transport`.
+pub(crate) fn from_connection(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    connector: &LoadedConnector,
+    instance: &ConnectorInstance,
+    need: crate::connections::Need,
+    transport: &(dyn crate::http::RuntimeHttpTransport + Send + Sync),
+) -> Result<CredentialSecret, String> {
+    check_connection(env, cwd, instance)?;
+    let InstanceAuthority::Connection {
+        credential,
+        connection,
+        ..
+    } = &instance.authority
+    else {
+        return Err(format!("{} binds no connection", instance.instance_id));
+    };
+    let declaration = declaration(&connector.manifest, credential)?;
+    let [field] = declaration.fields.as_slice() else {
+        return Err(format!(
+            "a connection's token stands in for a one-field credential, and {credential} has several"
+        ));
+    };
+    let paths = RunxPaths::resolve(env, cwd);
+    let token = crate::connections::access_token(&paths, connection, need, transport, &|| {
+        crate::connections::ConnectKey::of(&paths)
+    })
+    .map_err(|fault| fault.to_string())?;
+    Ok(CredentialSecret::new(
+        credential.clone(),
+        BTreeMap::from([(field.name.as_str().to_owned(), token.expose().to_owned())]),
+    ))
 }
 
 /// Whether this runx home made `instance`'s secret binding, exactly as it

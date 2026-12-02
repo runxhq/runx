@@ -61,6 +61,9 @@ pub enum UseRequest<'a> {
         credential: Option<&'a CredentialName>,
         secret: &'a SecretName,
     },
+    /// A new connection this runx holds: the person consents in a browser
+    /// at the link runx.ai gives, and runx keeps the tokens.
+    Connect,
     /// A new runx Connect grant: delegated, or holding the one credential the
     /// connector's hosted placement names, read from `secret` when given,
     /// else from its variable when that is set, else from the operator.
@@ -253,6 +256,12 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
                 LocalAuth::Credentials => {
                     forms.extend(manifest.auth.credentials.keys().map(credential))
                 }
+                LocalAuth::Delegated => forms.push(SetupForm {
+                    command: format!("{use_} --connect"),
+                    choice: ConnectorSetupChoice::Connect,
+                    variable: None,
+                    runs: None,
+                }),
             }
         }
     }
@@ -287,7 +296,7 @@ pub(crate) fn operation_setup(
         .map(|form| form.choice)
         .filter(|choice| match choice {
             ConnectorSetupChoice::RestoreHostedGrant { .. } => false,
-            ConnectorSetupChoice::ConfirmLocalSession => local,
+            ConnectorSetupChoice::ConfirmLocalSession | ConnectorSetupChoice::Connect => local,
             ConnectorSetupChoice::BindCredential { credential, .. } => {
                 local && operation.credentials.contains(credential)
             }
@@ -506,6 +515,7 @@ impl<'a> ConnectorSetup<'a> {
             UseRequest::Hosted { target, secret } => {
                 self.hosted_grant(connector, target, secret, options)
             }
+            UseRequest::Connect => self.connect(connector, options),
         }
     }
 
@@ -812,6 +822,16 @@ impl<'a> ConnectorSetup<'a> {
             .get(name)
             .map_err(|error| error.to_string())?
         else {
+            let paths = self.workspace.paths();
+            if let Some(pending) = crate::connections::connect::pending(paths, name)? {
+                if pending.connector != connector.name.as_str() {
+                    return Err(format!(
+                        "connection {name} was started for {}, not {}",
+                        pending.connector, connector.name
+                    ));
+                }
+                return self.collect(connector, &pending, options);
+            }
             fixed(options, name)?;
             return self.hosted_existing(connector, name, options);
         };
@@ -872,6 +892,14 @@ impl<'a> ConnectorSetup<'a> {
         session: &str,
         options: &UseOptions,
     ) -> Result<FinishConnect, String> {
+        // A connection this runx started is collected from runx.ai.
+        if let Some(pending) =
+            crate::connections::connect::pending(self.workspace.paths(), session)?
+        {
+            return self
+                .collect(connector, &pending, options)
+                .map(FinishConnect::Outcome);
+        }
         let response = self.session()?.connect(HostedConnectAction::Status {
             session_id: session,
         });
@@ -1111,6 +1139,223 @@ impl<'a> ConnectorSetup<'a> {
     }
 
     /// The signed-in hosted account, authenticated once per setup.
+    /// Start a connection at runx.ai for the account `runx login` signed in
+    /// as, show the person the link, and collect it once they consent, within
+    /// `options.wait`; past that, what finishes it.
+    fn connect(
+        &self,
+        connector: &LoadedConnector,
+        options: &UseOptions,
+    ) -> Result<UseOutcome, String> {
+        let manifest = &connector.manifest;
+        if !manifest
+            .placements
+            .local
+            .as_ref()
+            .is_some_and(|local| local.auth.contains(&LocalAuth::Delegated))
+        {
+            return Err(format!("{} takes no connection here", connector.name));
+        }
+        let scopes = if options.scopes.is_empty() {
+            let mut declared = manifest
+                .operations
+                .values()
+                .flat_map(|operation| {
+                    operation
+                        .scopes
+                        .iter()
+                        .map(|scope| scope.as_str().to_owned())
+                })
+                .collect::<Vec<_>>();
+            declared.sort();
+            declared.dedup();
+            declared
+        } else {
+            options.scopes.clone()
+        };
+        let paths = self.workspace.paths();
+        let key = crate::connections::ConnectKey::of(paths)?;
+        let (verifier, challenge) = crate::connections::connect::verifier()?;
+        let session = self.session()?;
+        let binding =
+            serde_json::to_value(connector.binding()).map_err(|error| error.to_string())?;
+        let response = session
+            .exchange(
+                crate::http::HttpMethod::Post,
+                "/v1/connections",
+                Some(crate::connections::connect::start_body(
+                    &binding,
+                    &scopes,
+                    &challenge,
+                    &key.public(),
+                )),
+                None,
+                "application/json",
+            )
+            .map_err(|error| {
+                format!(
+                    "starting {}'s connection at runx.ai: {error}",
+                    connector.name
+                )
+            })?;
+        let answer: serde_json::Value = serde_json::from_str(&response.body).unwrap_or_default();
+        if !(200..300).contains(&response.status) {
+            return Err(format!(
+                "runx.ai didn't start {}'s connection ({}): {}",
+                connector.name,
+                response.status,
+                answer
+                    .get("error")
+                    .or_else(|| answer.get("why"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+            ));
+        }
+        let pending = crate::connections::connect::keep_pending(
+            paths,
+            connector.name.as_str(),
+            scopes,
+            session.api(),
+            verifier,
+            &answer,
+        )?;
+        if let Some(show) = self.links {
+            show(connector.name.as_str(), &pending.authorization_url);
+        }
+        self.collect(connector, &pending, options)
+    }
+
+    /// Collect `pending` once the person consents, within `options.wait`:
+    /// keep the connection, and confirm and select its instance.
+    fn collect(
+        &self,
+        connector: &LoadedConnector,
+        pending: &crate::connections::connect::Pending,
+        options: &UseOptions,
+    ) -> Result<UseOutcome, String> {
+        use crate::connections::connect::Collected;
+        let paths = self.workspace.paths();
+        let key = crate::connections::ConnectKey::of(paths)?;
+        let transport = self.api_transport(&pending.api)?;
+        let deadline = Instant::now() + options.wait;
+        loop {
+            let poll_after_ms = match crate::connections::connect::collect(
+                paths,
+                transport.as_ref(),
+                &key,
+                pending,
+            )? {
+                Collected::Ready {
+                    tokens,
+                    ticket,
+                    facts,
+                } => {
+                    let instance =
+                        self.keep_connection(connector, pending, tokens, ticket, facts, options)?;
+                    crate::connections::connect::forget_pending(paths, &pending.id);
+                    return Ok(UseOutcome::Selected(Box::new(instance)));
+                }
+                Collected::Ended(why) => {
+                    return Err(format!(
+                        "{}'s connection ended before it was made: {why}; start it again with `runx connector use {} --connect`",
+                        connector.name, connector.name
+                    ));
+                }
+                Collected::Waiting { poll_after_ms } => poll_after_ms,
+            };
+            if Instant::now() >= deadline {
+                return Ok(UseOutcome::Pending {
+                    finish: format!("runx connector use {} {}", connector.name, pending.id),
+                    session_id: pending.id.clone(),
+                    authorization_url: Some(pending.authorization_url.clone()),
+                    poll_after_ms,
+                    expires_at: pending.expires_at.clone(),
+                });
+            }
+            let pause = poll_after_ms
+                .map_or(DEFAULT_POLL, Duration::from_millis)
+                .max(MIN_POLL);
+            std::thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    /// Keep the connection runx.ai answered with, for the provider account
+    /// its token belongs to, then confirm and select its instance.
+    fn keep_connection(
+        &self,
+        connector: &LoadedConnector,
+        pending: &crate::connections::connect::Pending,
+        tokens: crate::connections::Tokens,
+        ticket: String,
+        facts: crate::connections::Facts,
+        options: &UseOptions,
+    ) -> Result<ConnectorInstance, String> {
+        let manifest = &connector.manifest;
+        let delegated = manifest
+            .auth
+            .delegated
+            .as_ref()
+            .ok_or_else(|| format!("{} declares no delegated auth", connector.name))?;
+        let account = super::session::principal_of(
+            &delegated.principal,
+            tokens.access_token(),
+            self.provider_transport()?.as_ref(),
+        )?;
+        let granted = tokens.scopes().unwrap_or_default();
+        let connection = crate::connections::keep(
+            self.workspace.paths(),
+            crate::connections::Made {
+                id: pending.id.clone(),
+                connector: connector.name.to_string(),
+                account: crate::connections::Account {
+                    id: account.id,
+                    login: account.login,
+                },
+                scopes: granted,
+                issuer: crate::connections::Issuer::RunxAi {
+                    api: pending.api.clone(),
+                    ticket,
+                },
+                facts,
+                tokens,
+            },
+        )
+        .map_err(|fault| fault.to_string())?;
+        setup::confirm_connection(
+            self.instances,
+            connector,
+            &connection,
+            &pending.scopes,
+            options.parameters.clone(),
+            self.workspace,
+        )
+    }
+
+    /// The wire to runx.ai's `api`: the embedder's, else one that reaches it,
+    /// loopback included only where `api` is.
+    fn api_transport(&self, api: &str) -> Result<Transport, String> {
+        if let Some(transport) = &self.transport {
+            return Ok(Arc::clone(transport));
+        }
+        let (_, local) =
+            crate::hosted_api::hosted_address(api).map_err(|error| error.to_string())?;
+        crate::hosted_api_transport(local)
+            .map(|transport| Arc::new(transport) as Transport)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The wire to a provider: the embedder's, else the runtime's own.
+    fn provider_transport(&self) -> Result<Transport, String> {
+        if let Some(transport) = &self.transport {
+            return Ok(Arc::clone(transport));
+        }
+        crate::http::ReqwestHttpTransport::for_provider_operation(
+            crate::hosted_private_network_allowed(false, self.workspace.env()),
+        )
+        .map(|transport| Arc::new(transport) as Transport)
+        .map_err(|error| error.to_string())
+    }
+
     fn session(&self) -> Result<HostedSession, String> {
         self.hosted
             .session(self.workspace.env(), self.workspace.cwd())

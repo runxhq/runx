@@ -2017,6 +2017,15 @@ pub(crate) fn principal(
                 )
             });
         }
+        // A connection pinned its provider account when it was made.
+        InstanceAuthority::Connection { .. } => {
+            return Principal::pinned(name, &instance).ok_or_else(|| {
+                format!(
+                    "{name}'s connection instance {} pinned no account; connect it again with `runx connector use {name} --connect`",
+                    instance.instance_id
+                )
+            });
+        }
         InstanceAuthority::Secret { .. } => {
             credentials::from_secret(context.env, context.cwd, &connector, &instance)?
         }

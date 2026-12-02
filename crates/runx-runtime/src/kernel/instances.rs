@@ -505,6 +505,9 @@ pub(crate) fn check_supported(
                         InstanceAuthority::Session { .. },
                         runx_contracts::connector::LocalAuth::Session
                     ) | (
+                        InstanceAuthority::Connection { .. },
+                        runx_contracts::connector::LocalAuth::Delegated
+                    ) | (
                         InstanceAuthority::Public,
                         runx_contracts::connector::LocalAuth::None
                     )
@@ -700,7 +703,8 @@ pub(crate) fn delivered_credential<'a>(
 ) -> Option<&'a runx_contracts::connector::CredentialName> {
     match authority {
         InstanceAuthority::Secret { credential, .. }
-        | InstanceAuthority::Environment { credential, .. } => Some(credential),
+        | InstanceAuthority::Environment { credential, .. }
+        | InstanceAuthority::Connection { credential, .. } => Some(credential),
         InstanceAuthority::Session {
             session: runx_contracts::connector::SessionKind::Command,
             ..

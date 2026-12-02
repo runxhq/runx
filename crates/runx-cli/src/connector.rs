@@ -94,6 +94,8 @@ pub enum UseChoice {
         credential: Option<CredentialName>,
         secret: SecretName,
     },
+    /// A new connection this runx holds, made in a browser.
+    Connect,
     /// A new runx Connect grant; the credential its placement names, if any,
     /// comes from the secret, its variable or is asked for.
     Hosted {
@@ -102,7 +104,7 @@ pub enum UseChoice {
     },
 }
 
-const USE_USAGE: &str = "runx connector use <connector> [<instance|grant>] [--session | --credential <name> | [--credential <name>] --secret <name> | --hosted [--secret <name>] [--target <locator>]] [--scope <scope>...] [--parameter <name>=<value>...]";
+const USE_USAGE: &str = "runx connector use <connector> [<instance|grant|connection>] [--connect | --session | --credential <name> | [--credential <name>] --secret <name> | --hosted [--secret <name>] [--target <locator>]] [--scope <scope>...] [--parameter <name>=<value>...]";
 
 pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> {
     let subcommand = args
@@ -113,6 +115,7 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
         })?;
     let mut positionals = Vec::new();
     let mut session = false;
+    let mut connect = false;
     let mut hosted = false;
     let mut credential = None;
     let mut skill = None;
@@ -147,6 +150,7 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
         match flag {
             "--json" | "-j" if inline.is_none() => json = true,
             "--session" if inline.is_none() => session = true,
+            "--connect" if inline.is_none() => connect = true,
             "--hosted" if inline.is_none() => hosted = true,
             "--skill" => {
                 value(&mut skill)?;
@@ -276,7 +280,10 @@ pub fn parse_connector_plan(args: &[OsString]) -> Result<ConnectorPlan, String> 
                         .ok_or_else(|| format!("{name} is not a credential name"))
                 })
                 .transpose()?;
+            let plain = credential.is_none() && secret.is_none() && target.is_none();
             let choice = match (positionals.as_slice(), session, hosted) {
+                ([_], false, false) if connect && plain => UseChoice::Connect,
+                _ if connect => return Err(format!("usage: {USE_USAGE}")),
                 ([_, existing], false, false) if credential.is_none() && secret.is_none() => UseChoice::Existing(existing.clone()),
                 ([_], true, false) if credential.is_none() && secret.is_none() => UseChoice::Session,
                 ([_], false, true) => UseChoice::Hosted { target, secret },
@@ -412,6 +419,7 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
                 UseChoice::Default => UseRequest::Default,
                 UseChoice::Existing(name) => UseRequest::Existing(name),
                 UseChoice::Session => UseRequest::Session,
+                UseChoice::Connect => UseRequest::Connect,
                 UseChoice::Credential { credential } => UseRequest::Credential { credential },
                 UseChoice::Secret { credential, secret } => UseRequest::Secret {
                     credential: credential.as_ref(),
@@ -607,6 +615,7 @@ pub(crate) fn apply_setup(
     )
     .for_setup();
     let request = match &args.action {
+        SetupAction::Connect => UseRequest::Connect,
         SetupAction::BeginConnect { secret } => UseRequest::Hosted {
             target: args.target.as_ref().map(|target| target.as_str()),
             secret: secret.as_ref(),

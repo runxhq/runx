@@ -64,6 +64,9 @@ pub struct SetupApplyArgs {
 #[derive(Clone, Debug, PartialEq, Deserialize, RunxSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SetupAction {
+    /// Start a connection this runx holds; finish it with `finish_connect`
+    /// and the connection's id.
+    Connect,
     BeginConnect {
         secret: Option<crate::connector::SecretName>,
     },

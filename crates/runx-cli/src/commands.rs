@@ -911,6 +911,10 @@ pub(crate) fn execute(
                                         SetupAction::ConfirmLocalSession,
                                     ) => true,
                                     (
+                                        ConnectorSetupChoice::Connect,
+                                        SetupAction::Connect | SetupAction::FinishConnect { .. },
+                                    ) => true,
+                                    (
                                         ConnectorSetupChoice::BindCredential { credential, .. },
                                         SetupAction::BindSecret {
                                             credential: chosen, ..

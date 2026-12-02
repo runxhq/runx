@@ -2907,7 +2907,7 @@ export const runxSchemaArtifacts = {
           },
           "delegated": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DelegatedAuth",
-            "description": "A hosted grant brokered by runx Connect. Valid only on the hosted placement; the OSS contract never describes the brokerage."
+            "description": "An OAuth grant the person makes to the provider's app: a connection the runx holds and refreshes (`plans/connections.md`), or, on the hosted placement, a grant runx Connect brokers."
           },
           "none": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/NoAuth",
@@ -3267,6 +3267,20 @@ export const runxSchemaArtifacts = {
               },
               "kind": {
                 "const": "begin_connect",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Connect the provider account: the person consents in a browser, and this runx holds the connection and refreshes it.",
+            "properties": {
+              "kind": {
+                "const": "connect",
                 "type": "string"
               }
             },
@@ -4411,8 +4425,14 @@ export const runxSchemaArtifacts = {
       },
       "DelegatedAuth": {
         "additionalProperties": false,
-        "description": "A grant runx Connect brokers. Its principal request names whose authorization it holds, so one provider account holds one binding.",
+        "description": "An OAuth grant to the provider's app. Its principal request names whose authorization it holds, so one provider account holds one binding.",
         "properties": {
+          "credential": {
+            "description": "The one-field credential a connection's access token stands in for, as a command session's token does: its delivery and audience are the token's. A local placement that takes a connection names it.",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "type": "string"
+          },
           "principal": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/PrincipalRequest"
           }
@@ -6473,6 +6493,44 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
+            "description": "The named connector credential, filled on every call by the connection `connection` this runx home holds: the person's OAuth grant, its access token refreshed as it's used (`plans/connections.md`). The instance holds the connection's id, never a token. `proof` is an HMAC keyed by the binding operator's home over the whole binding, as a secret binding's is, so a project store can neither name the operator's connection nor widen a binding. `scopes` is what the operator grants it.",
+            "properties": {
+              "connection": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "credential": {
+                "maxLength": 64,
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "connection",
+                "type": "string"
+              },
+              "proof": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "scopes": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "credential",
+              "connection",
+              "scopes",
+              "proof"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "What a purchase bought (S10, N11): one resource's credential, held by runx Connect for the principal and presented only to the requests of operations on that resource. Admission pins it for one call, by the target the call names; it is never confirmed or selected. Hosted placement only.",
             "properties": {
               "credential": {
@@ -6923,6 +6981,7 @@ export const runxSchemaArtifacts = {
         "enum": [
           "credentials",
           "session",
+          "delegated",
           "none"
         ],
         "title": "LocalAuth",

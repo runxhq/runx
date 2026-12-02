@@ -122,6 +122,10 @@ export function checkHttpTransportOwnership(findings) {
     // A push to a linked browser's push service (RFC 8030), encrypted to it
     // and signed with the home's key (RFC 8291, 8292).
     "crates/runx-runtime/src/link/push.rs",
+    // A connection's token refresh (RFC 6749 6), at the provider's token
+    // endpoint or at runx.ai, signed with the home's connect key.
+    "crates/runx-runtime/src/connections/mod.rs",
+    "crates/runx-runtime/src/connections/key.rs",
   ];
   const requestOwnerRoots = [
     "crates/runx-runtime/src/http/",

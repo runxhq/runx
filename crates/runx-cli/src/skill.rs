@@ -852,6 +852,10 @@ pub(crate) fn setup_line(
                         "Enter the credential with runx secret set, then replace SECRET_NAME with its stored name.",
                         serde_json::json!({"kind":"bind_secret","credential":credential,"secret":"SECRET_NAME"}),
                     ),
+                    ConnectorSetupChoice::Connect => (
+                        "Open the authorization URL returned by this command and consent there; this runx keeps the connection. Apply finish_connect with the returned session_id after consenting.",
+                        serde_json::json!({"kind":"connect"}),
+                    ),
                     ConnectorSetupChoice::BeginConnect { credential } => (
                         "Open the authorization URL returned by this command. Apply finish_connect with the returned session_id after authorizing.",
                         if credential.is_some() {

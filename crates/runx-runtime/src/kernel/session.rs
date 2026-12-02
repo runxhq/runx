@@ -194,6 +194,40 @@ impl<'a> CommandSession<'a> {
     }
 }
 
+/// Who `token` belongs to, as `principal` reads it: the account a
+/// connection's token is made for.
+pub(crate) fn principal_of(
+    principal: &PrincipalRequest,
+    token: &str,
+    transport: &dyn RuntimeHttpTransport,
+) -> Result<Principal, String> {
+    let response = transport
+        .send_idempotent(RuntimeHttpRequest {
+            method: HttpMethod::Get,
+            url: principal.url.as_str().to_owned(),
+            headers: vec![
+                RuntimeHttpHeader::new("accept", "application/json"),
+                RuntimeHttpHeader::secret("authorization", format!("Bearer {token}")),
+            ],
+            body: None,
+        })
+        .map_err(|error| format!("reading the connection's account failed: {error}"))?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!(
+            "{} answered HTTP {} for the connection's token",
+            principal.url, response.status
+        ));
+    }
+    let answer = serde_json::from_str::<JsonValue>(&response.body)
+        .map_err(|_| "the connection's account answer is not JSON".to_owned())?;
+    Principal::read(
+        &answer,
+        principal.id.as_str(),
+        principal.login.as_str(),
+        "the connection's account answer",
+    )
+}
+
 /// A CLI-owned session. The runtime never reads or stores its bearer material.
 pub(crate) struct ManagedCommandSession<'a> {
     connector: &'a str,

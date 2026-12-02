@@ -250,6 +250,66 @@ pub(crate) fn bind_secret(
     confirm(instances, connector, instance)
 }
 
+/// Confirm and select the instance a connection this home just made fills
+/// the connector's delegated credential with: pinned to the provider account
+/// the connection holds, granting `scopes`, with the proof this runx home
+/// makes for the binding. The instance names the connection, never a token.
+pub(crate) fn confirm_connection(
+    instances: &Instances,
+    connector: &LoadedConnector,
+    connection: &crate::connections::Connection,
+    scopes: &[String],
+    parameters: JsonObject,
+    workspace: &WorkspaceEnv,
+) -> Result<ConnectorInstance, String> {
+    let manifest = &connector.manifest;
+    let credential = manifest
+        .auth
+        .delegated
+        .as_ref()
+        .and_then(|delegated| delegated.credential.clone())
+        .filter(|_| {
+            manifest
+                .placements
+                .local
+                .as_ref()
+                .is_some_and(|local| local.auth.contains(&LocalAuth::Delegated))
+        })
+        .ok_or_else(|| format!("connector {} takes no connection locally", manifest.name))?;
+    let parameters = instance_parameters(connector, parameters)?;
+    let scopes = served_scopes(connector, &credential, scopes)?;
+    let principal = super::session::Principal {
+        id: connection.account.id.clone(),
+        login: connection.account.login.clone(),
+    };
+    let mut instance = pinned(
+        connector,
+        super::instances::instance_id(&[
+            "connection",
+            connector.name.as_str(),
+            connection.id.as_str(),
+        ])?,
+        Placement::Local,
+        principal.principal_uri(manifest.name.as_str()),
+        Some(principal.login),
+        InstanceAuthority::Connection {
+            credential,
+            connection: NonEmptyString::new(connection.id.clone())
+                .ok_or("an empty connection id")?,
+            scopes: scopes.into_iter().map(Into::into).collect(),
+            proof: NonEmptyString::new(credentials::UNPROVEN).ok_or("an empty proof")?,
+        },
+    );
+    instance.parameters = parameters;
+    let mut instance = instances.setup_instance(instance)?;
+    // The proof covers the binding as it is confirmed, parameters included.
+    let proof = credentials::binding_proof(workspace.env(), workspace.cwd(), &instance)?;
+    if let InstanceAuthority::Connection { proof: held, .. } = &mut instance.authority {
+        *held = NonEmptyString::new(proof).ok_or("an empty proof")?;
+    }
+    confirm(instances, connector, instance)
+}
+
 /// Bind the connector's `credential` to the variable its declaration
 /// delivers it in, set now in the workspace's environment, and select that
 /// instance. The value is checked against the declaration and never stored:

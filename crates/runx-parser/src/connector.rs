@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::connector::{
     AmountRule, ApprovalFloor, ConnectorAuth, ConnectorManifest, ConnectorOperation,
-    ControlImplementation, CredentialDeclaration, CredentialName, Digest, HostedAuth, HttpAuth,
-    HttpBodyEncoding, HttpImplementation, HttpMethod, HttpPageCursorLocation, HttpReadback,
-    HttpRequest, Implementation, LocalAuth, McpServer, OperationAccess, OperationLease,
-    OperationName, OperationVerb, Placement, PrincipalRequest, ProviderIdempotency,
+    ControlImplementation, CredentialDeclaration, CredentialName, DelegatedAuth, Digest,
+    HostedAuth, HttpAuth, HttpBodyEncoding, HttpImplementation, HttpMethod, HttpPageCursorLocation,
+    HttpReadback, HttpRequest, Implementation, LocalAuth, McpServer, OperationAccess,
+    OperationLease, OperationName, OperationVerb, Placement, PrincipalRequest, ProviderIdempotency,
     ReadbackExpected, ReadbackGuarantee, ReadbackMatch, ReferenceDeclaration, SessionAuth,
     Template, json_pointer_segments, manifest_digest, operation_digest,
 };
@@ -294,6 +294,10 @@ fn validate_auth_and_placements(manifest: &ConnectorManifest, errors: &mut Error
             let declared = match method {
                 LocalAuth::Credentials => !auth.credentials.is_empty(),
                 LocalAuth::Session => auth.session.is_some(),
+                LocalAuth::Delegated => auth
+                    .delegated
+                    .as_ref()
+                    .is_some_and(|delegated| delegated.credential.is_some()),
                 LocalAuth::None => auth.none.is_some(),
             };
             if !declared {
@@ -465,6 +469,13 @@ fn validate_auth_and_placements(manifest: &ConnectorManifest, errors: &mut Error
     {
         validate_command_session(auth, command, credential, principal, errors);
     }
+    if let Some(DelegatedAuth {
+        principal,
+        credential: Some(credential),
+    }) = &auth.delegated
+    {
+        validate_token_credential(auth, "auth.delegated", credential, principal, errors);
+    }
     if let Some(SessionAuth::ManagedCommand { command, .. }) = &auth.session {
         if command
             .first()
@@ -535,6 +546,9 @@ fn credential_recipient(
     if matches!(
         &manifest.auth.session,
         Some(SessionAuth::Command { credential: used, .. }) if used == credential
+    ) || matches!(
+        &manifest.auth.delegated,
+        Some(DelegatedAuth { credential: Some(used), .. }) if used == credential
     ) || manifest
         .placements
         .hosted
@@ -621,19 +635,30 @@ fn validate_command_session(
             "the program is a name found on PATH, not a path",
         );
     }
+    validate_token_credential(auth, "auth.session", credential, principal, errors);
+}
+
+/// A token a session or a connection gives stands in for one credential:
+/// declared, with one field, and presented to its principal's host, which
+/// the credential's audience names.
+fn validate_token_credential(
+    auth: &ConnectorAuth,
+    at: &str,
+    credential: &CredentialName,
+    principal: &PrincipalRequest,
+    errors: &mut Errors,
+) {
     let Some(declaration) = auth.credentials.get(credential) else {
         errors.push(
-            "auth.session.credential",
+            &format!("{at}.credential"),
             format!("credential {credential} is not declared"),
         );
         return;
     };
     if declaration.fields.len() != 1 {
         errors.push(
-            "auth.session.credential",
-            format!(
-                "a session token stands in for a one-field credential, and {credential} has several"
-            ),
+            &format!("{at}.credential"),
+            format!("a token stands in for a one-field credential, and {credential} has several"),
         );
     }
     match https_host(principal) {
@@ -643,11 +668,11 @@ fn validate_command_session(
                 .iter()
                 .any(|allowed| allowed.as_str() == host) => {}
         Some(host) => errors.push(
-            "auth.session.principal.url",
+            &format!("{at}.principal.url"),
             format!("host {host} is outside credential {credential}'s audience"),
         ),
         None => errors.push(
-            "auth.session.principal.url",
+            &format!("{at}.principal.url"),
             "the principal URL must be https",
         ),
     }
@@ -2413,6 +2438,7 @@ fn local_auth_name(method: LocalAuth) -> &'static str {
     match method {
         LocalAuth::Credentials => "credentials",
         LocalAuth::Session => "session",
+        LocalAuth::Delegated => "delegated with a credential",
         LocalAuth::None => "none",
     }
 }

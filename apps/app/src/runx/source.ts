@@ -116,6 +116,7 @@ export type SetupWaitRef = { readonly run: string; readonly request_digest: stri
 export type SetupSubject = ({ readonly kind: "run" } & SetupWaitRef) | ({ readonly kind: "loop" } & LoopSetupRef);
 
 export type SetupAction =
+  | { readonly kind: "connect" }
   | { readonly kind: "begin_connect"; readonly secret?: string }
   | { readonly kind: "finish_connect"; readonly session_id: string }
   | { readonly kind: "confirm_local_session" }

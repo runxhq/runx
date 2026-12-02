@@ -2136,6 +2136,23 @@ fn prepare(
                 session: runx_contracts::connector::SessionKind::Command,
                 ..
             } => signed_in(context, env, cwd).map(|secret| Session::Local(Some(secret))),
+            // A connection's token, refreshed first when it has less than a
+            // minute left.
+            InstanceAuthority::Connection { .. } => {
+                let transport = context
+                    .placements
+                    .declared_hosts(env)
+                    .map_err(Failure::reason)?;
+                credentials::from_connection(
+                    env,
+                    cwd,
+                    &admitted.connector,
+                    instance,
+                    crate::connections::Need::Fresh,
+                    transport.as_ref(),
+                )
+                .map(|secret| Session::Local(Some(secret)))
+            }
             InstanceAuthority::Session {
                 session: runx_contracts::connector::SessionKind::ManagedCommand,
                 ..

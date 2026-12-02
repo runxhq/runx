@@ -305,7 +305,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     setFailure("");
     try {
       // Another tab may already have opened authorization for this exact use.
-      const prior = action.kind === "begin_connect" ? readDraft<string>(draftScope, sessionKey) : undefined;
+      const prior = action.kind === "begin_connect" || action.kind === "connect" ? readDraft<string>(draftScope, sessionKey) : undefined;
       if (prior) action = { kind: "finish_connect", session_id: prior };
       const done = await commands.attempt("setup_apply", {
         workspace,
@@ -394,6 +394,8 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
       .map(({ setup: { scopes, target } }) => ({ scopes, target: target ?? null }))
     : [];
   const authorize = setup.choices.find((choice) => choice.kind === "begin_connect");
+  // A connection this runx holds is made the same way, in the provider's own page.
+  const connects = setup.choices.some((choice) => choice.kind === "connect");
   const providerUrl = authorizationLink(pending?.authorization_url);
   if (connected) return <div class="setup-action"><p class="conn-done" role="status"><Icon name="check" />{connected === "credential" ? "Key attached" : `${provider} connected`}</p></div>;
   return <div class="setup-action">
@@ -429,8 +431,8 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
       </button>) : null}</div> : null}
       {setup.parameters ? <Control form={parameters} pointer="" /> : null}
       <div class="setup-buttons">
-        {authorize && !authorize.credential ? <Btn cls={lead} disabled={!ready || busy} onClick={() => void apply({ kind: "begin_connect" })}>{busy ? "Preparing sign-in…" : readDraft(draftScope, sessionKey) ? "Resume authorization" : `Connect ${provider}`} <Icon name="arrow" /></Btn> : null}
-        {credential && !keyEntry ? <Btn cls={authorize && !authorize.credential ? "" : lead} disabled={!ready || busy} onClick={() => { showKeyEntry(true); remember({ keyEntry: true }); }}>{useLabel}</Btn> : null}
+        {connects || (authorize && !authorize.credential) ? <Btn cls={lead} disabled={!ready || busy} onClick={() => void apply(connects ? { kind: "connect" } : { kind: "begin_connect" })}>{busy ? "Preparing sign-in…" : readDraft(draftScope, sessionKey) ? "Resume authorization" : `Connect ${provider}`} <Icon name="arrow" /></Btn> : null}
+        {credential && !keyEntry ? <Btn cls={connects || (authorize && !authorize.credential) ? "" : lead} disabled={!ready || busy} onClick={() => { showKeyEntry(true); remember({ keyEntry: true }); }}>{useLabel}</Btn> : null}
         {setup.choices.some((choice) => choice.kind === "confirm_local_session") ? <Btn cls={lead} disabled={!ready || busy} onClick={() => void apply({ kind: "confirm_local_session" })}>Use local session</Btn> : null}
         {setup.choices.map((choice) => choice.kind === "restore_hosted_grant" ? <Btn key={choice.grant_id} cls="ink" disabled={!ready || busy} onClick={() => void apply({ kind: "select_hosted_grant", grant_id: choice.grant_id })}>Check connection</Btn> : null)}
       </div>

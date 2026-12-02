@@ -635,7 +635,7 @@ export type ConnectorAuthContract = {
   readonly credentials?: {
     readonly [key: string]: CredentialDeclarationContract;
   };
-  /** A hosted grant brokered by runx Connect. Valid only on the hosted placement; the OSS contract never describes the brokerage. */
+  /** An OAuth grant the person makes to the provider's app: a connection the runx holds and refreshes (`plans/connections.md`), or, on the hosted placement, a grant runx Connect brokers. */
   readonly delegated?: DelegatedAuthContract;
   /** A public API with no credential. */
   readonly none?: NoAuthContract;
@@ -793,6 +793,8 @@ export type ConnectorSetupChoiceContract = {
 } | {
   readonly credential?: string;
   readonly kind: "begin_connect";
+} | {
+  readonly kind: "connect";
 };
 
 export type ConnectorSetupReasonContract = "missing_instance" | "ambiguous_credential" | "unusable_credential" | "revoked_instance" | "stale_binding" | "missing_scopes";
@@ -1138,8 +1140,10 @@ export type DecodeStepContract = {
   readonly path: string;
 };
 
-/** A grant runx Connect brokers. Its principal request names whose authorization it holds, so one provider account holds one binding. */
+/** An OAuth grant to the provider's app. Its principal request names whose authorization it holds, so one provider account holds one binding. */
 export type DelegatedAuthContract = {
+  /** The one-field credential a connection's access token stands in for, as a command session's token does: its delivery and audience are the token's. A local placement that takes a connection names it. */
+  readonly credential?: string;
   readonly principal: PrincipalRequestContract;
 };
 
@@ -1866,6 +1870,12 @@ export type InstanceAuthorityContract = {
   readonly scopes: readonly string[];
   readonly session: SessionKindContract;
 } | {
+  readonly connection: string;
+  readonly credential: string;
+  readonly kind: "connection";
+  readonly proof: string;
+  readonly scopes: readonly string[];
+} | {
   readonly credential: string;
   readonly kind: "held";
   readonly target: string;
@@ -2000,7 +2010,7 @@ export type LoadRuleContract = {
   readonly registry?: RegistryTrustContract;
 };
 
-export type LocalAuthContract = "credentials" | "session" | "none";
+export type LocalAuthContract = "credentials" | "session" | "delegated" | "none";
 
 export type LocalPlacementContract = {
   readonly auth: readonly LocalAuthContract[];

@@ -151,6 +151,23 @@ pub(crate) fn evidence(request: &CapabilityRequest<'_>) -> Result<Capability, Ev
                 Vec::new(),
             ))
         }
+        // A connection is refreshed before each call, never to admit one;
+        // admission takes only a binding this runx home made, as it stands,
+        // to a connection it holds that its provider hasn't ended.
+        InstanceAuthority::Connection { scopes, .. } => {
+            super::operation::credentials::check_connection(request.env, request.cwd, instance)
+                .map_err(unusable)?;
+            Ok(capability(
+                instance,
+                request.connector,
+                None,
+                scopes
+                    .iter()
+                    .map(|scope| scope.as_str().to_owned())
+                    .collect(),
+                Vec::new(),
+            ))
+        }
         // A local session's account is checked where its authority is read:
         // the command session's token before each call, the browser by the
         // host tool that drives it.

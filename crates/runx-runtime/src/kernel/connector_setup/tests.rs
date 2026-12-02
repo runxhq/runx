@@ -91,6 +91,17 @@ impl crate::http::RuntimeHttpTransport for Connect {
             (HttpMethod::Get, "/v1/connect/sessions/sess_1") => {
                 self.statuses.lock().unwrap().pop_front().unwrap()
             }
+            (HttpMethod::Post, "/v1/connections") => self.start.clone(),
+            (HttpMethod::Post, "/v1/connections/connection_1/collect") => {
+                let next = self.statuses.lock().unwrap().pop_front().unwrap();
+                if next.get("tokens").is_none() {
+                    return Ok(RuntimeHttpResponse::new(202, next.to_string()));
+                }
+                next
+            }
+            _ if request.url == "https://api.forge.fixture.invalid/user" => {
+                json!({"id": 7, "login": "octo"})
+            }
             _ => return Ok(RuntimeHttpResponse::new(404, r#"{"status":"error"}"#)),
         };
         Ok(RuntimeHttpResponse::new(200, answer.to_string()))
@@ -912,4 +923,119 @@ fn a_secret_that_cannot_be_read_sends_nothing_to_connect() {
 
     assert!(refused.contains("cannot be read"), "{refused}");
     assert!(connect.sent("/v1/connect/sessions").is_empty());
+}
+
+fn connection_started() -> Value {
+    json!({
+        "connection": "connection_1",
+        "authorization_url": "https://provider.invalid/authorize?state=connection_1",
+        "expires_at": "2099-01-01T00:00:00Z",
+    })
+}
+
+fn consented() -> Value {
+    json!({
+        "tokens": {"access_token": "a1", "refresh_token": "r1", "expires_in": 3600, "scope": "repo read:user"},
+        "ticket": "ticket-1",
+        "facts": {"rotates": true, "refresh_lifetime": {"kind": "fixed", "seconds": 15_897_600}},
+    })
+}
+
+/// A connection started at runx.ai is collected once the person consents:
+/// the verifier this home kept answers the challenge it sent, the request is
+/// signed by its connect key, the account is read with the new token, and
+/// the instance it selects fills the connector's token from the connection,
+/// with no refresh while the token has time left.
+#[test]
+fn a_connection_is_kept_once_the_person_consents() -> Result<(), String> {
+    use base64::Engine as _;
+    let project = Project::new();
+    let connector = fixture_scope().connector("fixture/forge").unwrap();
+    let connect = Connect::new(
+        connection_started(),
+        &[json!({"poll_after_ms": 1}), consented()],
+    );
+    let setup = project.setup(&connect);
+    let outcome = setup.use_connector(
+        &connector,
+        UseRequest::Connect,
+        &options(Duration::from_secs(5)),
+    )?;
+    let instance = selected(outcome)?;
+    assert_eq!(
+        instance.principal_uri.as_str(),
+        "runx:principal:fixture/forge:7"
+    );
+    assert_eq!(instance.account_id.as_deref(), Some("octo"));
+    let InstanceAuthority::Connection { connection, .. } = &instance.authority else {
+        return Err(format!(
+            "selected {:?}, not a connection",
+            instance.authority
+        ));
+    };
+    assert_eq!(connection.as_str(), "connection_1");
+
+    let started = connect.sent("/v1/connections");
+    let collected = connect.sent("/v1/connections/connection_1/collect");
+    let challenge = started[0]["code_challenge"].as_str().unwrap_or_default();
+    let verifier = collected[1]["code_verifier"].as_str().unwrap_or_default();
+    let answered = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
+    assert_eq!(answered, challenge);
+    assert!(
+        started[0]["key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+    );
+
+    let token = crate::kernel::operation::credentials::from_connection(
+        project.workspace.env(),
+        project.workspace.cwd(),
+        &connector,
+        &instance,
+        crate::connections::Need::Fresh,
+        &connect,
+    )?;
+    assert_eq!(token.field("token")?, "a1");
+    assert!(connect.sent("/v1/connections/refresh").is_empty());
+    Ok(())
+}
+
+/// Asked not to wait, connecting names what finishes it; finishing by the
+/// connection's id collects it.
+#[test]
+fn a_connection_not_yet_consented_is_finished_by_its_id() -> Result<(), String> {
+    let project = Project::new();
+    let connector = fixture_scope().connector("fixture/forge").unwrap();
+    let connect = Connect::new(
+        connection_started(),
+        &[json!({"poll_after_ms": 1}), consented()],
+    );
+    let setup = project.setup(&connect);
+    match setup.use_connector(&connector, UseRequest::Connect, &options(Duration::ZERO))? {
+        UseOutcome::Pending {
+            finish,
+            authorization_url,
+            ..
+        } => {
+            assert_eq!(finish, "runx connector use fixture/forge connection_1");
+            assert_eq!(
+                authorization_url.as_deref(),
+                Some("https://provider.invalid/authorize?state=connection_1")
+            );
+        }
+        UseOutcome::Selected(instance) => {
+            return Err(format!("selected {instance:?} before consent"));
+        }
+    }
+    let instance = selected(setup.use_connector(
+        &connector,
+        UseRequest::Existing("connection_1"),
+        &options(Duration::from_secs(5)),
+    )?)?;
+    assert!(matches!(
+        instance.authority,
+        InstanceAuthority::Connection { .. }
+    ));
+    Ok(())
 }

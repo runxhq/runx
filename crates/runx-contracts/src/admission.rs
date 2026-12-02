@@ -390,6 +390,9 @@ pub enum ConnectorSetupChoice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         credential: Option<CredentialName>,
     },
+    /// Connect the provider account: the person consents in a browser, and
+    /// this runx holds the connection and refreshes it.
+    Connect,
 }
 
 #[cfg(test)]
