@@ -120,7 +120,7 @@ pub runx_core::state_machine::SequentialWorkflowEvent::StepSkipped::step_id: all
 pub runx_core::state_machine::SequentialWorkflowEvent::StepSucceeded
 pub runx_core::state_machine::SequentialWorkflowEvent::StepSucceeded::admission_witness: alloc::boxed::Box<runx_core::state_machine::StepAdmissionWitness>
 pub runx_core::state_machine::SequentialWorkflowEvent::StepSucceeded::at: alloc::string::String
-pub runx_core::state_machine::SequentialWorkflowEvent::StepSucceeded::outputs: core::option::Option<runx_contracts::json::JsonObject>
+pub runx_core::state_machine::SequentialWorkflowEvent::StepSucceeded::outputs: core::option::Option<runx_contracts::json::object::JsonObject>
 pub enum runx_core::state_machine::SequentialWorkflowPlan
 pub runx_core::state_machine::SequentialWorkflowPlan::Blocked
 pub runx_core::state_machine::SequentialWorkflowPlan::Blocked::reason: alloc::string::String
@@ -158,7 +158,7 @@ pub struct runx_core::state_machine::SequentialWorkflowStep
 pub runx_core::state_machine::SequentialWorkflowStep::attempts: u32
 pub runx_core::state_machine::SequentialWorkflowStep::completed_at: core::option::Option<alloc::string::String>
 pub runx_core::state_machine::SequentialWorkflowStep::error: core::option::Option<alloc::string::String>
-pub runx_core::state_machine::SequentialWorkflowStep::outputs: core::option::Option<runx_contracts::json::JsonObject>
+pub runx_core::state_machine::SequentialWorkflowStep::outputs: core::option::Option<runx_contracts::json::object::JsonObject>
 pub runx_core::state_machine::SequentialWorkflowStep::receipt_id: core::option::Option<alloc::string::String>
 pub runx_core::state_machine::SequentialWorkflowStep::started_at: core::option::Option<alloc::string::String>
 pub runx_core::state_machine::SequentialWorkflowStep::state: runx_core::state_machine::WorkflowStepState
@@ -184,5 +184,5 @@ pub fn runx_core::state_machine::plan_sequential_workflow_transition(workflow: &
 pub fn runx_core::state_machine::plan_sequential_workflow_transition_indexed(workflow: &runx_core::state_machine::SequentialWorkflow, steps: &[runx_core::state_machine::SequentialWorkflowStepDefinition], step_index: &runx_core::state_machine::SequentialWorkflowStepIndex) -> runx_core::state_machine::SequentialWorkflowPlan
 pub fn runx_core::state_machine::plan_sequential_workflow_transition_indexed_from(workflow: &runx_core::state_machine::SequentialWorkflow, steps: &[runx_core::state_machine::SequentialWorkflowStepDefinition], step_index: &runx_core::state_machine::SequentialWorkflowStepIndex, start_index: usize) -> runx_core::state_machine::SequentialWorkflowPlan
 pub fn runx_core::state_machine::start_sequential_workflow_step_indexed(workflow: &mut runx_core::state_machine::SequentialWorkflow, step_id: &str, at: alloc::string::String, step_index: &runx_core::state_machine::SequentialWorkflowStepIndex)
-pub fn runx_core::state_machine::succeed_sequential_workflow_step_indexed(workflow: &mut runx_core::state_machine::SequentialWorkflow, at: alloc::string::String, admission_witness: runx_core::state_machine::StepAdmissionWitness, outputs: core::option::Option<runx_contracts::json::JsonObject>, step_index: &runx_core::state_machine::SequentialWorkflowStepIndex)
+pub fn runx_core::state_machine::succeed_sequential_workflow_step_indexed(workflow: &mut runx_core::state_machine::SequentialWorkflow, at: alloc::string::String, admission_witness: runx_core::state_machine::StepAdmissionWitness, outputs: core::option::Option<runx_contracts::json::object::JsonObject>, step_index: &runx_core::state_machine::SequentialWorkflowStepIndex)
 pub fn runx_core::state_machine::transition_sequential_workflow(workflow: &runx_core::state_machine::SequentialWorkflow, event: &runx_core::state_machine::SequentialWorkflowEvent) -> runx_core::state_machine::SequentialWorkflow
