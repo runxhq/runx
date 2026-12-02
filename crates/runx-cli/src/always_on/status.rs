@@ -1,0 +1,331 @@
+//! What runx says of itself: whether it's on for a workspace and serving
+//! it, the lines `runx status` gives, and how its link stands.
+
+use runx_loops::Trouble;
+use runx_runtime::link::LinkStanding;
+use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
+
+use super::sim::sim_said;
+use super::troubles::{trouble_line, troubles};
+use super::{dir, kept_port, login_unit, read_serving, running, serves, workspaces};
+
+/// The always-on runx as a view of `workspace` reads it: whether it's on,
+/// in its own words, and what it can't do for the workspace.
+pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
+    let here = workspace.location().workspace;
+    let troubles = troubles(workspace);
+    runx_loops::Host {
+        status: runx_contracts::views::HostStatus {
+            on: on_here(workspace, &troubles).0,
+            status: status_with(workspace, &troubles),
+        },
+        troubles: troubles
+            .into_iter()
+            .filter(|trouble| trouble.workspace == here)
+            .collect(),
+    }
+}
+
+/// The line saying runx isn't on for `workspace`, when it isn't: what a
+/// command that asks for a wake says with its answer, since nothing wakes
+/// until it is.
+pub(crate) fn not_on_here(workspace: &WorkspaceEnv) -> Option<String> {
+    let (on, line) = on_here(workspace, &troubles(workspace));
+    (!on).then_some(line)
+}
+
+/// Whether runx is on for `workspace`, running and serving it, and the line
+/// that says how it stands: off; on; or on for other workspaces and not
+/// this one, with what serves it.
+fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
+    let dir = dir(workspace);
+    let Some(serving) = read_serving(&dir).filter(|_| running(&dir)) else {
+        return (
+            false,
+            "runx is off: `runx on` runs your loops while this machine is awake".to_owned(),
+        );
+    };
+    // What it serves is each listed workspace but those its pass keeps a
+    // trouble for, said after it in their own words: counted from the list
+    // and its troubles, so no read loads a workspace.
+    let serving_what = match workspaces(&dir) {
+        Ok(listed) => {
+            let cant_serve = |location: &WorkspaceLocation| {
+                troubles.iter().any(|trouble| {
+                    trouble.workspace == location.workspace
+                        && trouble.loop_name.is_none()
+                        && trouble.feed.is_none()
+                        && trouble.run.is_none()
+                })
+            };
+            format!(
+                "serving {} workspace(s)",
+                listed
+                    .iter()
+                    .filter(|location| !cant_serve(location))
+                    .count()
+            )
+        }
+        Err(why) => format!("serving what it can't tell: {why}"),
+    };
+    let served = serves(workspace);
+    let here = match served {
+        Ok(false) if workspace.paths().workspace_found() => {
+            ", but not this workspace: `runx on` here serves it"
+        }
+        Ok(_) | Err(_) => "",
+    };
+    let sim = sim_said(workspace)
+        .map(|said| {
+            format!(
+                ", in sim mode at {}{}",
+                said.at,
+                if said.holding {
+                    ", holding for your answer"
+                } else {
+                    ""
+                }
+            )
+        })
+        .unwrap_or_default();
+    (
+        matches!(served, Ok(true)),
+        format!(
+            "runx is on (process {}, since {}), {serving_what}{here}{sim}",
+            serving.pid, serving.started_at,
+        ),
+    )
+}
+
+/// A line saying whether runx is on, and when it is, how the local model it
+/// keeps up stands; then whether it comes on at login.
+pub(super) fn status_line(workspace: &WorkspaceEnv) -> String {
+    status_with(workspace, &troubles(workspace))
+}
+
+/// `runx status`: the line, with each feed failure a loop's record holds
+/// beside what the host reports, so one stays said while the host is off.
+pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
+    let mut issues = troubles(workspace);
+    if workspace.paths().project().is_dir() {
+        let loops = crate::loops::open(workspace)?;
+        let root = workspace.paths().workspace();
+        for name in loops.names_now().map_err(|error| error.to_string())? {
+            let state = loops.state_now(&name).map_err(|error| error.to_string())?;
+            for (feed, failure) in state.feeds_failing {
+                let recorded = Trouble {
+                    workspace: root.to_path_buf(),
+                    loop_name: Some(name.to_string()),
+                    feed: Some(feed),
+                    run: None,
+                    unheard: None,
+                    why: failure.why,
+                    since: failure.since,
+                };
+                match issues.iter_mut().find(|issue| {
+                    issue.workspace == recorded.workspace
+                        && issue.loop_name == recorded.loop_name
+                        && issue.feed == recorded.feed
+                }) {
+                    Some(held) => *held = recorded,
+                    None => issues.push(recorded),
+                }
+            }
+        }
+    }
+    Ok(status_with(workspace, &issues) + "\n")
+}
+
+fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
+    let dir = dir(workspace);
+    // While it runs, how the local model it keeps up stands.
+    let model = read_serving(&dir)
+        .filter(|_| running(&dir))
+        .and_then(|_| crate::local_model::read_state(&dir))
+        .and_then(|state| crate::local_model::status_line(&state))
+        .map(|line| format!("\n{line}"))
+        .unwrap_or_default();
+    let on = on_here(workspace, troubles).1 + &model;
+    let binary = std::env::current_exe().unwrap_or_default();
+    let troubles = troubles
+        .iter()
+        .map(|trouble| format!("\n  {}", trouble_line(trouble)))
+        .collect::<String>();
+    let link = if workspace.paths().home().join("link.json").exists() {
+        format!("\n{}", link_line(workspace))
+    } else {
+        String::new()
+    };
+    format!(
+        "{on}{troubles}{link}\n{}",
+        crate::at_login::status_line(&dir, login_unit(workspace).as_ref(), &binary)
+    )
+}
+
+/// How the link stands, as the always-on runx last said.
+pub(super) const LINK: &str = "linked.json";
+
+/// How this home's link stands: serving it, or connected to its relay, since
+/// when, or why not.
+pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
+    if !running(&dir(workspace)) {
+        return "runx is off, so nothing reaches it: `runx on`".to_owned();
+    }
+    let served = matches!(
+        runx_runtime::link::reach(workspace),
+        Ok(Some(runx_runtime::link::Reach::Served(_)))
+    );
+    let LinkStanding {
+        connected_since,
+        why,
+        ..
+    } = link_standing(workspace);
+    match (connected_since, why) {
+        (Some(since), _) if served => format!("serving its link since {since}"),
+        (Some(since), _) => format!("connected to its relay since {since}"),
+        (None, Some(why)) if served => format!("not serving its link: {why}"),
+        (None, Some(why)) => format!("not connected to its relay: {why}"),
+        (None, None) if served => "starting to serve its link".to_owned(),
+        (None, None) => "connecting to its relay".to_owned(),
+    }
+}
+
+/// How the link stands, as the always-on runx last said of this link; nothing
+/// while it's off, or while it hasn't yet said anything of this one.
+pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
+    let dir = dir(workspace);
+    if !running(&dir) {
+        return LinkStanding {
+            why: Some("runx is off".to_owned()),
+            ..LinkStanding::default()
+        };
+    }
+    let at = runx_runtime::link::reach(workspace)
+        .ok()
+        .flatten()
+        .map(|reach| reach.address().to_owned());
+    std::fs::read(dir.join(LINK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LinkStanding>(&bytes).ok())
+        .filter(|standing| standing.at == at)
+        .unwrap_or_default()
+}
+
+/// Whether the always-on runx is on, its version, port and since when, and
+/// whether it comes on at login.
+pub(crate) fn runx_status(workspace: &WorkspaceEnv) -> runx_contracts::views::RunxStatus {
+    let dir = dir(workspace);
+    let serving = read_serving(&dir).filter(|_| running(&dir));
+    runx_contracts::views::RunxStatus {
+        on: serving.is_some(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        port: serving
+            .as_ref()
+            .map(|serving| serving.port)
+            .or_else(|| kept_port(&dir)),
+        since: serving.map(|serving| serving.started_at),
+        at_login: crate::at_login::kept(&dir).unwrap_or(false),
+        sim: sim_said(workspace).map(|said| runx_contracts::views::SimClock {
+            at: said.at.into(),
+            holding: said.holding,
+        }),
+    }
+}
+
+/// How the model served on this machine answers, as runx last found it.
+pub(crate) fn model_serving(workspace: &WorkspaceEnv) -> Option<crate::local_model::ModelState> {
+    crate::local_model::read_state(&dir(workspace))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Condvar, Mutex};
+
+    use crate::always_on::listing::loops_listed;
+    use crate::always_on::{Bell, Ringer, dir, serve_workspace};
+
+    type Tested<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// Whether runx is on is said for the workspace asking: an always-on
+    /// running for its home that doesn't serve it is off for it, and its
+    /// line says what serves it. A served folder that's gone isn't counted
+    /// as served, and nothing is made where it was.
+    #[test]
+    fn runx_is_on_for_a_workspace_only_while_it_serves_it() -> Tested {
+        use fs2::FileExt as _;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (home, served, unserved, moved) = (
+            root.join("home"),
+            root.join("served"),
+            root.join("unserved"),
+            root.join("moved"),
+        );
+        for workspace in [&served, &unserved, &moved] {
+            std::fs::create_dir_all(workspace.join("skills"))?;
+        }
+        let workspace = |cwd: &std::path::Path| {
+            super::WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+                ("RUNX_HOME".to_owned(), home.display().to_string()),
+                ("RUNX_CWD".to_owned(), cwd.display().to_string()),
+            ]))
+        };
+        let (served, unserved, moved_env) = (
+            workspace(&served)?,
+            workspace(&unserved)?,
+            workspace(&moved)?,
+        );
+        serve_workspace(&served)?;
+        serve_workspace(&moved_env)?;
+        // It runs: its state written, and its lock held.
+        let dir = dir(&served);
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"pid": 4242, "port": 9, "started_at": "2026-11-22T10:00:00Z"}"#,
+        )?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("lock"))?;
+        lock.lock_exclusive()?;
+        std::fs::rename(&moved, root.join("elsewhere"))?;
+        // Its pass lists what it serves, and keeps the moved one's refusal.
+        let bell: Ringer = Arc::new((
+            Mutex::new(Bell {
+                home: dir.clone(),
+                ..Bell::default()
+            }),
+            Condvar::new(),
+        ));
+        loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;
+
+        let (here, there) = (super::host(&served), super::host(&unserved));
+        assert!(here.status.on, "{}", here.status.status);
+        assert!(!there.status.on, "{}", there.status.status);
+        let first = |line: &str| line.lines().next().unwrap_or_default().to_owned();
+        assert_eq!(
+            first(&here.status.status),
+            "runx is on (process 4242, since 2026-11-22T10:00:00Z), serving 1 workspace(s)"
+        );
+        assert_eq!(
+            first(&there.status.status),
+            "runx is on (process 4242, since 2026-11-22T10:00:00Z), serving 1 workspace(s), but not this workspace: `runx on` here serves it"
+        );
+        let gone = moved.display();
+        assert!(
+            here.status
+                .status
+                .contains(&format!("\n  {gone} can't be served (since "))
+                && here
+                    .status
+                    .status
+                    .contains(&format!("): {gone} is gone, so runx runs nothing there")),
+            "said once, as the pass keeps it: {}",
+            here.status.status
+        );
+        assert_eq!(here.status.status.matches("is gone").count(), 1);
+        assert!(!moved.exists(), "nothing is made where it was");
+        Ok(())
+    }
+}

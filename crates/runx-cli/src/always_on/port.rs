@@ -1,0 +1,393 @@
+//! The always-on's one port: runx's views and commands over MCP, beside the
+//! rings a command here sends and its loops' webhooks.
+
+use std::collections::BTreeMap;
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
+
+use super::dispatch::{enqueue_key, enqueue_run};
+use super::listing::{Listing, Listings, listing};
+use super::{Ringer, RunKey, log, workspaces};
+
+/// The most a request to the always-on runx may carry.
+const BODY_MOST: usize = 1 << 20;
+
+/// Serve the always-on's one port: runx's views and commands over MCP at
+/// `/mcp`, to a client holding the home's token, which runx knows as an
+/// agent on this machine; and its rings and loops' webhooks beside them.
+pub(super) fn serve_port(
+    workspace: &WorkspaceEnv,
+    listener: TcpListener,
+    bell: &Ringer,
+    dir: &Path,
+    answered: crate::control::Answered,
+    listings: Listings,
+) -> Result<runx_runtime::adapters::mcp::ControlPort, String> {
+    let token = token(dir)?;
+    let drives = Arc::clone(bell);
+    let drive: crate::control::Drive = Arc::new(move |workspace, executed| {
+        if let Some(run) = executed.drive {
+            enqueue_run(&drives, workspace, run);
+        }
+    });
+    let control = runx_runtime::adapters::mcp::Control::new(
+        crate::control::listing(),
+        Arc::new(crate::control::Host::new(
+            workspace.clone(),
+            drive,
+            answered,
+        )),
+    );
+    let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
+    let token_digest = runx_loops::digest(token.as_bytes());
+    let routes: runx_runtime::adapters::mcp::PlainRoutes = Arc::new(move |request| {
+        let (status, body) = route(
+            &request.method,
+            &request.path,
+            &request.headers,
+            &request.body,
+            &ringer,
+            &home_dir,
+            &token_digest,
+            &listings,
+        );
+        runx_runtime::adapters::mcp::PlainResponse { status, body }
+    });
+    // A client holding the home's token is an agent on this machine.
+    let agent = runx_contracts::Answerers {
+        person: None,
+        agent: runx_contracts::Actor::mcp_agent(),
+    };
+    runx_runtime::adapters::mcp::serve_control_port(
+        listener, control, agent, token, routes, BODY_MOST,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// The token a client on this machine reaches `/mcp` with, kept in the home
+/// for its user alone and made the first time it's needed.
+fn token(dir: &Path) -> Result<String, String> {
+    let path = dir.join("token");
+    if let Ok(token) = std::fs::read_to_string(&path) {
+        return Ok(token.trim().to_owned());
+    }
+    let token = runx_runtime::adapters::mcp::generate_mcp_http_bearer_token()
+        .map_err(|error| error.to_string())?;
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, token.as_bytes()))
+        .map_err(|error| format!("keeping its token at {}: {error}", path.display()))?;
+    Ok(token)
+}
+
+/// One request on the always-on runx's port: `ring`, `off` and a
+/// submission's wake from a command here, each carrying the home's token,
+/// or a webhook's payload, put in its loop's inbox before it's answered.
+/// Anything else is answered 404.
+#[allow(clippy::too_many_arguments)]
+fn route(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    bell: &Ringer,
+    dir: &Path,
+    control_token_digest: &str,
+    listings: &Mutex<BTreeMap<WorkspaceLocation, Listing>>,
+) -> (u16, String) {
+    if method != "POST" {
+        return (405, "only POST is taken here\n".to_owned());
+    }
+    let (state, signal) = &**bell;
+    // A command here reads the home's token from the home, as only its
+    // user can: another process that reaches the port can't stop or wake
+    // what it serves.
+    if matches!(
+        path,
+        "/ring" | "/off" | "/ring/submission" | "/ring/connections"
+    ) && !headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("authorization")
+            && value
+                .strip_prefix("Bearer ")
+                .is_some_and(|token| runx_loops::digest(token.as_bytes()) == control_token_digest)
+    }) {
+        return (401, "control authorization required\n".to_owned());
+    }
+    if path == "/ring" || path == "/off" {
+        if let Ok(mut state) = state.lock() {
+            state.rung = true;
+            state.off |= path == "/off";
+        }
+        signal.notify_all();
+        return (204, String::new());
+    }
+    if path == "/ring/connections" {
+        if let Ok(mut state) = state.lock() {
+            state.connections = true;
+        }
+        signal.notify_all();
+        return (204, String::new());
+    }
+    if path == "/ring/submission" {
+        let Ok(key) = serde_json::from_slice::<RunKey>(body) else {
+            return (
+                400,
+                "a submission wake names a workspace and run\n".to_owned(),
+            );
+        };
+        if !crate::commands::is_skill_submission(&key.1) {
+            return (
+                400,
+                "a submission wake names a submitted skill run\n".to_owned(),
+            );
+        }
+        match workspaces(dir) {
+            Ok(locations) if locations.contains(&key.0) => enqueue_key(bell, key),
+            Ok(_) => return (404, "workspace is not served by this host\n".to_owned()),
+            Err(why) => return (503, format!("{why}\n")),
+        }
+        return (204, String::new());
+    }
+    let Some(token) = path
+        .strip_prefix("/webhook/")
+        .filter(|token| !token.is_empty())
+    else {
+        return (404, "nothing here\n".to_owned());
+    };
+    let token_digest = runx_loops::digest(token.as_bytes());
+    let locations = match workspaces(dir) {
+        Ok(locations) => locations,
+        Err(why) => return (503, format!("{why}\n")),
+    };
+    // Looked up among each served workspace's tokens as listed, each
+    // listed again only once its store or its loops' files moved, so a
+    // token no loop takes costs no loop's record. A workspace that can't be
+    // read is its own trouble: the token may be another's, so it's looked
+    // for there, and only if none takes it is the request refused for what
+    // couldn't be read.
+    let mut unread = Vec::new();
+    let mut found = None;
+    {
+        let mut listings = listings.lock().unwrap_or_else(PoisonError::into_inner);
+        for location in locations {
+            match listing(&mut listings, &location) {
+                Ok((listed, _)) => {
+                    if let Some((name, webhook)) = listed.tokens.get(&token_digest) {
+                        found = Some((location, name.clone(), webhook.clone()));
+                        break;
+                    }
+                }
+                Err(why) => {
+                    log(&format!("{}: {why}", location.workspace.display()));
+                    unread.push(format!("{}: {why}", location.workspace.display()));
+                }
+            }
+        }
+    }
+    if let Some((location, name, webhook)) = found {
+        let loops = match WorkspaceEnv::load_located(&location)
+            .map_err(|error| error.to_string())
+            .and_then(|workspace| crate::loops::open(&workspace))
+        {
+            Ok(loops) => loops,
+            Err(why) => return (503, format!("{}: {why}\n", location.workspace.display())),
+        };
+        return match loops.take_webhook(&name, &webhook, &token_digest, headers, body) {
+            Ok(true) => {
+                log(&format!("{name}: a request on webhook {webhook}"));
+                if let Ok(mut state) = state.lock() {
+                    state.due.insert((location, name));
+                }
+                signal.notify_all();
+                (202, "taken\n".to_owned())
+            }
+            Ok(false) => (200, "taken before\n".to_owned()),
+            Err(why) => (400, format!("{why}\n")),
+        };
+    }
+    if !unread.is_empty() {
+        return (
+            503,
+            format!(
+                "no workspace runx could read takes requests with that token, and it couldn't read {}\n",
+                unread.join("; ")
+            ),
+        );
+    }
+    (
+        404,
+        "no loop here takes requests with that token\n".to_owned(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    use crate::always_on::{Bell, Ringer, dir, serve_workspace};
+
+    type Tested<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// A webhook's request is taken by the loop whose token it carries, as
+    /// each served workspace's loops were last listed, listed again once its
+    /// store moved: a token rotated away is taken nowhere at once, and the
+    /// new one is.
+    #[test]
+    fn a_webhook_is_taken_by_the_loop_whose_token_it_carries_as_listed() -> Tested {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let workspace = root.join("work");
+        let skill = workspace.join("skills/ticker");
+        std::fs::create_dir_all(&skill)?;
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ticker\ndescription: Digests a word.\n---\n\nTicks.\n",
+        )?;
+        std::fs::write(
+            skill.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  tick:\n    steps:\n      - id: tick\n        tool: data.digest\n        inputs: {value: tick}\n",
+        )?;
+        std::fs::create_dir_all(workspace.join(runx_loops::LOOPS_DIR))?;
+        std::fs::write(
+            workspace.join(runx_loops::LOOPS_DIR).join("inbound.yaml"),
+            "calls: ./skills/ticker#tick\nbrief: Take mail.\non: [{webhook: mail}]\n",
+        )?;
+        let env = super::WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                root.join("home").display().to_string(),
+            ),
+            ("RUNX_CWD".to_owned(), workspace.display().to_string()),
+        ]))?;
+        serve_workspace(&env)?;
+        let loops = crate::loops::open(&env)?;
+        let name = runx_loops::LoopName::new("inbound")?;
+        let person = runx_contracts::Actor::person_at_terminal("kam".into());
+        loops.rotate_token(&name, None, &runx_loops::digest(b"first"))?;
+        loops.start(&name, &person, runx_loops::now())?;
+
+        let dir = dir(&env);
+        let bell: Ringer = Arc::new((Mutex::new(Bell::default()), Condvar::new()));
+        let listings = Mutex::default();
+        let send = |token: &str, body: &[u8]| {
+            super::route(
+                "POST",
+                &format!("/webhook/{token}"),
+                &[],
+                body,
+                &bell,
+                &dir,
+                "",
+                &listings,
+            )
+        };
+        assert_eq!(send("first", br#"{"n": 1}"#).0, 202);
+        assert_eq!(send("first", br#"{"n": 1}"#).0, 200, "taken before");
+        assert_eq!(send("none", br#"{"n": 1}"#).0, 404);
+
+        loops.rotate_token(&name, None, &runx_loops::digest(b"second"))?;
+        assert_eq!(send("first", br#"{"n": 2}"#).0, 404, "rotated away");
+        assert_eq!(send("second", br#"{"n": 2}"#).0, 202);
+        Ok(())
+    }
+
+    /// The always-on's port, served for the home `dir`, which serves no
+    /// workspace.
+    fn port(bell: &Ringer, dir: &std::path::Path) -> Tested<u16> {
+        // Only plain routes and a refused MCP call reach it: no home is read.
+        std::fs::create_dir_all(dir.join("skills"))?;
+        let workspace = super::WorkspaceEnv::load_located(&runx_runtime::WorkspaceLocation {
+            workspace: dir.to_path_buf(),
+            project: None,
+            receipts: None,
+        })?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        super::serve_port(
+            &workspace,
+            listener,
+            bell,
+            dir,
+            Arc::new(|| {}),
+            Arc::default(),
+        )?;
+        Ok(port)
+    }
+
+    /// What the always-on runx answers `request`, sent to its port.
+    fn answered(request: &str, port: u16) -> Tested<String> {
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        client.write_all(request.as_bytes())?;
+        let mut said = String::new();
+        client.read_to_string(&mut said)?;
+        Ok(said)
+    }
+
+    /// A request to the port, closing once answered.
+    fn post(path: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// The bell as the requests left it: rung, and off.
+    fn rung(bell: &Ringer) -> Tested<(bool, bool)> {
+        let state = bell.0.lock().map_err(|_| "the bell broke")?;
+        Ok((state.rung, state.off))
+    }
+
+    #[test]
+    fn its_port_takes_its_bell_and_refuses_what_it_doesn_t_serve() -> Tested {
+        let home = tempfile::tempdir()?;
+        let bell: Ringer = Arc::new((Mutex::new(Bell::default()), Condvar::new()));
+        let port = port(&bell, home.path())?;
+        // Only a command carrying the home's token rings it or stops it.
+        for word in ["/ring", "/off"] {
+            let refused = answered(&post(word, ""), port)?;
+            assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+        }
+        assert_eq!(rung(&bell)?, (false, false));
+        let token = std::fs::read_to_string(home.path().join("token"))?;
+        let signed = |word: &str| {
+            format!(
+                "POST {word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n",
+                token.trim()
+            )
+        };
+        let ring = answered(&signed("/ring"), port)?;
+        assert!(ring.starts_with("HTTP/1.1 204 "), "{ring}");
+        assert_eq!(rung(&bell)?, (true, false));
+        answered(&signed("/off"), port)?;
+        assert_eq!(rung(&bell)?, (true, true));
+
+        let unknown = answered(&post("/webhook/no-such-token", "{}"), port)?;
+        assert!(unknown.starts_with("HTTP/1.1 404 "), "{unknown}");
+        assert!(unknown.ends_with("no loop here takes requests with that token\n"));
+        let big = answered(
+            &format!(
+                "POST /webhook/t HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                super::BODY_MOST + 1
+            ),
+            port,
+        )?;
+        assert!(big.starts_with("HTTP/1.1 400 "), "{big}");
+        let read = answered(
+            "GET /webhook/t HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            port,
+        )?;
+        assert!(read.starts_with("HTTP/1.1 405 "), "{read}");
+        // MCP takes only a client holding the home's token.
+        let anyone = answered(&post("/mcp", "{}"), port)?;
+        assert!(anyone.starts_with("HTTP/1.1 401 "), "{anyone}");
+        Ok(())
+    }
+}
