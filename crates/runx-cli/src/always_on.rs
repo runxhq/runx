@@ -250,20 +250,14 @@ pub(crate) fn serves(workspace: &WorkspaceEnv) -> Result<bool, String> {
     Ok(workspaces(&dir(workspace))?.contains(&served_location(workspace)?))
 }
 
-/// Serve `workspace` from now on: it joins the list, and the always-on runx
-/// is rung.
+/// Serve `workspace` from now on: it joins the list, once, where it's set up
+/// now, and the always-on runx is rung.
+///
+/// # Errors
+///
+/// Returns why it can't be: among them, the project runx is pinned to is
+/// another served workspace's.
 pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
-    // runx set up in a folder makes the folder a workspace: turning runx
-    // on there, linking it, or starting a loop is the person setting it up.
-    let paths = workspace.paths();
-    if !paths.set_up_workspace().map_err(|error| {
-        format!(
-            "making {} a workspace: {error}",
-            paths.workspace().display()
-        )
-    })? {
-        return Ok(());
-    }
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let location = served_location(workspace)?;
@@ -279,7 +273,37 @@ pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
     lock.lock_exclusive()
         .map_err(|error| format!("taking the workspaces' lock: {error}"))?;
     let mut served = workspaces(&dir)?;
+    // A project is one workspace's state: another workspace pinned to it
+    // would list and run that workspace's loops as its own.
+    if let Some((owner, project)) = served.iter().find_map(|held| match &held.project {
+        Some(project)
+            if held.workspace != location.workspace && held.project == location.project =>
+        {
+            Some((&held.workspace, project))
+        }
+        _ => None,
+    }) {
+        return Err(format!(
+            "runx serves the project at {} for {}: run this there, or give this folder a RUNX_PROJECT_DIR of its own",
+            project.display(),
+            owner.display(),
+        ));
+    }
+    // runx set up in a folder makes the folder a workspace: turning runx
+    // on there, linking it, or starting a loop is the person setting it up.
+    let paths = workspace.paths();
+    if !paths.set_up_workspace().map_err(|error| {
+        format!(
+            "making {} a workspace: {error}",
+            paths.workspace().display()
+        )
+    })? {
+        return Ok(());
+    }
     if !served.contains(&location) {
+        // A workspace is served once, as it's set up now: its project or
+        // receipts named anew replace what it was served with.
+        served.retain(|held| held.workspace != location.workspace);
         served.push(location);
         let bytes = serde_json::to_vec_pretty(&served).map_err(|error| error.to_string())?;
         write_atomic(&dir.join("workspaces.json"), &bytes)?;
@@ -3030,6 +3054,47 @@ mod tests {
         loops.rotate_token(&name, None, &runx_loops::digest(b"second"))?;
         assert_eq!(send("first", br#"{"n": 2}"#).0, 404, "rotated away");
         assert_eq!(send("second", br#"{"n": 2}"#).0, 202);
+        Ok(())
+    }
+
+    /// A workspace is served once, as it's set up now, and a project runx is
+    /// pinned to is one workspace's: another folder pinned to it is refused
+    /// and left as it was, so no workspace lists or runs another's loops.
+    #[test]
+    fn a_project_is_served_for_one_workspace_and_a_workspace_once() -> Tested {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (first, second) = (root.join("first"), root.join("second"));
+        std::fs::create_dir_all(first.join("skills"))?;
+        std::fs::create_dir_all(&second)?;
+        let pinned = |cwd: &std::path::Path, project: &std::path::Path| {
+            super::WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+                (
+                    "RUNX_HOME".to_owned(),
+                    root.join("home").display().to_string(),
+                ),
+                ("RUNX_CWD".to_owned(), cwd.display().to_string()),
+                ("RUNX_PROJECT_DIR".to_owned(), project.display().to_string()),
+            ]))
+        };
+        let shared = root.join("project");
+        let first_env = pinned(&first, &shared)?;
+        super::serve_workspace(&first_env)?;
+
+        let refused = super::serve_workspace(&pinned(&second, &shared)?)
+            .err()
+            .ok_or("the second folder pinned to the project is refused")?;
+        assert!(refused.contains(&first.display().to_string()), "{refused}");
+        assert!(
+            !second.join(".runx").exists(),
+            "the folder is left as it was"
+        );
+
+        let moved = root.join("moved-project");
+        super::serve_workspace(&pinned(&first, &moved)?)?;
+        let served = super::workspaces(&super::dir(&first_env))?;
+        assert_eq!(served.len(), 1, "{served:?}");
+        assert_eq!(served[0].project.as_deref(), Some(moved.as_path()));
         Ok(())
     }
 

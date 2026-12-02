@@ -143,7 +143,11 @@ person accepts, or from their own `loop.edit`.
   or that it's done, which runx checks, or a change to its file, which only a
   person accepts (`runx loop accept`).
 - **The always-on runx**, one per runx home, serves every workspace with a
-  started loop, each loop on its own, and sleeps until something is due. A
+  started loop, each loop on its own, and sleeps until something is due. It
+  serves a workspace once, as it was last set up, and a project directory
+  (`RUNX_PROJECT_DIR`) for one workspace only: another folder pinned to a
+  project it serves is refused, since it would list and run that workspace's
+  loops as its own. A
   sleeping machine runs nothing; on waking it runs what came due, marked late.
   It notes that it's running about once a minute, so after sleep, a stop or a
   crash it knows from when it wasn't, and a clock's wake that came due in
