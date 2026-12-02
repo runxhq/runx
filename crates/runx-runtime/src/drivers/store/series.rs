@@ -125,7 +125,7 @@ const fn start_of_day(at: i64) -> i64 {
 pub(super) fn day_of(key: &str) -> Option<i64> {
     let date: jiff::civil::Date = key.parse().ok()?;
     (date.to_string() == key).then(|| {
-        date.to_zoned(jiff::tz::TimeZone::UTC)
+        date.to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .ok()
             .map(|at| at.timestamp().as_millisecond())
     })?
@@ -140,7 +140,7 @@ pub(super) fn key_of(start: i64) -> String {
 fn civil(at: i64) -> (i16, i8, i8, i8, i8) {
     let zoned = jiff::Timestamp::from_millisecond(at)
         .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
-        .to_zoned(jiff::tz::TimeZone::UTC);
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
     (
         zoned.year(),
         zoned.month(),
@@ -248,7 +248,7 @@ fn instant(text: &str, end: bool, name: &str) -> Result<(i64, Option<i64>), Stor
         None => said
             .parse::<jiff::civil::DateTime>()
             .ok()
-            .and_then(|civil| civil.to_zoned(jiff::tz::TimeZone::UTC).ok())
+            .and_then(|civil| civil.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok())
             .ok_or_else(neither)?
             .timestamp()
             .as_millisecond(),

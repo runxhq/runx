@@ -56,13 +56,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer(
         io::stdout().lock(),
         &json!({
-            "at": now,
+            "at": now.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
             "taken": taken,
             "feed_errors": feed_errors,
             "started": passed.woke,
             "settled": passed.settled,
             "couldnt": passed.couldnt,
-            "next_wake": passed.next,
+            "next_wake": passed.next.map(|next| next.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
             "waiting": waiting,
         }),
     )?;

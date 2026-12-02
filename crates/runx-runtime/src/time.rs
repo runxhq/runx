@@ -56,7 +56,7 @@ pub(crate) fn in_words(at: SystemTime, zone: &jiff::tz::TimeZone) -> String {
         });
         return iso8601_from_unix_millis(millis);
     };
-    let there = instant.to_zoned(zone.clone());
+    let there = instant.to_zoned_datetime(zone.clone());
     let when = there.strftime("%A %-d %B %Y, %H:%M");
     // Its offset from UTC, a whole hour said without its minutes.
     let seconds = there.offset().seconds();

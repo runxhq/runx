@@ -70,7 +70,7 @@ pub fn next_after(
             let next = schedule
                 .find_next_occurrence(&zoned(after, tz).ok()?, false)
                 .ok()?;
-            Some(SystemTime::from(next.timestamp()).into())
+            SystemTime::try_from(next.timestamp()).ok().map(Into::into)
         }
         Trigger::Feed { .. } | Trigger::Webhook { .. } => None,
     }

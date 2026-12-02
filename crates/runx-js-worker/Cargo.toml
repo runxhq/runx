@@ -31,7 +31,7 @@ sha2.workspace = true
 criterion = "0.8.2"
 
 [target.'cfg(unix)'.dependencies]
-rlimit = "0.11.0"
+rlimit = "0.12.0"
 
 # The runtime's end, which a worker ends with: a pidfd on Linux, a kqueue on
 # macOS and the BSDs, as the runtime's own process/exits.rs watches one.

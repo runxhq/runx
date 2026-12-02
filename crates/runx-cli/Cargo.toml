@@ -47,13 +47,13 @@ toml_edit = { workspace = true, features = ["display"] }
 url.workspace = true
 
 [dev-dependencies]
-rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 # The crash tests drive a binary with crash points, and count the reads of
 # each stream it recovers; only a test build has either.
 runx-runtime = { workspace = true, features = ["crash-points", "probe-fixtures", "scripted-model"] }
 tempfile = "3.23.0"
 # The link test's relay, on the runtime's pin.
-tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 
 [[bin]]
 name = "runx"

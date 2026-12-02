@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Duration, NaiveTime, Weekday};
 use jiff::tz::{AmbiguousOffset, TimeZone};
-use jiff::{Timestamp, Zoned, civil};
+use jiff::{Timestamp, ZonedDateTime, civil};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -1325,8 +1325,11 @@ pub fn named_zone(name: &str) -> Option<TimeZone> {
 }
 
 /// The moment `at` is in `zone`.
-pub fn zoned(at: chrono::DateTime<chrono::Utc>, zone: &TimeZone) -> Result<Zoned, jiff::Error> {
-    Ok(Timestamp::try_from(std::time::SystemTime::from(at))?.to_zoned(zone.clone()))
+pub fn zoned(
+    at: chrono::DateTime<chrono::Utc>,
+    zone: &TimeZone,
+) -> Result<ZonedDateTime, jiff::Error> {
+    Ok(Timestamp::try_from(std::time::SystemTime::from(at))?.to_zoned_datetime(zone.clone()))
 }
 
 /// The instant `local` is in `zone`: the first occurrence in a fold, and
@@ -1347,7 +1350,7 @@ pub fn resolve(
             .timestamp(),
         _ => earlier,
     };
-    Ok(std::time::SystemTime::from(resolved).into())
+    Ok(std::time::SystemTime::try_from(resolved)?.into())
 }
 
 #[cfg(test)]
