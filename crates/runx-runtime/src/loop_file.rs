@@ -208,8 +208,13 @@ pub enum Trigger {
         days: Vec<Weekday>,
         tz: TimeZone,
     },
-    /// A cron schedule, five fields, in an IANA zone.
-    Cron { cron: String, tz: TimeZone },
+    /// A cron schedule, five fields, in an IANA zone: as written, and parsed
+    /// once when the file is read.
+    Cron {
+        cron: String,
+        schedule: Box<croner::Cron>,
+        tz: TimeZone,
+    },
     /// A connector's feed, `<connector>/<feed>` (the loop contract's E4).
     Feed { connector: String, feed: String },
     /// A request to the loop's address with its token (§5.2), named, and the
@@ -299,10 +304,12 @@ impl Trigger {
                     "cron: {cron} isn't five fields: minute, hour, day of month, month, day of week"
                 )));
             }
-            cron.parse::<croner::Cron>()
+            let schedule = cron
+                .parse::<croner::Cron>()
                 .map_err(|error| invalid(&format!("cron: {cron}: {error}")))?;
             Ok(Self::Cron {
                 cron: cron.to_owned(),
+                schedule: Box::new(schedule),
                 tz: tz()?,
             })
         } else if entry.contains_key("feed") {
@@ -369,7 +376,7 @@ impl fmt::Display for Trigger {
                 }
                 write!(f, " in {}", tz.iana_name().ok_or(fmt::Error)?)
             }
-            Self::Cron { cron, tz } => {
+            Self::Cron { cron, tz, .. } => {
                 write!(f, "cron {cron} in {}", tz.iana_name().ok_or(fmt::Error)?)
             }
             Self::Feed { connector, feed } => write!(f, "feed {connector}/{feed}"),

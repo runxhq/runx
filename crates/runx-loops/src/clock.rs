@@ -65,12 +65,64 @@ pub fn next_after(
                     .filter(|instant| *instant > after)
             })
         }
-        Trigger::Cron { cron, tz } => {
-            let schedule = cron.parse::<croner::Cron>().ok()?;
+        Trigger::Cron { schedule, tz, .. } => {
             let next = schedule
                 .find_next_occurrence(&zoned(after, tz).ok()?, false)
                 .ok()?;
             SystemTime::try_from(next.timestamp()).ok().map(Into::into)
+        }
+        Trigger::Feed { .. } | Trigger::Webhook { .. } => None,
+    }
+}
+
+/// The last time `trigger` falls at or before `at_most`, counting `every`
+/// from `anchor`: the time [`next_after`] gives from just before it. None for
+/// a trigger that isn't a time, or one with no time by then.
+#[must_use]
+pub fn last_at_or_before(
+    trigger: &Trigger,
+    anchor: DateTime<Utc>,
+    at_most: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    match trigger {
+        Trigger::Every(span) => {
+            let step = span.0.num_milliseconds();
+            let elapsed = (at_most - anchor).num_milliseconds();
+            if step <= 0 || elapsed < 0 {
+                return None;
+            }
+            anchor.checked_add_signed(Duration::milliseconds((elapsed / step).checked_mul(step)?))
+        }
+        Trigger::At { at, days, tz } => {
+            let local_at_most = zoned(at_most, tz).ok()?.date();
+            let time = civil::Time::new(
+                at.hour().try_into().ok()?,
+                at.minute().try_into().ok()?,
+                0,
+                0,
+            )
+            .ok()?;
+            (0..9).find_map(|offset| {
+                let date = local_at_most
+                    .checked_sub(jiff::Span::new().days(offset))
+                    .ok()?;
+                if !days.is_empty()
+                    && !days.iter().any(|day| {
+                        day.num_days_from_monday() as i8 == date.weekday().to_monday_zero_offset()
+                    })
+                {
+                    return None;
+                }
+                resolve(tz, date.to_datetime(time))
+                    .ok()
+                    .filter(|instant| *instant <= at_most)
+            })
+        }
+        Trigger::Cron { schedule, tz, .. } => {
+            let last = schedule
+                .find_previous_occurrence(&zoned(at_most, tz).ok()?, true)
+                .ok()?;
+            SystemTime::try_from(last.timestamp()).ok().map(Into::into)
         }
         Trigger::Feed { .. } | Trigger::Webhook { .. } => None,
     }
@@ -82,7 +134,7 @@ pub(super) use crate::file::{resolve, zoned};
 /// before now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Due {
-    /// The latest of them.
+    /// The latest of them, however many came before it.
     pub latest: DateTime<Utc>,
     /// How many there were, at most [`COUNT_BOUND`].
     pub count: u32,
@@ -96,29 +148,25 @@ pub fn due(
     covered_until: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Option<Due> {
-    let mut at = next_after(trigger, anchor, covered_until)?;
-    if at > now {
+    let first = next_after(trigger, anchor, covered_until)?;
+    if first > now {
         return None;
     }
-    let mut count = 1;
-    while count < COUNT_BOUND {
+    // The latest is found where it falls; only the count stops at its bound.
+    let latest = last_at_or_before(trigger, anchor, now)
+        .filter(|latest| *latest >= first)
+        .unwrap_or(first);
+    let (mut at, mut count) = (first, 1);
+    while count < COUNT_BOUND && at < latest {
         match next_after(trigger, anchor, at) {
-            Some(next) if next <= now => {
+            Some(next) if next <= latest => {
                 at = next;
                 count += 1;
             }
             _ => break,
         }
     }
-    if count == COUNT_BOUND {
-        // Past the bound only the latest matters, found from just before now.
-        let mut probe = now - Duration::days(1);
-        while let Some(next) = next_after(trigger, anchor, probe).filter(|next| *next <= now) {
-            at = next;
-            probe = next;
-        }
-    }
-    Some(Due { latest: at, count })
+    Some(Due { latest, count })
 }
 
 #[cfg(test)]
@@ -188,6 +236,36 @@ mod tests {
             next_after(&weekdays, anchor, utc("2026-11-17T09:00:00Z")?),
             Some(utc("2026-11-23T08:00:00Z")?)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_catch_up_past_its_count_still_finds_the_latest_time_where_it_fell()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Away from New Year's Day to Sunday 28 December: the last weekday
+        // wake fell on Friday, two days before, and more than the bound came
+        // before it.
+        let from = utc("2025-01-01T00:00:00Z")?;
+        let sunday = utc("2025-12-28T12:00:00Z")?;
+        let friday_close = utc("2025-12-26T16:55:00Z")?;
+        for on in [
+            "{cron: '*/5 9-16 * * 1-5', tz: UTC}",
+            "{at: '16:55', days: [mon, tue, wed, thu, fri], tz: UTC}",
+        ] {
+            let weekdays = trigger(on)?;
+            let missed = due(&weekdays, from, from, sunday).ok_or("none due")?;
+            assert_eq!(missed.latest, friday_close, "{on}");
+        }
+        let cron = due(&trigger("{cron: '*/5 9-16 * * 1-5', tz: UTC}")?, from, from, sunday)
+            .ok_or("none due")?;
+        assert_eq!(cron.count, super::COUNT_BOUND, "the count stops at its bound");
+        let every = trigger("{every: 7m}")?;
+        let missed = due(&every, from, from, sunday).ok_or("none due")?;
+        assert_eq!(
+            missed.latest,
+            super::last_at_or_before(&every, from, sunday).ok_or("none")?
+        );
+        assert!(missed.latest <= sunday && sunday - missed.latest < chrono::Duration::minutes(7));
         Ok(())
     }
 
