@@ -5,7 +5,7 @@ description: Check original image bytes or generated token IDs for named public 
 
 # Watermark check
 
-Use this skill when a review workflow needs a finding it can attribute to a particular file and watermark scheme. Give it an original PNG or JPEG. When an upstream workflow already admitted the file, pass the complete artifact descriptor to `scan-artifact`. Both entry points read the same immutable bytes through Runx. The decoder runs inside the JavaScript worker. It needs no host executable, package installation, network, model weights or credentials.
+Use this skill when a review workflow needs a finding it can attribute to a particular file and watermark scheme. Give it an original PNG or JPEG. When an upstream workflow already admitted the file, pass the complete artifact descriptor to `scan-artifact`. Both entry points read the same immutable bytes through runx. The decoder runs inside the JavaScript worker. It needs no host executable, package installation, network, model weights or credentials.
 
 ## Use it in a workflow
 
@@ -38,4 +38,4 @@ The text packet `runx/watermark-check.text_finding.v1` contains scored positions
 
 ## Reproduction
 
-From the OSS repository, run `runx test skills/watermark-check`. With a file in your current workspace use `runx skill ./skills/watermark-check -i path=images/original.png --json`. Package tests use Node to restore the exact binary controls from their checked-in base64 representation. All three skill methods execute in Runx itself. The third-party decoder sources and notices are recorded in [the codec notices](references/codec-notices.md).
+From the OSS repository, run `runx test skills/watermark-check`. With a file in your current workspace use `runx skill ./skills/watermark-check -i path=images/original.png --json`. Package tests use Node to restore the exact binary controls from their checked-in base64 representation. All three skill methods execute in runx itself. The third-party decoder sources and notices are recorded in [the codec notices](references/codec-notices.md).
