@@ -1561,6 +1561,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     if let Some(model) = model.take() {
         model.stop();
     }
+    drop(watch);
     let _ = std::fs::remove_file(dir.join("state.json"));
     log("off");
     Ok(String::new())

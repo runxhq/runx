@@ -14,7 +14,9 @@
 //!
 //! One thread hears. Each burst the OS gives is taken whole, and each
 //! workspace it touched observed once. The workspaces are locked before the
-//! OS's watcher, and both are let go before anything heard is told.
+//! OS's watcher, and both are let go before anything heard is told. The
+//! watch ends with the always-on: its thread and the OS's watcher are let go
+//! as it's dropped, so nothing is heard or told after.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -69,6 +71,8 @@ enum Message {
     Answered,
     /// What taking a workspace heard, told from the watch's thread.
     Heard(Heard),
+    /// The watch ends: nothing more is heard or told.
+    End,
 }
 
 /// The always-on's ears: what it serves, the OS's watcher of it, and what
@@ -76,6 +80,8 @@ enum Message {
 pub(crate) struct Watch {
     shared: Arc<Shared>,
     receiver: Mutex<Option<Receiver<Message>>>,
+    /// The thread hearing, once it's begun.
+    hearing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 struct Shared {
@@ -216,6 +222,7 @@ impl Watch {
         Self {
             shared,
             receiver: Mutex::new(Some(receiver)),
+            hearing: Mutex::default(),
         }
     }
 
@@ -224,7 +231,9 @@ impl Watch {
     pub(crate) fn hear(&self, tell: impl FnMut(Heard) + Send + 'static) {
         if let Some(receiver) = locked(&self.receiver).take() {
             let hearing = Arc::clone(&self.shared);
-            std::thread::spawn(move || hear(&hearing, &receiver, tell));
+            *locked(&self.hearing) = Some(std::thread::spawn(move || {
+                hear(&hearing, &receiver, tell);
+            }));
         }
     }
 
@@ -281,6 +290,19 @@ impl Watch {
         move || {
             let _ = sender.send(Message::Answered);
         }
+    }
+}
+
+impl Drop for Watch {
+    /// The thread ends before the burst in hand is acted on, then the OS's
+    /// watcher is let go, and every workspace held with it.
+    fn drop(&mut self) {
+        let _ = self.shared.sender.send(Message::End);
+        if let Some(hearing) = locked(&self.hearing).take() {
+            let _ = hearing.join();
+        }
+        *locked(&self.shared.watcher) = Err("the watch ended".to_owned());
+        *self.shared.held() = Held::default();
     }
 }
 
@@ -428,6 +450,9 @@ fn hear(shared: &Shared, receiver: &Receiver<Message>, mut tell: impl FnMut(Hear
             let mut held = shared.held();
             let mut burst = Burst::default();
             for message in std::iter::once(first).chain(receiver.try_iter()) {
+                if matches!(message, Message::End) {
+                    return;
+                }
                 burst.take(message, shared, &mut held, &mut heard);
             }
             burst.act(shared, &mut held, &mut heard);
@@ -564,6 +589,7 @@ impl Burst {
             }
             Message::Answered => self.answered = true,
             Message::Heard(said) => heard.push(said),
+            Message::End => {}
         }
     }
 
