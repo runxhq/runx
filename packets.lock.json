@@ -260,6 +260,14 @@
     {
       "id": "runx/vuln-triage.scan.v1",
       "digest": "sha256:ea78758b421937e31e99e582cfedfb92dc75348da66ee89dbab8adec1b712c02"
+    },
+    {
+      "id": "runx/watermark-check.report.v1",
+      "digest": "sha256:061d5073949c6dd3d6873e804302e2a5c825862bea3d828687a97f7244234131"
+    },
+    {
+      "id": "runx/watermark-check.text_finding.v1",
+      "digest": "sha256:8159c96c2188805ed24671a6dc956f92677a073b5fef4174386f6fc74b492fb9"
     }
   ]
 }

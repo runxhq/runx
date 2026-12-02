@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.runx.ai/packages/runx/watermark-check/report/v1.json",
+  "x-runx-packet-id": "runx/watermark-check.report.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "digest",
+    "format",
+    "checks"
+  ],
+  "properties": {
+    "schema": {
+      "const": "runx/watermark-check.report.v1"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "png",
+        "jpeg",
+        "other",
+        "unknown"
+      ]
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sdxl",
+        "flux",
+        "sd_v1",
+        "synthid"
+      ],
+      "properties": {
+        "sdxl": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/unchecked"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "matched_bits",
+                "total_bits",
+                "threshold_bits"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "detected",
+                    "not_detected",
+                    "inconclusive"
+                  ]
+                },
+                "matched_bits": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 48
+                },
+                "total_bits": {
+                  "type": "integer",
+                  "enum": [
+                    48
+                  ]
+                },
+                "threshold_bits": {
+                  "type": "integer",
+                  "enum": [
+                    36
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "flux": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/unchecked"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "matched_bits",
+                "total_bits",
+                "threshold_bits"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "detected",
+                    "not_detected"
+                  ]
+                },
+                "matched_bits": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 46
+                },
+                "total_bits": {
+                  "type": "integer",
+                  "enum": [
+                    46
+                  ]
+                },
+                "threshold_bits": {
+                  "type": "integer",
+                  "enum": [
+                    46
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "sd_v1": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/unchecked"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "matched_bits",
+                "total_bits",
+                "threshold_bits"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "detected",
+                    "not_detected"
+                  ]
+                },
+                "matched_bits": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 136
+                },
+                "total_bits": {
+                  "type": "integer",
+                  "enum": [
+                    136
+                  ]
+                },
+                "threshold_bits": {
+                  "type": "integer",
+                  "enum": [
+                    136
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "synthid": {
+          "$ref": "#/$defs/unchecked"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "unchecked": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "not_checked"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "byte_limit",
+            "unsupported_format",
+            "pixel_limit",
+            "image_too_small",
+            "unreadable_image",
+            "animated_image",
+            "provider_verification_required",
+            "no_local_production_verifier",
+            "multiple_pictures_or_trailing_data"
+          ]
+        }
+      }
+    }
+  }
+}

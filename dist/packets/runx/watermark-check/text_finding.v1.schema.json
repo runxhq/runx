@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.runx.ai/packages/runx/watermark-check/text-finding/v1.json",
+  "x-runx-packet-id": "runx/watermark-check.text_finding.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "profile",
+    "status",
+    "eligible_tokens",
+    "ones",
+    "trials",
+    "threshold_p"
+  ],
+  "properties": {
+    "schema": {
+      "const": "runx/watermark-check.text_finding.v1"
+    },
+    "profile": {
+      "type": "string",
+      "enum": [
+        "deepmind-public-654-d30"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "detected",
+        "not_detected",
+        "inconclusive"
+      ]
+    },
+    "eligible_tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1020
+    },
+    "ones": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30600
+    },
+    "trials": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30600
+    },
+    "threshold_p": {
+      "type": "number"
+    },
+    "log10_p": {
+      "type": "number"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "no_eligible_tokens"
+      ]
+    }
+  }
+}
