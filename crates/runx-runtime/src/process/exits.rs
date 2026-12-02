@@ -57,6 +57,23 @@ pub(crate) fn parent(began: impl FnOnce()) -> io::Result<bool> {
     }
 }
 
+/// Whether process `pid` ended within `within`, as the OS tells it: at once
+/// when it already had.
+///
+/// # Errors
+///
+/// Returns why the OS can't watch it.
+pub fn ended_within(pid: u32, within: Duration) -> io::Result<bool> {
+    let Some(exit) = Exit::watch(pid)? else {
+        return Ok(true);
+    };
+    let (ended, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended.send(exit.wait().is_ok());
+    });
+    Ok(heard.recv_timeout(within).unwrap_or(false))
+}
+
 /// A child's end and a file's writes, waited on at once, with a time to
 /// wake by: what a supervisor wakes for, never in steps to look.
 pub(crate) struct EndOrWrite(os::EndOrWrite);

@@ -315,6 +315,8 @@ pub(crate) fn mint_id(prefix: &str) -> Result<String, ()> {
 }
 
 pub use drivers::store::Holding;
+#[cfg(unix)]
+pub use process::exits::ended_within;
 
 /// Let go of what this process holds and no one asked for since the sweep
 /// before: parsed manifests, the copies of runx's own connectors, workspaces'

@@ -695,10 +695,26 @@ const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
 
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     let dir = dir(workspace);
+    let serving = read_serving(&dir);
     if !running(&dir) || !send(&dir, "off") {
         return Ok("runx is off\n".to_owned());
     }
-    // It's off once the home's lock is free, which it holds until it ends.
+    // It's off once its process ended, its port and every file it held
+    // closed with it, as the OS tells: the lock it lets go of first says
+    // only that it's ending.
+    #[cfg(unix)]
+    if let Some(serving) = serving {
+        let ended = runx_runtime::ended_within(serving.pid, OFF_WITHIN)
+            .map_err(|error| format!("watching runx end: {error}"))?;
+        return Ok(if ended {
+            "runx is off\n".to_owned()
+        } else {
+            "runx is finishing the wake it's in, then goes off\n".to_owned()
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = serving;
+    // Without its process to watch, it's off once the home's lock is free.
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
