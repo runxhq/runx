@@ -544,6 +544,23 @@ mod tests {
                 "/../../connectors/slack/connector.yaml"
             )),
         )?;
+        // The connector as installed: its tool beside its manifest.
+        let tool = installed.join("tools/slack/api");
+        std::fs::create_dir_all(&tool)?;
+        std::fs::write(
+            tool.join("manifest.json"),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../connectors/slack/tools/slack/api/manifest.json"
+            )),
+        )?;
+        std::fs::write(
+            tool.join("slack.mjs"),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../connectors/slack/tools/slack/api/slack.mjs"
+            )),
+        )?;
         let connector = crate::kernel::connectors::ConnectorScope::in_project(repo.path(), &paths)?
             .named("slack@1.0.0")?;
         let candidate = repo.path().join("skills/probe");
