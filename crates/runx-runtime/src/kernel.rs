@@ -24,7 +24,7 @@ pub mod connectors;
 pub(crate) mod custody;
 pub mod host_streams;
 pub mod instances;
-pub(crate) mod link;
+pub(crate) mod claim_link;
 pub(crate) mod models;
 pub mod operation;
 pub(crate) mod purchase;

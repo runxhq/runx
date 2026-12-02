@@ -116,7 +116,7 @@ impl OperationEffect {
                 // The append is its own effect under the run's claim.
                 claim: request
                     .claim
-                    .map(|(claim, _)| (claim, crate::kernel::link::Role::Append)),
+                    .map(|(claim, _)| (claim, crate::kernel::claim_link::Role::Append)),
                 ..request
             })?
             .ok_or_else(|| state("the claim's append is an operation"))?;

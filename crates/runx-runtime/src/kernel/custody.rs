@@ -31,7 +31,7 @@ use runx_contracts::{JsonObject, JsonValue, OperationIntent, Reference, sha256_p
 use super::operation::packet::Readback;
 use serde::{Deserialize, Serialize};
 
-use super::link::{ClaimId, Entry, Role};
+use super::claim_link::{ClaimId, Entry, Role};
 use super::store::{Append, Expected, KernelStore, KernelStoreError, StreamEvent};
 use super::usage::UseCover;
 
@@ -527,7 +527,7 @@ impl EffectCustody {
             batch.push(append);
         }
         if let Some((claim, role)) = attempt.claim {
-            batch.push(super::link::attempted(
+            batch.push(super::claim_link::attempted(
                 &self.store,
                 claim,
                 role,
@@ -717,7 +717,7 @@ impl EffectCustody {
         pending: &Pending,
         sequence: u64,
     ) -> Result<(), CustodyError> {
-        let append = super::link::attempted(
+        let append = super::claim_link::attempted(
             &self.store,
             claim,
             role,

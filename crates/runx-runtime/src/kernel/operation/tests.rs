@@ -440,7 +440,7 @@ struct Fixture {
     /// How a claimed call is taken further, for a test of its recovery.
     reconciliation: Option<crate::effects::Reconciliation>,
     /// The run's claim the call is made under, for a test of its link.
-    claim: Option<crate::kernel::link::ClaimId>,
+    claim: Option<crate::kernel::claim_link::ClaimId>,
 }
 
 impl Fixture {
@@ -676,7 +676,7 @@ impl Fixture {
                 claim: self
                     .claim
                     .as_ref()
-                    .map(|claim| (claim, crate::kernel::link::Role::Act)),
+                    .map(|claim| (claim, crate::kernel::claim_link::Role::Act)),
                 revision: None,
             })
             .map(|admission| admission.expect("an operation step is owned by the effect"))
@@ -2500,7 +2500,7 @@ fn a_persons_retry_of_an_unknown_write_sends_it_again_under_its_key() {
 #[test]
 fn a_claimed_writes_attempt_is_linked_to_its_claim() {
     let mut fixture = Fixture::new(&["channel.post"]);
-    let claim = crate::kernel::link::ClaimId {
+    let claim = crate::kernel::claim_link::ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
         links: true,
@@ -2520,7 +2520,7 @@ fn a_claimed_writes_attempt_is_linked_to_its_claim() {
     ))
     .unwrap();
     let entries =
-        crate::kernel::link::entries(&store, &claim, crate::kernel::link::Role::Act).unwrap();
+        crate::kernel::claim_link::entries(&store, &claim, crate::kernel::claim_link::Role::Act).unwrap();
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0].attempted, 1);
 }
@@ -2531,7 +2531,7 @@ fn a_claimed_writes_attempt_is_linked_to_its_claim() {
 #[test]
 fn a_claims_attempt_its_provider_refused_is_never_sent_again() {
     let mut fixture = Fixture::new(&["channel.post"]);
-    fixture.claim = Some(crate::kernel::link::ClaimId {
+    fixture.claim = Some(crate::kernel::claim_link::ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
         links: true,
@@ -2566,7 +2566,7 @@ fn a_claims_attempt_its_provider_refused_is_never_sent_again() {
 #[test]
 fn a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent() {
     let mut fixture = Fixture::new(&["channel.post"]);
-    let claim = crate::kernel::link::ClaimId {
+    let claim = crate::kernel::claim_link::ClaimId {
         stream: "run-1".to_owned(),
         version: 3,
         links: true,
@@ -2576,11 +2576,11 @@ fn a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent() {
         fixture.root.path(),
     ))
     .unwrap();
-    let linked = crate::kernel::link::attempted(
+    let linked = crate::kernel::claim_link::attempted(
         &store,
         &claim,
-        crate::kernel::link::Role::Act,
-        &crate::kernel::link::Entry {
+        crate::kernel::claim_link::Role::Act,
+        &crate::kernel::claim_link::Entry {
             custody: "sha256:another-build's-key".to_owned(),
             attempted: 1,
             sequence: 0,
@@ -2618,7 +2618,7 @@ fn a_claim_linked_to_an_attempt_custody_doesnt_hold_stops_the_call_unsent() {
 fn a_claim_made_without_links_waits_on_its_retry_and_one_with_them_goes() {
     for links in [false, true] {
         let mut fixture = Fixture::new(&["channel.post"]);
-        fixture.claim = Some(crate::kernel::link::ClaimId {
+        fixture.claim = Some(crate::kernel::claim_link::ClaimId {
             stream: "run-1".to_owned(),
             version: 3,
             links,
@@ -4535,7 +4535,7 @@ fn a_read_fingerprints_the_credential_it_presented() {
 /// under its own role: the append recording its decision and the act.
 #[test]
 fn a_writes_own_append_and_its_act_are_each_linked_to_the_runs_claim() -> Result<(), String> {
-    use crate::kernel::link::{ClaimId, Role, entries};
+    use crate::kernel::claim_link::{ClaimId, Role, entries};
     let mut fixture = Fixture::new(&["channel.post", "channel.post.read"]);
     let claim = ClaimId {
         stream: "run-1".to_owned(),

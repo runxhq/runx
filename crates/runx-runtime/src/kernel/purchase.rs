@@ -108,7 +108,7 @@ pub(crate) struct PurchaseCall<'a> {
     pub clock: &'a crate::RunClock,
     /// The run's claim the purchase is made under, committed before it's
     /// quoted: its attempt is linked to it.
-    pub claim: Option<&'a super::link::ClaimId>,
+    pub claim: Option<&'a super::claim_link::ClaimId>,
     /// The attempt of the step that makes the purchase, which its quote is
     /// keyed by: every pass of the attempt asks the same quote.
     pub attempt: u32,
@@ -428,7 +428,7 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
     let derived =
         sha256_prefixed(format!("purchase\0{}\0{}", call.run_id, call.step_id).as_bytes());
     let key = match call.claim {
-        Some(claim) => super::link::entries(&store, claim, super::link::Role::Purchase)
+        Some(claim) => super::claim_link::entries(&store, claim, super::claim_link::Role::Purchase)
             .map_err(state)?
             .last()
             .map_or(derived, |entry| entry.custody.clone()),
@@ -665,7 +665,7 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
                 implementation_digest: None,
                 admitted_at: recorded.head,
                 sequence: recorded.sequence,
-                claim: call.claim.map(|claim| (claim, super::link::Role::Purchase)),
+                claim: call.claim.map(|claim| (claim, super::claim_link::Role::Purchase)),
                 pinned: super::custody::Pinned {
                     spend: spend
                         .as_ref()

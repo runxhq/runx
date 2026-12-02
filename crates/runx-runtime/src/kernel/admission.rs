@@ -36,7 +36,7 @@ use super::capability::{self, Capability, CapabilityRequest};
 use super::connectors::{ConnectorScope, LoadedConnector};
 use super::custody::{Done, EffectCustody, Followed, Pending, Settled, UNTAKEN};
 use super::instances::Instances;
-use super::link::{ClaimId, Role};
+use super::claim_link::{ClaimId, Role};
 use super::operation::call::{ApprovalText, OperationCall};
 use super::operation::hosted::HostedClient;
 use super::spend::{self, Charge, SpendError};
@@ -869,7 +869,7 @@ pub(crate) fn admit(evaluation: &Evaluation<'_>) -> Result<Admitted, AdmitError>
             // A claim that takes an attempt it didn't make further is
             // linked to it before anything moves.
             if let (Some((claim, role)), Some(pending)) = (evaluation.claim, &stands.pending) {
-                let named = super::link::entries(custody.store(), claim, role)
+                let named = super::claim_link::entries(custody.store(), claim, role)
                     .map_err(|error| state(&error))?
                     .iter()
                     .any(|entry| entry.attempted == pending.attempted);
@@ -1114,7 +1114,7 @@ fn linked_attempt(
     role: Role,
 ) -> Result<Option<(EffectCustody, Followed)>, AdmitError> {
     let state = |error: &dyn std::fmt::Display| AdmitError::State(error.to_string());
-    let entries = super::link::entries(store, claim, role).map_err(|error| state(&error))?;
+    let entries = super::claim_link::entries(store, claim, role).map_err(|error| state(&error))?;
     let Some(entry) = entries.last() else {
         return Ok(None);
     };

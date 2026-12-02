@@ -47,7 +47,7 @@ use super::engine::{StepOutcome, StepRun};
 use crate::config::ModelName;
 use crate::kernel::authority::RunAuthority;
 use crate::kernel::custody::Settlement;
-pub(crate) use crate::kernel::link::ClaimId;
+pub(crate) use crate::kernel::claim_link::ClaimId;
 use crate::kernel::store::{
     Append, Blob, Durability, Expected, Head, IndexedReceipt, KernelStore, KernelStoreError,
     Recorded, StreamEvent,
@@ -2606,7 +2606,7 @@ impl RunLog {
             links,
         };
         let inherited = match &predecessor {
-            Some(predecessor) => crate::kernel::link::inherited(&self.0.store, predecessor, &claim)
+            Some(predecessor) => crate::kernel::claim_link::inherited(&self.0.store, predecessor, &claim)
                 .map_err(|error| RunRecordError::Invalid {
                     run_id: self.0.run_id.clone(),
                     reason: format!("carrying a retried claim's links: {error}"),
@@ -3216,7 +3216,7 @@ impl RunLog {
             version => Expected::Version(version),
         };
         let inherited = match inherits {
-            Some((predecessor, links)) => crate::kernel::link::inherited(
+            Some((predecessor, links)) => crate::kernel::claim_link::inherited(
                 &self.0.store,
                 &ClaimId {
                     stream: key.clone(),

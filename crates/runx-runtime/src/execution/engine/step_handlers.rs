@@ -309,7 +309,7 @@ where
             reconciliation,
             claim: claim
                 .as_ref()
-                .map(|claim| (claim, crate::kernel::link::Role::Act)),
+                .map(|claim| (claim, crate::kernel::claim_link::Role::Act)),
             revision: revision.as_ref(),
         };
         let authority = enforce_step_authority_admission(effect_request, &runtime.options.effects)?;

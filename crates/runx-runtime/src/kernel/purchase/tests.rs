@@ -337,7 +337,7 @@ struct Project {
     store: Arc<KernelStore>,
     wallet: String,
     /// The run's claim its purchase is made under, when it's claimed.
-    claim: Option<crate::kernel::link::ClaimId>,
+    claim: Option<crate::kernel::claim_link::ClaimId>,
 }
 
 impl Project {
@@ -406,7 +406,7 @@ impl Project {
     /// The project, its purchase made under the run's claim `version`.
     fn claimed(version: u64) -> Self {
         Self {
-            claim: Some(crate::kernel::link::ClaimId {
+            claim: Some(crate::kernel::claim_link::ClaimId {
                 stream: "run_1".to_owned(),
                 version,
                 links: true,
@@ -797,7 +797,7 @@ fn a_purchases_quote_is_its_step_attempts_and_every_claim_of_it_asks_the_same() 
         panic!("the purchase waits on its buyer");
     };
     // The pass with the person's answer claims the step again.
-    project.claim = Some(crate::kernel::link::ClaimId {
+    project.claim = Some(crate::kernel::claim_link::ClaimId {
         stream: "run_1".to_owned(),
         version: 5,
         links: true,
@@ -868,7 +868,7 @@ fn a_claimed_purchases_attempt_is_linked_to_its_claim() {
     };
     let claim = project.claim.as_ref().unwrap();
     let entries =
-        crate::kernel::link::entries(&project.store, claim, crate::kernel::link::Role::Purchase)
+        crate::kernel::claim_link::entries(&project.store, claim, crate::kernel::claim_link::Role::Purchase)
             .unwrap();
     let [entry] = entries.as_slice() else {
         panic!("one attempt linked, not {}", entries.len());

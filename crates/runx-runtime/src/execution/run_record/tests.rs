@@ -1336,7 +1336,7 @@ fn a_calls_claims_are_read_from_its_whole_history() {
 /// crash before the retry attempts anything can't lose the uncertainty.
 #[test]
 fn a_retried_steps_claim_carries_the_links_of_the_claim_it_retries() {
-    use crate::kernel::link::{Entry, Role, attempted, entries};
+    use crate::kernel::claim_link::{Entry, Role, attempted, entries};
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_retried").unwrap();
     start(&log, &JsonObject::new());

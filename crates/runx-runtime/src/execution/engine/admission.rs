@@ -337,7 +337,7 @@ fn effect_receipt_request<'a>(
 /// and nothing sent. A link custody can't answer is said so here.
 pub(super) fn refused_by_custody(
     store: &std::sync::Arc<crate::kernel::store::KernelStore>,
-    claim: &crate::kernel::link::ClaimId,
+    claim: &crate::kernel::claim_link::ClaimId,
 ) -> Result<bool, RuntimeError> {
     crate::kernel::admission::refused_by_custody(store, claim)
         .map_err(|message| RuntimeError::effect_state("reading the claim's link", message))
