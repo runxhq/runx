@@ -119,6 +119,9 @@ pub struct SkillMethod {
     pub pauses: bool,
     /// Whether a run can move money.
     pub spends: bool,
+    /// Whether a run can open a model's turn, which spends on its model and
+    /// can act as the person's agent.
+    pub turns: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

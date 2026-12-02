@@ -521,7 +521,7 @@ fn methods(
         .map(|method| {
             let weighed = weigh(&mut inspector, &method.name)
                 .map_err(|error| format!("{}#{}: {error}", manifest.skill, method.name))?;
-            let (pauses, spends) = (weighed.pauses, weighed.spends);
+            let (pauses, spends, turns) = (weighed.pauses, weighed.spends, weighed.turns);
             weights.insert(method.name.clone(), weighed);
             Ok(SkillMethod {
                 name: method.name.as_str().into(),
@@ -558,6 +558,7 @@ fn methods(
                     .collect(),
                 pauses,
                 spends,
+                turns,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

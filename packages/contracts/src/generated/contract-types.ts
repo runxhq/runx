@@ -4789,6 +4789,8 @@ export type SkillMethodContract = {
   readonly spends: boolean;
   /** Output names declared by the method's own steps. */
   readonly step_outputs: readonly string[];
+  /** Whether a run can open a model's turn, which spends on its model and can act as the person's agent. */
+  readonly turns: boolean;
 };
 
 export type SkillOutputContract = {

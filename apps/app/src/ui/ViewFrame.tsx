@@ -3,8 +3,8 @@
    the page can only narrow: it fetches, loads, sends and submits nothing. A browser lets any script navigate its own
    frame and open a peer connection, which no policy closes, so what a page is handed is what its skill may show.
    The app is its one way out: the page asks, by name, for one of its own skill's methods a person can run. One that
-   only reads, the app runs as the person would from Skills and hands back what it returned; one that can spend or
-   stop for the person opens in the run sheet, for the person to run. */
+   only reads, the app runs as the person would from Skills and hands back what it returned; one that can spend, stop
+   for the person or open a model's turn opens in the run sheet, for the person to run. */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 import { useApp, useView } from "../store/app.js";
@@ -51,7 +51,7 @@ export function ViewFrame({ workspace, skill }: { readonly workspace: string; re
       const method = runMethods(skill).find((held) => held.name === message.method);
       if (!method) return answer({ runx: "error", message: `${skill.name} has no method ${String(message.method)} a page can run` });
       const inputs = message.inputs && typeof message.inputs === "object" && !Array.isArray(message.inputs) ? (message.inputs as Record<string, unknown>) : {};
-      if (method.spends || method.pauses) {
+      if (method.spends || method.pauses || method.turns) {
         ui.sheet.value = { mode: "run", skill: skill.calls, workspace, method: method.name, inputs };
         return answer({ runx: "error", message: `${method.name} is the person's to run: it's open for them in the run sheet.` });
       }

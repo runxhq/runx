@@ -90,16 +90,16 @@ type RawSkill = Raw["skills"][number];
 const REGISTRY: (RawSkill & { title: string; publisher: { slug: string; name: string; verified: boolean }; maturity: string })[] = [
   { name: "outreach", ref: "fieldwork/outreach", version: "0.1.0", tier: "verified", title: "Outreach", publisher: { slug: "fieldwork", name: "Fieldwork", verified: true }, maturity: "beta",
     says: "Prepare first contacts, follow up on replies and review every message before it goes out.",
-    methods: [{ name: "setup", purpose: "Propose an outreach loop for the operator to review and start", inputs: ["loop", "brief", "why", "details", "on"], pauses: true, spends: false }] },
+    methods: [{ name: "setup", purpose: "Propose an outreach loop for the operator to review and start", inputs: ["loop", "brief", "why", "details", "on"], pauses: true, spends: false, turns: true }] },
   { name: "agent-inbox", ref: "ausca/agent-inbox", version: "0.4.2", tier: "verified", title: "Agent Inbox", publisher: { slug: "ausca", name: "Ausca", verified: true }, maturity: "stable",
     says: "Read an inbox the way a person does, sort what needs an answer, and draft each reply for your approval.",
-    methods: [{ name: "triage", purpose: "Sort new mail and draft the replies it needs", inputs: ["mailbox"], pauses: true, spends: false }] },
+    methods: [{ name: "triage", purpose: "Sort new mail and draft the replies it needs", inputs: ["mailbox"], pauses: true, spends: false, turns: true }] },
   { name: "nitrosend", ref: "nitrosend/nitrosend", version: "1.2.0", tier: "verified", title: "Nitrosend", publisher: { slug: "nitrosend", name: "Nitrosend", verified: true }, maturity: "beta",
     says: "Send and track email and campaigns through Nitrosend, each send approved and read back.",
-    methods: [{ name: "send", purpose: "Send one message, approved", inputs: ["message"], pauses: true, spends: true }] },
+    methods: [{ name: "send", purpose: "Send one message, approved", inputs: ["message"], pauses: true, spends: true, turns: false }] },
   { name: "dock-schedule", ref: "openfreight/dock-schedule", version: "0.1.3", tier: "community", title: "Dock schedule", publisher: { slug: "openfreight", name: "OpenFreight", verified: false }, maturity: "alpha",
     says: "Read a depot's booking page and say which dock windows are open this week.",
-    methods: [{ name: "read", purpose: "Read one depot's open windows", inputs: ["depot"], pauses: false, spends: false }] },
+    methods: [{ name: "read", purpose: "Read one depot's open windows", inputs: ["depot"], pauses: false, spends: false, turns: false }] },
 ];
 const MODEL = "qwen3-32b-q5";
 
@@ -787,7 +787,7 @@ export class World {
             const inputs = m.inputs.map((input) => ({ name: input, required: !OPTIONAL.has(input), type: TYPES[input] ?? "string", ...(ABOUT[input] ? { description: ABOUT[input] } : {}) }));
             const loopMethod = (!!s.template && m.name === s.methods[0].name) || this.raw.loops.some((loop) => loop.calls === `${s.name}#${m.name}`);
             const action = s.name === "cold-outreach" && m.name === "prepare";
-            return { name: m.name, purpose: m.purpose, inputs, input_schema: inputSchema(inputs), ...(action ? { launches: ["run", "loop_action"] as const } : {}), step_outputs: loopMethod ? ["loop"] : [], pauses: m.pauses, spends: m.spends };
+            return { name: m.name, purpose: m.purpose, inputs, input_schema: inputSchema(inputs), ...(action ? { launches: ["run", "loop_action"] as const } : {}), step_outputs: loopMethod ? ["loop"] : [], pauses: m.pauses, spends: m.spends, turns: m.turns };
           }),
           ...some("loops", this.raw.loops.filter((loop) => loop.calls.split("#")[0] === s.name).map((loop) => ({ workspace: this.wsOf(loop.name), loop: loop.name }))),
         };

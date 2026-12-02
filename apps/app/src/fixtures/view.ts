@@ -124,7 +124,7 @@ export const DESK = {
   name: "desk",
   ref: "project:desk",
   says: "Harborworks' support desk as a view: cases opened and resolved, and the median first reply, over any span its page asks.",
-  method: { name: "read", purpose: "Read the desk over a span", inputs: ["days"], pauses: false, spends: false },
+  method: { name: "read", purpose: "Read the desk over a span", inputs: ["days"], pauses: false, spends: false, turns: false },
   page: PAGE,
   read,
 };

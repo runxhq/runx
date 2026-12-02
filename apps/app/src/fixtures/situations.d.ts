@@ -73,7 +73,7 @@ export type Raw = {
   stranded?: { loop?: string; run: string; calls: string; since: number }[];
   /** Served workspaces runx couldn't read: by id when its store won't read, else where it lay, a path. */
   unread?: { name: string; why: string; at: number }[];
-  skills: { name: string; ref: string; version: string; tier: string; mark?: string; template?: boolean; says: string; workspace?: string; methods: { name: string; purpose: string; inputs: string[]; pauses: boolean; spends: boolean }[] }[];
+  skills: { name: string; ref: string; version: string; tier: string; mark?: string; template?: boolean; says: string; workspace?: string; methods: { name: string; purpose: string; inputs: string[]; pauses: boolean; spends: boolean; turns: boolean }[] }[];
   memory: RawMemory;
   settings: {
     runx: { on: boolean; version: string; port: number; at_login: boolean; since: number };

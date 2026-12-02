@@ -14656,6 +14656,10 @@ export const runxSchemaArtifacts = {
               "type": "string"
             },
             "type": "array"
+          },
+          "turns": {
+            "description": "Whether a run can open a model's turn, which spends on its model and can act as the person's agent.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14664,7 +14668,8 @@ export const runxSchemaArtifacts = {
           "input_schema",
           "step_outputs",
           "pauses",
-          "spends"
+          "spends",
+          "turns"
         ],
         "title": "SkillMethod",
         "type": "object"
