@@ -609,7 +609,7 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
     assert_eq!(
         asker["methods"],
         json!([{
-            "name": "write", "inputs": [], "pauses": true, "spends": false,
+            "name": "write", "inputs": [], "pauses": true, "spends": false, "turns": false,
             "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
             "step_outputs": [],
         }]),
@@ -630,6 +630,7 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
             "step_outputs": [],
             "pauses": true,
             "spends": false,
+            "turns": false,
         }, {
             "name": "pay",
             "purpose": "Pay for one resource.",
@@ -641,6 +642,7 @@ fn exercise(root: &Path, observed: &str) -> TestResult {
             "step_outputs": [],
             "pauses": true,
             "spends": true,
+            "turns": false,
         }]),
         "{payer}"
     );
