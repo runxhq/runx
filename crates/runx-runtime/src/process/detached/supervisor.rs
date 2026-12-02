@@ -372,8 +372,7 @@ impl Drop for Said {
 }
 
 /// What the supervisor wakes for: its child's end and its mailbox's writes,
-/// as the OS tells of them. Windows has no such word here, so it looks
-/// again each moment.
+/// as the OS tells of them, never in steps to look.
 #[cfg(unix)]
 struct Wakes(crate::process::exits::EndOrWrite);
 
@@ -388,21 +387,74 @@ impl Wakes {
     }
 }
 
-#[cfg(not(unix))]
-struct Wakes;
+/// Windows tells a process's end through its handle, which a thread of its
+/// own waits on, and a file's writes through the OS's watch of its folder.
+/// Each is heard as a word on one channel; a handle that can't be waited on
+/// is said there as why.
+#[cfg(windows)]
+struct Wakes {
+    heard: mpsc::Receiver<Option<std::io::Error>>,
+    ended: Arc<std::sync::atomic::AtomicBool>,
+    /// The watch of the mailbox, held while it's watched.
+    _mailbox: notify::RecommendedWatcher,
+}
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl Wakes {
-    /// How often a supervisor without the OS's word looks again.
-    const EVERY: Duration = Duration::from_millis(20);
-
-    fn watch(_pid: u32, _mailbox: &Path) -> std::io::Result<Self> {
-        Ok(Self)
+    fn watch(pid: u32, mailbox: &Path) -> std::io::Result<Self> {
+        use notify::Watcher as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // The supervisor holds its child's own handle, so its id names no
+        // other process while this one is opened.
+        let process = winsafe::HPROCESS::OpenProcess(winsafe::co::PROCESS::SYNCHRONIZE, false, pid)
+            .map_err(std::io::Error::other)?;
+        let (tell, heard) = mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let (told, ending) = (tell.clone(), Arc::clone(&ended));
+        thread::spawn(move || {
+            let said = match process.WaitForSingleObject(None) {
+                Ok(_) => {
+                    ending.store(true, Ordering::Release);
+                    None
+                }
+                Err(error) => Some(std::io::Error::other(error)),
+            };
+            let _ = told.send(said);
+        });
+        let mut watcher = notify::recommended_watcher(move |_| {
+            let _ = tell.send(None);
+        })
+        .map_err(std::io::Error::other)?;
+        watcher
+            .watch(mailbox, notify::RecursiveMode::NonRecursive)
+            .map_err(std::io::Error::other)?;
+        Ok(Self {
+            heard,
+            ended,
+            _mailbox: watcher,
+        })
     }
 
-    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    /// Block until the child ends, the mailbox is written, or `within`
+    /// passes; at once once the child has ended. What came with it is taken
+    /// too, so the next wait waits for what's new.
     fn wait(&mut self, within: Option<Duration>) -> std::io::Result<()> {
-        thread::sleep(within.map_or(Self::EVERY, |within| within.min(Self::EVERY)));
-        Ok(())
+        let first = if self.ended.load(std::sync::atomic::Ordering::Acquire) {
+            None
+        } else {
+            match within {
+                Some(within) => self.heard.recv_timeout(within).ok(),
+                None => self.heard.recv().ok(),
+            }
+        };
+        match first
+            .into_iter()
+            .chain(self.heard.try_iter())
+            .flatten()
+            .next()
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }

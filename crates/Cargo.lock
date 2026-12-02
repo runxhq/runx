@@ -3160,6 +3160,7 @@ dependencies = [
  "kqueue",
  "libproc",
  "memchr",
+ "notify",
  "postgres",
  "process-wrap",
  "proptest",
