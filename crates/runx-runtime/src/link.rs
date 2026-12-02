@@ -33,6 +33,15 @@ const SKEW_SECONDS: i64 = 60;
 const CODE_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// The most a link's own files hold.
 const FILE_MOST: u64 = 1 << 20;
+/// The messages one session's client may have waiting for its server: one
+/// more is answered busy, never queued.
+const WAITING_EACH: usize = 64;
+/// The sessions one client keeps open at once, a tab each and some to
+/// spare: opening another closes its oldest.
+const SESSIONS_EACH: usize = 8;
+/// The frames the sessions may have waiting for the relay: a session's
+/// server waits for room, so none of what it says is dropped.
+const SENDING: usize = 256;
 
 /// This home's link: the relay it dials, its id there and the secret it
 /// connects with, and the codes waiting for a client.
@@ -421,7 +430,9 @@ struct Linked {
 struct Session {
     client: Client,
     ids: BTreeMap<String, i64>,
-    to_server: mpsc::UnboundedSender<String>,
+    to_server: mpsc::Sender<String>,
+    /// When it opened among this connection's sessions.
+    opened: u64,
 }
 
 impl Linked {
@@ -460,11 +471,12 @@ impl Linked {
             .map_err(|error| format!("reaching {}: {error}", link.relay))?;
         self.stands(Some(iso8601_from_unix_millis(wall_millis())), None);
         let (mut out, mut incoming) = socket.split();
-        let (sends, mut sending) = mpsc::unbounded_channel::<Value>();
+        let (sends, mut sending) = mpsc::channel::<Value>(SENDING);
         let mut told = BTreeSet::new();
         // What this connection's relay last heard waits, if anything yet.
         let mut announced: Option<Vec<Attention>> = None;
         let mut sessions: BTreeMap<String, Session> = BTreeMap::new();
+        let mut opened = 0;
         loop {
             // Every live code the relay hasn't heard of.
             let Ok(Some(now)) = read_link(&self.home) else {
@@ -510,7 +522,7 @@ impl Linked {
                         Some(Err(error)) => return Err(error.to_string()),
                     };
                     let Ok(frame) = serde_json::from_str::<Value>(&frame) else { continue };
-                    if let Some(answer) = self.take(&frame, &mut sessions, &sends)? {
+                    if let Some(answer) = self.take(&frame, &mut sessions, &mut opened, &sends)? {
                         out.send(Message::text(answer.to_string())).await.map_err(|error| error.to_string())?;
                     }
                 }
@@ -519,12 +531,13 @@ impl Linked {
     }
 
     /// Take one frame from the relay, and what to answer it with, if
-    /// anything.
+    /// anything. `opened` counts the sessions this connection opened.
     fn take(
         &self,
         frame: &Value,
         sessions: &mut BTreeMap<String, Session>,
-        sends: &mpsc::UnboundedSender<Value>,
+        opened: &mut u64,
+        sends: &mpsc::Sender<Value>,
     ) -> Result<Option<Value>, String> {
         let text = |key: &str| frame.get(key).and_then(Value::as_str).map(str::to_owned);
         if let Some(id) = text("link") {
@@ -540,6 +553,19 @@ impl Linked {
             else {
                 return Ok(Some(json!({"close": session})));
             };
+            // A client's oldest session closes once it holds as many as
+            // it keeps, and tells the relay so as it ends.
+            let theirs = sessions
+                .iter()
+                .filter(|(_, open)| open.client.id == client.id)
+                .map(|(id, open)| (open.opened, id.clone()))
+                .collect::<BTreeSet<_>>();
+            if theirs.len() >= SESSIONS_EACH
+                && let Some((_, oldest)) = theirs.first()
+            {
+                sessions.remove(oldest);
+            }
+            *opened += 1;
             let to_server = self.serve(session.clone(), &client, sends.clone());
             sessions.insert(
                 session,
@@ -547,6 +573,7 @@ impl Linked {
                     client,
                     ids: BTreeMap::new(),
                     to_server,
+                    opened: *opened,
                 },
             );
             return Ok(None);
@@ -562,22 +589,34 @@ impl Linked {
             return Ok(Some(json!({"close": session_id})));
         };
         let body = text("body").unwrap_or_default();
+        let refused = |body: &str, code: i32, why: &str| {
+            let id = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|message| message.get("id").cloned());
+            id.map(|id| {
+                json!({"session": session_id, "message": {
+                    "jsonrpc": "2.0", "id": id,
+                    "error": {"code": code, "message": why},
+                }})
+            })
+        };
         match verified(session, &session_id, frame, &body) {
-            Ok(()) => {
-                let _ = session.to_server.send(body);
-                Ok(None)
-            }
-            Err(why) => {
-                let id = serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|message| message.get("id").cloned());
-                Ok(id.map(|id| {
-                    json!({"session": session_id, "message": {
-                        "jsonrpc": "2.0", "id": id,
-                        "error": {"code": -32600, "message": why},
-                    }})
-                }))
-            }
+            Ok(()) => match session.to_server.try_send(body) {
+                Ok(()) => Ok(None),
+                Err(mpsc::error::TrySendError::Full(body)) => Ok(refused(
+                    &body,
+                    -32000,
+                    &format!(
+                        "runx is busy with this session's {WAITING_EACH} messages before it: send it again once one is answered"
+                    ),
+                )),
+                // Its server ended, and said so to the relay as it did.
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    sessions.remove(&session_id);
+                    Ok(None)
+                }
+            },
+            Err(why) => Ok(refused(&body, -32600, &why)),
         }
     }
 
@@ -640,8 +679,8 @@ impl Linked {
         &self,
         session: String,
         client: &Client,
-        sends: mpsc::UnboundedSender<Value>,
-    ) -> mpsc::UnboundedSender<String> {
+        sends: mpsc::Sender<Value>,
+    ) -> mpsc::Sender<String> {
         use rmcp::ServiceExt as _;
         let server = self.control.session(Answerers {
             person: Some(Actor::Person {
@@ -656,7 +695,7 @@ impl Linked {
         });
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (reads, mut writes) = tokio::io::split(ours);
-        let (to_server, mut queued) = mpsc::unbounded_channel::<String>();
+        let (to_server, mut queued) = mpsc::channel::<String>(WAITING_EACH);
         tokio::spawn(async move {
             if let Ok(running) = server.serve(tokio::io::split(theirs)).await {
                 let _ = running.waiting().await;
@@ -680,11 +719,16 @@ impl Linked {
         tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(reads).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Ok(message) = serde_json::from_str::<Value>(&line) {
-                    let _ = sends.send(json!({"session": session, "message": message}));
+                if let Ok(message) = serde_json::from_str::<Value>(&line)
+                    && sends
+                        .send(json!({"session": session, "message": message}))
+                        .await
+                        .is_err()
+                {
+                    break;
                 }
             }
-            let _ = sends.send(json!({"close": session}));
+            let _ = sends.send(json!({"close": session})).await;
         });
         to_server
     }
@@ -794,7 +838,8 @@ mod tests {
             },
             // A request signed twice the window back.
             ids: BTreeMap::from([("7".to_owned(), wall_millis() - 2 * SKEW_SECONDS * 1_000)]),
-            to_server: tokio::sync::mpsc::unbounded_channel().0,
+            to_server: tokio::sync::mpsc::channel(1).0,
+            opened: 1,
         };
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
         let time = iso8601_from_unix_millis(wall_millis());

@@ -244,6 +244,8 @@ fn code_digest(code: &str) -> String {
 struct Session {
     socket: Socket,
     client: Client,
+    /// The id runx linked the client by.
+    id: String,
     next: u64,
     /// How many times a view it watches was told to have moved while it
     /// waited on an answer.
@@ -294,6 +296,7 @@ impl Session {
         Ok(Self {
             socket,
             client,
+            id,
             next: 1,
             told: 0,
         })
@@ -391,6 +394,36 @@ fn a_session_the_relay_closes_ends_at_runx() -> TestResult {
         session.request("resources/subscribe", json!({"uri": "runx://loops"}))?;
         session.request("resources/read", json!({"uri": "runx://loops"}))?;
         send(&mut session.socket, json!({"close": "s1"}))?;
+        while next(&mut session.socket)? != json!({"close": "s1"}) {}
+        Ok(())
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert!(off.status.success());
+    exercised
+}
+
+/// A client keeps as many sessions open as runx keeps for one: opening
+/// another closes its oldest, and runx says so as it ends.
+#[test]
+fn a_clients_session_past_those_it_keeps_closes_its_oldest() -> TestResult {
+    let root = temp_root("runx-link-sessions");
+    let _on = AlwaysOn::of(&root);
+    fs::create_dir_all(&root)?;
+    let on = runx(&root, &["on", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let exercised = (|| -> TestResult {
+        let (socket, code) = linked(&root, &[])?;
+        let mut session = Session::open(socket, &code)?;
+        for opened in 2..=9 {
+            send(
+                &mut session.socket,
+                json!({"open": format!("s{opened}"), "client": session.id}),
+            )?;
+        }
         while next(&mut session.socket)? != json!({"close": "s1"}) {}
         Ok(())
     })();
