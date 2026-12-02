@@ -56,7 +56,8 @@ impl Tools for StandIn<'_> {
             .ok_or_else(|| Unperformed::NotSent {
                 code: "test_result_missing",
                 reason: format!(
-                    "the test declares no process result for {tool} with these arguments"
+                    "the test declares no process result for {tool} with these arguments: {}",
+                    serde_json::to_string(&inputs).unwrap_or_default()
                 ),
             })
     }
@@ -77,6 +78,16 @@ pub(crate) struct Process<'a> {
 impl Driver for Process<'_> {
     fn perform(&self, _item: Option<usize>) -> Result<Observed, Unperformed> {
         let answer = self.run("perform", None)?;
+        // The provider didn't take the credential, before anything was
+        // performed: a connection's token is then renewed once.
+        if let Some(reason) = said(&answer, "unauthorized") {
+            return Err(Unperformed::Halted {
+                code: "unauthorized",
+                reason,
+                retry_at: None,
+                partial: false,
+            });
+        }
         if let Some(reason) = refusal(&answer) {
             return Err(Unperformed::Refused {
                 code: "tool_refused",
@@ -181,6 +192,19 @@ impl Process<'_> {
                     reason,
                 })?;
         }
+        if inputs.contains_key(CONNECTED_AT) {
+            return Err(Unperformed::NotSent {
+                code: "invalid_context",
+                reason: format!("{CONNECTED_AT} is kernel-supplied process context"),
+            });
+        }
+        // A tool that reads nothing from before the connection was made
+        // declares the input, and is told when it was.
+        if let Some(at) = self.call.connected_at
+            && declares_input(self.manifest, CONNECTED_AT)
+        {
+            inputs.insert(CONNECTED_AT.to_owned(), JsonValue::String(at.to_owned()));
+        }
         if inputs.contains_key(CONNECTOR_OPERATION) {
             return Err(Unperformed::NotSent {
                 code: "invalid_context",
@@ -215,6 +239,8 @@ impl Process<'_> {
 /// The input a tool declares to be told which of its connector's operations
 /// it performs.
 const CONNECTOR_OPERATION: &str = "connector_operation";
+/// When the connection a call acts under was made.
+const CONNECTED_AT: &str = "connected_at";
 
 /// Whether the tool whose manifest is at `manifest` declares `input`.
 pub(crate) fn declares_input(manifest: &Path, input: &str) -> bool {
@@ -230,9 +256,15 @@ pub(crate) fn declares_input(manifest: &Path, input: &str) -> bool {
 }
 
 fn refusal(answer: &JsonValue) -> Option<String> {
+    said(answer, "refused")
+}
+
+/// What a tool's one-member answer says under `word`, when that's all it
+/// answered.
+fn said(answer: &JsonValue, word: &str) -> Option<String> {
     match answer {
         JsonValue::Object(object) if object.len() == 1 => object
-            .get("refused")
+            .get(word)
             .and_then(JsonValue::as_str)
             .map(str::to_owned),
         _ => None,

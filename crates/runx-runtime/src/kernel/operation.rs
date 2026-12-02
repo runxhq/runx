@@ -217,6 +217,9 @@ pub(crate) struct AdmittedCall<'a> {
     pub credential: Option<&'a credentials::CredentialSecret>,
     /// Kernel-pinned identity for a CLI that keeps its own authentication.
     pub session_principal: Option<&'a str>,
+    /// When the person made the connection the call acts under, for a tool
+    /// that reads nothing from before it.
+    pub connected_at: Option<&'a str>,
     pub env: &'a BTreeMap<String, String>,
     /// Where the write's answer holds what a purchase bought: runx Connect
     /// answers with the hold's evidence there, never the value.
@@ -253,6 +256,7 @@ impl<'a> AdmittedCall<'a> {
             idempotency_key: Some("key-1"),
             credential: None,
             session_principal: None,
+            connected_at: None,
             env,
             held: Vec::new(),
             writer: None,
@@ -892,6 +896,7 @@ fn file_store_holds(
         idempotency_key: provider_key.as_deref(),
         credential: None,
         session_principal: None,
+        connected_at: None,
         env,
         held: Vec::new(),
         writer,
@@ -1148,6 +1153,7 @@ impl RuntimeEffect for OperationEffect {
             idempotency_key: provider_key.as_deref(),
             credential: None,
             session_principal: None,
+            connected_at: None,
             env: request.env,
             held: Vec::new(),
             writer: request.chain.last(),
@@ -2333,6 +2339,10 @@ fn dispatch(
             }
         )
         .then_some(admitted.instance.principal_uri.as_str()),
+        connected_at: match &admitted.instance.authority {
+            InstanceAuthority::Connection { connected_at, .. } => Some(connected_at.as_str()),
+            _ => None,
+        },
         env,
         held: match &operation.lease {
             Some(runx_contracts::connector::OperationLease::Take(take)) => take

@@ -156,6 +156,8 @@ pub struct Made {
     pub issuer: Issuer,
     pub facts: Facts,
     pub tokens: Tokens,
+    /// When the person made it.
+    pub made_at: String,
 }
 
 fn directory(paths: &RunxPaths) -> PathBuf {
@@ -256,7 +258,7 @@ pub fn keep(paths: &RunxPaths, made: Made) -> Result<Connection, ConnectionFault
         material,
         access_until: made.tokens.expires_at(now).map(iso8601_from_unix_millis),
         refreshed_at: iso8601_from_unix_millis(now),
-        made_at: iso8601_from_unix_millis(now),
+        made_at: made.made_at,
         ended: None,
     };
     write(paths, &connection)?;

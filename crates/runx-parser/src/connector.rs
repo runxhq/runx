@@ -440,10 +440,11 @@ fn validate_auth_and_placements(manifest: &ConnectorManifest, errors: &mut Error
             .hosted
             .as_ref()
             .is_none_or(|hosted| hosted.auth != HostedAuth::Delegated)
+        && !takes_connection(manifest)
     {
         errors.push(
             "auth.delegated",
-            "delegated auth needs a delegated hosted placement",
+            "delegated auth needs a delegated hosted placement, or a local one that takes a connection",
         );
     }
     if let Some(delegated) = &auth.delegated {
@@ -863,10 +864,11 @@ fn validate_operation(
         );
     }
 
-    // Under delegated auth an operation the hosted placement runs names the
-    // provider's scopes its grant asks for, and only such an operation names
-    // them; a credential placement has none.
-    if !operation.provider_scopes.is_empty() {
+    // Under delegated auth an operation names the provider's scopes its
+    // grant asks for: one a connection serves locally, or one the hosted
+    // placement runs, and only such an operation names them; a credential
+    // placement has none.
+    if !operation.provider_scopes.is_empty() && !takes_connection(manifest) {
         match &manifest.placements.hosted {
             None => errors.push(
                 &format!("{field}.provider_scopes"),
@@ -2432,6 +2434,16 @@ fn discriminating_fields<'a>(
         }
     }
     fields
+}
+
+/// Whether the connector's local placement takes a connection: the
+/// person's OAuth grant, which the runx holds.
+fn takes_connection(manifest: &ConnectorManifest) -> bool {
+    manifest
+        .placements
+        .local
+        .as_ref()
+        .is_some_and(|local| local.auth.contains(&LocalAuth::Delegated))
 }
 
 fn local_auth_name(method: LocalAuth) -> &'static str {

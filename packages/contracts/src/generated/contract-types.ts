@@ -1870,6 +1870,8 @@ export type InstanceAuthorityContract = {
   readonly scopes: readonly string[];
   readonly session: SessionKindContract;
 } | {
+  /** When the person made the connection: a tool reads nothing from before it. */
+  readonly connected_at: string;
   readonly connection: string;
   readonly credential: string;
   readonly kind: "connection";
@@ -5521,6 +5523,8 @@ export type TestProvidersContract = {
 export type TestSetupContract = {
   /** The run's authority, as a host states it (authority.md), which the test gives its run. A test that states none runs with none, so a `private` call, which always needs a term, can only be refused. */
   readonly authority?: JsonObject;
+  /** Connectors the case connects and selects, the way `runx connector use --connect` would: a stand-in connection to a test account, whose token the case's recorded process calls and responses take. Named as `sessions` names them. */
+  readonly connections?: readonly string[];
   /** Connectors whose credential the case stores from its environment and selects, the way `runx connector use --credential` would: the one declared credential whose variable the case sets. Named as `sessions` names them. */
   readonly credentials?: readonly string[];
   /** Parameters pinned when the fixture confirms a session or credential instance. */

@@ -296,6 +296,12 @@ pub struct TestSetup {
     /// names them.
     #[serde(default)]
     pub credentials: Vec<String>,
+    /// Connectors the case connects and selects, the way `runx connector use
+    /// --connect` would: a stand-in connection to a test account, whose
+    /// token the case's recorded process calls and responses take. Named as
+    /// `sessions` names them.
+    #[serde(default)]
+    pub connections: Vec<String>,
     /// The run's authority, as a host states it (authority.md), which the
     /// test gives its run. A test that states none runs with none, so a
     /// `private` call, which always needs a term, can only be refused.

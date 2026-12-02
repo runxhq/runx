@@ -1,0 +1,30 @@
+{
+  "schema": "runx.tool.manifest.v1",
+  "name": "google.gmail",
+  "version": "0.1.0",
+  "description": "Every operation of the google/gmail connector, against Gmail's API with the person's connection token, which runx gives it in GOOGLE_ACCESS_TOKEN.",
+  "process": {
+    "command": "node",
+    "args": ["./gmail.mjs"]
+  },
+  "inputs": {
+    "connector_operation": {"type": "string", "description": "The operation runx performs, which runx supplies."},
+    "connected_at": {"type": "string", "description": "When the person connected the mailbox, which runx supplies: inbox.read reads nothing from before it.", "optional": true},
+    "phase": {"type": "string", "description": "perform, readback or lookup, for a write.", "optional": true},
+    "idempotency_key": {"type": "string", "description": "runx's key for a write.", "optional": true},
+    "acknowledgement": {"type": "object", "description": "A write's acknowledgement, for its readback.", "optional": true},
+    "to": {"type": "string", "optional": true},
+    "from_email": {"type": "string", "optional": true},
+    "from_name": {"type": "string", "optional": true},
+    "subject": {"type": "string", "optional": true},
+    "body": {"type": "string", "optional": true},
+    "in_reply_to": {"type": "string", "optional": true},
+    "outreach": {"type": "boolean", "optional": true},
+    "unless_inbound_since": {"type": "string", "optional": true},
+    "key": {"type": "string", "optional": true},
+    "id": {"type": "string", "optional": true},
+    "thread_id": {"type": "string", "optional": true},
+    "after": {"type": "string", "optional": true},
+    "limit": {"type": "integer", "optional": true}
+  }
+}

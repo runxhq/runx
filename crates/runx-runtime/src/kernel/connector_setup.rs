@@ -1358,6 +1358,7 @@ impl<'a> ConnectorSetup<'a> {
                 },
                 facts,
                 tokens,
+                made_at: crate::time::iso8601_from_unix_millis(crate::time::wall_millis()),
             },
         )
         .map_err(|fault| fault.to_string())?;

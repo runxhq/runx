@@ -79,6 +79,7 @@ fn made(paths: &RunxPaths, issuer: Issuer, lasts: i64) -> Result<(), String> {
             tokens: Tokens::from_answer(json!({
                 "access_token": "a1", "refresh_token": "r1", "expires_in": lasts,
             }))?,
+            made_at: "2026-12-01T00:00:00Z".to_owned(),
         },
     )
     .map(drop)

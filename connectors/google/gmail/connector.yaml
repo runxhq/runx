@@ -4,27 +4,23 @@ title: Gmail
 description: Send and read mail in the Gmail mailbox a person connected, as a mail connector. It reads only mail that arrived after the mailbox was connected, and sends one message per key, which it reads back from Sent.
 category: communication
 auth:
-  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}}
+  delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
+  credentials:
+    token:
+      kind: access_token
+      fields:
+        - {name: token, label: The connection's Google access token}
+      delivery: {env: GOOGLE_ACCESS_TOKEN}
+      audience: [gmail.googleapis.com, openidconnect.googleapis.com]
 placements:
-  hosted:
-    auth: delegated
-# What arrives in the inbox, as Gmail's history records it, from now on. A
-# cursor Gmail no longer holds history for (it keeps at least a week, and
-# sometimes only hours) is a gap, which the loop catches up on through
-# inbox.read.
-feeds:
-  mail.events:
-    description: Mail arriving in the inbox from now on, oldest first, each as the mail slot's event under its Gmail message id. A cursor Gmail no longer holds history for is a gap.
-    operation: events.read
-    cursor: {input: after, result: cursor}
-    events: {result: events, id: id}
-    more: more
-    gap: gap
+  local:
+    auth: [delegated]
 operations:
   message.send:
     description: Send one plain-text email to one recipient from the connected mailbox or one of its verified send-as addresses, in the thread of the message it answers when in_reply_to names one. One message per key, so a retry under the same key never sends twice; it is read back from Sent by its Message-ID, which the key sets. Refused when the recipient has written since unless_inbound_since, and for outreach, since Gmail keeps no opt-out list.
     verb: write
     scopes: [mail.send]
+    credentials: [token]
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/gmail/api/reference/quota'}
     approval: required
     presents:
@@ -48,10 +44,24 @@ operations:
         unless_inbound_since: {type: string, format: date-time, description: "Not sent when the recipient has written since this time."}
     result_fields: [id, thread_id, rfc_message_id, to, from_email, from_name, subject, body, in_reply_to, sent_at, scheduled_for]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    guarantees:
+      provider_idempotency: enforced
+    implementation:
+      process:
+        tool: google.gmail
+        readback:
+          by_key: true
+          matches:
+            - {expected: {source: argument, path: to}, observed: to}
+            - {expected: {source: argument, path: from_email}, observed: from_email}
+            - {expected: {source: argument, path: subject}, observed: subject}
+            - {expected: {source: argument, path: in_reply_to}, observed: in_reply_to}
+            - {expected: {source: acknowledgement, path: id}, observed: id}
   message.read:
     description: Read one message sent from the mailbox, by the key it was sent under or its Gmail id, with its status, which is sent, since Gmail sends at once. No item means no message has that key.
     verb: read
     scopes: [mail.read]
+    credentials: [token]
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/gmail/api/reference/quota'}
     target:
       template: "gmail://messages"
@@ -64,10 +74,14 @@ operations:
         id: {type: string, minLength: 1, maxLength: 255}
     result_fields: [item]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.gmail
   thread.read:
     description: Read one Gmail thread's messages, both ways, oldest first. Drafts and trashed messages aren't in it.
     verb: read
     scopes: [mail.read]
+    credentials: [token]
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/gmail/api/reference/quota'}
     target:
       template: {"$argument": "/thread_id"}
@@ -79,10 +93,14 @@ operations:
         thread_id: {type: string, minLength: 1, maxLength: 255, pattern: "^[0-9a-f]{1,64}$"}
     result_fields: [thread_id, messages]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.gmail
   inbox.read:
     description: Read what arrived in the inbox after a cursor, at most limit of it, with the cursor to read on from. Without a cursor it reads from when the mailbox was connected, never before; with one it reads on from Gmail's history, oldest first, and when Gmail no longer holds that history it reads the inbox from the cursor's time. Each is a mail slot event, the Standard Webhooks envelope {id, type, timestamp, data}, of type email.received, or email.bounced for a delivery report. Gmail gives no complaints.
     verb: read
     scopes: [mail.read]
+    credentials: [token]
     cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/gmail/api/reference/quota'}
     target:
       template: "gmail://inbox"
@@ -94,20 +112,6 @@ operations:
         limit: {type: integer, minimum: 1, maximum: 100}
     result_fields: [events, cursor, more]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
-  # The read behind feeds.mail.events: Gmail's history after a cursor.
-  # Without one, it returns no events and the cursor for now.
-  events.read:
-    description: Read what arrived in the inbox after a cursor, oldest first, from Gmail's history. Without a cursor, no events and the cursor for now; with one Gmail no longer holds history for, a gap and the cursor for now.
-    verb: read
-    scopes: [mail.read]
-    cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://developers.google.com/workspace/gmail/api/reference/quota'}
-    target:
-      template: "gmail://history"
-    input_schema:
-      type: object
-      additionalProperties: false
-      properties:
-        after: {type: string, minLength: 1, maxLength: 64, pattern: "^h[0-9a-z.]+$"}
-        limit: {type: integer, minimum: 1, maximum: 100}
-    result_fields: [events, cursor, more, gap]
-    provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    implementation:
+      process:
+        tool: google.gmail

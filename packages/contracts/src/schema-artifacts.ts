@@ -6495,6 +6495,11 @@ export const runxSchemaArtifacts = {
             "additionalProperties": false,
             "description": "The named connector credential, filled on every call by the connection `connection` this runx home holds: the person's OAuth grant, its access token refreshed as it's used (`plans/connections.md`). The instance holds the connection's id, never a token. `proof` is an HMAC keyed by the binding operator's home over the whole binding, as a secret binding's is, so a project store can neither name the operator's connection nor widen a binding. `scopes` is what the operator grants it.",
             "properties": {
+              "connected_at": {
+                "description": "When the person made the connection: a tool reads nothing from before it.",
+                "minLength": 1,
+                "type": "string"
+              },
               "connection": {
                 "minLength": 1,
                 "type": "string"
@@ -6524,6 +6529,7 @@ export const runxSchemaArtifacts = {
               "kind",
               "credential",
               "connection",
+              "connected_at",
               "scopes",
               "proof"
             ],
@@ -16888,6 +16894,13 @@ export const runxSchemaArtifacts = {
             "additionalProperties": {},
             "description": "The run's authority, as a host states it (authority.md), which the test gives its run. A test that states none runs with none, so a `private` call, which always needs a term, can only be refused.",
             "type": "object"
+          },
+          "connections": {
+            "description": "Connectors the case connects and selects, the way `runx connector use --connect` would: a stand-in connection to a test account, whose token the case's recorded process calls and responses take. Named as `sessions` names them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "credentials": {
             "description": "Connectors whose credential the case stores from its environment and selects, the way `runx connector use --credential` would: the one declared credential whose variable the case sets. Named as `sessions` names them.",

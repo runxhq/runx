@@ -606,6 +606,7 @@ impl Fixture {
                     "access_token": token, "refresh_token": "r1", "expires_in": 3600,
                 }))
                 .unwrap(),
+                made_at: "2026-12-01T00:00:00Z".to_owned(),
             },
         )
         .unwrap();

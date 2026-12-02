@@ -143,6 +143,9 @@ pub enum InstanceAuthority {
     Connection {
         credential: CredentialName,
         connection: NonEmptyString,
+        /// When the person made the connection: a tool reads nothing from
+        /// before it.
+        connected_at: NonEmptyString,
         scopes: Vec<NonEmptyString>,
         proof: NonEmptyString,
     },

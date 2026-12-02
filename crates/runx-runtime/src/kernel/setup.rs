@@ -296,6 +296,8 @@ pub(crate) fn confirm_connection(
             credential,
             connection: NonEmptyString::new(connection.id.clone())
                 .ok_or("an empty connection id")?,
+            connected_at: NonEmptyString::new(connection.made_at.clone())
+                .ok_or("a connection with no time it was made")?,
             scopes: scopes.into_iter().map(Into::into).collect(),
             proof: NonEmptyString::new(credentials::UNPROVEN).ok_or("an empty proof")?,
         },

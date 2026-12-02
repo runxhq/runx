@@ -580,7 +580,7 @@ fn seed_test_instances(
     closure: &[std::sync::Arc<crate::kernel::connectors::LoadedConnector>],
 ) -> Result<(), TestReplayError> {
     let setup = &fixture.setup;
-    if setup.sessions.is_empty() && setup.credentials.is_empty() {
+    if setup.sessions.is_empty() && setup.credentials.is_empty() && setup.connections.is_empty() {
         return Ok(());
     }
     let failed = |error: String| RuntimeError::effect_state("setting up a test instance", error);
@@ -634,6 +634,50 @@ fn seed_test_instances(
             &readers,
             &env,
             skill_dir,
+        )
+        .map_err(failed)?;
+    }
+    // A stand-in connection to a test account, its token never refreshed:
+    // the case's recorded calls take it as the provider would.
+    for key in &setup.connections {
+        let connector = connector(key)?;
+        let connection = crate::connections::keep(
+            &paths,
+            crate::connections::Made {
+                id: format!(
+                    "connection_{}",
+                    runx_contracts::sha256_prefixed(key.as_bytes())
+                        .trim_start_matches("sha256:")
+                        .get(..16)
+                        .unwrap_or_default()
+                ),
+                connector: connector.name.to_string(),
+                account: crate::connections::Account {
+                    id: "test-account".to_owned(),
+                    login: "test-account".to_owned(),
+                },
+                scopes: Vec::new(),
+                issuer: crate::connections::Issuer::Direct {
+                    token_url: "https://connections.test.invalid/token".to_owned(),
+                    client_id: "test".to_owned(),
+                    client_secret: None,
+                },
+                facts: crate::connections::Facts::default(),
+                tokens: crate::connections::Tokens::from_answer(serde_json::json!({
+                    "access_token": "test-connection-token",
+                }))
+                .map_err(failed)?,
+                made_at: crate::time::DEFAULT_CREATED_AT.to_owned(),
+            },
+        )
+        .map_err(|fault| failed(fault.to_string()))?;
+        crate::kernel::setup::confirm_connection(
+            &instances,
+            &connector,
+            &connection,
+            &[],
+            setup.parameters.get(key).cloned().unwrap_or_default(),
+            &workspace,
         )
         .map_err(failed)?;
     }

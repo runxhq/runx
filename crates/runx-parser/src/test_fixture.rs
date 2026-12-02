@@ -501,15 +501,19 @@ fn validate_setup(setup: TestSetup) -> Result<TestSetup, TestFixtureError> {
         }
     }
     for connector in setup.parameters.keys() {
-        if !setup.sessions.contains(connector) && !setup.credentials.contains(connector) {
+        if !setup.sessions.contains(connector)
+            && !setup.credentials.contains(connector)
+            && !setup.connections.contains(connector)
+        {
             return Err(TestFixtureError::Invalid {
                 field: "setup.parameters".to_owned(),
-                message: "must name an explicitly configured session or credential".to_owned(),
+                message: "must name an explicitly configured session, credential or connection"
+                    .to_owned(),
             });
         }
     }
-    // A connector runs under one selected instance: a session or a
-    // credential, named once.
+    // A connector runs under one selected instance: a session, a
+    // credential or a connection, named once.
     let mut connectors = std::collections::BTreeSet::new();
     for (field, connector) in setup
         .sessions
@@ -522,6 +526,13 @@ fn validate_setup(setup: TestSetup) -> Result<TestSetup, TestFixtureError> {
                 .iter()
                 .enumerate()
                 .map(|(index, connector)| (format!("setup.credentials[{index}]"), connector)),
+        )
+        .chain(
+            setup
+                .connections
+                .iter()
+                .enumerate()
+                .map(|(index, connector)| (format!("setup.connections[{index}]"), connector)),
         )
     {
         if !runx_contracts::connector::is_connector_name(connector) {
