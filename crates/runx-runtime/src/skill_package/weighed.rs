@@ -292,14 +292,19 @@ fn bundled() -> Result<Arc<Vec<WeighedBundled>>, String> {
 /// Each bundled skill materialized into a scratch home and weighed there, its
 /// bundled children walked with it, then the scratch home removed.
 fn weigh_bundled() -> Result<Vec<WeighedBundled>, String> {
-    let scratch = Scratch::new()?;
-    let workspace = scratch.0.join("workspace");
+    // A directory of runx's own, made for this weighing alone and removed
+    // when it's done.
+    let scratch = tempfile::Builder::new()
+        .prefix("runx-weigh-")
+        .tempdir()
+        .map_err(|error| format!("making a scratch home: {error}"))?;
+    let workspace = scratch.path().join("workspace");
     std::fs::create_dir_all(&workspace)
         .map_err(|error| format!("making a scratch workspace: {error}"))?;
     let env = BTreeMap::from([
         (
             RUNX_HOME_ENV.to_owned(),
-            scratch.0.join("home").display().to_string(),
+            scratch.path().join("home").display().to_string(),
         ),
         (RUNX_CWD_ENV.to_owned(), workspace.display().to_string()),
     ]);
@@ -819,30 +824,6 @@ pub fn skill_page(
         page_digest: digest.as_str().into(),
         page: text.to_owned(),
     }))
-}
-
-/// A directory of runx's own for one weighing, removed when it's done.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Result<Self, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        let directory =
-            std::env::temp_dir().join(format!("runx-weigh-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&directory)
-            .map_err(|error| format!("making {}: {error}", directory.display()))?;
-        Ok(Self(directory))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // A scratch directory left behind costs only its space in the
-        // system's temporary directory, which the system clears.
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 #[cfg(test)]
