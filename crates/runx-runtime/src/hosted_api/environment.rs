@@ -335,6 +335,21 @@ pub fn hosted_provider_api_transport(
     DefaultRuntimeHttpTransport::for_provider_operation(allow_private_network)
 }
 
+/// A hosted address as runx reaches one: an absolute HTTPS URL, or HTTP on
+/// a loopback host for development, with no credentials, query or fragment,
+/// and without its trailing slash; and whether its host is a loopback one.
+///
+/// # Errors
+///
+/// Returns why `value` isn't such an address.
+pub(crate) fn hosted_address(value: &str) -> Result<(String, bool), HostedApiError> {
+    let address = normalize_hosted_base_url(Some(value))?.ok_or_else(|| {
+        HostedApiError::InvalidBaseUrl("expected an absolute HTTPS URL".to_owned())
+    })?;
+    let loopback = Url::parse(&address).is_ok_and(|url| is_loopback_host(&url));
+    Ok((address, loopback))
+}
+
 fn normalize_hosted_base_url(value: Option<&str>) -> Result<Option<String>, HostedApiError> {
     let Some(normalized) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);

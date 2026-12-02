@@ -89,8 +89,23 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         .map_err(|fault| format!("writing {}: {fault}", path.display()))
 }
 
+/// This home's link, its relay an address runx reaches, as one it links
+/// to is: HTTPS, or HTTP on a loopback host, since the home's secret goes
+/// to it.
 fn read_link(home: &WorkspaceEnv) -> Result<Option<Link>, String> {
-    read(&link_path(home))
+    let link: Option<Link> = read(&link_path(home))?;
+    if let Some(link) = &link {
+        relay_address(&link.relay)?;
+    }
+    Ok(link)
+}
+
+/// `address` as a relay this home links to: what the hosted API's address
+/// is held to, since the home's secret goes to it. Whether it's on a
+/// loopback host too.
+fn relay_address(address: &str) -> Result<(String, bool), String> {
+    crate::hosted_api::hosted_address(address)
+        .map_err(|why| format!("the relay {address} isn't one runx links to: {why}"))
 }
 
 fn read_clients(home: &WorkspaceEnv) -> Result<Vec<Client>, String> {
@@ -141,7 +156,7 @@ pub struct Issued {
 pub fn issue_code(home: &WorkspaceEnv, address: Option<&str>) -> Result<Issued, String> {
     let held = read_link(home)?;
     let relay = match (address, &held) {
-        (Some(address), _) => address.trim_end_matches('/').to_owned(),
+        (Some(address), _) => relay_address(address)?.0,
         (None, Some(held)) => held.relay.clone(),
         (None, None) => {
             crate::HostedApiEnvironment::resolve_unauthenticated(None, home.env(), home.cwd())
@@ -174,10 +189,7 @@ fn register(relay: &str) -> Result<Link, String> {
         home: String,
         secret: String,
     }
-    let local = url::Url::parse(relay)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .is_some_and(|host| host == "localhost" || host == "127.0.0.1" || host == "[::1]");
+    let (_, local) = relay_address(relay)?;
     let transport = crate::hosted_api_transport(local).map_err(|error| error.to_string())?;
     let registered: Registered = crate::hosted_api::request::send_json(
         &transport,
@@ -728,8 +740,31 @@ mod tests {
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
     use serde_json::json;
 
-    use super::{Client, SKEW_SECONDS, Session, verified};
+    use super::{Client, SKEW_SECONDS, Session, relay_address, verified};
     use crate::time::{iso8601_from_unix_millis, wall_millis};
+
+    /// A relay is linked to only where the home's secret travels sealed:
+    /// HTTPS, or HTTP on a loopback host, never plain HTTP across a network,
+    /// and never an address carrying credentials.
+    #[test]
+    fn a_relay_is_an_https_address_or_a_loopback_one() {
+        assert_eq!(
+            relay_address("https://relay.example/").ok(),
+            Some(("https://relay.example".to_owned(), false))
+        );
+        assert_eq!(
+            relay_address("http://127.0.0.1:8787").ok(),
+            Some(("http://127.0.0.1:8787".to_owned(), true))
+        );
+        for refused in [
+            "http://relay.example",
+            "ws://relay.example",
+            "https://user:secret@relay.example",
+            "relay.example",
+        ] {
+            assert!(relay_address(refused).is_err(), "{refused}");
+        }
+    }
 
     /// A request is taken once: a copy within the window its signature is
     /// good for is refused, and one signed further back than that window

@@ -14,6 +14,7 @@ pub(crate) mod request;
 pub use connect::{
     ConnectSession, HostedConnectAction, HostedConnectStart, execute_hosted_connect,
 };
+pub(crate) use environment::hosted_address;
 pub use environment::{
     AuthenticatedHostedApiEnvironment, HostedApiCredentialPurpose, HostedApiEnvironment,
     hosted_api_transport, hosted_private_network_allowed, hosted_provider_api_transport,
