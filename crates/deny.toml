@@ -38,7 +38,7 @@ deny = [
   # keeps rmcp out of pure crates and the CLI.
   { name = "serde_yaml", reason = "Unapproved YAML backend; the parser backend is serde_norway." },
   { name = "serde_yml", reason = "Retired YAML backend candidate; the parser backend is serde_norway." },
-  { name = "tokio", wrappers = ["runx-runtime", "process-wrap", "reqwest", "rmcp", "async-compression", "h2", "hyper", "hyper-rustls", "hyper-util", "tokio-rustls", "tokio-stream", "tokio-tungstenite", "tokio-util", "tower", "tower-http", "postgres", "tokio-postgres", "tokio-postgres-rustls"], reason = "Approved only inside runx-runtime async-http/MCP and the link's relay transport (tokio-tungstenite), the store connector's PostgreSQL backend (postgres over tokio-postgres) and Windows owned-process boundaries, and their reviewed transport/process wrappers; pure crates must not depend on tokio." },
+  { name = "tokio", wrappers = ["runx-runtime", "process-wrap", "reqwest", "rmcp", "async-compression", "h2", "hyper", "hyper-rustls", "hyper-util", "tokio-rustls", "tokio-stream", "tokio-tungstenite", "tokio-util", "tower", "tower-http", "postgres", "tokio-postgres", "tokio-postgres-rustls", "wasm-bindgen-futures"], reason = "Approved only inside runx-runtime async-http/MCP and the link's relay transport (tokio-tungstenite), the store connector's PostgreSQL backend (postgres over tokio-postgres) and Windows owned-process boundaries, and their reviewed transport/process wrappers; pure crates must not depend on tokio. wasm-bindgen-futures, reqwest's wasm32 transport, names tokio only on emscripten behind an unstable cfg, which no runx target builds." },
   { name = "ureq", reason = "No HTTP client exception is approved; adapter-side HTTP needs a scoped spec first." },
 ]
 
@@ -65,14 +65,17 @@ exceptions = [
   { name = "libloading", version = "=0.8.9", allow = ["ISC"] },
   { name = "notify", version = "=9.0.0", allow = ["CC0-1.0"] },
   { name = "ring", version = "=0.17.14", allow = ["ISC"] },
-  { name = "rustls-webpki", version = "=0.103.16", allow = ["ISC"] },
+  { name = "rustls-webpki", version = "=0.103.17", allow = ["ISC"] },
   { name = "untrusted", version = "=0.9.0", allow = ["ISC"] },
   # Permit the certificate data's license only for this package. Cargo.lock
   # pins each reviewed release without duplicating its version in this policy.
   { name = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
   # The store connector's Redis backend: redis hashes cluster slots with
   # xxhash-rust, under the OSI-approved, permissive Boost license.
-  { name = "xxhash-rust", version = "=0.8.19", allow = ["BSL-1.0"] },
+  { name = "xxhash-rust", version = "=0.8.21", allow = ["BSL-1.0"] },
+  # zstd, which reqwest decodes compressed responses with: its C source is
+  # BSD-3-Clause and its bundled xxhash BSD-2-Clause, both permissive.
+  { name = "zstd-sys", version = "=2.2.0+zstd.1.6.0", allow = ["BSD-2-Clause"] },
 ]
 
 [sources]
