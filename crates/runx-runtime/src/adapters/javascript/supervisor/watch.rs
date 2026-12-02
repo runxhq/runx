@@ -45,8 +45,9 @@ pub(super) struct CpuClock {
     timebase: cidre::mach::TimeBaseInfo,
     #[cfg(target_os = "macos")]
     over_working_set: bool,
+    /// None where the OS's processes can't be read, as with no `/proc`.
     #[cfg(not(any(target_os = "macos", windows)))]
-    system: System,
+    system: Option<System>,
 }
 
 impl CpuClock {
@@ -66,7 +67,7 @@ impl CpuClock {
             #[cfg(target_os = "macos")]
             over_working_set: false,
             #[cfg(not(any(target_os = "macos", windows)))]
-            system: System::new(),
+            system: System::new().ok(),
         }
     }
 
@@ -96,12 +97,13 @@ impl CpuClock {
     #[cfg(not(any(target_os = "macos", windows)))]
     pub(super) fn spent(&mut self) -> Option<Duration> {
         let pid = Pid::from_u32(self.pid);
-        self.system.refresh_processes_specifics(
+        let system = self.system.as_mut()?;
+        system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
             true,
             ProcessRefreshKind::nothing().with_cpu(),
         );
-        self.system
+        system
             .process(pid)
             .map(|process| Duration::from_millis(process.accumulated_cpu_time()))
     }
