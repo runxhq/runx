@@ -81,7 +81,7 @@ fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
                 ", in sim mode at {}{}",
                 said.at,
                 if said.holding {
-                    ", holding for your answer"
+                    ", holding for what waits on you"
                 } else {
                     ""
                 }

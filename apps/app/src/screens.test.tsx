@@ -148,7 +148,7 @@ describe("runx in sim mode", () => {
     const app: App = { draftScope: "screens-test", source: fixtures, views, ui, commands: createCommands(fixtures, views, ui), ...clock, day: createDay(now, false), push: noPush(), notify: createNotify(fixtureTeller(fixtures, HERE)), tools: signal(new Map()), here: HERE };
     const html = render(<AppRoot app={app} />);
     expect(html).toContain("Simulated time");
-    expect(html).toContain("holding until you answer what waits on you");
+    expect(html).toContain("holding for what waits on you");
     expect(html).toContain("sim · ");
   });
 });

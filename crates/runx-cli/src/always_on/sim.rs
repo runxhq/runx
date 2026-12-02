@@ -97,23 +97,21 @@ impl Sim {
     }
 
     /// Whether the person has something to answer or act on, which holds
-    /// the clock until they do: an open request, an unanswered proposal, or
-    /// a loop's latest notice with a required action, until that loop runs again, as
-    /// the person's run of the action does; nothing else can wake it while
-    /// the clock holds. What can't be read holds it too, since what waits
-    /// can't be known.
+    /// the clock until they do: whatever waits on them (an open request, an
+    /// unanswered proposal, or a loop that's failing, couldn't run or that
+    /// runx paused), or a loop's latest notice with a required action, until
+    /// that loop runs again, as the person's run of the action does. A loop
+    /// that can't run so holds the clock where it couldn't, rather than
+    /// running its retries forward without end. What can't be read holds it
+    /// too, since what waits can't be known.
     pub(super) fn holds(
         &mut self,
         home: &WorkspaceEnv,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        use runx_runtime::link::NoticeKind;
-        let answering = crate::control::attention(home, now).map_or(true, |(waiting, _)| {
-            waiting
-                .iter()
-                .any(|item| matches!(item.kind, NoticeKind::Waits | NoticeKind::Proposal))
-        });
-        let holding = answering || acting(home).unwrap_or(true);
+        let waiting = crate::control::attention(home, now)
+            .map_or(true, |(waiting, _)| !waiting.is_empty());
+        let holding = waiting || acting(home).unwrap_or(true);
         if holding != self.holding {
             self.holding = holding;
             self.say()?;

@@ -890,7 +890,7 @@ fn sim_mode_holds_while_the_person_has_something_to_answer() -> TestResult {
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     let (held, status, still) = held?;
-    assert!(status.contains("holding for your answer"), "{status}");
+    assert!(status.contains("holding for what waits on you"), "{status}");
     // Holding, the hourly loop never moved the clock past the request.
     assert_eq!(still["millis"], held["millis"], "{still}");
     assert!(!root.join("told.txt").exists());
@@ -966,6 +966,59 @@ fn sim_mode_holds_on_a_notice_until_the_person_runs_its_action() -> TestResult {
     // Held, the clock stayed where the notice was given.
     assert_eq!(still["millis"], held["millis"], "{still}");
     // Acted on, it moved to the loop's next wake.
+    assert!(
+        moved["millis"].as_i64() > held["millis"].as_i64(),
+        "{moved}"
+    );
+    Ok(())
+}
+
+/// A loop that can't run holds sim mode where it couldn't, rather than
+/// running its retries forward without end; the person's run of it, once
+/// it can, lets the clock move on.
+#[test]
+fn sim_mode_holds_on_a_loop_that_couldnt_run_until_the_person_runs_it() -> TestResult {
+    let root = temp_root("runx-sim-couldnt");
+    let _on = AlwaysOn::of(&root);
+    fs::create_dir_all(&root)?;
+    write_ticking_loop(&root)?;
+    let started = runx(&root, &["start", "hourly"]).output()?;
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    // Its skill gone, no wake of it can run.
+    let (skill, aside) = (root.join("skills/ticker"), root.join("ticker-aside"));
+    fs::rename(&skill, &aside)?;
+    let on = runx(&root, &["on", "--sim", "--not-at-login"]).output()?;
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let ran = (|| -> TestResult<(Value, Value, Value)> {
+        let held = watch_sim(&root, |said| said["holding"] == true)?;
+        let still = sim_said(&root)?.ok_or("still in sim mode")?;
+        fs::rename(&aside, &skill)?;
+        let woke = runx(&root, &["run", "hourly"]).output()?;
+        assert!(
+            woke.status.success(),
+            "{}",
+            String::from_utf8_lossy(&woke.stderr)
+        );
+        let from = held["millis"].as_i64().ok_or("an instant")?;
+        let moved = watch_sim(&root, |said| {
+            said["millis"].as_i64().is_some_and(|at| at > from)
+        })?;
+        Ok((held, still, moved))
+    })();
+    let off = runx(&root, &["off"]).output()?;
+    assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
+    let (held, still, moved) = ran?;
+    // Held, the clock stayed where the loop couldn't run.
+    assert_eq!(still["millis"], held["millis"], "{still}");
+    // Run once it could, the loop let the clock move to its next wake.
     assert!(
         moved["millis"].as_i64() > held["millis"].as_i64(),
         "{moved}"

@@ -621,12 +621,17 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
                     .chain(provider_due)
                     .min();
                 sim.expect(next)?;
-                if idle && !holding && clock_problem.is_none() {
+                // Holding, the clock stands where it is (the provider is
+                // settled only while it moves), and a loop passes only when
+                // it's due by then: as the person's own wake or answer makes
+                // it, when they act on what holds it.
+                if idle && clock_problem.is_none() {
                     if let Some(provider_time) = provider_due
                         && loop_due.as_ref().is_none_or(|(_, at)| *at >= provider_time)
                     {
                         sim.advance(provider_time)?;
                     } else if let Some((key, due)) = loop_due
+                        && (!holding || due <= sim.at)
                         && let Some(slot) = ActiveRun::start_pass(&bell)
                     {
                         sim.advance(due)?;

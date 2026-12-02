@@ -89,7 +89,7 @@ export function Settings() {
       <section><h2>runx</h2><div class="box">
         {/* How runx runs is the terminal's to change: these say how it stands, and the command that changes it. */}
         <div class="srow"><b>Always on</b><em>{[s.runx.version, s.runx.port ? `localhost:${s.runx.port}` : null, s.runx.since ? `up ${ago(t - instant(s.runx.since))}` : null].filter(Boolean).join(" · ")}</em><code class="how">{s.runx.on ? "runx off" : "runx on"}</code><Chip text={s.runx.on ? "on" : "off"} cls={s.runx.on ? "ok" : ""} /></div>
-        {s.runx.sim ? <div class="srow sim"><b>Simulated time</b><em>{`at ${stamp(instant(s.runx.sim.at))} · ${s.runx.sim.holding ? "holding until you answer what waits on you" : "moving to the next time something is due"}`}</em><code class="how">runx off</code><Chip text={s.runx.sim.holding ? "holding" : "moving"} cls={s.runx.sim.holding ? "you" : "ok"} /></div> : null}
+        {s.runx.sim ? <div class="srow sim"><b>Simulated time</b><em>{`at ${stamp(instant(s.runx.sim.at))} · ${s.runx.sim.holding ? "holding for what waits on you" : "moving to the next time something is due"}`}</em><code class="how">runx off</code><Chip text={s.runx.sim.holding ? "holding" : "moving"} cls={s.runx.sim.holding ? "you" : "ok"} /></div> : null}
         <div class="srow"><b>On at login</b><em /><code class="how">{s.runx.at_login ? "runx on --not-at-login" : "runx on --at-login"}</code><Chip text={s.runx.at_login ? "yes" : "no"} cls={s.runx.at_login ? "ok" : ""} /></div>
         {s.link ? <LinkRow link={s.link} t={t} /> : null}
         <div class="srow"><b>Appearance</b><em /><Seg<Theme> options={[["", "System"], ["light", "Light"], ["dark", "Dark"]]} value={ui.theme.value as Theme} pick={(value) => { ui.theme.value = value; }} /></div>
