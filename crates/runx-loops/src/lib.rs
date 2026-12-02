@@ -21,6 +21,7 @@ pub mod home;
 mod pass;
 mod proposals;
 mod records;
+mod recovery;
 mod schedule;
 mod state;
 mod store;
@@ -43,12 +44,13 @@ pub use file::{
 pub use pass::{Passed, PersonRunStart, stamp};
 pub use proposals::{AskedLoop, GIVE_WHY, NewLoop};
 pub use records::{Action, Away, Ending, GoalRun, HOST, InboxEvent, Proposal, RecordEvent, Window};
-pub use schedule::{Coming, Range, line_of, schedule_lanes, wake_of};
+pub use recovery::ready_standalone_runs;
+pub use schedule::{Coming, Range, run_wake, schedule_lanes};
 pub use state::{
     Answer, Checking, Frontier, GoalFailure, GoalState, Last, LastCheck, Live, LoopState, Notice,
     OwedRevise, Pending, PersonRun, ProposedWake, Reservation, Status,
 };
-pub use today::{ready_standalone_runs, today_part};
+pub use today::today_part;
 pub use view::{Host, Trouble, loop_view, loops_view};
 
 use runx_runtime::orchestrator::LocalOrchestrator;

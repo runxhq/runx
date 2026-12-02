@@ -286,54 +286,38 @@ pub(crate) fn lane(
     })
 }
 
-/// A run's line at the moment `read` reads, by the one rule of it: what
-/// the loop's run started at `started` told the person, when it told them
-/// anything, else `otherwise`, the line its own record gives.
-///
-/// # Errors
-///
-/// Returns why a loop's record couldn't be read.
-pub fn line_of(
-    loops: &Loops,
-    read: &Read<'_>,
-    run: &str,
-    started: &str,
-    otherwise: Option<String>,
-) -> Result<Option<String>, LoopError> {
-    for name in loops.names(read)? {
-        let history = loops.history_since(read, &name, started)?;
-        if history.run(run).is_some() {
-            return history.line_or_else(run, || Ok(otherwise));
-        }
-    }
-    Ok(otherwise)
-}
-
-/// The loop wake run `run`, started at `started`, of the workspace `loops`
-/// keeps is, at the moment `read` reads, shown as `workspace`; none for a
-/// run outside every loop.
+/// Run `run`, started at `started`, among the loops of the workspace `loops`
+/// keeps, at the moment `read` reads, from one read of each loop's history:
+/// the wake it ran, shown as `workspace`, none for a run outside every loop;
+/// and its line by the one rule of it: what the loop's run told the person,
+/// when it told them anything, else `otherwise`, the line its own record
+/// gives.
 ///
 /// # Errors
 ///
 /// Returns why a loop's record or its inbox couldn't be read.
-pub fn wake_of(
+pub fn run_wake(
     loops: &Loops,
     read: &Read<'_>,
     workspace: &str,
     run: &str,
     started: &str,
-) -> Result<Option<RunWake>, LoopError> {
+    otherwise: Option<String>,
+) -> Result<(Option<RunWake>, Option<String>), LoopError> {
     for name in loops.names(read)? {
-        if let Some(woke) = loops.history_since(read, &name, started)?.run(run) {
-            return Ok(Some(RunWake {
+        let history = loops.history_since(read, &name, started)?;
+        if let Some(woke) = history.run(run) {
+            let wake = RunWake {
                 workspace: workspace.into(),
                 loop_name: name.as_str().into(),
                 woken_by: woke.woken_by.clone(),
                 late: woke.late.clone(),
-            }));
+            };
+            let line = history.line_or_else(run, || Ok::<_, LoopError>(otherwise))?;
+            return Ok((Some(wake), line));
         }
     }
-    Ok(None)
+    Ok((None, otherwise))
 }
 
 /// The first `most` occurrences of clock `trigger` after `after` and before

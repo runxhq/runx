@@ -256,9 +256,18 @@ mod tests {
             let missed = due(&weekdays, from, from, sunday).ok_or("none due")?;
             assert_eq!(missed.latest, friday_close, "{on}");
         }
-        let cron = due(&trigger("{cron: '*/5 9-16 * * 1-5', tz: UTC}")?, from, from, sunday)
-            .ok_or("none due")?;
-        assert_eq!(cron.count, super::COUNT_BOUND, "the count stops at its bound");
+        let cron = due(
+            &trigger("{cron: '*/5 9-16 * * 1-5', tz: UTC}")?,
+            from,
+            from,
+            sunday,
+        )
+        .ok_or("none due")?;
+        assert_eq!(
+            cron.count,
+            super::COUNT_BOUND,
+            "the count stops at its bound"
+        );
         let every = trigger("{every: 7m}")?;
         let missed = due(&every, from, from, sunday).ok_or("none due")?;
         assert_eq!(

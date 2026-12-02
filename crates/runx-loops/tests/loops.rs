@@ -1982,7 +1982,9 @@ fn a_failing_wake_is_tried_again_on_the_ladder_and_pauses_after_three() -> TestR
     let retried_by = |run: &str| -> TestResult<Option<runx_contracts::Actor>> {
         // Its wake, read from any time on.
         Ok(loops
-            .moment(|read| runx_loops::wake_of(&loops, read, "work", run, ""))?
+            .moment(|read| {
+                runx_loops::run_wake(&loops, read, "work", run, "", None).map(|(wake, _)| wake)
+            })?
             .ok_or("no wake")?
             .woken_by
             .retried_by)

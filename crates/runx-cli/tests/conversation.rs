@@ -507,7 +507,9 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         .clone()
         .ok_or_else(|| format!("acme didn't wake: {passed:?}"))?;
     let wake = loops
-        .moment(|read| runx_loops::wake_of(&loops, read, "ws", &woke, ""))?
+        .moment(|read| {
+            runx_loops::run_wake(&loops, read, "ws", &woke, "", None).map(|(wake, _)| wake)
+        })?
         .ok_or("no wake")?;
     assert_eq!(wake.woken_by.by, Some(runx_contracts::Actor::run(&run)));
     Ok(())

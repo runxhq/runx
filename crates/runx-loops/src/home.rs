@@ -282,8 +282,8 @@ fn documents(
                 let mut view = runx_runtime::run_record::run_view(read, at.env(), at.cwd(), run)
                     .map_err(|error| crate::LoopError::Runtime(error.to_string()))?;
                 let started = view.run.created_at.to_string();
-                view.wake = crate::wake_of(&loops, read, workspace, run, &started)?;
-                view.line = crate::line_of(&loops, read, run, &started, view.line.take())?;
+                (view.wake, view.line) =
+                    crate::run_wake(&loops, read, workspace, run, &started, view.line.take())?;
                 Ok(view)
             })
             .map_err(|error| error.to_string())?;

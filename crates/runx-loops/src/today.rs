@@ -22,7 +22,6 @@ use crate::schedule::{Coming, Range, schedule_lanes};
 use crate::view::position;
 use crate::{Host, LoopError, LoopName, Loops, Status};
 use runx_runtime::Read;
-use runx_runtime::run_record::RunWaits;
 
 /// How long past its time a loop that hasn't woken is overdue.
 const OVERDUE_AFTER: i64 = 120;
@@ -487,68 +486,6 @@ fn unready_models(outages: Vec<Outage>) -> Vec<Unready> {
                 .collect(),
         })
         .collect()
-}
-
-/// Runs that no loop drives, ready to continue after a host restart:
-/// the person answered, or the host can drive a submitted run.
-/// A run that can't be read is reported through `unreadable`. If loop
-/// ownership is unreadable, recover only explicit standalone submissions.
-///
-/// # Errors
-///
-/// Returns why the runs couldn't be listed.
-pub fn ready_standalone_runs(
-    loops: &Loops,
-    is_submission: impl Fn(&str) -> bool,
-    mut unreadable: impl FnMut(Option<&str>, LoopError),
-) -> Result<Vec<String>, LoopError> {
-    let candidates = runx_runtime::run_record::open_run_ids(&loops.env, &loops.cwd)
-        .map_err(|error| LoopError::Runtime(error.to_string()))?;
-    if candidates.is_empty() {
-        return Ok(candidates);
-    }
-    loops.moment(|read| {
-        let loop_owned = || {
-            let mut owned = BTreeSet::new();
-            for name in loops.names(read)? {
-                let state = loops.state(read, &name)?;
-                owned.extend(state.live.as_ref().map(|live| live.run.clone()));
-                owned.extend(state.people.values().map(|person| person.run.clone()));
-                owned.extend(
-                    state
-                        .goal
-                        .checking
-                        .as_ref()
-                        .map(|checking| checking.run.clone()),
-                );
-            }
-            Ok(owned)
-        };
-        let owned = match loop_owned() {
-            Ok(owned) => Some(owned),
-            Err(why) => {
-                unreadable(None, why);
-                None
-            }
-        };
-        let mut ready = Vec::new();
-        for run in candidates {
-            let submission = is_submission(&run);
-            if owned
-                .as_ref()
-                .map_or(!submission, |owned| owned.contains(&run))
-            {
-                continue;
-            }
-            match loops.waiting(read, &run) {
-                Ok(RunWaits::Answered) => ready.push(run),
-                Ok(RunWaits::Orphaned | RunWaits::Turn) if submission => ready.push(run),
-                Err(why) => unreadable(Some(&run), why),
-                _ => {}
-            }
-        }
-        Ok(ready)
-    })
 }
 
 /// Every run of the workspace paused on the person, each with its requests
