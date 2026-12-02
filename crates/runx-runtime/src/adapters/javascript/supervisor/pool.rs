@@ -226,9 +226,10 @@ pub(super) struct WorkerLease<'a> {
     fate: WorkerFate,
 }
 
-/// Where a lease's worker is.
+/// Where a lease's worker is. A session is boxed, so the lease is as small
+/// parked as working.
 enum Leased {
-    Working(WorkerSession),
+    Working(Box<WorkerSession>),
     /// In the pool, by its park, while the lease's script waits.
     Parked(u64),
     /// Lent to another invocation while the lease's script waited.
@@ -239,7 +240,7 @@ impl<'a> WorkerLease<'a> {
     fn new(pool: &'a WorkerPool, session: WorkerSession) -> Self {
         Self {
             pool,
-            worker: Leased::Working(session),
+            worker: Leased::Working(Box::new(session)),
             fate: WorkerFate::Reuse,
         }
     }
@@ -262,7 +263,7 @@ impl<'a> WorkerLease<'a> {
     pub(super) fn park(&mut self) -> Result<(), RuntimeError> {
         let mut state = lock(&self.pool.state, "parking a JavaScript worker")?;
         let session = match std::mem::replace(&mut self.worker, Leased::Evicted) {
-            Leased::Working(session) => session,
+            Leased::Working(session) => *session,
             other => {
                 self.worker = other;
                 return Err(worker_error(
@@ -293,7 +294,7 @@ impl<'a> WorkerLease<'a> {
             return Ok(false);
         };
         self.pool.record_in_flight(&mut state);
-        self.worker = Leased::Working(session);
+        self.worker = Leased::Working(Box::new(session));
         Ok(true)
     }
 }
@@ -301,7 +302,7 @@ impl<'a> WorkerLease<'a> {
 impl Drop for WorkerLease<'_> {
     fn drop(&mut self) {
         match std::mem::replace(&mut self.worker, Leased::Evicted) {
-            Leased::Working(session) => self.pool.release(session, self.fate, true),
+            Leased::Working(session) => self.pool.release(*session, self.fate, true),
             Leased::Parked(park) => {
                 let parked = self
                     .pool
