@@ -57,7 +57,7 @@ describe("reflection's observations", () => {
 
     // Two repairs that met one cause write it once, and share its handle.
     expect(writes).toHaveLength(1);
-    expect(observed.map((entry: { criterion: string; handle: string }) => [entry.criterion, entry.handle])).toEqual([
+    expect(observed.map((entry: Record<string, unknown>) => [entry.criterion, entry.handle])).toEqual([
       ["resisted_1", `memory:observed:workspace:ws#${writes[0].subject}@1`],
       ["resisted_2", `memory:observed:workspace:ws#${writes[0].subject}@1`],
     ]);
