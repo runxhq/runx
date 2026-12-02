@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { HERE, WORKSPACE, fixtureSource, situations } from "./fixtures/world.js";
 import { fixtureTeller } from "./fixtures/notify.js";
-import { createNotify } from "./notify/cloud.js";
+import { createNotify } from "./notify/teller.js";
 import { noPush } from "./notify/push.js";
 import { uri, type SettingsView, type SkillsView } from "./runx/views.js";
 import { AppRoot } from "./shell/App.js";

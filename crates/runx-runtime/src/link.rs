@@ -1,14 +1,17 @@
-//! The link (`docs/link.md`): runx and a client, such as the app, carried
-//! by a relay runx dials. A code `issue_code` makes is entered in the
-//! client, which proves its key with it: runx registers the key and verifies
-//! every message the client signs, so the relay can drop a message but never
-//! forge one. The always-on runx holds the relay's connection while it's on
-//! (`hold`), and serves each client's session its control server, as the
-//! client's person.
+//! The link (`docs/link.md`): runx and a client, such as the app, reaching
+//! runx at the address runx serves, or through a relay runx dials, which
+//! carries each request down one connection as a frame. A code `issue_code`
+//! makes is entered in the client, which proves its key with it, and runx
+//! answers with its own link key and a proof keyed by the code. Each session
+//! is sealed between the client and runx, so a relay can drop a message but
+//! never read, forge or replay one. The always-on runx holds the link while
+//! it's on (`hold`), and serves each client's session its control server, as
+//! the client's person.
 
+mod handler;
 mod notify;
 mod push;
-mod served;
+pub mod seal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,13 +28,17 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
+use self::handler::Handler;
+use self::notify::Notifier;
+
 use crate::WorkspaceEnv;
 use crate::adapters::mcp::{Control, ControlPort};
 use crate::time::{iso8601_from_unix_millis, millis_of, wall_millis};
 
 /// How long a code waits for its client.
 pub const CODE_LIVES_MINUTES: i64 = 10;
-/// How far a signed message's time may be from the wall clock.
+/// How far the time a client signs a session's opening at may be from the
+/// wall clock.
 const SKEW_SECONDS: i64 = 60;
 /// Crockford's base32, with no letters that read as digits.
 const CODE_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -43,19 +50,35 @@ const WAITING_EACH: usize = 64;
 /// The sessions one client keeps open at once, a tab each and some to
 /// spare: opening another closes its oldest.
 const SESSIONS_EACH: usize = 8;
-/// The frames the sessions may have waiting for the relay: a session's
-/// server waits for room, so none of what it says is dropped.
+/// What may wait to be said: by the sessions to the handler, and by the
+/// handler to the relay. Each waits for room, so none of it is dropped.
 const SENDING: usize = 256;
+/// The request frame names only these headers, and runx's answer gives back
+/// only these, besides every `runx-` header.
+const CARRIED_HEADERS: [&str; 2] = ["content-type", "mcp-session-id"];
 
-/// This home's link: how its clients reach it, its id, and the codes
-/// waiting for a client.
+/// This home's link: how its clients reach it, its id, runx's link key, and
+/// the codes waiting for a client.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Link {
     #[serde(flatten)]
     carried: Carried,
     home: String,
+    /// runx's link key, ECDSA P-256 as base64url PKCS#8: it answers each
+    /// client's link and signs each session's opening. Made with the first
+    /// code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
     #[serde(default)]
     codes: Vec<Code>,
+}
+
+impl Link {
+    /// Whether `other` is this link still: reached the same way, as the same
+    /// home, with the same key. Only its codes may differ.
+    fn same(&self, other: &Self) -> bool {
+        self.carried == other.carried && self.home == other.home && self.key == other.key
+    }
 }
 
 impl Link {
@@ -282,10 +305,14 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
             carried: Carried::Served {
                 serve: serve.clone(),
             },
-            home: served::mint("h")?,
+            home: handler::mint("h")?,
+            key: None,
             codes: Vec::new(),
         },
     };
+    if link.key.is_none() {
+        link.key = Some(seal::SigningKey::generate()?);
+    }
     // Reached another way now: the link it leaves is let go as unlinking
     // lets it go, once the new one is made, so nothing of this home rests
     // where it's no longer reached. A relay left before and not told yet is
@@ -336,6 +363,7 @@ fn register(relay: &str) -> Result<Link, String> {
             secret: registered.secret,
         },
         home: registered.home,
+        key: None,
         codes: Vec::new(),
     })
 }
@@ -432,22 +460,6 @@ fn digest(text: &str) -> String {
     format!("sha256:{}", runx_contracts::hex_lower(hash.as_ref()))
 }
 
-fn decode(text: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(text.trim_end_matches('='))
-        .ok()
-}
-
-/// The uncompressed point of a P-256 SPKI, as ring verifies with it.
-fn point(spki: &[u8]) -> Option<&[u8]> {
-    const PREFIX: [u8; 26] = [
-        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
-        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-    ];
-    (spki.len() == 91 && spki[..26] == PREFIX).then(|| &spki[26..])
-}
-
 /// How the link stands now, as the always-on runx last said: serving it, or
 /// connected to its relay, since when, or why not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,8 +481,8 @@ pub type HomePerson = Arc<dyn Fn() -> Result<Actor, String> + Send + Sync>;
 /// it: serving, connected, or why not.
 pub type LinkTold = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// One thing waiting on the person, as the home announces it to its relay:
-/// its notice id and its kind, and nothing of what it is.
+/// One thing waiting on the person, as the link's notifier hears of it: its
+/// notice id and its kind, and nothing of what it is.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Attention {
     pub notice: String,
@@ -518,11 +530,12 @@ pub fn attention(today: &runx_contracts::views::TodayView) -> Vec<Attention> {
 }
 
 /// What waits on the person now, once the always-on has said: none until
-/// then, so the relay never hears an empty set that isn't so.
+/// then, so the notifier never hears an empty set that isn't so.
 type Attending = Arc<std::sync::Mutex<Option<Vec<Attention>>>>;
 
-/// The link the always-on runx holds: one connection to its relay, and a
-/// session of its control server for each client's.
+/// The link the always-on runx holds: served at its address, or one
+/// connection to its relay, and a session of its control server for each
+/// client's.
 #[derive(Clone)]
 pub struct LinkHolder {
     kick: Arc<Notify>,
@@ -536,8 +549,8 @@ impl LinkHolder {
         self.kick.notify_one();
     }
 
-    /// What waits on the person now. The relay hears it when it changes,
-    /// and again on each new connection.
+    /// What waits on the person now. The notifier hears it when it changes,
+    /// and again each time the link is held anew.
     pub fn attend(&self, mut waiting: Vec<Attention>) {
         waiting.sort();
         waiting.dedup();
@@ -570,6 +583,7 @@ pub fn hold(
     let attended = Arc::clone(&attending);
     port.port.handle.spawn(async move {
         let link = Linked {
+            notifier: Notifier::new(notify_path(&home)),
             home,
             standing,
             person,
@@ -614,28 +628,19 @@ pub fn hold(
 }
 
 /// The link being held: its home, where how it stands is written, the
-/// person its clients act for, and the control server their sessions reach.
+/// person its clients act for, the control server their sessions reach, and
+/// the notifier that tells the person what waits.
 #[derive(Clone)]
 struct Linked {
     home: WorkspaceEnv,
     standing: PathBuf,
     person: HomePerson,
     control: Control,
+    notifier: Arc<Notifier>,
     attending: Attending,
     told: LinkTold,
     /// What it last said, so it says each change once.
     last_told: Arc<std::sync::Mutex<Option<String>>>,
-}
-
-/// One client's session: what it may send, the requests it sent with the
-/// times they were signed at, kept while a copy could still be taken as
-/// new, and where its messages go.
-struct Session {
-    client: Client,
-    ids: BTreeMap<String, i64>,
-    to_server: mpsc::Sender<String>,
-    /// When it opened among this connection's sessions.
-    opened: u64,
 }
 
 impl Linked {
@@ -685,51 +690,60 @@ impl Linked {
         }
     }
 
-    /// Serve the link at `address`, until it changes: the app beside runx,
-    /// linking, each client's sessions and their notifications, told as what
-    /// waits changes.
-    async fn serve_at(&self, link: &Link, address: &str, woken: &Notify) -> Result<(), String> {
-        let listener = tokio::net::TcpListener::bind(address)
-            .await
-            .map_err(|error| error.to_string())?;
-        let notifier = notify::Notifier::new(notify_path(&self.home));
-        // The app ships beside runx, as its worker does.
+    /// The handler for `link`'s clients, with the app beside runx, as its
+    /// worker ships.
+    fn handler(&self, link: &Link) -> Arc<Handler> {
         let app = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("app")))
             .filter(|app| app.is_dir());
-        let served =
-            served::Served::new(self.clone(), link.home.clone(), app, Arc::clone(&notifier));
-        let accepting = tokio::spawn(Arc::clone(&served).accept(listener));
+        Handler::new(self.clone(), link, app, Arc::clone(&self.notifier))
+    }
+
+    /// Whether `link` is still this home's link, and the notifier told what
+    /// waits if that changed since `announced`.
+    async fn still(&self, link: &Link, announced: &mut Option<Vec<Attention>>) -> bool {
+        if !matches!(read_link(&self.home), Ok(Some(now)) if now.same(link)) {
+            return false;
+        }
+        let waiting = self
+            .attending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(waiting) = waiting
+            && announced.as_ref() != Some(&waiting)
+        {
+            if let Err(why) = self.notifier.attention(waiting.clone()).await {
+                self.say(format!("telling its browsers what waits: {why}"));
+            }
+            *announced = Some(waiting);
+        }
+        true
+    }
+
+    /// Serve the link at `address`, until it changes: the app beside runx,
+    /// linking, and each client's sessions.
+    async fn serve_at(&self, link: &Link, address: &str, woken: &Notify) -> Result<(), String> {
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|error| error.to_string())?;
+        let handler = self.handler(link);
+        let accepting = tokio::spawn(Arc::clone(&handler).accept(listener));
         let since = iso8601_from_unix_millis(wall_millis());
         self.stands(Some(&link.carried), Some(since), None);
-        let mut announced: Option<Vec<Attention>> = None;
-        loop {
-            match read_link(&self.home) {
-                Ok(Some(now)) if now.carried == link.carried && now.home == link.home => {}
-                _ => break,
-            }
-            let waiting = self
-                .attending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(waiting) = waiting
-                && announced.as_ref() != Some(&waiting)
-            {
-                if let Err(why) = notifier.attention(waiting.clone()).await {
-                    self.say(format!("telling its browsers what waits: {why}"));
-                }
-                announced = Some(waiting);
-            }
+        let mut announced = None;
+        while self.still(link, &mut announced).await {
             woken.notified().await;
         }
         accepting.abort();
-        served.close_all();
+        handler.close_all();
         Ok(())
     }
 
-    /// One connection to the relay, until it ends or the link changes.
+    /// One connection to the relay, until it ends or the link changes: each
+    /// code's digest told to it, and each request it carries answered by the
+    /// handler, as frames.
     async fn connect(
         &self,
         link: &Link,
@@ -763,214 +777,61 @@ impl Linked {
             Some(iso8601_from_unix_millis(wall_millis())),
             None,
         );
+        let handler = self.handler(link);
         let (mut out, mut incoming) = socket.split();
         let (sends, mut sending) = mpsc::channel::<Value>(SENDING);
+        let answering = Answering::default();
         let mut told = BTreeSet::new();
-        // What this connection's relay last heard waits, if anything yet.
-        let mut announced: Option<Vec<Attention>> = None;
-        let mut sessions: BTreeMap<String, Session> = BTreeMap::new();
-        let mut opened = 0;
-        loop {
+        let mut announced = None;
+        let ended = loop {
+            if !self.still(link, &mut announced).await {
+                break Ok(());
+            }
             // Every live code the relay hasn't heard of.
-            let Ok(Some(now)) = read_link(&self.home) else {
-                return Ok(());
-            };
-            if now.carried != link.carried || now.home != link.home {
-                return Ok(());
-            }
-            for code in &now.codes {
-                if told.insert(code.code.clone()) {
-                    out.send(Message::text(
-                        json!({"code": digest(&code.code), "until": code.until}).to_string(),
-                    ))
-                    .await
-                    .map_err(|error| error.to_string())?;
+            let codes = read_link(&self.home)
+                .ok()
+                .flatten()
+                .map(|now| now.codes)
+                .unwrap_or_default();
+            for code in codes {
+                if told.insert(code.code.clone())
+                    && let Err(error) = out
+                        .send(Message::text(
+                            json!({"code": digest(&code.code), "until": code.until}).to_string(),
+                        ))
+                        .await
+                {
+                    return Err(error.to_string());
                 }
-            }
-            let waiting = self
-                .attending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(waiting) = waiting
-                && announced.as_ref() != Some(&waiting)
-            {
-                out.send(Message::text(json!({ "attention": waiting }).to_string()))
-                    .await
-                    .map_err(|error| error.to_string())?;
-                announced = Some(waiting);
             }
             tokio::select! {
                 () = woken.notified() => {}
-                sent = sending.recv() => {
-                    if let Some(frame) = sent {
-                        out.send(Message::text(frame.to_string())).await.map_err(|error| error.to_string())?;
+                said = sending.recv() => {
+                    if let Some(frame) = said
+                        && let Err(error) = out.send(Message::text(frame.to_string())).await
+                    {
+                        break Err(error.to_string());
                     }
                 }
                 frame = incoming.next() => {
                     let frame = match frame {
                         Some(Ok(Message::Text(text))) => text,
-                        Some(Ok(Message::Close(_))) | None => return Err("the relay closed the connection".to_owned()),
+                        Some(Ok(Message::Close(_))) | None => break Err("the relay closed the connection".to_owned()),
                         Some(Ok(_)) => continue,
-                        Some(Err(error)) => return Err(error.to_string()),
+                        Some(Err(error)) => break Err(error.to_string()),
                     };
                     let Ok(frame) = serde_json::from_str::<Value>(&frame) else { continue };
-                    if let Some(answer) = self.take(&frame, &mut sessions, &mut opened, &sends)? {
-                        out.send(Message::text(answer.to_string())).await.map_err(|error| error.to_string())?;
-                    }
+                    answering.take(&handler, &frame, &sends);
                 }
             }
-        }
-    }
-
-    /// Take one frame from the relay, and what to answer it with, if
-    /// anything. `opened` counts the sessions this connection opened.
-    fn take(
-        &self,
-        frame: &Value,
-        sessions: &mut BTreeMap<String, Session>,
-        opened: &mut u64,
-        sends: &mpsc::Sender<Value>,
-    ) -> Result<Option<Value>, String> {
-        let text = |key: &str| frame.get(key).and_then(Value::as_str).map(str::to_owned);
-        if let Some(id) = text("link") {
-            return Ok(Some(match self.link_client(frame) {
-                Ok(client) => json!({"linked": id, "client": client}),
-                Err(why) => json!({"refused": id, "why": why}),
-            }));
-        }
-        if let (Some(session), Some(client)) = (text("open"), text("client")) {
-            let Some(client) = read_clients(&self.home)?
-                .into_iter()
-                .find(|known| known.id == client)
-            else {
-                return Ok(Some(json!({"close": session})));
-            };
-            // A client's oldest session closes once it holds as many as
-            // it keeps, and tells the relay so as it ends.
-            let theirs = sessions
-                .iter()
-                .filter(|(_, open)| open.client.id == client.id)
-                .map(|(id, open)| (open.opened, id.clone()))
-                .collect::<BTreeSet<_>>();
-            if theirs.len() >= SESSIONS_EACH
-                && let Some((_, oldest)) = theirs.first()
-            {
-                sessions.remove(oldest);
-            }
-            *opened += 1;
-            // The relay is told the key the session's client signs with, so
-            // it checks what it does for the session itself: the stream it
-            // opens and its close.
-            let opened_with = json!({"opened": session, "key": client.key});
-            let to_server = self.serve(session.clone(), &client, sends.clone());
-            sessions.insert(
-                session,
-                Session {
-                    client,
-                    ids: BTreeMap::new(),
-                    to_server,
-                    opened: *opened,
-                },
-            );
-            return Ok(Some(opened_with));
-        }
-        if let Some(session) = text("close") {
-            sessions.remove(&session);
-            return Ok(None);
-        }
-        let Some(session_id) = text("session") else {
-            return Ok(None);
         };
-        let Some(session) = sessions.get_mut(&session_id) else {
-            return Ok(Some(json!({"close": session_id})));
-        };
-        let body = text("body").unwrap_or_default();
-        let refused = |body: &str, code: i32, why: &str| {
-            let id = serde_json::from_str::<Value>(body)
-                .ok()
-                .and_then(|message| message.get("id").cloned());
-            id.map(|id| {
-                json!({"session": session_id, "message": {
-                    "jsonrpc": "2.0", "id": id,
-                    "error": {"code": code, "message": why},
-                }})
-            })
-        };
-        match verified(session, &session_id, frame, &body) {
-            Ok(()) => match session.to_server.try_send(body) {
-                Ok(()) => Ok(None),
-                Err(mpsc::error::TrySendError::Full(body)) => Ok(refused(
-                    &body,
-                    -32000,
-                    &format!(
-                        "runx is busy with this session's {WAITING_EACH} messages before it: send it again once one is answered"
-                    ),
-                )),
-                // Its server ended, and said so to the relay as it did.
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    sessions.remove(&session_id);
-                    Ok(None)
-                }
-            },
-            Err(why) => Ok(refused(&body, -32600, &why)),
-        }
-    }
-
-    /// Register the client a `link` frame asks for, by the code it proves.
-    fn link_client(&self, frame: &Value) -> Result<String, String> {
-        let text = |key: &str| {
-            frame
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("the request names no {key}"))
-        };
-        let (asked, name, key, proof) =
-            (text("code")?, text("name")?, text("key")?, text("proof")?);
-        let mut link = read_link(&self.home)?.ok_or("this runx isn't linking")?;
-        let now = wall_millis();
-        let code = link
-            .codes
-            .iter()
-            .find(|code| {
-                digest(&code.code) == asked
-                    && millis_of(&code.until).is_some_and(|until| until > now)
-            })
-            .cloned()
-            .ok_or("no code waits for that client: run `runx link` for a new one")?;
-        let spki = decode(key).ok_or("its key isn't base64url")?;
-        point(&spki).ok_or("its key isn't a P-256 key")?;
-        let proof = decode(proof).ok_or("its proof isn't base64url")?;
-        ring::hmac::verify(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, code.code.as_bytes()),
-            &spki,
-            &proof,
-        )
-        .map_err(|_| "its proof doesn't match the code".to_owned())?;
-        let Actor::Person { id: person, .. } = (self.person)()? else {
-            return Err("this runx's home knows no person to link a client for".to_owned());
-        };
-        let mut bytes = [0_u8; 12];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| "no randomness for a client id".to_owned())?;
-        let id = format!("client_{}", runx_contracts::hex_lower(&bytes));
-        let mut clients = read_clients(&self.home)?;
-        clients.push(Client {
-            id: id.clone(),
-            name: name.to_owned(),
-            key: key.to_owned(),
-            person: person.to_string(),
-            linked_at: iso8601_from_unix_millis(now),
-        });
-        write(&clients_path(&self.home), &clients)?;
-        link.codes.retain(|kept| kept.code != code.code);
-        write(&link_path(&self.home), &link)?;
-        Ok(id)
+        answering.cancel_all();
+        handler.close_all();
+        ended
     }
 
     /// Serve session `session` for `client`: its control server over an
-    /// in-memory pipe, each line it writes sent to the relay as the
+    /// in-memory pipe, each line it writes said through `sends` as the
     /// session's.
     fn serve(
         &self,
@@ -1031,58 +892,148 @@ impl Linked {
     }
 }
 
-/// Whether `body` is the session's client's, signed now, and new.
-fn verified(session: &mut Session, id: &str, frame: &Value, body: &str) -> Result<(), String> {
-    let text = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or_default();
-    let (time, signed_session, signature) =
-        (text("time"), text("signed_session"), text("signature"));
-    let message: Value =
-        serde_json::from_str(body).map_err(|error| format!("the message isn't JSON: {error}"))?;
-    let initialize = message.get("method").and_then(Value::as_str) == Some("initialize");
-    if signed_session != id && !(signed_session.is_empty() && initialize) {
-        return Err("the message was signed for another session".to_owned());
+/// The relay's requests being answered on one connection, by their number,
+/// so one the relay cancels stops.
+#[derive(Default)]
+struct Answering(Arc<std::sync::Mutex<BTreeMap<u64, tokio::task::AbortHandle>>>);
+
+impl Answering {
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, tokio::task::AbortHandle>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    let at = millis_of(time).ok_or("the message's time isn't a time")?;
-    let now = wall_millis();
-    if (now - at).abs() > SKEW_SECONDS * 1_000 {
-        return Err(format!(
-            "the message's time is more than {SKEW_SECONDS} seconds from runx's"
-        ));
-    }
-    let key = decode(&session.client.key).ok_or("the client's key isn't base64url")?;
-    let point = point(&key).ok_or("the client's key isn't a P-256 key")?;
-    let signature = decode(signature).ok_or("the signature isn't base64url")?;
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, point)
-        .verify(
-            format!("{time}\n{signed_session}\n{body}").as_bytes(),
-            &signature,
-        )
-        .map_err(|_| "the signature isn't the client's".to_owned())?;
-    // A request signed further back than the skew is refused by its time,
-    // so its id need be kept no longer.
-    session
-        .ids
-        .retain(|_, signed| (now - *signed).abs() <= SKEW_SECONDS * 1_000);
-    if let Some(request) = message.get("id") {
-        if session.ids.contains_key(&request.to_string()) {
-            return Err("the session sent that message before".to_owned());
+
+    /// Take one frame from the relay: a request, answered by `handler` as
+    /// frames said through `sends`, or a request's cancel.
+    fn take(&self, handler: &Arc<Handler>, frame: &Value, sends: &mpsc::Sender<Value>) {
+        if let Some(cancelled) = frame.get("cancel").and_then(Value::as_u64) {
+            if let Some(answering) = self.held().remove(&cancelled) {
+                answering.abort();
+            }
+            return;
         }
-        session.ids.insert(request.to_string(), at);
+        let Some(number) = frame.get("request").and_then(Value::as_u64) else {
+            return;
+        };
+        let (handler, sends, held) = (Arc::clone(handler), sends.clone(), Arc::clone(&self.0));
+        let request = tunnel_request(frame);
+        let task = tokio::spawn(async move {
+            let response = match request {
+                Ok(request) => handler.answer(request).await,
+                Err(refused) => refused,
+            };
+            let _ = answer_frames(number, response, &sends).await;
+            held.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&number);
+        });
+        self.held().insert(number, task.abort_handle());
     }
-    Ok(())
+
+    /// Stop every request still being answered, as the connection ends.
+    fn cancel_all(&self) {
+        for (_, answering) in std::mem::take(&mut *self.held()) {
+            answering.abort();
+        }
+    }
+}
+
+/// The request a relay's frame carries: its method, path, the headers it may
+/// carry, and its body, held to the size a served request is.
+fn tunnel_request(
+    frame: &Value,
+) -> Result<http::Request<bytes::Bytes>, http::Response<handler::Body>> {
+    let text = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or_default();
+    let refused = || {
+        handler::error_response(
+            http::StatusCode::BAD_REQUEST,
+            "link_frame_invalid",
+            "a request frame names its method, its path under /link/, and its body in base64url",
+        )
+    };
+    let method = http::Method::from_bytes(text("method").as_bytes()).map_err(|_| refused())?;
+    let path = text("path");
+    if !path.starts_with("/link/") {
+        return Err(refused());
+    }
+    let body = match frame.get("body").and_then(Value::as_str) {
+        Some(body) => seal::decode(body).ok_or_else(refused)?,
+        None => Vec::new(),
+    };
+    let most = handler::most(&method, path);
+    if body.len() > most {
+        return Err(handler::too_large(most));
+    }
+    let mut request = http::Request::builder().method(method).uri(path);
+    if let Some(headers) = frame.get("headers").and_then(Value::as_object) {
+        for (name, value) in headers {
+            let name = name.to_ascii_lowercase();
+            if let Some(value) = value.as_str()
+                && carried(&name)
+            {
+                request = request.header(name, value);
+            }
+        }
+    }
+    request
+        .body(bytes::Bytes::from(body))
+        .map_err(|_| refused())
+}
+
+/// Whether a header goes through the relay: the few a link request needs.
+fn carried(name: &str) -> bool {
+    CARRIED_HEADERS.contains(&name) || name.starts_with("runx-")
+}
+
+/// Say `response` to request `number` through `sends`: whole, or as a
+/// stream, its head, each piece as written, and its end.
+async fn answer_frames(
+    number: u64,
+    response: http::Response<handler::Body>,
+    sends: &mpsc::Sender<Value>,
+) -> Result<(), mpsc::error::SendError<Value>> {
+    use http_body_util::BodyExt as _;
+    let (parts, mut body) = response.into_parts();
+    let headers = parts
+        .headers
+        .iter()
+        .filter(|(name, _)| carried(name.as_str()))
+        .filter_map(|(name, value)| Some((name.as_str().to_owned(), json!(value.to_str().ok()?))))
+        .collect::<serde_json::Map<_, _>>();
+    let streamed = parts
+        .headers
+        .get("content-type")
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+    let status = parts.status.as_u16();
+    if !streamed {
+        let body = body
+            .collect()
+            .await
+            .map(|whole| whole.to_bytes())
+            .unwrap_or_default();
+        return sends
+            .send(json!({"response": number, "status": status, "headers": headers, "body": seal::encode(&body)}))
+            .await;
+    }
+    sends
+        .send(json!({"response": number, "status": status, "headers": headers, "stream": true}))
+        .await?;
+    while let Some(Ok(piece)) = body.frame().await {
+        if let Ok(data) = piece.into_data() {
+            sends
+                .send(json!({"data": number, "body": seal::encode(&data)}))
+                .await?;
+        }
+    }
+    sends.send(json!({"end": number})).await
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
-    use base64::Engine as _;
-    use ring::rand::SystemRandom;
-    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
-    use serde_json::json;
-
-    use super::{Client, SKEW_SECONDS, Session, relay_address, verified};
-    use crate::time::{iso8601_from_unix_millis, wall_millis};
+    use super::relay_address;
 
     /// The request a relay at `listener` hears next, answered `{}`.
     fn hear(listener: std::net::TcpListener) -> std::thread::JoinHandle<std::io::Result<String>> {
@@ -1105,6 +1056,7 @@ mod tests {
                 secret: format!("secret-{home}"),
             },
             home: home.to_owned(),
+            key: None,
             codes: Vec::new(),
         }
     }
@@ -1201,52 +1153,5 @@ mod tests {
         ] {
             assert!(relay_address(refused).is_err(), "{refused}");
         }
-    }
-
-    /// A request is taken once: a copy within the window its signature is
-    /// good for is refused, and one signed further back than that window
-    /// is kept no longer, since its time alone refuses it.
-    #[test]
-    fn a_session_refuses_a_copy_and_keeps_only_what_a_copy_could_pass_for()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "a key")?;
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .map_err(|_| "a key pair")?;
-        // The client's key as it links: its P-256 point in an SPKI.
-        let mut spki = vec![
-            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
-            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-        ];
-        spki.extend_from_slice(pair.public_key().as_ref());
-        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-        let mut session = Session {
-            client: Client {
-                id: "client_a".to_owned(),
-                name: "Brave".to_owned(),
-                key: b64(&spki),
-                person: "person_a".to_owned(),
-                linked_at: iso8601_from_unix_millis(0),
-            },
-            // A request signed twice the window back.
-            ids: BTreeMap::from([("7".to_owned(), wall_millis() - 2 * SKEW_SECONDS * 1_000)]),
-            to_server: tokio::sync::mpsc::channel(1).0,
-            opened: 1,
-        };
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
-        let time = iso8601_from_unix_millis(wall_millis());
-        let signature = pair
-            .sign(&rng, format!("{time}\ns_1\n{body}").as_bytes())
-            .map_err(|_| "a signature")?;
-        let frame =
-            json!({"time": time, "signed_session": "s_1", "signature": b64(signature.as_ref())});
-        verified(&mut session, "s_1", &frame, &body)?;
-        assert_eq!(session.ids.keys().collect::<Vec<_>>(), ["1"]);
-        assert!(
-            verified(&mut session, "s_1", &frame, &body)
-                .is_err_and(|why| why.contains("sent that message before"))
-        );
-        Ok(())
     }
 }

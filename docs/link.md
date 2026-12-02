@@ -3,19 +3,20 @@
 A link is your runx and one client, such as the app in your phone's browser.
 runx serves the client itself, at an address you give it, or a relay carries
 the link when your runx has no address a browser can reach. Either way the
-client speaks the same protocol, and runx verifies every message a client
-sends with the key that client registered when it linked.
+client speaks the same protocol to the same handler in runx, and each session
+is sealed between the client and runx: a relay, a tunnel or a proxy between
+them carries bytes it can't read, change or replay.
 
 ```
 client ──HTTPS──► your tunnel or proxy ──► runx (your machine)    served
 client ──HTTPS──► relay ◄──WebSocket── runx (your machine)         relayed
-  signs each                               verifies each signature,
+  seals each                               opens each message,
   message                                  serves views and commands
 ```
 
-Served, what you see and do passes only through the tunnel or proxy you chose.
-Relayed, runx dials the relay and holds one connection open, so nothing
-listens on your network.
+Served, nothing stands between the client and runx but the tunnel or proxy you
+chose. Relayed, runx dials the relay and holds one connection open, so nothing
+listens on your network, and the relay forwards each request down it.
 
 ## Words
 
@@ -37,13 +38,15 @@ A served link given a new address keeps its clients.
 1. **runx registers with the relay**, the first time it links there:
    `POST {address}/link/homes` answers `{home, secret}`. runx keeps both in
    `<home>/link.json`, readable by its user alone, and authenticates its
-   connection with the secret from then on.
+   connection with the secret from then on. Served, runx mints its own home id
+   and registers nowhere.
 2. **runx mints a code**: twelve characters of Crockford base32 (60 bits),
-   good for ten minutes and one client. It tells the relay the code's SHA-256
-   over its connection, never the code itself, and prints the code.
+   good for ten minutes and one client. With its first code it also makes its
+   link key, ECDSA P-256, kept as PKCS#8 in `<home>/link.json`. It tells the
+   relay the code's SHA-256 over its connection, never the code itself, and
+   prints the code.
 3. **The client makes a key pair**: ECDSA P-256, its private key kept by the
-   browser and never extracted. It sends the relay
-   `POST {address}/link/clients` with:
+   browser and never extracted. It sends `POST {address}/link/clients`:
 
    ```json
    {"code": "sha256:<hex of the code's SHA-256>",
@@ -52,59 +55,95 @@ A served link given a new address keeps its clients.
     "proof": "<base64url HMAC-SHA256 of the SPKI bytes, keyed by the code>"}
    ```
 
-4. **The relay forwards it to the runx that registered that code**, and runx
-   checks the proof against its code. A relay that holds only the code's
-   digest can't make a proof for a key of its own. runx registers the client
-   in `<home>/clients.json` as `{id, name, key, person, linked_at}`, under the
-   home's person, forgets the code, and answers the relay with the client's
-   id, which the relay returns to the client as `{client, home}`.
+4. **runx checks the proof against its code.** A relay that holds only the
+   code's digest can't make a proof for a key of its own. runx registers the
+   client in `<home>/clients.json` as `{id, name, key, person, linked_at}`,
+   under the home's person, forgets the code, and answers:
 
-A second device links the same way, with a new code.
+   ```json
+   {"client": "<its id>", "home": "<the home>",
+    "runx": "<base64url SPKI of runx's link key>",
+    "proof": "<base64url HMAC-SHA256, keyed by the code, over
+               runx-link-1\n{home}\n{client}\n{runx}\n{the client's key}>"}
+   ```
+
+5. **The client checks runx's proof** with the code that was typed, and keeps
+   runx's key with the link. A relay can't swap in a key of its own, since it
+   never held the code.
+
+A second device links the same way, with a new code. A client linked before
+sessions were sealed has no runx key, so it links again once.
 
 ## Sessions
 
-The client speaks MCP to the relay at `{address}/link/mcp`, with the headers:
+The client speaks MCP at `{address}/link/mcp`.
+
+**Opening.** The client makes an ECDH P-256 key pair for the session, its
+private half not extractable, and sends `initialize` as a `POST` with:
 
 - `runx-home`: the home it linked to;
 - `runx-client`: its client id;
+- `runx-seal`: base64url of its session key's uncompressed point;
 - `runx-time`: the time it signed, RFC 3339;
 - `runx-signature`: base64url of the raw 64-byte ECDSA P-256 signature with
-  SHA-256 (WebCrypto's `{name: "ECDSA", hash: "SHA-256"}`) over the bytes
-  `{runx-time}\n{mcp-session-id or ""}\n{body}`.
+  SHA-256, by the key it linked with, over
+  `runx-link-2\n{runx-time}\n{runx-seal}\n{body}`.
 
-A `POST` carries one JSON-RPC message and is answered with that message's
-response. A `GET` holds a server-sent event stream of what runx sends the
-session unasked, such as `notifications/resources/updated`. `DELETE` ends the
-session.
+runx checks the signature and that the time is within a minute of its clock,
+makes its own session key, and answers with:
 
-The relay and runx speak over one WebSocket that runx opens:
-`GET {address}/link/homes/{home}` with `Authorization: Bearer <secret>`.
-Each frame is one JSON object:
+- `mcp-session-id`: the session;
+- `runx-seal`: its session key's point;
+- `runx-seal-signature`: its link key's signature over the transcript
+  `runx-seal-1\n{home}\n{client}\n{session}\n{the client's point}\n{runx's point}`;
+- `runx-seq` and the `initialize` response, sealed as below.
+
+The client checks the signature with the runx key it kept from linking before
+it opens the answer. Both ends derive the session's keys with HKDF-SHA256, the
+ECDH secret as input and the SHA-256 of the transcript as salt: the info
+`runx-seal-1 app` gives the client's AES-256-GCM key, and `runx-seal-1 runx`
+gives runx's. The keys live only in memory: a runx that restarts loses its
+sessions, and the client opens another.
+
+**Sealed messages.** Each later request carries `mcp-session-id`, `runx-home`
+and `runx-seq: n`, a number from 1 the client never uses twice in a session.
+It's sealed under the client's key, its nonce four zero bytes and then `n` as
+eight bytes big-endian, its additional data `{METHOD} /link/mcp {session}`:
+
+- a `POST`'s body is one JSON-RPC message, sealed, in base64url;
+- a `GET`, which holds a server-sent event stream of what runx sends the
+  session unasked, and a `DELETE`, which ends the session, seal an empty body
+  and carry it in `runx-sealed`.
+
+runx refuses a number the session has used, a message that doesn't open, and
+one sealed for another session. Its own answers and stream events are sealed
+under its key with its own numbers: an answer gives its number in `runx-seq`,
+with the additional data `answer /link/mcp {session}`, and an event gives it
+as the event's `id`, with `event /link/mcp {session}`. The body, or the
+event's data, is the sealed bytes in base64url.
+
+runx serves each session its own MCP server, the same views and commands the
+always-on's port serves, as the client's person.
+
+## The relay
+
+runx opens one WebSocket to its relay: `GET {address}/link/homes/{home}` with
+`Authorization: Bearer <secret>`. The relay forwards each link request for the
+home down it, and streams runx's answer back. It understands no session. Each
+frame is one JSON object:
 
 | From | Frame | Meaning |
 |---|---|---|
 | runx | `{"code": "sha256:…", "until": "<time>"}` | A code waits for its client until then |
-| relay | `{"link": "<id>", "code": "sha256:…", "name", "key", "proof"}` | A client asks to link |
-| runx | `{"linked": "<id>", "client": "<client id>"}` or `{"refused": "<id>", "why": "…"}` | runx's answer |
-| relay | `{"open": "<session>", "client": "<client id>"}` | A client opened a session |
-| relay | `{"session": "<session>", "signed_session": "<session or \"\">", "time", "signature", "body": "<the POST body, exactly as sent>"}` | A client's message: the bytes it signed, and the session it signed them under |
-| runx | `{"session": "<session>", "message": {…}}` | runx's response or notification |
-| either | `{"close": "<session>"}` | The session ended |
-| runx | `{"attention": [{"notice": "sha256:…", "kind": "waits" \| "proposal" \| "failing"}]}` | What waits on the person now, across the home's workspaces, so a browser that isn't open can be told. Sent on each new connection and whenever it changes |
+| relay | `{"request": n, "method", "path", "headers", "body"}` | A request for this home. `headers` holds only `content-type`, `mcp-session-id` and `runx-*`; `body` is base64url |
+| runx | `{"response": n, "status", "headers", "body"}` | Its whole answer |
+| runx | `{"response": n, "status", "headers", "stream": true}`, then `{"data": n, "body"}`…, then `{"end": n}` | A streamed answer |
+| relay | `{"cancel": n}` | The client went away |
 
-The relay forwards a message's body as the bytes it received, never
-parsed and written again, so runx checks exactly what the client signed. A
-client signs its first message, `initialize`, before any session exists, so
-under the session `""`; the relay then opens the session and forwards it with
-`signed_session` empty. Every later message is signed under its session.
-
-runx serves each session its own MCP server, the same views and commands the
-always-on's port serves, as the client's person. It checks every message
-before serving it: the client is linked; its signature verifies over
-`{time}\n{signed_session}\n{body}`; `signed_session` is the session, or empty
-for an `initialize`; its time is within a minute of runx's clock; and the
-session hasn't sent that JSON-RPC id before. A message that fails is answered
-with an error saying which, and served nothing.
+The relay forwards `POST /link/clients`, routed by the body's `code` to the
+home waiting on it, and `/link/mcp`, routed by `runx-home`. It keeps each
+home's id and its secret's digest, and the codes waiting, by digest and
+expiry.
 
 ## Served by runx
 
@@ -117,52 +156,47 @@ That address serves only what a browser needs:
 | `/app/` | The app, from the `app` folder beside the runx binary. It writes its own content policy, connecting only to its own origin, and no other site may frame it |
 | `/link/clients` | Linking, as above |
 | `/link/mcp` | Sessions, as above |
-| `/link/notify…` | Notifications, as below |
 | `/health` | `{"status": "ok"}` |
 
-runx keeps `{serve, home, codes}` in `<home>/link.json`. It mints its home id
-the first time, as a relay would, and registers nowhere. A client links and
-speaks exactly as it would through a relay, so the app is the same either way:
-runx answers `/link/clients` from its own codes and `/link/mcp` from its own
-sessions. What a relay checks for a session itself, the stream a `GET` holds
-and a `DELETE`, runx checks the same way, by the words below.
+The same handler answers a served request and a relayed one.
 
 ## Notifications
 
 A linked browser can be told what waits on the person while the app is closed.
-Each request is signed by a linked client, with the key it linked with, over
-`runx-cloud\n{runx-time}\n{METHOD} {path}\n{body}`, whose first line is no MCP
-message's, so neither can be taken for the other. A session's `GET` and
-`DELETE` are signed the same way, with the session as the body.
+It asks in its session, with JSON-RPC methods runx's link answers before the
+session's MCP server sees them:
 
-| Request | What it does |
+| Method | What it does |
 |---|---|
-| `GET /link/notify` | The push key browsers subscribe with, the person's choices, and each browser told |
-| `POST /link/notify/push` | `{endpoint, keys: {p256dh, auth}}`: this browser is told, at most 16 a home. Its endpoint is a browser's push service |
-| `DELETE /link/notify/push` | This browser is told no more |
-| `POST /link/notify/choices` | `{waits?, failing?}`: what the person is told of |
-| `POST /link/notify/shown` | `{notices: ["sha256:…"]}`: what the app drew while visible, never told |
-| `POST /link/notify/test` | A test to every browser told, at most every ten seconds |
+| `runx/notify/read` | The push key browsers subscribe with, the person's choices, and each browser told |
+| `runx/notify/push` | `{endpoint, keys: {p256dh, auth}}`: this browser is told, at most 16 a home. Its endpoint is a browser's push service |
+| `runx/notify/unpush` | This browser is told no more |
+| `runx/notify/choices` | `{waits?, failing?}`: what the person is told of |
+| `runx/notify/shown` | `{notices: ["sha256:…"]}`: what the app drew while visible, never told |
+| `runx/notify/test` | A test to every browser told, at most every ten seconds |
+
+A refusal is a JSON-RPC error whose `data.code` says which, such as
+`notify_choices_invalid`.
 
 A notice that comes to wait starts a two-minute hold, so an open app shows it
 first and a burst goes as one. When the hold ends, what still waits, wasn't told
 and wasn't shown goes to each browser as one notification that counts what waits
 and what's failing and names none of it. Each notice is told once.
 
-Served, runx keeps all of this in `<home>/link-notify.json`: its push key pair,
-made in the home, each browser's subscription, the person's choices and what
-each notice was told. It sends each push itself, encrypted to the browser
-(RFC 8291) and signed with its own key (RFC 8292), only to a browser's push
-service at a public address. Relayed, the relay keeps it and pushes, told by
-`attention`.
+runx keeps all of this in `<home>/link-notify.json`: its push key pair, made in
+the home, each browser's subscription, the person's choices and what each
+notice was told. It sends each push itself, served or relayed, encrypted to
+the browser (RFC 8291) and signed with its own key (RFC 8292), only to a
+browser's push service at a public address.
 
 ## What a relay can and can't do
 
-A relay sees what passes through it: views and commands, under TLS between
-each party and the relay. Unasked, it learns only what `attention` says:
-how many things wait on the person, of which kind, and when that changes.
-Each is an opaque id, the same one Today's item carries, and nothing of its
-workspace, loop, run or words. It can drop or delay a message, but it can't forge
-one, change one, or replay one, since each is signed by a key only the client
-holds. Encrypting views end to end, so a relay sees only ciphertext, comes
-before anyone but runx's makers uses it.
+A relay sees which home a request is for, when requests arrive and how large
+they are, the code digests runx tells it, and the `initialize` messages, which
+carry the client's name and capabilities and none of the person's data. It
+can't read a view, a command or a notification, forge a message or replay one.
+It can drop or delay one.
+
+The app a relay serves is the code the browser runs, so a relay serving a
+changed app could read what that app shows. The app can also be opened from
+your own runx, at the address it serves.

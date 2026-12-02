@@ -1104,8 +1104,8 @@ struct Attention {
 
 /// Each ring, however many came while it read, has it read the day across
 /// what runx serves again, and give the link what it finds while the link
-/// has someone to tell: the link tells its relay, or the browsers it serves,
-/// only when that changed. Why it couldn't is said once for each reason.
+/// has someone to tell: the link tells its browsers, served or relayed, only
+/// when that changed. Why it couldn't is said once for each reason.
 fn attender(home: WorkspaceEnv, link: runx_runtime::link::LinkHolder) -> Attention {
     let (ring, rung) = std::sync::mpsc::channel::<()>();
     let deadline = Arc::new(Mutex::new(None));
@@ -1259,8 +1259,8 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
     // its coming on.
     watch.serve(&stores);
     recover_runs(workspace, &bell);
-    // The link: the relay's connection, held while runx is on, and a session
-    // of the port's control server for each linked client's.
+    // The link: served, or the relay's connection, held while runx is on, and
+    // a session of the port's control server for each linked client's.
     let link = {
         let home = workspace.clone();
         runx_runtime::link::hold(

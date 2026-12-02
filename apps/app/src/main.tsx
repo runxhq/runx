@@ -7,10 +7,11 @@ import "./app.css";
 import "@preact/signals";
 import { render } from "preact";
 
-import { cloudTeller, createNotify, type Teller } from "./notify/cloud.js";
+import { createNotify, runxTeller, type Teller } from "./notify/teller.js";
 import { createPush } from "./notify/push.js";
-import { forgetLink, readLink, relaySigned, signed, type Link } from "./runx/link.js";
+import { forgetLink, readLink, type Link } from "./runx/link.js";
 import { mcpSource } from "./runx/mcp.js";
+import { sealed } from "./runx/seal.js";
 import type { Source } from "./runx/source.js";
 import { createClock, createDay, createCommands, createTools, type App, type Fixtures, type Linked } from "./store/app.js";
 import { indexedCache, memoryCache, type ViewCache } from "./store/cache.js";
@@ -45,10 +46,8 @@ async function start(source: Source, teller: Teller, cache: ViewCache, scope: st
 
 function drawRunx(made: Link) {
   const scope = `link:${made.home}:${made.client}`, cache = indexedCache(__BUILD__);
-  const endpoint = `${made.relay}/link/mcp`;
-  const sign = (body: string | null, session: string) =>
-    body === null ? relaySigned(made, "GET", new URL(endpoint).pathname, session) : signed(made, body, session);
-  void start(mcpSource(endpoint, { sign }), cloudTeller(made), cache, scope, {
+  const source = mcpSource(`${made.relay}/link/mcp`, { fetch: sealed(made) });
+  void start(source, runxTeller(source.ask), cache, scope, {
     here: made.client,
     linked: {
       client: made.client,

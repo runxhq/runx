@@ -158,7 +158,7 @@ function useSeen(today: TodayView) {
   return ref;
 }
 
-/** Tells Cloud each notice Today draws while the page is in sight, so nothing the person has seen here is pushed to them. */
+/** Tells runx each notice Today draws while the page is in sight, so nothing the person has seen here is pushed to them. */
 function useShown(items: readonly Listed[]) {
   const { notify } = useApp(), notices = [...new Set(items.flatMap(noticesOf))].join(" ");
   useEffect(() => {

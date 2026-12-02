@@ -6,7 +6,8 @@
 
    It keeps itself connected: a session runx no longer knows is begun again,
    with every subscription renewed and every watched view read again, and how
-   the way to runx stands is said to whoever listens, in the relay's words. */
+   the way to runx stands is said to whoever listens, in the relay's words.
+   Over a link, the fetch it's given seals each session (seal.ts). */
 import type { Args, Executed, LinkState, Source, Tool, ToolSpec } from "./source.js";
 import { Refused } from "./source.js";
 
@@ -22,9 +23,10 @@ const QUIET_MS = 45_000;
 /** What a relay's coded refusal says about the way to runx; anything else is runx's own answer. */
 const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked" };
 
-/** `sign` gives a linked client's headers for a message's exact body and its session ("" before one). */
-/** `sign` signs a message's body for runx, or, given none, the session's stream for the relay, which answers it itself. */
-export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (body: string | null, session: string) => Promise<Record<string, string>> } = {}): Source {
+/** A source on runx's MCP, which can also ask a method of its own: the link's notifications. */
+export type McpSource = Source & { ask(method: string, params: object): Promise<any> };
+
+export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): McpSource {
   const send = options.fetch ?? fetch.bind(globalThis);
   let session: string | null = null;
   let ready: Promise<void> | null = null;
@@ -47,12 +49,11 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (bo
   function everyView() { for (const set of watchers.values()) for (const moved of set) queueMicrotask(moved); }
   function forgetSession() { session = null; ready = null; }
 
-  const headers = async (body: string | null): Promise<Record<string, string>> => ({
+  const headers = (body: string | null): Record<string, string> => ({
     ...(body != null ? { "content-type": "application/json" } : {}),
     accept: body != null ? "application/json, text/event-stream" : "text/event-stream",
     "mcp-protocol-version": PROTOCOL,
     ...(session ? { "mcp-session-id": session } : {}),
-    ...(options.sign ? await options.sign(body, session ?? "") : {}),
   });
   /** A session the far end no longer knows: it's begun again once. */
   class Gone extends Error {}
@@ -114,7 +115,7 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (bo
 
   async function post(message: Message): Promise<Message | null> {
     const body = JSON.stringify(message);
-    const response = await reach({ method: "POST", headers: await headers(body), body });
+    const response = await reach({ method: "POST", headers: headers(body), body });
     // runx no longer knows the session: it's begun again. A new session closed at once is a client runx doesn't know.
     if (session && (response.status === 404 || (response.status === 410 && message.method !== "initialize"))) { forgetSession(); throw new Gone(); }
     if (!response.ok && response.status !== 202) throw await refusal(response);
@@ -158,7 +159,7 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (bo
       for (let wait = 1000; !stop.signal.aborted; wait = Math.min(wait * 2, 30000)) {
         try {
           await begin();
-          const response = await reach({ method: "GET", headers: await headers(null), signal: stop.signal });
+          const response = await reach({ method: "GET", headers: headers(null), signal: stop.signal });
           if (response.status === 404 || response.status === 410) { forgetSession(); wait = 500; }
           else if (!response.ok) await refusal(response);
           else {
@@ -177,6 +178,7 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (bo
 
   return {
     kind: "runx",
+    ask: (method, params) => request(method, params),
     async read<T>(uri: string): Promise<readonly T[]> {
       const result = await request("resources/read", { uri });
       return ((result?.contents ?? []) as { text?: string }[]).map((content) => {

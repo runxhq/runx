@@ -10,7 +10,7 @@ import { uri, type Connector, type ConnectorsView, type LoopsView, type LoopSumm
 import { TALK, knowConnectorTitles } from "../ui/labels.js";
 import { loopHref } from "../ui/runs.js";
 import { dayAfter, dayStart, instant } from "../ui/time.js";
-import type { Notify } from "../notify/cloud.js";
+import type { Notify } from "../notify/teller.js";
 import type { Push } from "../notify/push.js";
 import type { Schema } from "../forms/schema.js";
 import type { ViewStore } from "./views.js";
@@ -36,7 +36,7 @@ export type App = {
   /** Where the person's day is read: Today's address for the day `now` falls in. */
   readonly day: ReadonlySignal<string>;
   readonly push: Push;
-  /** What Cloud tells the person, and where. */
+  /** What runx tells the person, and where. */
   readonly notify: Notify;
   /** Each command's schema, by name, as runx serves it. */
   readonly tools: ReadonlySignal<ReadonlyMap<string, Schema>>;

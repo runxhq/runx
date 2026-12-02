@@ -1,4 +1,4 @@
-//! What a served link tells the person while the app is closed
+//! What the link tells the person while the app is closed
 //! (`docs/link.md`, "Notifications"): the home's push key, each linked
 //! browser's subscription, the person's choices and what each notice was
 //! told, kept in `<home>/link-notify.json`. A notice that comes to wait
@@ -91,23 +91,21 @@ struct Told {
     shown: Option<String>,
 }
 
-/// A refusal, as a route answers it: its status, code and words.
+/// A refusal, as a notification method answers it: its code and words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refused {
-    pub(crate) status: u16,
     pub(crate) code: &'static str,
     pub(crate) message: String,
 }
 
-fn refused(status: u16, code: &'static str, message: impl Into<String>) -> Refused {
+fn refused(code: &'static str, message: impl Into<String>) -> Refused {
     Refused {
-        status,
         code,
         message: message.into(),
     }
 }
 
-/// The served link's notifier: the home's file, the set that waits now, and
+/// The link's notifier: the home's file, the set that waits now, and
 /// the hold, if one is running. Its work goes one step after another, so
 /// what was told is never read and written by two at once.
 pub(crate) struct Notifier {
@@ -290,7 +288,7 @@ impl Notifier {
         Ok(results)
     }
 
-    /// `GET /link/notify`: the push key, the person's choices, and each
+    /// `runx/notify/read`: the push key, the person's choices, and each
     /// browser told, by its client's name.
     pub(crate) async fn view(&self, clients: &[Client]) -> Result<Value, String> {
         let _working = self.work.lock().await;
@@ -315,7 +313,7 @@ impl Notifier {
         Ok(json!({"key": key, "on": kept.on, "browsers": browsers}))
     }
 
-    /// `POST /link/notify/push`: `client`'s browser is told, by the
+    /// `runx/notify/push`: `client`'s browser is told, by the
     /// subscription in `body`.
     pub(crate) async fn subscribe(
         self: &Arc<Self>,
@@ -337,14 +335,12 @@ impl Notifier {
             keys.get("auth").and_then(text),
         ) else {
             return Ok(Err(refused(
-                400,
                 "notify_subscription_invalid",
                 "a subscription is {endpoint, keys: {p256dh, auth}}, its endpoint https",
             )));
         };
         if !is_push_service(&endpoint) {
             return Ok(Err(refused(
-                400,
                 "notify_endpoint_unknown",
                 "a subscription's endpoint is a browser's push service",
             )));
@@ -356,7 +352,6 @@ impl Notifier {
                 && !kept.browsers.iter().any(|browser| browser.client == client)
             {
                 return Ok(Err(refused(
-                    409,
                     "notify_subscriptions_full",
                     format!(
                         "a runx's notifications reach at most {BROWSERS_EACH} browsers: turn one off first"
@@ -388,7 +383,7 @@ impl Notifier {
         Ok(Ok(()))
     }
 
-    /// `DELETE /link/notify/push`: `client`'s browser is told no more.
+    /// `runx/notify/unpush`: `client`'s browser is told no more.
     pub(crate) async fn unsubscribe(&self, client: &str) -> Result<(), String> {
         let _working = self.work.lock().await;
         let mut kept = self.kept()?;
@@ -396,12 +391,11 @@ impl Notifier {
         write(&self.path, &kept)
     }
 
-    /// `POST /link/notify/choices`: what the person is told of, as `body`
+    /// `runx/notify/choices`: what the person is told of, as `body`
     /// changes it.
     pub(crate) async fn choose(&self, body: &Value) -> Result<Result<Value, Refused>, String> {
         let invalid = || {
             refused(
-                400,
                 "notify_choices_invalid",
                 "choices are {waits?, failing?}, each true or false",
             )
@@ -428,7 +422,7 @@ impl Notifier {
         Ok(Ok(json!({"on": kept.on})))
     }
 
-    /// `POST /link/notify/shown`: notices the app drew while visible, which
+    /// `runx/notify/shown`: notices the app drew while visible, which
     /// are never told.
     pub(crate) async fn shown(&self, body: &Value) -> Result<Result<(), Refused>, String> {
         let notices = body
@@ -443,7 +437,6 @@ impl Notifier {
             });
         let Some(notices) = notices else {
             return Ok(Err(refused(
-                400,
                 "notify_shown_invalid",
                 format!("shown is {{notices: [\"sha256:…\"]}}, at most {SHOWN_MOST}"),
             )));
@@ -462,7 +455,7 @@ impl Notifier {
         Ok(Ok(()))
     }
 
-    /// `POST /link/notify/test`: a test to every browser told, at most every
+    /// `runx/notify/test`: a test to every browser told, at most every
     /// ten seconds, and how each went.
     pub(crate) async fn test(&self) -> Result<Result<Value, Refused>, String> {
         let now = wall_millis();
@@ -472,7 +465,6 @@ impl Notifier {
             .is_some_and(|tested| now - tested < TEST_EVERY_MILLIS)
         {
             return Ok(Err(refused(
-                429,
                 "notify_test_too_soon",
                 "a test was sent a moment ago: wait a few seconds",
             )));
@@ -481,7 +473,6 @@ impl Notifier {
         let mut kept = self.kept()?;
         if kept.browsers.is_empty() {
             return Ok(Err(refused(
-                409,
                 "notify_nowhere",
                 "no browser of this runx takes notifications: turn them on first",
             )));

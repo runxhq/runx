@@ -1,7 +1,7 @@
 /* Push, on this browser's side: whether it can, whether the person let it,
-   and its subscription, made with Cloud's key, so Cloud alone can push to it.
-   The subscription goes to Cloud (notify/cloud.ts), which tells this browser
-   when something new waits on the person (cloud/plans/notifications.md). */
+   and its subscription, made with runx's key, so that runx alone can push to
+   it. The subscription goes to runx (notify/teller.ts), which tells this
+   browser when something new waits on the person (runx docs/link.md). */
 import { signal, type ReadonlySignal } from "@preact/signals";
 
 /** What this browser can do: push nowhere, push but the person said no, or push, subscribed or not. */
@@ -11,9 +11,9 @@ export type Push = {
   readonly state: ReadonlySignal<PushState>;
   /** The subscription's endpoint, when there is one. */
   readonly endpoint: ReadonlySignal<string | null>;
-  /** Asks the person, then subscribes with Cloud's key and hands Cloud the subscription. */
+  /** Asks the person, then subscribes with runx's key and hands runx the subscription. */
   enable(key: string, give: (subscription: { endpoint: string; keys: { p256dh: string; auth: string } }) => Promise<unknown>): Promise<void>;
-  /** Tells Cloud to stop, then drops the subscription. */
+  /** Tells runx to stop, then drops the subscription. */
   disable(take: () => Promise<unknown>): Promise<void>;
 };
 

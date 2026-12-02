@@ -2,7 +2,7 @@
    connections and the clients linked to it. */
 import { useEffect, useState } from "preact/hooks";
 
-import type { Delivery } from "../notify/cloud.js";
+import type { Delivery } from "../notify/teller.js";
 import { useApp, useCore } from "../store/app.js";
 import type { SettingsView } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
@@ -39,17 +39,13 @@ const Last = ({ last }: { readonly last?: Delivery }) => {
 /** Where push can't reach on iPhone and iPad: a page that isn't on the Home Screen. */
 const APPLE_MOBILE = typeof navigator !== "undefined" && /iPhone|iPad/.test(navigator.userAgent);
 
-/** What Cloud tells the person, and where: this browser, the others, what about, and email. */
+/** What runx tells the person, and where: this browser, the others, what about, and email. */
 function Notifications() {
-  const { push, notify, here, now, linked } = useApp(), n = notify.view.value;
+  const { push, notify, here, now } = useApp(), n = notify.view.value;
   const [said, setSaid] = useState<{ readonly text: string; readonly bad: boolean } | null>(null), [busy, setBusy] = useState(false);
   useEffect(() => { void notify.read(); }, [notify]);
   const box = (rows: preact.ComponentChildren) => <section><h2>Notifications</h2><div class="box">{rows}</div></section>;
-  // A browser linked before its relay kept keys for notifying is linked again: said as what to do, with the way there.
-  if (!n && notify.relink.value && linked) return box(<div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>It was linked before this relay sent notifications. Link it again to turn them on here.</em></span><Btn onClick={linked.relink}>Link again</Btn></div>);
-  if (!notify.offered.value) return box(<div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>This relay doesn't send notifications</em></span></div>);
   if (!n) return box(<div class="srow"><em class={notify.error.value ? "bad" : ""}>{notify.error.value ?? "…"}</em></div>);
-  if (!n.key) return box(<div class="srow"><em>This relay doesn't send notifications</em></div>);
   const key = n.key, mine = n.browsers.find((b) => b.client === here), state = push.state.value, on = state === "on" && !!mine;
   const others = n.browsers.filter((b) => b.client !== here);
   const doing = async (work: () => Promise<string | void>) => {
@@ -63,7 +59,7 @@ function Notifications() {
     return [tested.sent ? `sent to ${tested.sent} browser${tested.sent > 1 ? "s" : ""}` : null, ...tested.failed.map((f) => `${n.browsers.find((b) => b.client === f.client)?.name ?? f.client} failed: ${f.why}`)].filter(Boolean).join(" · ");
   });
   const words = state === "unsupported" ? (APPLE_MOBILE ? "On iPhone and iPad, add runx to the Home Screen and turn this on there" : "This browser can't take notifications")
-    : state === "denied" ? "Blocked for this site in the browser's settings" : on ? `on since ${when(instant(mine!.since), now.value)}` : state === "on" ? "Cloud doesn't know this browser yet: turn it on again" : "";
+    : state === "denied" ? "Blocked for this site in the browser's settings" : on ? `on since ${when(instant(mine!.since), now.value)}` : state === "on" ? "runx doesn't know this browser yet: turn it on again" : "";
   return box([
     <div class="srow"><Icon name="message" /><span class="grow"><b>This browser</b><em>{words}</em>{mine && <Last last={mine.last} />}</span><Toggle on={on} label="Notifications in this browser" disabled={busy || state === "unsupported" || state === "denied"} onClick={() => void togglePush()} /></div>,
     others.map((b) => <div class="srow"><Icon name="key" /><span class="grow"><b>{b.name}</b><em>{`on since ${when(instant(b.since), now.value)}`}</em><Last last={b.last} /></span></div>),

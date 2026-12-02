@@ -63,25 +63,22 @@ describe("runx's updates over MCP", () => {
 });
 
 describe("runx over a link", () => {
-  it("signs each request over its exact body and session, and begins again when the relay forgets its session", async () => {
-    const signedOver: [string, string][] = [];
+  it("begins again when runx forgets its session", async () => {
     let forget = true;
     const sessions: (string | null)[] = [];
     const fetch = (async (_url: string, init: RequestInit) => {
       const headers = new Headers(init.headers);
       const message = JSON.parse(String(init.body));
       sessions.push(headers.get("mcp-session-id"));
-      expect(headers.get("runx-signature")).toBe(`sig:${headers.get("mcp-session-id") ?? ""}:${String(init.body).length}`);
       if (message.method === "resources/read" && forget) { forget = false; return new Response(JSON.stringify({ code: "link_session_unknown", error: "no such session" }), { status: 404 }); }
       if (message.id == null) return new Response(null, { status: 202 });
       const result = message.method === "initialize" ? {} : { contents: [{ uri: "runx://today", text: "{}" }] };
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }), { headers: { "content-type": "application/json", "mcp-session-id": `s-${sessions.filter((s) => s === null).length}` } });
     }) as typeof globalThis.fetch;
-    const source = mcpSource("https://relay.example/link/mcp", { fetch, sign: async (body, session) => { signedOver.push([session, body ?? ""]); return { "runx-signature": `sig:${session}:${(body ?? "").length}` }; } });
+    const source = mcpSource("https://relay.example/link/mcp", { fetch });
 
     expect((await source.read("runx://today"))[0]).toEqual({});
     expect(sessions).toEqual([null, "s-1", "s-1", null, "s-2", "s-2"]);
-    expect(signedOver[0]).toEqual(["", expect.stringContaining('"method":"initialize"')]);
   });
 });
 

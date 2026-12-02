@@ -1,10 +1,12 @@
 /* The app's side of the link (runx docs/link.md): the code runx printed, a key
    pair the browser keeps and never lets out, the proof that the key is the
-   one the code was typed with, and a signature on every message, so a relay
-   can carry the app's MCP to a person's runx without being able to forge it. */
+   one the code was typed with, and runx's proof in turn that the key it
+   answers with is its own. Each session is then sealed between the app and
+   that runx (seal.ts), so a relay can carry it without reading or forging it. */
 
-/** A link, as the app keeps it: where the relay is, the home it reached, the client runx named it, and its keys. */
-export type Link = { readonly relay: string; readonly home: string; readonly client: string; readonly keys: CryptoKeyPair };
+/** A link, as the app keeps it: where the relay is, the home it reached, the client runx named it, its keys, and
+    runx's link key (base64url SPKI), which signs each session runx opens. */
+export type Link = { readonly relay: string; readonly home: string; readonly client: string; readonly keys: CryptoKeyPair; readonly runx: string };
 
 const CROCKFORD = /^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{12}$/;
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -33,32 +35,26 @@ export async function linkRequest(code: string, name: string, keys: CryptoKeyPai
   };
 }
 
-/** Links to the runx waiting on `code` through the relay at `relay`; its refusal is thrown in its words. */
+/** runx's proof, keyed by the code, that `runx` is the key of the runx that printed it. */
+export async function runxProof(code: string, home: string, client: string, runx: string, key: string): Promise<string> {
+  const hmac = await crypto.subtle.importKey("raw", bytes(code), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return base64url(await crypto.subtle.sign("HMAC", hmac, bytes(`runx-link-1\n${home}\n${client}\n${runx}\n${key}`)));
+}
+
+/** Links to the runx waiting on `code` through the relay at `relay`, once runx proves its key with the code; a refusal
+    is thrown in its words. */
 export async function link(relay: string, typed: string, name: string, options: { readonly fetch?: typeof fetch; readonly keys?: CryptoKeyPair } = {}): Promise<Link> {
   const code = readCode(typed);
   if (!code) throw new Error("A code is twelve letters and digits, as runx link prints it.");
   const keys = options.keys ?? await makeKeys();
-  const response = await (options.fetch ?? fetch)(`${relay}/link/clients`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(await linkRequest(code, name, keys)) });
-  const body = await response.json().catch(() => ({})) as { client?: string; home?: string; error?: string };
+  const asked = await linkRequest(code, name, keys);
+  const response = await (options.fetch ?? fetch)(`${relay}/link/clients`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(asked) });
+  const body = await response.json().catch(() => ({})) as { client?: string; home?: string; runx?: string; proof?: string; error?: string };
   if (!response.ok || !body.client || !body.home) throw new Error(body.error ?? `the relay answered ${response.status}`);
-  return { relay, home: body.home, client: body.client, keys };
-}
-
-/** The headers a linked client sends with a message: its home, its client id, when it signed, and the signature
-    (ECDSA P-256 with SHA-256, as r and s, base64url) over `{time}\n{session}\n{body}`. */
-export async function signed(link: Link, body: string, session: string, time = new Date()): Promise<Record<string, string>> {
-  const at = time.toISOString();
-  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, bytes(`${at}\n${session}\n${body}`));
-  return { "runx-home": link.home, "runx-client": link.client, "runx-time": at, "runx-signature": base64url(signature) };
-}
-
-/** The headers a linked client sends with a request the relay answers itself, never runx: signed over
-    `runx-cloud\n{time}\n{METHOD} {path}\n{body}`, a first line no MCP message has, so neither is ever taken for the
-    other. A session's stream signs its session as its body. */
-export async function relaySigned(link: Link, method: string, path: string, body: string, time = new Date()): Promise<Record<string, string>> {
-  const at = time.toISOString();
-  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, bytes(`runx-cloud\n${at}\n${method.toUpperCase()} ${path}\n${body}`));
-  return { "runx-home": link.home, "runx-client": link.client, "runx-time": at, "runx-signature": base64url(signature) };
+  if (!body.runx || body.proof !== await runxProof(code, body.home, body.client, body.runx, asked.key)) {
+    throw new Error("runx's answer doesn't prove its key with this code, so this browser didn't link: run runx link for a new code.");
+  }
+  return { relay, home: body.home, client: body.client, keys, runx: body.runx };
 }
 
 /* The link is kept in the browser's IndexedDB, which holds a key pair as it
@@ -83,6 +79,7 @@ async function inStore<T>(mode: IDBTransactionMode, act: (store: IDBObjectStore)
     });
   } finally { db.close(); }
 }
-export const readLink = () => inStore<Link | undefined>("readonly", (store) => store.get(KEY)).catch(() => undefined);
+/** The kept link. One made before sessions were sealed has no runx key, so the browser links again once. */
+export const readLink = () => inStore<Link | undefined>("readonly", (store) => store.get(KEY)).then((kept) => kept?.runx ? kept : undefined).catch(() => undefined);
 export const keepLink = (link: Link) => inStore("readwrite", (store) => store.put(link, KEY));
 export const forgetLink = () => inStore("readwrite", (store) => store.delete(KEY));

@@ -1,7 +1,7 @@
-/* Cloud's notify routes as the fixtures answer them: a push key, the person's
+/* runx's notifications as the fixtures answer them: a push key, the person's
    choices and the browsers told, held for the page's life, each browser named
    as runx names its client. */
-import type { Choices, NotifyView, Teller } from "../notify/cloud.js";
+import type { Choices, NotifyView, Teller } from "../notify/teller.js";
 import type { Source } from "../runx/source.js";
 import { uri, type SettingsView } from "../runx/views.js";
 

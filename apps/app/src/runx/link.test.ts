@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { base64url, link, linkRequest, makeKeys, readCode, signed } from "./link.js";
+import { base64url, link, linkRequest, makeKeys, readCode, runxProof } from "./link.js";
 
 const b64 = (text: string) => Buffer.from(text, "base64url");
 
@@ -26,30 +26,24 @@ describe("the app's side of the link", () => {
     await expect(crypto.subtle.exportKey("pkcs8", keys.privateKey)).rejects.toThrow();
   });
 
-  it("signs each message over its time, its session and its body, so the key's holder alone could", async () => {
-    const keys = await makeKeys();
-    const linked = { relay: "https://runx.ai", home: "h_1", client: "c_1", keys };
-    const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`;
-    const headers = await signed(linked, body, "", new Date("2026-11-20T01:00:00.000Z"));
+  it("links through the relay once runx proves its key with the code, and says a refusal in runx's words", async () => {
+    const asked: { key: string }[] = [];
+    const relay = (status: number, answer: (key: string) => Promise<object>) => (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      asked.push(body);
+      return new Response(JSON.stringify(await answer(body.key)), { status });
+    }) as typeof fetch;
+    const proved = (code: string) => async (key: string) => ({ client: "c_1", home: "h_1", runx: "runx-key", proof: await runxProof(code, "h_1", "c_1", "runx-key", key) });
 
-    expect(headers).toMatchObject({ "runx-home": "h_1", "runx-client": "c_1", "runx-time": "2026-11-20T01:00:00.000Z" });
-    const signature = b64(headers["runx-signature"]);
-    expect(signature).toHaveLength(64);
-    const verify = (text: string) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, keys.publicKey, signature, new TextEncoder().encode(text));
-    expect(await verify(`2026-11-20T01:00:00.000Z\n\n${body}`)).toBe(true);
-    expect(await verify(`2026-11-20T01:00:00.000Z\ns_1\n${body}`)).toBe(false);
-  });
-
-  it("links through the relay, and says runx's refusal in its words", async () => {
-    const asked: unknown[] = [];
-    const relay = (status: number, answer: object) => (async (_url: string, init: RequestInit) => { asked.push(JSON.parse(String(init.body))); return new Response(JSON.stringify(answer), { status }); }) as typeof fetch;
-
-    const linked = await link("http://relay", "abcd 1234 efgh", "Firefox", { fetch: relay(200, { client: "c_1", home: "h_1" }) });
-    expect(linked).toMatchObject({ relay: "http://relay", home: "h_1", client: "c_1" });
+    const linked = await link("http://relay", "abcd 1234 efgh", "Firefox", { fetch: relay(200, proved("ABCD1234EFGH")) });
+    expect(linked).toMatchObject({ relay: "http://relay", home: "h_1", client: "c_1", runx: "runx-key" });
     expect(asked[0]).toMatchObject({ name: "Firefox", code: expect.stringMatching(/^sha256:/) });
+    // runx's proof is keyed by the code: a relay that only held its digest couldn't make one, so its key isn't taken.
+    await expect(link("http://relay", "ABCD1234EFGH", "Firefox", { fetch: relay(200, proved("ABCD1234EFGJ")) })).rejects.toThrow("doesn't prove its key");
+    await expect(link("http://relay", "ABCD1234EFGH", "Firefox", { fetch: relay(200, async () => ({ client: "c_1", home: "h_1" })) })).rejects.toThrow("doesn't prove its key");
 
-    await expect(link("http://relay", "ABCD1234EFGH", "Firefox", { fetch: relay(403, { code: "link_refused", error: "the proof doesn't match the code" }) })).rejects.toThrow("the proof doesn't match the code");
-    await expect(link("http://relay", "nope", "Firefox", { fetch: relay(200, {}) })).rejects.toThrow("twelve letters and digits");
+    await expect(link("http://relay", "ABCD1234EFGH", "Firefox", { fetch: relay(403, async () => ({ code: "link_refused", error: "the proof doesn't match the code" })) })).rejects.toThrow("the proof doesn't match the code");
+    await expect(link("http://relay", "nope", "Firefox", { fetch: relay(200, async () => ({})) })).rejects.toThrow("twelve letters and digits");
     expect(base64url(new Uint8Array([251, 255]).buffer)).toBe("-_8");
   });
 });

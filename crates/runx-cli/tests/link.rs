@@ -1,18 +1,20 @@
-//! The link (`docs/link.md`), against a relay of the test's own: `runx
-//! link` registers and prints a code, a client proves its key with it, and
-//! the person's signed answer reaches the run; a message the client didn't
-//! sign, or sent before, is refused. While linked, the home tells its
-//! relay what waits on the person, by notice id and kind alone.
+//! The link (`docs/link.md`), as a client speaks it: `runx link` registers
+//! with a relay of the test's own and prints a code, a client proves its key
+//! with it and checks runx's proof in turn, and each session is sealed
+//! between the client and runx. The relay carries each request down runx's
+//! connection as a frame, and hears nothing else: no message it could read,
+//! and nothing of what waits on the person. A message tampered with, or sent
+//! again, is refused.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::rc::Rc;
 
-use base64::Engine as _;
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+use runx_runtime::link::seal::{self, Ephemeral, Keys, Side, SigningKey};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
@@ -21,15 +23,6 @@ use crate::support::{AlwaysOn, temp_root, unsigned_runx_command_at};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Socket = WebSocket<TcpStream>;
-
-const SPKI_PREFIX: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
-    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-];
-
-fn b64(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
 
 fn runx(root: &Path, args: &[&str]) -> std::process::Command {
     let mut command = unsigned_runx_command_at(root);
@@ -121,93 +114,9 @@ fn serve_relay(listener: &TcpListener) -> TestResult<Socket> {
     }
 }
 
-thread_local! {
-    /// What the home announced waits on the person, as this test's relay
-    /// heard it, latest last.
-    static HEARD: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The relay's next frame from the home, with what waits set aside as heard:
-/// the home says it whenever it changes.
-fn next(socket: &mut Socket) -> TestResult<Value> {
-    loop {
-        if let Message::Text(text) = socket.read()? {
-            let frame: Value = serde_json::from_str(&text)?;
-            match frame.get("attention") {
-                Some(waiting) => HEARD.with(|heard| heard.borrow_mut().push(waiting.clone())),
-                None => return Ok(frame),
-            }
-        }
-    }
-}
-
-/// Read on until the last thing the home said waits is `expected`.
-fn heard(socket: &mut Socket, expected: &Value) -> TestResult {
-    while HEARD.with(|heard| heard.borrow().last() != Some(expected)) {
-        if let Message::Text(text) = socket.read()? {
-            let frame: Value = serde_json::from_str(&text)?;
-            if let Some(waiting) = frame.get("attention") {
-                HEARD.with(|heard| heard.borrow_mut().push(waiting.clone()));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn send(socket: &mut Socket, frame: Value) -> TestResult {
-    socket.send(Message::text(frame.to_string()))?;
-    Ok(())
-}
-
-/// A client's key, and its messages as it signs them.
-struct Client {
-    key: EcdsaKeyPair,
-    spki: Vec<u8>,
-}
-
-impl Client {
-    fn new() -> TestResult<Self> {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "a key")?;
-        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .map_err(|_| "a key")?;
-        let mut spki = SPKI_PREFIX.to_vec();
-        spki.extend_from_slice(key.public_key().as_ref());
-        Ok(Self { key, spki })
-    }
-
-    fn frame(&self, session: &str, signed_session: &str, message: &Value) -> TestResult<Value> {
-        let time = chrono::Utc::now().to_rfc3339();
-        let body = message.to_string();
-        let signature = self
-            .key
-            .sign(
-                &SystemRandom::new(),
-                format!("{time}\n{signed_session}\n{body}").as_bytes(),
-            )
-            .map_err(|_| "a signature")?;
-        Ok(
-            json!({"session": session, "signed_session": signed_session, "time": time,
-            "signature": b64(signature.as_ref()), "body": body}),
-        )
-    }
-}
-
-/// runx's answer to request `id` in `session`, passing over what else it
-/// sends; each notification of the day's change is counted.
-fn answer(socket: &mut Socket, id: u64) -> TestResult<Value> {
-    loop {
-        let frame = next(socket)?;
-        if frame["message"]["id"] == id {
-            return Ok(frame["message"].clone());
-        }
-    }
-}
-
 /// `runx link` to a relay of the test's own, run with `env`: the relay's
-/// socket to runx, once it dials, and the code it printed.
-fn linked(root: &Path, env: &[(String, String)]) -> TestResult<(Socket, String)> {
+/// tunnel to runx, once it dials, and the code it printed.
+fn linked(root: &Path, env: &[(String, String)]) -> TestResult<(Tunnel, String)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = format!("http://{}", listener.local_addr()?);
     let relayed = std::thread::spawn(move || relay(&listener));
@@ -228,7 +137,7 @@ fn linked(root: &Path, env: &[(String, String)]) -> TestResult<(Socket, String)>
         .join()
         .map_err(|_| "the relay failed")?
         .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-    Ok((socket, code))
+    Ok((Tunnel::new(socket), code))
 }
 
 fn code_digest(code: &str) -> String {
@@ -240,87 +149,545 @@ fn code_digest(code: &str) -> String {
     )
 }
 
-/// A linked client's session `s1`, opened and initialized.
-struct Session {
-    socket: Socket,
-    client: Client,
-    /// The id runx linked the client by.
-    id: String,
-    next: u64,
-    /// How many times a view it watches was told to have moved while it
-    /// waited on an answer.
-    told: usize,
+/// What runx answered a request with: its status, its headers by lowercase
+/// name, and its body.
+struct Answered {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
 }
 
-impl Session {
-    /// Link a new client by `code`, and open its session.
-    fn open(mut socket: Socket, code: &str) -> TestResult<Self> {
-        let digest = code_digest(code);
-        assert_eq!(next(&mut socket)?["code"], digest.as_str());
-        let client = Client::new()?;
-        let proof = b64(ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, code.as_bytes()),
-            &client.spki,
-        )
-        .as_ref());
-        send(
-            &mut socket,
-            json!({"link": "l1", "code": digest, "name": "the test",
-            "key": b64(&client.spki), "proof": proof}),
-        )?;
-        let linked = next(&mut socket)?;
-        let id = linked["client"]
-            .as_str()
-            .ok_or_else(|| format!("linked: {linked}"))?
-            .to_owned();
-        send(&mut socket, json!({"open": "s1", "client": id}))?;
-        send(
-            &mut socket,
-            client.frame(
-                "s1",
-                "",
-                &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-                    "protocolVersion": "2025-06-18", "capabilities": {},
-                    "clientInfo": {"name": "the test", "version": "0"}}}),
-            )?,
-        )?;
-        answer(&mut socket, 0)?;
-        send(
-            &mut socket,
-            client.frame(
-                "s1",
-                "s1",
-                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            )?,
-        )?;
-        Ok(Self {
+impl Answered {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    fn json(&self) -> TestResult<Value> {
+        Ok(serde_json::from_slice(&self.body)?)
+    }
+}
+
+/// How the test reaches runx's link: through its relay's tunnel, or straight
+/// to the address runx serves.
+trait Wire {
+    /// One request, answered whole.
+    fn ask(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+    ) -> TestResult<Answered>;
+    /// Open a session's stream: its answer's head, or its whole answer when
+    /// it's refused.
+    fn listen(&mut self, headers: &[(&str, String)]) -> TestResult<Answered>;
+    /// The stream's next event, its id and data: none once it ended.
+    fn event(&mut self) -> TestResult<Option<(u64, String)>>;
+}
+
+/// Events from a stream's bytes, as they arrive: each `id` and `data`,
+/// comments passed over.
+#[derive(Default)]
+struct Events {
+    partial: String,
+    ready: VecDeque<Option<(u64, String)>>,
+}
+
+impl Events {
+    fn take(&mut self, bytes: &[u8]) {
+        self.partial.push_str(&String::from_utf8_lossy(bytes));
+        while let Some(cut) = self.partial.find("\n\n") {
+            let event = self.partial[..cut].to_owned();
+            self.partial.drain(..cut + 2);
+            let field = |name: &str| {
+                event
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name))
+                    .map(|value| value.trim_start().to_owned())
+            };
+            if let (Some(id), Some(data)) = (field("id:"), field("data:"))
+                && let Ok(id) = id.parse()
+            {
+                self.ready.push_back(Some((id, data)));
+            }
+        }
+    }
+}
+
+/// The relay's end of runx's connection, as the test drives it: each request
+/// a frame down it, and runx's answers, codes and stream pieces read back.
+struct Tunnel {
+    socket: Socket,
+    next: u64,
+    /// The codes runx told, by digest.
+    codes: Vec<String>,
+    answers: BTreeMap<u64, Value>,
+    /// The request whose answer streams, and what it carried so far.
+    streaming: Option<u64>,
+    events: Events,
+}
+
+impl Tunnel {
+    fn new(socket: Socket) -> Self {
+        Self {
             socket,
-            client,
-            id,
             next: 1,
-            told: 0,
+            codes: Vec::new(),
+            answers: BTreeMap::new(),
+            streaming: None,
+            events: Events::default(),
+        }
+    }
+
+    /// Read one frame from runx and file it. A relay hears codes, answers
+    /// and a stream's pieces, and nothing else.
+    fn pump(&mut self) -> TestResult {
+        let Message::Text(text) = self.socket.read()? else {
+            return Ok(());
+        };
+        let frame: Value = serde_json::from_str(&text)?;
+        let number = |key: &str| frame.get(key).and_then(Value::as_u64);
+        if let Some(code) = frame.get("code").and_then(Value::as_str) {
+            self.codes.push(code.to_owned());
+        } else if let Some(answered) = number("response") {
+            self.answers.insert(answered, frame);
+        } else if let Some(streamed) = number("data") {
+            if self.streaming == Some(streamed) {
+                let body = frame["body"].as_str().and_then(seal::decode);
+                self.events
+                    .take(&body.ok_or("a stream piece in base64url")?);
+            }
+        } else if let Some(ended) = number("end") {
+            if self.streaming == Some(ended) {
+                self.events.ready.push_back(None);
+            }
+        } else {
+            return Err(format!("the relay heard a frame it shouldn't: {frame}").into());
+        }
+        Ok(())
+    }
+
+    /// Read until runx has told the code with `digest`.
+    fn told(&mut self, digest: &str) -> TestResult {
+        while !self.codes.iter().any(|code| code == digest) {
+            self.pump()?;
+        }
+        Ok(())
+    }
+
+    /// Send request `method` `path` as a frame: its number.
+    fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+    ) -> TestResult<u64> {
+        let number = self.next;
+        self.next += 1;
+        let headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), json!(value)))
+            .collect::<serde_json::Map<_, _>>();
+        self.socket.send(Message::text(
+            json!({"request": number, "method": method, "path": path,
+                "headers": headers, "body": seal::encode(body)})
+            .to_string(),
+        ))?;
+        Ok(number)
+    }
+
+    /// What runx answered request `number` with, as it frames it.
+    fn answer(&mut self, number: u64) -> TestResult<Answered> {
+        let frame = loop {
+            if let Some(frame) = self.answers.remove(&number) {
+                break frame;
+            }
+            self.pump()?;
+        };
+        let headers = frame["headers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect();
+        let body = frame["body"]
+            .as_str()
+            .map_or_else(|| Some(Vec::new()), seal::decode)
+            .ok_or("a body in base64url")?;
+        Ok(Answered {
+            status: u16::try_from(frame["status"].as_u64().ok_or("a status")?)?,
+            headers,
+            body,
+        })
+    }
+}
+
+impl Wire for Tunnel {
+    fn ask(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+    ) -> TestResult<Answered> {
+        let number = self.send(method, path, headers, body)?;
+        self.answer(number)
+    }
+
+    fn listen(&mut self, headers: &[(&str, String)]) -> TestResult<Answered> {
+        let number = self.send("GET", "/link/mcp", headers, b"")?;
+        self.streaming = Some(number);
+        self.events = Events::default();
+        self.answer(number)
+    }
+
+    fn event(&mut self) -> TestResult<Option<(u64, String)>> {
+        loop {
+            if let Some(event) = self.events.ready.pop_front() {
+                return Ok(event);
+            }
+            self.pump()?;
+        }
+    }
+}
+
+/// Straight to the address runx serves its link at: each request its own
+/// connection, and a stream held on one.
+struct Straight {
+    address: String,
+    stream: Option<BufReader<TcpStream>>,
+    events: Events,
+}
+
+impl Straight {
+    fn new(address: &str) -> Self {
+        Self {
+            address: address.to_owned(),
+            stream: None,
+            events: Events::default(),
+        }
+    }
+}
+
+impl Wire for Straight {
+    fn ask(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+    ) -> TestResult<Answered> {
+        http(&self.address, method, path, headers, body)
+    }
+
+    fn listen(&mut self, headers: &[(&str, String)]) -> TestResult<Answered> {
+        let mut stream = TcpStream::connect(&self.address)?;
+        stream.write_all(&request(&self.address, "GET", "/link/mcp", headers, b""))?;
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            if reader.read_line(&mut head)? == 0 {
+                break;
+            }
+        }
+        let (status, headers) = read_head(&head)?;
+        if !headers
+            .get("content-type")
+            .is_some_and(|kind| kind.starts_with("text/event-stream"))
+        {
+            let mut body = Vec::new();
+            reader.read_to_end(&mut body)?;
+            return Ok(Answered {
+                status,
+                headers,
+                body,
+            });
+        }
+        self.stream = Some(reader);
+        self.events = Events::default();
+        Ok(Answered {
+            status,
+            headers,
+            body: Vec::new(),
         })
     }
 
-    /// What runx answers `method` with `params`, signed by the client.
-    fn request(&mut self, method: &str, params: Value) -> TestResult<Value> {
+    fn event(&mut self) -> TestResult<Option<(u64, String)>> {
+        loop {
+            if let Some(event) = self.events.ready.pop_front() {
+                return Ok(event);
+            }
+            let Some(stream) = self.stream.as_mut() else {
+                return Ok(None);
+            };
+            // A chunk's size, then the chunk, until the last, which is empty.
+            let mut size = String::new();
+            if stream.read_line(&mut size)? == 0 {
+                self.stream = None;
+                return Ok(None);
+            }
+            let size = usize::from_str_radix(size.trim(), 16)?;
+            let mut chunk = vec![0_u8; size + 2];
+            stream.read_exact(&mut chunk)?;
+            if size == 0 {
+                self.stream = None;
+                self.events.ready.push_back(None);
+            } else {
+                self.events.take(&chunk[..size]);
+            }
+        }
+    }
+}
+
+/// A client's key, as the app makes one.
+fn client_key() -> TestResult<SigningKey> {
+    Ok(SigningKey::from_pkcs8(&SigningKey::generate()?)?)
+}
+
+/// What linking gave the client: its home, the id runx named it by, and
+/// runx's link key.
+struct Paired {
+    home: String,
+    client: String,
+    runx: String,
+}
+
+/// The body that links a client with `key` by `code`, proved with `proved`:
+/// the code itself, unless the test proves it with something else.
+fn pairing(code: &str, key: &SigningKey, proved: &[u8]) -> Vec<u8> {
+    let spki = seal::decode(&key.public()).unwrap_or_default();
+    let proof = seal::encode(
+        ring::hmac::sign(
+            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, proved),
+            &spki,
+        )
+        .as_ref(),
+    );
+    json!({"code": code_digest(code), "name": "the test", "key": key.public(), "proof": proof})
+        .to_string()
+        .into_bytes()
+}
+
+/// Link the client with `key` by `code`, checking runx's proof that the key
+/// it answers with is the key of the runx that printed the code.
+fn pair(wire: &mut impl Wire, code: &str, key: &SigningKey) -> TestResult<Paired> {
+    let answered = wire.ask(
+        "POST",
+        "/link/clients",
+        &[],
+        &pairing(code, key, code.as_bytes()),
+    )?;
+    assert_eq!(answered.status, 200, "{}", answered.text());
+    let paired = answered.json()?;
+    let text = |name: &str| -> TestResult<String> {
+        Ok(paired[name]
+            .as_str()
+            .ok_or_else(|| format!("{name}: {paired}"))?
+            .to_owned())
+    };
+    let paired = Paired {
+        home: text("home")?,
+        client: text("client")?,
+        runx: text("runx")?,
+    };
+    assert_eq!(
+        text("proof")?,
+        seal::link_proof(
+            code,
+            &paired.home,
+            &paired.client,
+            &paired.runx,
+            &key.public()
+        ),
+        "runx proves its key with the code"
+    );
+    Ok(paired)
+}
+
+/// A linked client's session, opened sealed. Its client's other sessions
+/// share its way to runx.
+struct Session<W: Wire = Tunnel> {
+    wire: Rc<RefCell<W>>,
+    home: String,
+    id: String,
+    keys: Keys,
+    /// The last number the client sealed with.
+    sealed: u64,
+    next: u64,
+    /// What runx sent the session unasked, opened, not yet looked at.
+    unasked: VecDeque<Value>,
+}
+
+impl<W: Wire> Session<W> {
+    /// Link a new client by `code`, and open its session and its stream.
+    fn open(mut wire: W, code: &str) -> TestResult<Self> {
+        let key = client_key()?;
+        let paired = pair(&mut wire, code, &key)?;
+        let mut session = Self::begin(Rc::new(RefCell::new(wire)), &paired, &key)?;
+        let listening = session.listen()?;
+        assert_eq!(listening.status, 200, "{}", listening.text());
+        Ok(session)
+    }
+
+    /// Another session of this one's client, the client `paired` with `key`.
+    fn another(&self, paired: &Paired, key: &SigningKey) -> TestResult<Self> {
+        Self::begin(Rc::clone(&self.wire), paired, key)
+    }
+
+    /// Open a session for the client `paired`, with `key`: `initialize`,
+    /// signed over the session's point, answered sealed under keys runx's
+    /// link key signed for.
+    fn begin(wire: Rc<RefCell<W>>, paired: &Paired, key: &SigningKey) -> TestResult<Self> {
+        let ours = Ephemeral::new()?;
+        let point = ours.point.clone();
+        let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "the test", "version": "0"}}})
+        .to_string();
+        let time = chrono::Utc::now().to_rfc3339();
+        let signature =
+            seal::encode(&key.sign(seal::opening_words(&time, &point, &initialize).as_bytes())?);
+        let answered = wire.borrow_mut().ask(
+            "POST",
+            "/link/mcp",
+            &[
+                ("content-type", "application/json".to_owned()),
+                ("runx-home", paired.home.clone()),
+                ("runx-client", paired.client.clone()),
+                ("runx-time", time),
+                ("runx-signature", signature),
+                ("runx-seal", point),
+            ],
+            initialize.as_bytes(),
+        )?;
+        if answered.status != 200 {
+            return Err(format!("{} {}", answered.status, answered.text()).into());
+        }
+        let header = |name: &str| -> TestResult<String> {
+            Ok(answered
+                .headers
+                .get(name)
+                .ok_or_else(|| format!("{name} in {:?}", answered.headers))?
+                .clone())
+        };
+        let (id, theirs) = (header("mcp-session-id")?, header("runx-seal")?);
+        let said = seal::transcript(&paired.home, &paired.client, &id, &ours.point, &theirs);
+        assert!(
+            seal::signed_by(
+                &paired.runx,
+                said.as_bytes(),
+                &header("runx-seal-signature")?
+            ),
+            "runx signs the session's transcript with its link key"
+        );
+        let keys = ours.agree(&theirs, &said)?;
+        let mut session = Self {
+            wire,
+            home: paired.home.clone(),
+            id,
+            keys,
+            sealed: 0,
+            next: 1,
+            unasked: VecDeque::new(),
+        };
+        let initialized = session.opened(&answered)?;
+        assert_eq!(
+            initialized["result"]["serverInfo"]["name"], "runx",
+            "{initialized}"
+        );
+        let note =
+            session.post(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        assert_eq!(note.status, 202, "{}", note.text());
+        Ok(session)
+    }
+
+    /// The headers of a sealed request in this session, under number `seq`.
+    fn sealed_headers(&self, seq: u64) -> Vec<(&'static str, String)> {
+        vec![
+            ("content-type", "text/plain".to_owned()),
+            ("runx-home", self.home.clone()),
+            ("mcp-session-id", self.id.clone()),
+            ("runx-seq", seq.to_string()),
+        ]
+    }
+
+    /// `message`, sealed under the client's next number: that number, and
+    /// the sealed body.
+    fn seal(&mut self, method: &str, plain: &[u8]) -> (u64, Vec<u8>) {
+        self.sealed += 1;
+        let sealed = self.keys.seal(
+            Side::App,
+            self.sealed,
+            &seal::request_words(method, &self.id),
+            plain,
+        );
+        (self.sealed, seal::encode(&sealed).into_bytes())
+    }
+
+    /// Post `message`, sealed.
+    fn post(&mut self, message: &Value) -> TestResult<Answered> {
+        let (seq, body) = self.seal("POST", message.to_string().as_bytes());
+        let headers = self.sealed_headers(seq);
+        self.ask("POST", &headers, &body)
+    }
+
+    /// Ask `/link/mcp` with `method`, `headers` and `body`, as they are.
+    fn ask(&self, method: &str, headers: &[(&str, String)], body: &[u8]) -> TestResult<Answered> {
+        self.wire
+            .borrow_mut()
+            .ask(method, "/link/mcp", headers, body)
+    }
+
+    /// Open the session's stream, its request sealed.
+    fn listen(&mut self) -> TestResult<Answered> {
+        let (seq, sealed) = self.seal("GET", b"");
+        let mut headers = self.sealed_headers(seq);
+        headers.push(("runx-sealed", String::from_utf8(sealed)?));
+        self.wire.borrow_mut().listen(&headers)
+    }
+
+    /// End the session, its request sealed.
+    fn close(&mut self) -> TestResult<Answered> {
+        let (seq, sealed) = self.seal("DELETE", b"");
+        let mut headers = self.sealed_headers(seq);
+        headers.push(("runx-sealed", String::from_utf8(sealed)?));
+        self.ask("DELETE", &headers, b"")
+    }
+
+    /// runx's sealed answer, opened.
+    fn opened(&self, answered: &Answered) -> TestResult<Value> {
+        let seq = answered
+            .headers
+            .get("runx-seq")
+            .and_then(|seq| seq.parse().ok())
+            .ok_or_else(|| format!("runx-seq: {} {}", answered.status, answered.text()))?;
+        let sealed = seal::decode(&answered.text()).ok_or("a sealed answer in base64url")?;
+        let plain = self
+            .keys
+            .open(Side::Runx, seq, &seal::answer_words(&self.id), &sealed)
+            .ok_or("runx's answer opens with the session's key")?;
+        Ok(serde_json::from_slice(&plain)?)
+    }
+
+    /// runx's whole answer to `method` with `params`.
+    fn rpc(&mut self, method: &str, params: Value) -> TestResult<Value> {
         let id = self.next;
         self.next += 1;
-        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        send(&mut self.socket, self.client.frame("s1", "s1", &message)?)?;
-        let answered = loop {
-            let frame = next(&mut self.socket)?;
-            if frame["message"]["id"] == id {
-                break frame["message"].clone();
-            }
-            if frame["message"]["method"] == "notifications/resources/updated" {
-                self.told += 1;
-            }
-        };
-        answered
+        let answered =
+            self.post(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        let answer = self.opened(&answered)?;
+        assert_eq!(answer["id"], id, "{answer}");
+        Ok(answer)
+    }
+
+    /// What runx answers `method` with `params`.
+    fn request(&mut self, method: &str, params: Value) -> TestResult<Value> {
+        let answer = self.rpc(method, params)?;
+        answer
             .get("result")
             .cloned()
-            .ok_or_else(|| format!("{method}: {answered}").into())
+            .ok_or_else(|| format!("{method}: {answer}").into())
     }
 
     /// View `uri`'s first document.
@@ -336,6 +703,60 @@ impl Session {
     /// What tool `name` answers `arguments` with.
     fn call(&mut self, name: &str, arguments: Value) -> TestResult<Value> {
         self.request("tools/call", json!({"name": name, "arguments": arguments}))
+    }
+
+    /// The next thing runx sends the session unasked, opened: none once its
+    /// stream ended.
+    fn unasked(&mut self) -> TestResult<Option<Value>> {
+        if let Some(said) = self.unasked.pop_front() {
+            return Ok(Some(said));
+        }
+        let event = self.wire.borrow_mut().event()?;
+        let Some((seq, data)) = event else {
+            return Ok(None);
+        };
+        let sealed = seal::decode(&data).ok_or("an event in base64url")?;
+        let plain = self
+            .keys
+            .open(Side::Runx, seq, &seal::event_words(&self.id), &sealed)
+            .ok_or("runx's event opens with the session's key")?;
+        Ok(Some(serde_json::from_slice(&plain)?))
+    }
+
+    /// Wait until runx says a view the session watches moved.
+    fn moved(&mut self) -> TestResult {
+        loop {
+            let said = self.unasked()?.ok_or("the session's stream ended")?;
+            if said["method"] == "notifications/resources/updated" {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl Session<Tunnel> {
+    /// Whether runx said a view moved since the stream was last read, every
+    /// piece the relay already carried read.
+    fn moved_since(&mut self) -> TestResult<bool> {
+        loop {
+            let Some(event) = self.wire.borrow_mut().events.ready.pop_front() else {
+                break;
+            };
+            if let Some((seq, data)) = event {
+                let sealed = seal::decode(&data).ok_or("an event in base64url")?;
+                let plain = self
+                    .keys
+                    .open(Side::Runx, seq, &seal::event_words(&self.id), &sealed)
+                    .ok_or("runx's event opens with the session's key")?;
+                self.unasked.push_back(serde_json::from_slice(&plain)?);
+            }
+        }
+        let moved = self
+            .unasked
+            .iter()
+            .any(|said| said["method"] == "notifications/resources/updated");
+        self.unasked.clear();
+        Ok(moved)
     }
 }
 
@@ -357,8 +778,8 @@ fn a_linked_client_can_wake_a_loop_after_simulation_advances() -> TestResult {
         crate::control::watch_sim(&root, |said| {
             said["millis"].as_i64().is_some_and(|at| at >= after)
         })?;
-        let (socket, code) = linked(&root, &[])?;
-        let mut session = Session::open(socket, &code)?;
+        let (tunnel, code) = linked(&root, &[])?;
+        let mut session = Session::open(tunnel, &code)?;
         let loops = session.read("runx://loops")?;
         let workspace = loops["workspace"].as_str().ok_or("a workspace")?;
         let wake = session.call(
@@ -374,11 +795,11 @@ fn a_linked_client_can_wake_a_loop_after_simulation_advances() -> TestResult {
     exercised
 }
 
-/// A session the relay closes ends at runx: its server goes with what it
-/// watched, and runx says so, where before it ran on, told of every move,
-/// for as long as runx stayed on.
+/// A session its client closes ends at runx: its server goes with what it
+/// watched, its stream ends, and a message in it is answered as one in a
+/// session runx doesn't know.
 #[test]
-fn a_session_the_relay_closes_ends_at_runx() -> TestResult {
+fn a_session_its_client_closes_ends_at_runx() -> TestResult {
     let root = temp_root("runx-link-close");
     let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
@@ -389,12 +810,15 @@ fn a_session_the_relay_closes_ends_at_runx() -> TestResult {
         String::from_utf8_lossy(&on.stderr)
     );
     let exercised = (|| -> TestResult {
-        let (socket, code) = linked(&root, &[])?;
-        let mut session = Session::open(socket, &code)?;
+        let (tunnel, code) = linked(&root, &[])?;
+        let mut session = Session::open(tunnel, &code)?;
         session.request("resources/subscribe", json!({"uri": "runx://loops"}))?;
         session.request("resources/read", json!({"uri": "runx://loops"}))?;
-        send(&mut session.socket, json!({"close": "s1"}))?;
-        while next(&mut session.socket)? != json!({"close": "s1"}) {}
+        let closed = session.close()?;
+        assert_eq!(closed.status, 204, "{}", closed.text());
+        while session.unasked()?.is_some() {}
+        let after = session.post(&json!({"jsonrpc": "2.0", "id": 99, "method": "ping"}))?;
+        assert_eq!(after.status, 404, "{}", after.text());
         Ok(())
     })();
     let off = runx(&root, &["off"]).output()?;
@@ -403,7 +827,7 @@ fn a_session_the_relay_closes_ends_at_runx() -> TestResult {
 }
 
 /// A client keeps as many sessions open as runx keeps for one: opening
-/// another closes its oldest, and runx says so as it ends.
+/// another closes its oldest.
 #[test]
 fn a_clients_session_past_those_it_keeps_closes_its_oldest() -> TestResult {
     let root = temp_root("runx-link-sessions");
@@ -416,15 +840,21 @@ fn a_clients_session_past_those_it_keeps_closes_its_oldest() -> TestResult {
         String::from_utf8_lossy(&on.stderr)
     );
     let exercised = (|| -> TestResult {
-        let (socket, code) = linked(&root, &[])?;
-        let mut session = Session::open(socket, &code)?;
-        for opened in 2..=9 {
-            send(
-                &mut session.socket,
-                json!({"open": format!("s{opened}"), "client": session.id}),
-            )?;
+        let (mut tunnel, code) = linked(&root, &[])?;
+        let key = client_key()?;
+        let paired = pair(&mut tunnel, &code, &key)?;
+        let mut oldest = Session::begin(Rc::new(RefCell::new(tunnel)), &paired, &key)?;
+        let mut newer = Vec::new();
+        for _ in 2..=8 {
+            newer.push(oldest.another(&paired, &key)?);
         }
-        while next(&mut session.socket)? != json!({"close": "s1"}) {}
+        oldest.request("ping", json!({}))?;
+        newer.push(oldest.another(&paired, &key)?);
+        let after = oldest.post(&json!({"jsonrpc": "2.0", "id": 99, "method": "ping"}))?;
+        assert_eq!(after.status, 404, "{}", after.text());
+        for session in &mut newer {
+            session.request("ping", json!({}))?;
+        }
         Ok(())
     })();
     let off = runx(&root, &["off"]).output()?;
@@ -433,7 +863,7 @@ fn a_clients_session_past_those_it_keeps_closes_its_oldest() -> TestResult {
 }
 
 #[test]
-fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> TestResult {
+fn a_linked_clients_sealed_answer_reaches_the_run_and_nothing_else_does() -> TestResult {
     let root = temp_root("runx-link");
     let _on = AlwaysOn::of(&root);
     fs::create_dir_all(&root)?;
@@ -446,166 +876,96 @@ fn a_linked_clients_signed_answer_reaches_the_run_and_nothing_else_does() -> Tes
             String::from_utf8_lossy(&done.stderr)
         );
     }
-    let exercised = linked(&root, &[]).and_then(|(socket, code)| exercise(socket, &code, &root));
+    let exercised = linked(&root, &[]).and_then(|(tunnel, code)| exercise(tunnel, &code, &root));
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     exercised
 }
 
-fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
+fn exercise(mut tunnel: Tunnel, code: &str, root: &Path) -> TestResult {
     let digest = code_digest(code);
-    let told = next(&mut socket)?;
-    assert_eq!(
-        told["code"],
-        digest.as_str(),
+    tunnel.told(&digest)?;
+    assert!(
+        !tunnel.codes.iter().any(|told| told.contains(code)),
         "runx tells the relay only the code's digest"
     );
 
     // A key proved by another code is refused; one proved by this code is
-    // linked.
-    let client = Client::new()?;
-    let proof = |key: &[u8]| {
-        b64(ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
-            &client.spki,
-        )
-        .as_ref())
-    };
-    send(
-        &mut socket,
-        json!({"link": "l1", "code": digest, "name": "the test",
-        "key": b64(&client.spki), "proof": proof(b"not the code")}),
+    // linked, and runx proves its own key with the code in turn.
+    let key = client_key()?;
+    let refused = tunnel.ask(
+        "POST",
+        "/link/clients",
+        &[],
+        &pairing(code, &key, b"not the code"),
     )?;
-    let refused = next(&mut socket)?;
-    assert_eq!(refused["refused"], "l1", "{refused}");
-    send(
-        &mut socket,
-        json!({"link": "l2", "code": digest, "name": "the test",
-        "key": b64(&client.spki), "proof": proof(code.as_bytes())}),
-    )?;
-    let linked = next(&mut socket)?;
-    let id = linked["client"]
-        .as_str()
-        .ok_or_else(|| format!("linked: {linked}"))?
-        .to_owned();
+    assert_eq!(refused.status, 403, "{}", refused.text());
+    let paired = pair(&mut tunnel, code, &key)?;
 
-    // A session: initialize, signed before the session existed.
-    send(&mut socket, json!({"open": "s1", "client": id}))?;
-    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "the test", "version": "0"}}});
-    send(&mut socket, client.frame("s1", "", &initialize)?)?;
-    let initialized = answer(&mut socket, 1)?;
-    assert_eq!(
-        initialized["result"]["serverInfo"]["name"], "runx",
-        "{initialized}"
-    );
-    send(
-        &mut socket,
-        client.frame(
-            "s1",
-            "s1",
-            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        )?,
-    )?;
-    send(
-        &mut socket,
-        client.frame(
-            "s1",
-            "s1",
-            &json!({"jsonrpc": "2.0", "id": 2,
-        "method": "resources/subscribe", "params": {"uri": "runx://today"}}),
-        )?,
-    )?;
-    answer(&mut socket, 2)?;
+    // A session, sealed, its stream held, watching the day.
+    let mut session = Session::begin(Rc::new(RefCell::new(tunnel)), &paired, &key)?;
+    assert_eq!(session.listen()?.status, 200);
+    session.request("resources/subscribe", json!({"uri": "runx://today"}))?;
 
     // The day, read until the loop's wake waits on the person.
-    let mut request = 3;
     let today = loop {
-        send(
-            &mut socket,
-            client.frame(
-                "s1",
-                "s1",
-                &json!({"jsonrpc": "2.0", "id": request,
-            "method": "resources/read", "params": {"uri": "runx://today"}}),
-            )?,
-        )?;
-        let read = answer(&mut socket, request)?;
-        request += 1;
-        let today: Value = serde_json::from_str(
-            read["result"]["contents"][0]["text"]
-                .as_str()
-                .ok_or_else(|| format!("{read}"))?,
-        )?;
+        let today = session.read("runx://today")?;
         if today["tally"]["waiting"] == 1 {
             break today;
         }
-        // Until the day changes.
-        while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
+        session.moved()?;
     };
     let waiting = &today["waiting"][0];
     let asked = &waiting["requests"][0]["waited"];
-    // The relay hears that one thing waits: its notice and kind, nothing
-    // of what it is.
-    heard(
-        &mut socket,
-        &json!([{"notice": waiting["requests"][0]["notice"], "kind": "waits"}]),
-    )?;
 
-    // A message the client didn't sign is refused, and so is one sent again.
-    let mut forged = client.frame(
-        "s1",
-        "s1",
-        &json!({"jsonrpc": "2.0", "id": request,
-        "method": "resources/read", "params": {"uri": "runx://loops"}}),
-    )?;
-    forged["body"] = json!({"jsonrpc": "2.0", "id": request, "method": "tools/call",
-        "params": {"name": "loop_stop", "arguments": {"workspace": waiting["workspace"], "loop": "asking"}}})
-        .to_string()
-        .into();
-    send(&mut socket, forged)?;
-    let refused = answer(&mut socket, request)?;
-    assert!(
-        refused["error"]["message"]
-            .as_str()
-            .is_some_and(|why| why.contains("signature")),
-        "{refused}"
-    );
-    send(
-        &mut socket,
-        client.frame(
-            "s1",
-            "s1",
-            &json!({"jsonrpc": "2.0", "id": 2,
-        "method": "resources/read", "params": {"uri": "runx://loops"}}),
-        )?,
-    )?;
-    let replayed = answer(&mut socket, 2)?;
-    assert!(
-        replayed["error"]["message"]
-            .as_str()
-            .is_some_and(|why| why.contains("before")),
-        "{replayed}"
+    // A message changed on its way is refused: it doesn't open.
+    let stop = json!({"jsonrpc": "2.0", "id": 900, "method": "tools/call",
+        "params": {"name": "loop_stop", "arguments": {"workspace": waiting["workspace"], "loop": "asking"}}});
+    let (seq, mut body) = session.seal("POST", stop.to_string().as_bytes());
+    body[3] = if body[3] == b'A' { b'B' } else { b'A' };
+    let tampered = session.ask("POST", &session.sealed_headers(seq), &body)?;
+    assert_eq!(tampered.status, 400, "{}", tampered.text());
+    assert!(tampered.text().contains("link_message_unopened"));
+
+    // A message sent again is refused, though it opens.
+    let loops = json!({"jsonrpc": "2.0", "id": 901, "method": "resources/read",
+        "params": {"uri": "runx://loops"}});
+    let (seq, body) = session.seal("POST", loops.to_string().as_bytes());
+    let headers = session.sealed_headers(seq);
+    assert_eq!(session.ask("POST", &headers, &body)?.status, 200);
+    let again = session.ask("POST", &headers, &body)?;
+    assert_eq!(again.status, 409, "{}", again.text());
+
+    // So is one sealed for another session of the same client.
+    let mut other = session.another(&paired, &key)?;
+    let (seq, body) = other.seal("POST", loops.to_string().as_bytes());
+    let mut headers = other.sealed_headers(seq);
+    headers.retain(|(name, _)| *name != "mcp-session-id");
+    headers.push(("mcp-session-id", session.id.clone()));
+    let crossed = session.ask("POST", &headers, &body)?;
+    assert_eq!(crossed.status, 400, "{}", crossed.text());
+    let loops = session.read("runx://loops")?;
+    assert_ne!(
+        loops["loops"][0]["state"], "stopped",
+        "the stop refused never reached runx: {loops}"
     );
 
-    // The person approves, signed with their key: the run goes on and writes.
-    request += 1;
-    send(&mut socket, client.frame("s1", "s1", &json!({"jsonrpc": "2.0", "id": request,
-        "method": "tools/call", "params": {"name": "answer", "arguments": {
+    // The person approves, sealed in their session: the run goes on and
+    // writes.
+    let approved = session.rpc(
+        "tools/call",
+        json!({"name": "answer", "arguments": {
             "workspace": waiting["workspace"], "run": waiting["run"],
             "answers": {"approvals": {asked["address"].as_str().ok_or("an address")?: {
-                "request_digest": asked["request_digest"], "approved": true, "reason": "write it"}}}}}}))?)?;
-    let approved = answer(&mut socket, request)?;
+                "request_digest": asked["request_digest"], "approved": true, "reason": "write it"}}}}}),
+    )?;
     assert!(
         approved.get("error").is_none() && approved["result"]["isError"] != json!(true),
         "{approved}"
     );
     while !root.join("told.txt").exists() {
-        while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
+        session.moved()?;
     }
-    // Answered, nothing waits, and the relay hears so.
-    heard(&mut socket, &json!([]))?;
 
     // What they decided stays in their day, as they answered it, and the
     // run's own view says what was asked and what they said.
@@ -620,30 +980,12 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
         waiting["workspace"].as_str().ok_or("a workspace")?,
         waiting["run"].as_str().ok_or("a run")?
     );
-    let read = |socket: &mut Socket, request: &mut u64, uri: &str| -> TestResult<Value> {
-        *request += 1;
-        send(
-            socket,
-            client.frame(
-                "s1",
-                "s1",
-                &json!({"jsonrpc": "2.0", "id": *request,
-                    "method": "resources/read", "params": {"uri": uri}}),
-            )?,
-        )?;
-        let read = answer(socket, *request)?;
-        Ok(serde_json::from_str(
-            read["result"]["contents"][0]["text"]
-                .as_str()
-                .ok_or_else(|| format!("{uri}: {read}"))?,
-        )?)
-    };
     // The run writes its file before it seals: the day is read again as it
     // changes, until the run the answer took has ended.
-    let mut today = read(&mut socket, &mut request, &day)?;
+    let mut today = session.read(&day)?;
     while today["decided"][0]["what"]["after"]["as"] == "running" {
-        while next(&mut socket)?["message"]["method"] != "notifications/resources/updated" {}
-        today = read(&mut socket, &mut request, &day)?;
+        session.moved()?;
+        today = session.read(&day)?;
     }
     let decided = &today["decided"][0]["what"];
     assert_eq!(decided["kind"], "answer", "{today}");
@@ -654,7 +996,7 @@ fn exercise(mut socket: Socket, code: &str, root: &Path) -> TestResult {
     );
     assert_eq!(decided["waited"]["request"], asked["request"], "{today}");
     assert_eq!(decided["after"]["as"], "ended", "{today}");
-    let run = read(&mut socket, &mut request, &run_view)?;
+    let run = session.read(&run_view)?;
     assert_eq!(run["answers"][0]["request"], asked["request"], "{run}");
     assert_eq!(
         run["answers"][0]["value"],
@@ -672,8 +1014,8 @@ fn a_linked_person_submits_and_finishes_one_standalone_skill_run() -> TestResult
     fs::create_dir_all(&root)?;
     write_asking_loop(&root)?;
     assert!(runx(&root, &["start", "asking"]).status()?.success());
-    let checked = linked(&root, &[]).and_then(|(socket, code)| {
-        let mut session = Session::open(socket, &code)?;
+    let checked = linked(&root, &[]).and_then(|(tunnel, code)| {
+        let mut session = Session::open(tunnel, &code)?;
         let workspace = session.read("runx://loops")?["workspace"].clone();
         let view = session.read("runx://skills")?;
         let asker = view["skills"]
@@ -816,8 +1158,8 @@ fn a_linked_person_talks_on_a_model_that_charges_and_hears_its_turn_at_work() ->
             .status()?
             .success()
     );
-    let walked = linked(&root, &env).and_then(|(socket, code)| {
-        let mut session = Session::open(socket, &code)?;
+    let walked = linked(&root, &env).and_then(|(tunnel, code)| {
+        let mut session = Session::open(tunnel, &code)?;
         let workspace = session.read("runx://loops")?["workspace"].clone();
         let workspace = workspace.as_str().ok_or("a workspace")?.to_owned();
 
@@ -844,7 +1186,7 @@ fn a_linked_person_talks_on_a_model_that_charges_and_hears_its_turn_at_work() ->
         // reads.
         release.send(())?;
         assert_eq!(asked.recv()?, 3);
-        while next(&mut session.socket)?["message"]["method"] != "notifications/resources/updated" {}
+        session.moved()?;
         let working = session.read(&uri)?;
         assert_ne!(working["run"]["state"], "sealed", "{working}");
         let reads = working["steps"].as_array().into_iter().flatten()
@@ -861,7 +1203,7 @@ fn a_linked_person_talks_on_a_model_that_charges_and_hears_its_turn_at_work() ->
             if view["run"]["state"] == "sealed" {
                 break view;
             }
-            while next(&mut session.socket)?["message"]["method"] != "notifications/resources/updated" {}
+            session.moved()?;
         };
         assert_eq!(sealed["run"]["outcome"], "completed", "{sealed}");
         assert_eq!(sealed["result"]["loop"]["reply"], "The Harbor report is due on 5 December.", "{sealed}");
@@ -922,8 +1264,8 @@ fn answered(root: &Path, env: &[(String, String)], messages: usize) -> TestResul
             .status()?
             .success()
     );
-    let walked = linked(root, env).and_then(|(socket, code)| {
-        let mut session = Session::open(socket, &code)?;
+    let walked = linked(root, env).and_then(|(tunnel, code)| {
+        let mut session = Session::open(tunnel, &code)?;
         let workspace = session.read("runx://loops")?["workspace"].clone();
         let workspace = workspace.as_str().ok_or("a workspace")?.to_owned();
         // What runx weighs of its bundled skills once a process is weighed
@@ -942,7 +1284,7 @@ fn answered(root: &Path, env: &[(String, String)], messages: usize) -> TestResul
             // and none of its runs is live. Read again on each telling,
             // whether it came while a read was answered or after.
             last = loop {
-                session.told = 0;
+                session.moved_since()?;
                 let conversation = session.read("runx://loops")?["conversation"].clone();
                 if conversation["live"].is_null() && conversation["last"]["run"] != last {
                     assert_eq!(
@@ -951,10 +1293,8 @@ fn answered(root: &Path, env: &[(String, String)], messages: usize) -> TestResul
                     );
                     break conversation["last"]["run"].clone();
                 }
-                if session.told == 0 {
-                    while next(&mut session.socket)?["message"]["method"]
-                        != "notifications/resources/updated"
-                    {}
+                if !session.moved_since()? {
+                    session.moved()?;
                 }
             };
         }
@@ -1077,7 +1417,7 @@ fn a_linked_person_sees_a_runs_browser_tab_and_works_it() -> TestResult {
     );
     let executor = Executor::start()?;
     let exercised = linked(&root, &[])
-        .and_then(|(socket, code)| work_the_tab(Session::open(socket, &code)?, &executor));
+        .and_then(|(tunnel, code)| work_the_tab(Session::open(tunnel, &code)?, &executor));
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     exercised
@@ -1160,7 +1500,7 @@ fn a_linked_person_installs_and_removes_a_registry_skill() -> TestResult {
     let mut env = registry.env()?;
     env.insert("RUNX_REGISTRY_URL".to_owned(), registry.url.clone());
     let exercised = linked(&root, &env.into_iter().collect::<Vec<_>>())
-        .and_then(|(socket, code)| install_and_remove(Session::open(socket, &code)?, &root));
+        .and_then(|(tunnel, code)| install_and_remove(Session::open(tunnel, &code)?, &root));
     let off = runx(&root, &["off"]).output()?;
     assert_eq!(String::from_utf8_lossy(&off.stdout), "runx is off\n");
     exercised
@@ -1344,8 +1684,8 @@ methods:
     let mut host = BacklogHost::start(root, &config)?;
     let (ticket, held_loop) = backlog_request(&model)?;
     assert_eq!(ticket, "hold-loop");
-    let (socket, code) = linked(root, &config)?;
-    let mut session = Session::open(socket, &code)?;
+    let (tunnel, code) = linked(root, &config)?;
+    let mut session = Session::open(tunnel, &code)?;
     let views = session.request("resources/read", json!({"uri": "runx://loops"}))?;
     let views: Vec<runx_contracts::views::LoopsView> = views["contents"]
         .as_array()
@@ -1613,21 +1953,32 @@ fn backlog_request(listener: &TcpListener) -> TestResult<(String, TcpStream)> {
     Ok((ticket.to_owned(), stream))
 }
 
-/// One request to a served link, read whole: its status, its headers by
-/// lowercase name, and its body.
+/// One request to a served link, read whole.
 fn http(
     address: &str,
     method: &str,
     path: &str,
     headers: &[(&str, String)],
-    body: &str,
-) -> TestResult<(u16, std::collections::BTreeMap<String, String>, String)> {
+    body: &[u8],
+) -> TestResult<Answered> {
     let mut stream = TcpStream::connect(address)?;
-    stream.write_all(request(address, method, path, headers, body).as_bytes())?;
+    stream.write_all(&request(address, method, path, headers, body))?;
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer)?;
-    let answer = String::from_utf8(answer)?;
-    let (head, body) = answer.split_once("\r\n\r\n").ok_or("an answer's head")?;
+    let cut = answer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or("an answer's head")?;
+    let (status, headers) = read_head(&String::from_utf8_lossy(&answer[..cut]))?;
+    Ok(Answered {
+        status,
+        headers,
+        body: answer[cut + 4..].to_vec(),
+    })
+}
+
+/// An answer's head: its status, and its headers by lowercase name.
+fn read_head(head: &str) -> TestResult<(u16, BTreeMap<String, String>)> {
     let mut lines = head.lines();
     let status = lines
         .next()
@@ -1638,7 +1989,7 @@ fn http(
         .filter_map(|line| line.split_once(": "))
         .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
         .collect();
-    Ok((status, headers, body.to_owned()))
+    Ok((status, headers))
 }
 
 fn request(
@@ -1646,8 +1997,8 @@ fn request(
     method: &str,
     path: &str,
     headers: &[(&str, String)],
-    body: &str,
-) -> String {
+    body: &[u8],
+) -> Vec<u8> {
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
@@ -1656,79 +2007,24 @@ fn request(
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
-    request.push_str(body);
-    request
-}
-
-impl Client {
-    fn sign(&self, words: &str) -> TestResult<String> {
-        let signature = self
-            .key
-            .sign(&SystemRandom::new(), words.as_bytes())
-            .map_err(|_| "a signature")?;
-        Ok(b64(signature.as_ref()))
-    }
-
-    /// The headers of a message to runx, signed under `session`.
-    fn message_headers(
-        &self,
-        home: &str,
-        id: &str,
-        session: &str,
-        body: &str,
-    ) -> TestResult<Vec<(&'static str, String)>> {
-        let time = chrono::Utc::now().to_rfc3339();
-        let signature = self.sign(&format!("{time}\n{session}\n{body}"))?;
-        let mut headers = vec![
-            ("runx-home", home.to_owned()),
-            ("runx-client", id.to_owned()),
-            ("runx-time", time),
-            ("runx-signature", signature),
-            ("content-type", "application/json".to_owned()),
-        ];
-        if !session.is_empty() {
-            headers.push(("mcp-session-id", session.to_owned()));
-        }
-        Ok(headers)
-    }
-
-    /// The headers of a request the link answers itself, signed over its
-    /// method, path and body.
-    fn link_headers(
-        &self,
-        home: &str,
-        id: &str,
-        method: &str,
-        path: &str,
-        body: &str,
-    ) -> TestResult<Vec<(&'static str, String)>> {
-        let time = chrono::Utc::now().to_rfc3339();
-        let signature = self.sign(&format!("runx-cloud\n{time}\n{method} {path}\n{body}"))?;
-        Ok(vec![
-            ("runx-home", home.to_owned()),
-            ("runx-client", id.to_owned()),
-            ("runx-time", time),
-            ("runx-signature", signature),
-        ])
-    }
+    [request.into_bytes(), body.to_vec()].concat()
 }
 
 /// A browser links to the runx that serves its link, with nothing between
-/// them: it pairs by the code runx printed, opens a session and reads a view
-/// that says the link is served, is refused a message it sent before, holds
-/// the session's stream until it ends the session, and keeps its
-/// notification choices with runx's own push key.
+/// them: it pairs by the code runx printed and checks runx's proof, opens a
+/// sealed session and reads a view that says the link is served, is refused
+/// a message it sent before, holds the session's stream until it ends the
+/// session, and keeps its notification choices, in the session, with runx's
+/// own push key. A client that isn't the one linked opens no session.
 #[test]
 fn a_browser_links_to_and_talks_with_the_runx_that_serves_its_link() -> TestResult {
-    use std::io::BufRead as _;
-
     let root = temp_root("runx-served-link");
     fs::create_dir_all(&root)?;
     let _off = AlwaysOn::of(&root);
     let mut on = runx(&root, &["on", "--foreground"])
         .stdout(std::process::Stdio::piped())
         .spawn()?;
-    let mut said = std::io::BufReader::new(on.stdout.take().ok_or("its log")?).lines();
+    let mut said = BufReader::new(on.stdout.take().ok_or("its log")?).lines();
     let mut until = |wanted: &dyn Fn(&str) -> bool| -> TestResult {
         loop {
             let line = said.next().ok_or("runx ended before it said so")??;
@@ -1760,156 +2056,68 @@ fn a_browser_links_to_and_talks_with_the_runx_that_serves_its_link() -> TestResu
         .replace('-', "");
     until(&|line| line.ends_with(&format!("serving its link at {address}")))?;
     // A probe's HEAD is answered as its GET is, with no body.
-    let (probed, _, body) = http(&address, "HEAD", "/health", &[], "")?;
-    assert_eq!((probed, body.as_str()), (200, ""));
+    let probed = http(&address, "HEAD", "/health", &[], b"")?;
+    assert_eq!((probed.status, probed.body.len()), (200, 0));
 
-    // Pairing: the proof only the code's holder can make.
-    let client = Client::new()?;
-    let proof = b64(ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, code.as_bytes()),
-        &client.spki,
-    )
-    .as_ref());
-    let pairing = json!({"code": code_digest(&code), "name": "the test", "key": b64(&client.spki), "proof": proof}).to_string();
-    let (status, _, body) = http(
-        &address,
+    // Pairing: the proof only the code's holder can make, each way. The
+    // code is spent.
+    let mut straight = Straight::new(&address);
+    let key = client_key()?;
+    let paired = pair(&mut straight, &code, &key)?;
+    let again = straight.ask(
         "POST",
         "/link/clients",
-        &[("content-type", "application/json".to_owned())],
-        &pairing,
+        &[],
+        &pairing(&code, &key, code.as_bytes()),
     )?;
-    assert_eq!(status, 200, "{body}");
-    let paired: Value = serde_json::from_str(&body)?;
-    let (home, id) = (
-        paired["home"].as_str().ok_or("a home")?,
-        paired["client"].as_str().ok_or("a client")?,
-    );
-    // The code is spent.
-    let (again, _, _) = http(&address, "POST", "/link/clients", &[], &pairing)?;
-    assert_eq!(again, 404);
+    assert_eq!(again.status, 404);
 
-    // A session: initialize, signed under no session yet.
-    let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "the test", "version": "0"}}})
-    .to_string();
-    let (status, headers, body) = http(
-        &address,
-        "POST",
-        "/link/mcp",
-        &client.message_headers(home, id, "", &initialize)?,
-        &initialize,
-    )?;
-    assert_eq!(status, 200, "{body}");
-    let session = headers.get("mcp-session-id").ok_or("a session")?.clone();
-    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
-    let (status, _, _) = http(
-        &address,
-        "POST",
-        "/link/mcp",
-        &client.message_headers(home, id, &session, &initialized)?,
-        &initialized,
-    )?;
-    assert_eq!(status, 202);
+    // A client that isn't the one linked opens no session under its id.
+    let stranger = client_key()?;
+    let refused = Session::begin(
+        Rc::new(RefCell::new(Straight::new(&address))),
+        &paired,
+        &stranger,
+    )
+    .err()
+    .map(|why| why.to_string())
+    .unwrap_or_default();
+    assert!(refused.contains("link_signature_invalid"), "{refused}");
 
-    // A view, which says the link is served here.
-    let read = json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "runx://settings"}}).to_string();
-    let signed = client.message_headers(home, id, &session, &read)?;
-    let (status, _, body) = http(&address, "POST", "/link/mcp", &signed, &read)?;
-    assert_eq!(status, 200, "{body}");
-    let answered: Value = serde_json::from_str(&body)?;
-    let settings: Value = serde_json::from_str(
-        answered["result"]["contents"][0]["text"]
-            .as_str()
-            .ok_or_else(|| format!("{answered}"))?,
-    )?;
+    // A session, sealed: a view, which says the link is served here.
+    let mut session = Session::begin(Rc::new(RefCell::new(straight)), &paired, &key)?;
+    let settings = session.read("runx://settings")?;
     assert_eq!(settings["link"]["served"], address.as_str(), "{settings}");
     assert!(settings["link"].get("relay").is_none(), "{settings}");
     // The same message again is refused, and served nothing.
-    let (status, _, body) = http(&address, "POST", "/link/mcp", &signed, &read)?;
-    assert_eq!(status, 200);
-    assert!(
-        body.contains("the session sent that message before"),
-        "{body}"
+    let read = json!({"jsonrpc": "2.0", "id": 50, "method": "resources/read", "params": {"uri": "runx://settings"}});
+    let (seq, body) = session.seal("POST", read.to_string().as_bytes());
+    let headers = session.sealed_headers(seq);
+    assert_eq!(session.ask("POST", &headers, &body)?.status, 200);
+    let replayed = session.ask("POST", &headers, &body)?;
+    assert_eq!(replayed.status, 409, "{}", replayed.text());
+
+    // Notifications, in the session: runx's own push key, and the person's
+    // choices.
+    let notify = session.request("runx/notify/read", json!({}))?;
+    assert_eq!(notify["key"].as_str().map(str::len), Some(87), "{notify}");
+    assert_eq!(notify["on"], json!({"waits": true, "failing": true}));
+    let chosen = session.request("runx/notify/choices", json!({"failing": false}))?;
+    assert_eq!(chosen, json!({"on": {"waits": true, "failing": false}}));
+    let refused = session.rpc("runx/notify/choices", json!({"failing": "no"}))?;
+    assert_eq!(
+        refused["error"]["data"]["code"], "notify_choices_invalid",
+        "{refused}"
     );
 
     // The session's stream holds until the session ends.
-    let mut stream = TcpStream::connect(&address)?;
-    stream.write_all(
-        request(
-            &address,
-            "GET",
-            "/link/mcp",
-            &[
-                client.link_headers(home, id, "GET", "/link/mcp", &session)?,
-                vec![("mcp-session-id", session.clone())],
-            ]
-            .concat(),
-            "",
-        )
-        .as_bytes(),
-    )?;
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0_u8];
-        stream.read_exact(&mut byte)?;
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head)?;
-    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    assert!(head.contains("text/event-stream"), "{head}");
-    let delete = [
-        client.link_headers(home, id, "DELETE", "/link/mcp", &session)?,
-        vec![("mcp-session-id", session.clone())],
-    ]
-    .concat();
-    let (status, _, body) = http(&address, "DELETE", "/link/mcp", &delete, "")?;
-    assert_eq!(status, 204, "{body}");
-    let mut rest = Vec::new();
-    stream.read_to_end(&mut rest)?;
-    let ping = json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string();
-    let (status, _, body) = http(
-        &address,
-        "POST",
-        "/link/mcp",
-        &client.message_headers(home, id, &session, &ping)?,
-        &ping,
-    )?;
-    assert_eq!(status, 404, "{body}");
-
-    // Notifications: runx's own push key, and the person's choices.
-    let (status, _, body) = http(
-        &address,
-        "GET",
-        "/link/notify",
-        &client.link_headers(home, id, "GET", "/link/notify", "")?,
-        "",
-    )?;
-    assert_eq!(status, 200, "{body}");
-    let notify: Value = serde_json::from_str(&body)?;
-    assert_eq!(notify["key"].as_str().map(str::len), Some(87), "{notify}");
-    assert_eq!(notify["on"], json!({"waits": true, "failing": true}));
-    let choices = json!({"failing": false}).to_string();
-    let (status, _, body) = http(
-        &address,
-        "POST",
-        "/link/notify/choices",
-        &client.link_headers(home, id, "POST", "/link/notify/choices", &choices)?,
-        &choices,
-    )?;
-    assert_eq!(
-        (status, serde_json::from_str::<Value>(&body)?),
-        (200, json!({"on": {"waits": true, "failing": false}}))
-    );
-    // Signed by no linked client, it's refused.
-    let stranger = Client::new()?;
-    let (status, _, _) = http(
-        &address,
-        "GET",
-        "/link/notify",
-        &stranger.link_headers(home, id, "GET", "/link/notify", "")?,
-        "",
-    )?;
-    assert_eq!(status, 401);
+    let listening = session.listen()?;
+    assert_eq!(listening.status, 200, "{}", listening.text());
+    let closed = session.close()?;
+    assert_eq!(closed.status, 204, "{}", closed.text());
+    while session.unasked()?.is_some() {}
+    let after = session.post(&json!({"jsonrpc": "2.0", "id": 51, "method": "ping"}))?;
+    assert_eq!(after.status, 404, "{}", after.text());
 
     let off = runx(&root, &["off"]).output()?;
     assert!(
