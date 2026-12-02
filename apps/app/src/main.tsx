@@ -9,7 +9,7 @@ import { render } from "preact";
 
 import { cloudTeller, createNotify, type Teller } from "./notify/cloud.js";
 import { createPush } from "./notify/push.js";
-import { forgetLink, readLink, signed, type Link } from "./runx/link.js";
+import { forgetLink, readLink, relaySigned, signed, type Link } from "./runx/link.js";
 import { mcpSource } from "./runx/mcp.js";
 import type { Source } from "./runx/source.js";
 import { createClock, createDay, createCommands, createTools, type App, type Fixtures, type Linked } from "./store/app.js";
@@ -44,7 +44,10 @@ async function start(source: Source, teller: Teller, cache: ViewCache, scope: st
 
 function drawRunx(made: Link) {
   const scope = `link:${made.home}:${made.client}`, cache = indexedCache(__BUILD__);
-  void start(mcpSource(`${made.relay}/link/mcp`, { sign: (body, session) => signed(made, body, session) }), cloudTeller(made), cache, scope, {
+  const endpoint = `${made.relay}/link/mcp`;
+  const sign = (body: string | null, session: string) =>
+    body === null ? relaySigned(made, "GET", new URL(endpoint).pathname, session) : signed(made, body, session);
+  void start(mcpSource(endpoint, { sign }), cloudTeller(made), cache, scope, {
     here: made.client,
     linked: {
       client: made.client,

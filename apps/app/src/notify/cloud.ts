@@ -5,7 +5,7 @@
    a first line no MCP message has. */
 import { signal, type ReadonlySignal } from "@preact/signals";
 
-import { base64url, type Link } from "../runx/link.js";
+import { relaySigned, type Link } from "../runx/link.js";
 
 /** How a delivery to one browser went. */
 export type Delivery = { readonly at: string; readonly ok: boolean; readonly why?: string };
@@ -33,9 +33,8 @@ export type Teller = {
 /** Cloud's notify routes at the relay this browser is linked through; a refusal is thrown in Cloud's words. */
 export function cloudTeller(link: Link, fetcher: typeof fetch = (...args) => fetch(...args)): Teller {
   async function call<T>(method: string, route: string, body?: unknown): Promise<T> {
-    const url = new URL(`${link.relay}/link/notify${route}`), text = body === undefined ? "" : JSON.stringify(body), at = new Date().toISOString();
-    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, new TextEncoder().encode(`runx-cloud\n${at}\n${method} ${url.pathname}\n${text}`));
-    const headers: Record<string, string> = { "runx-home": link.home, "runx-client": link.client, "runx-time": at, "runx-signature": base64url(signature), ...(text ? { "content-type": "application/json" } : {}) };
+    const url = new URL(`${link.relay}/link/notify${route}`), text = body === undefined ? "" : JSON.stringify(body);
+    const headers: Record<string, string> = { ...await relaySigned(link, method, url.pathname, text), ...(text ? { "content-type": "application/json" } : {}) };
     const response = await fetcher(url, { method, headers, ...(text ? { body: text } : {}) });
     if (response.status === 204) return undefined as T;
     const answer = await response.json().catch(() => ({})) as { error?: string; code?: string };

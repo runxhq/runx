@@ -23,7 +23,8 @@ const QUIET_MS = 45_000;
 const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked" };
 
 /** `sign` gives a linked client's headers for a message's exact body and its session ("" before one). */
-export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (body: string, session: string) => Promise<Record<string, string>> } = {}): Source {
+/** `sign` signs a message's body for runx, or, given none, the session's stream for the relay, which answers it itself. */
+export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (body: string | null, session: string) => Promise<Record<string, string>> } = {}): Source {
   const send = options.fetch ?? fetch.bind(globalThis);
   let session: string | null = null;
   let ready: Promise<void> | null = null;
@@ -51,7 +52,7 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch; sign?: (bo
     accept: body != null ? "application/json, text/event-stream" : "text/event-stream",
     "mcp-protocol-version": PROTOCOL,
     ...(session ? { "mcp-session-id": session } : {}),
-    ...(options.sign ? await options.sign(body ?? "", session ?? "") : {}),
+    ...(options.sign ? await options.sign(body, session ?? "") : {}),
   });
   /** A session the far end no longer knows: it's begun again once. */
   class Gone extends Error {}

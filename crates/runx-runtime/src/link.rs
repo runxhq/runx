@@ -80,6 +80,12 @@ fn clients_path(home: &WorkspaceEnv) -> PathBuf {
     home.paths().home().join("clients.json")
 }
 
+/// The link of a home unlinked whose relay hasn't been told to forget it
+/// yet: kept so `runx unlink` can tell it again, and dialed by nothing.
+fn forgetting_path(home: &WorkspaceEnv) -> PathBuf {
+    home.paths().home().join("link-forgetting.json")
+}
+
 fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
     let Some(bytes) = crate::private_file::read_private(path, FILE_MOST)
         .map_err(|fault| format!("reading {}: {fault}", path.display()))?
@@ -218,20 +224,63 @@ fn register(relay: &str) -> Result<Link, String> {
     })
 }
 
-/// Unlink this home: no client reaches it, and nothing dials out.
+/// Unlink this home: no client reaches it, nothing dials out, and its relay
+/// forgets it, with what it kept of its clients for Cloud's own routes,
+/// their keys among them. A relay that can't be told now is told by the
+/// next `runx unlink`: why it couldn't be, if it couldn't.
 ///
 /// # Errors
 ///
-/// Returns why its link's files couldn't be removed.
-pub fn unlink(home: &WorkspaceEnv) -> Result<(), String> {
-    for path in [link_path(home), clients_path(home)] {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("removing {}: {error}", path.display())),
+/// Returns why its link's files couldn't be changed.
+pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
+    match std::fs::remove_file(clients_path(home)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "removing {}: {error}",
+                clients_path(home).display()
+            ));
         }
     }
-    Ok(())
+    // Set aside first, so nothing dials it and a relay not told now is told
+    // later.
+    match std::fs::rename(link_path(home), forgetting_path(home)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "setting aside {}: {error}",
+                link_path(home).display()
+            ));
+        }
+    }
+    let Some(forgetting) = read::<Link>(&forgetting_path(home))? else {
+        return Ok(None);
+    };
+    if let Err(why) = forget(&forgetting) {
+        return Ok(Some(why));
+    }
+    std::fs::remove_file(forgetting_path(home))
+        .map(|()| None)
+        .map_err(|error| format!("removing {}: {error}", forgetting_path(home).display()))
+}
+
+/// Tell `link`'s relay to forget its home, with the home's secret.
+fn forget(link: &Link) -> Result<(), String> {
+    let (_, local) = relay_address(&link.relay)?;
+    let transport = crate::hosted_api_transport(local).map_err(|error| error.to_string())?;
+    crate::hosted_api::request::send_json::<Value>(
+        &transport,
+        &link.relay,
+        "link_forget",
+        crate::HttpMethod::Delete,
+        &format!("/link/homes/{}", link.home),
+        Some(&link.secret),
+        None,
+    )
+    .map(drop)
+    .map_err(|error| format!("telling {} to forget this home: {error}", link.relay))
 }
 
 fn mint_code() -> Result<String, String> {
@@ -566,6 +615,10 @@ impl Linked {
                 sessions.remove(oldest);
             }
             *opened += 1;
+            // The relay is told the key the session's client signs with, so
+            // it checks what it does for the session itself: the stream it
+            // opens and its close.
+            let opened_with = json!({"opened": session, "key": client.key});
             let to_server = self.serve(session.clone(), &client, sends.clone());
             sessions.insert(
                 session,
@@ -576,7 +629,7 @@ impl Linked {
                     opened: *opened,
                 },
             );
-            return Ok(None);
+            return Ok(Some(opened_with));
         }
         if let Some(session) = text("close") {
             sessions.remove(&session);
@@ -786,6 +839,62 @@ mod tests {
 
     use super::{Client, SKEW_SECONDS, Session, relay_address, verified};
     use crate::time::{iso8601_from_unix_millis, wall_millis};
+
+    /// Unlinking tells the relay to forget the home, with its secret, and
+    /// lets go of its link once it did; a relay that can't be told keeps the
+    /// link set aside, dialed by nothing, for the next unlink to tell it.
+    #[test]
+    fn unlinking_tells_the_relay_to_forget_the_home_until_it_did()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read as _, Write as _};
+
+        let root = tempfile::tempdir()?;
+        let home = crate::WorkspaceEnv::from_admitted(BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                root.path().join("home").display().to_string(),
+            ),
+            ("RUNX_CWD".to_owned(), root.path().display().to_string()),
+        ]))?;
+        std::fs::create_dir_all(home.paths().home())?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let relay = format!("http://{}", listener.local_addr()?);
+        let link = super::Link {
+            relay: relay.clone(),
+            home: "h_1".to_owned(),
+            secret: "secret-1".to_owned(),
+            codes: Vec::new(),
+        };
+        super::write(&super::link_path(&home), &link)?;
+        let heard = std::thread::spawn(move || -> std::io::Result<String> {
+            let (mut stream, _) = listener.accept()?;
+            let mut request = vec![0_u8; 4096];
+            let read = stream.read(&mut request)?;
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            )?;
+            Ok(String::from_utf8_lossy(&request[..read]).into_owned())
+        });
+        assert_eq!(super::unlink(&home)?, None);
+        let request = heard.join().map_err(|_| "the relay")??;
+        assert!(request.starts_with("DELETE /link/homes/h_1 "), "{request}");
+        assert!(
+            request
+                .to_lowercase()
+                .contains("authorization: bearer secret-1")
+        );
+        assert!(!super::link_path(&home).exists());
+        assert!(!super::forgetting_path(&home).exists());
+
+        // A relay gone: the link is set aside, and nothing dials it.
+        super::write(&super::link_path(&home), &link)?;
+        let untold = super::unlink(&home)?;
+        assert!(untold.is_some_and(|why| why.contains(&relay)));
+        assert!(!super::link_path(&home).exists());
+        assert!(super::forgetting_path(&home).exists());
+        assert_eq!(super::relay(&home)?, None);
+        Ok(())
+    }
 
     /// A relay is linked to only where the home's secret travels sealed:
     /// HTTPS, or HTTP on a loopback host, never plain HTTP across a network,

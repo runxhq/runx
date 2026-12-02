@@ -89,7 +89,15 @@ fn link(workspace: &WorkspaceEnv, address: Option<&str>) -> Result<String, Strin
 }
 
 fn unlink(workspace: &WorkspaceEnv) -> Result<String, String> {
-    runx_runtime::link::unlink(workspace)?;
+    let untold = runx_runtime::link::unlink(workspace)?;
     crate::always_on::ring(workspace);
-    Ok("runx is unlinked: no client reaches it, and nothing dials out\n".to_owned())
+    Ok(match untold {
+        None => {
+            "runx is unlinked: no client reaches it, nothing dials out, and its relay forgot it\n"
+                .to_owned()
+        }
+        Some(why) => format!(
+            "runx is unlinked: no client reaches it, and nothing dials out. Its relay hasn't forgotten it, so its clients can still change its notifications there ({why}): run `runx unlink` again once the relay is reachable\n"
+        ),
+    })
 }

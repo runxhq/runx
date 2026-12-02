@@ -77,7 +77,7 @@ describe("runx over a link", () => {
       const result = message.method === "initialize" ? {} : { contents: [{ uri: "runx://today", text: "{}" }] };
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }), { headers: { "content-type": "application/json", "mcp-session-id": `s-${sessions.filter((s) => s === null).length}` } });
     }) as typeof globalThis.fetch;
-    const source = mcpSource("https://relay.example/link/mcp", { fetch, sign: async (body, session) => { signedOver.push([session, body]); return { "runx-signature": `sig:${session}:${body.length}` }; } });
+    const source = mcpSource("https://relay.example/link/mcp", { fetch, sign: async (body, session) => { signedOver.push([session, body ?? ""]); return { "runx-signature": `sig:${session}:${(body ?? "").length}` }; } });
 
     expect((await source.read("runx://today"))[0]).toEqual({});
     expect(sessions).toEqual([null, "s-1", "s-1", null, "s-2", "s-2"]);

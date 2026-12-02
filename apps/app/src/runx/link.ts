@@ -52,6 +52,15 @@ export async function signed(link: Link, body: string, session: string, time = n
   return { "runx-home": link.home, "runx-client": link.client, "runx-time": at, "runx-signature": base64url(signature) };
 }
 
+/** The headers a linked client sends with a request the relay answers itself, never runx: signed over
+    `runx-cloud\n{time}\n{METHOD} {path}\n{body}`, a first line no MCP message has, so neither is ever taken for the
+    other. A session's stream signs its session as its body. */
+export async function relaySigned(link: Link, method: string, path: string, body: string, time = new Date()): Promise<Record<string, string>> {
+  const at = time.toISOString();
+  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, bytes(`runx-cloud\n${at}\n${method.toUpperCase()} ${path}\n${body}`));
+  return { "runx-home": link.home, "runx-client": link.client, "runx-time": at, "runx-signature": base64url(signature) };
+}
+
 /* The link is kept in the browser's IndexedDB, which holds a key pair as it
    is: the private key goes in unreadable and comes back unreadable. */
 const DB = "runx", STORE = "link", KEY = "link";
