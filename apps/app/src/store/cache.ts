@@ -9,8 +9,10 @@ export type Cached = { readonly docs: readonly unknown[]; readonly read: number 
 export interface ViewCache {
   /** Every view kept for `scope`. */
   load(scope: string): Promise<Map<string, Cached>>;
+  /** Keeps a view, and within what a scope keeps as it does. */
   put(scope: string, uri: string, cached: Cached): void;
-  /** Forgets everything kept for `scope`, as unlinking does. */
+  /** Forgets everything kept for `scope`, as unlinking does: what waits to be written with it, and whatever is put
+      for it after. */
   forget(scope: string): Promise<void>;
 }
 
@@ -24,35 +26,62 @@ export function kept(all: Iterable<[string, Cached]>, now = Date.now()): [string
 }
 
 export function memoryCache(): ViewCache {
-  const scopes = new Map<string, Map<string, Cached>>();
+  const scopes = new Map<string, Map<string, Cached>>(), forgotten = new Set<string>();
   return {
     async load(scope) { return new Map(kept(scopes.get(scope) ?? [])); },
-    put(scope, uri, cached) { if (!scopes.has(scope)) scopes.set(scope, new Map()); scopes.get(scope)!.set(uri, cached); },
-    async forget(scope) { scopes.delete(scope); },
+    put(scope, uri, cached) {
+      if (forgotten.has(scope)) return;
+      const views = scopes.get(scope) ?? new Map<string, Cached>();
+      views.set(uri, cached);
+      scopes.set(scope, new Map(kept(views)));
+    },
+    async forget(scope) { forgotten.add(scope); scopes.delete(scope); },
   };
 }
 
 const DB = "runx-views", STORE = "views";
 type Row = { scope: string; uri: string; build?: string } & Cached;
 
-/** IndexedDB, keyed by [scope, uri]; writes are batched into one transaction a frame. A view is kept by the build of
-    the app that read it, and only that build draws it: a newer app may need what an older one's views never held. */
+/** IndexedDB, keyed by [scope, uri]; writes are batched into one transaction a frame, which keeps each scope it
+    wrote to within KEEP and FOR, read from the index of each scope's views by when they were read, keys alone. A view
+    is kept by the build of the app that read it, and only that build draws it: a newer app may need what an older
+    one's views never held. */
 export function indexedCache(build: string): ViewCache {
   let db: Promise<IDBDatabase> | null = null;
   const open = () => (db ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: ["scope", "uri"] }).createIndex("scope", "scope");
+    const request = indexedDB.open(DB, 2);
+    request.onupgradeneeded = (event) => {
+      const store = event.oldVersion < 1
+        ? request.result.createObjectStore(STORE, { keyPath: ["scope", "uri"] })
+        : request.transaction!.objectStore(STORE);
+      if (event.oldVersion < 1) store.createIndex("scope", "scope");
+      if (event.oldVersion < 2) store.createIndex("read", ["scope", "read"]);
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => { db = null; reject(request.error); };
   }));
   const done = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error); });
   let pending = new Map<string, Row>(), flushing: number | null = null;
+  const forgotten = new Set<string>();
   async function flush() {
     flushing = null;
     const rows = [...pending.values()];
     pending = new Map();
-    const tx = (await open()).transaction(STORE, "readwrite");
-    for (const row of rows) tx.objectStore(STORE).put(row);
+    const tx = (await open()).transaction(STORE, "readwrite"), store = tx.objectStore(STORE), now = Date.now();
+    for (const row of rows) store.put(row);
+    // Newest first: past the KEEP newest, or unread for FOR, a view goes.
+    for (const scope of new Set(rows.map((row) => row.scope))) {
+      let seen = 0;
+      const request = store.index("read").openKeyCursor(IDBKeyRange.bound([scope, -Infinity], [scope, Infinity]), "prev");
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const [, read] = cursor.key as [string, number];
+        seen += 1;
+        if (seen > KEEP || now - read >= FOR) store.delete(cursor.primaryKey);
+        cursor.continue();
+      };
+    }
     await done(tx);
   }
   return {
@@ -67,10 +96,14 @@ export function indexedCache(build: string): ViewCache {
       } catch { return new Map(); }
     },
     put(scope, uri, cached) {
+      if (forgotten.has(scope)) return;
       pending.set(`${scope}\u0000${uri}`, { scope, uri, build, ...cached });
       flushing ??= requestAnimationFrame(() => { void flush().catch(() => { /* a private window keeps nothing */ }); });
     },
     async forget(scope) {
+      // Nothing waiting is written for it, and nothing put for it after.
+      forgotten.add(scope);
+      for (const [key, row] of pending) if (row.scope === scope) pending.delete(key);
       try {
         const tx = (await open()).transaction(STORE, "readwrite"), index = tx.objectStore(STORE).index("scope");
         const request = index.openKeyCursor(IDBKeyRange.only(scope));

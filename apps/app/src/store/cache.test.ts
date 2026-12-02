@@ -17,5 +17,8 @@ describe("what the app keeps between loads", () => {
     await cache.forget("link:a");
     expect((await cache.load("link:a")).size).toBe(0);
     expect((await cache.load("link:b")).get("runx://today")?.docs).toEqual([2]);
+    // A read that lands after its link is forgotten keeps nothing for it.
+    cache.put("link:a", "runx://today", { docs: [3], read: now });
+    expect((await cache.load("link:a")).size).toBe(0);
   });
 });
