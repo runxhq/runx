@@ -68,7 +68,8 @@ export function indexedCache(build: string): ViewCache {
     const rows = [...pending.values()];
     pending = new Map();
     const tx = (await open()).transaction(STORE, "readwrite"), store = tx.objectStore(STORE), now = Date.now();
-    for (const row of rows) store.put(row);
+    // A scope forgotten while this flush waited on the database is written no more.
+    for (const row of rows) if (!forgotten.has(row.scope)) store.put(row);
     // Newest first: past the KEEP newest, or unread for FOR, a view goes.
     for (const scope of new Set(rows.map((row) => row.scope))) {
       let seen = 0;
