@@ -9,8 +9,9 @@
 //! approvals unless the test gives one, in a scratch project with its own runx
 //! home and no credentials, its turn driven over `runx mcp --run`. A provider
 //! write stays on loopback, at a Connect that records each provider call it is
-//! asked to perform, and runx's Slack connector is installed from a
-//! loopback registry, as a registry connector is.
+//! asked to perform, and a hosted chat connector shaped as Slack's, the
+//! kernel fixtures' `fixture/chat`, is installed from a loopback registry, as a
+//! registry connector is.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -138,36 +139,42 @@ fn a_turns_own_call_never_appends_to_a_stream_at_any_effects() -> TestResult {
 // D25: under `effects: ask`, every write with no approval of its own waits on
 // a person, and `effects: none` refuses every write.
 
-/// runx's Slack connector, installed into the project from a loopback
+/// The hosted chat connector, installed into the project from a loopback
 /// registry, and a loopback Connect holding one grant for it, which records
-/// every provider call it is asked to perform and answers it as Slack would.
-struct Slack {
+/// every provider call it is asked to perform and answers it as the chat
+/// provider would. Its post declares an approval and its reply declares none.
+struct Chat {
     registry: crate::registry_fixture::LoopbackRegistry,
     connect: crate::support::MockConnect,
     sent: Arc<Mutex<Vec<Value>>>,
 }
 
-impl Slack {
+impl Chat {
     fn serve(root: &Path) -> TestResult<Self> {
-        let slack = crate::support::repo_root()?.join("connectors/slack");
+        let chat =
+            crate::support::repo_root()?.join("fixtures/plugins/kernel/connectors/fixture/chat");
         let registry = crate::registry_fixture::LoopbackRegistry::serve()?;
-        registry.publish_connector(&slack, "1.0.0", runx_contracts::TrustTier::Verified)?;
+        registry.publish_connector(&chat, "1.0.0", runx_contracts::TrustTier::Verified)?;
         // Connect binds its grant to the registry's bytes, the bytes the
         // project installs.
         let bound = root.join("connect");
-        crate::support::copy_dir(&slack, &bound.join("connectors/slack"))?;
+        crate::support::copy_dir(&chat, &bound.join("connectors/fixture/chat"))?;
         let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
         let recorded = Arc::clone(&sent);
         let connect = crate::support::MockConnect::with_operations(
             &bound,
             "operator-1",
-            &[("grant_slack", "slack", &["thread.reply", "channel.post"])],
+            &[(
+                "grant_chat",
+                "fixture/chat",
+                &["thread.reply", "channel.post"],
+            )],
             Box::new(move |request| {
                 recorded.lock().ok()?.push(request.clone());
-                Some(slack_answer(request))
+                Some(chat_answer(request))
             }),
         )?;
-        let slack = Self {
+        let chat = Self {
             registry,
             connect,
             sent,
@@ -175,27 +182,27 @@ impl Slack {
         let project = root.join("project");
         std::fs::create_dir_all(&project)?;
         assert_json(
-            &slack
+            &chat
                 .runx(&project)?
-                .args(["registry", "install", "slack@1.0.0"])
-                .args(["--registry", &slack.registry.url, "--json"])
+                .args(["registry", "install", "fixture/chat@1.0.0"])
+                .args(["--registry", &chat.registry.url, "--json"])
                 .output()?,
             0,
         )?;
         assert_json(
-            &slack
+            &chat
                 .runx(&project)?
-                .args(["connector", "use", "slack", "grant_slack", "--json"])
+                .args(["connector", "use", "fixture/chat", "grant_chat", "--json"])
                 .output()?,
             0,
         )?;
-        Ok(slack)
+        Ok(chat)
     }
 
     /// `runx` in `project`, pointed at this registry and this Connect.
     fn runx(&self, project: &Path) -> TestResult<Command> {
         let mut runx = command(project);
-        runx.envs(self.registry.env_trusting("slack")?)
+        runx.envs(self.registry.env_trusting("fixture")?)
             .env("RUNX_REGISTRY_URL", &self.registry.url);
         self.connect.apply(&mut runx);
         Ok(runx)
@@ -213,7 +220,7 @@ impl Slack {
     }
 
     /// A session of the agent's `method` in `project` under `authority`
-    /// that has loaded the Slack connector, and the outcome of the one call
+    /// that has loaded the chat connector, and the outcome of the one call
     /// it then makes.
     fn call_in(
         &self,
@@ -234,40 +241,40 @@ impl Slack {
             &run,
             method,
             "load",
-            json!({"connector": "slack"}),
+            json!({"connector": "fixture/chat"}),
         )?;
         assert_eq!(loaded["status"], "completed", "{loaded}");
         Ok(run)
     }
 }
 
-/// The project a [`Slack`] serves.
+/// The project a [`Chat`] serves.
 fn project(root: &Path) -> PathBuf {
     root.join("project")
 }
 
-/// Slack's acknowledgement of the message `request` posts.
-fn slack_answer(request: &Value) -> Value {
+/// The chat provider's acknowledgement of the message `request` posts.
+fn chat_answer(request: &Value) -> Value {
     let input = &request["input"];
-    let message = "slack://T123/C456/1700000000.000200";
+    let message = "chat://T123/C456/1700000000.000200";
     json!({
         "status": "success",
-        "provider": "slack",
+        "provider": "fixture/chat",
         "operation": request["operation"],
         "target": request["target"],
         "access": request["access"],
         "result": {
-            "provider": "slack",
+            "provider": "fixture/chat",
             "external_tenant_ref": "T123",
             "connected_subject_ref": "U123",
-            "conversation_locator": "slack://T123/C456",
+            "conversation_locator": "chat://T123/C456",
             "thread_locator": input["thread_locator"],
             "message_locator": message,
             "occurred_at": "2026-11-08T00:00:00Z",
             "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
             "idempotency_key": input["idempotency_key"],
         },
-        "readback_uri": "runx:provider-readback:slack-1",
+        "readback_uri": "runx:provider-readback:chat-1",
         "operation_id": message,
         "idempotency_key": input["idempotency_key"],
     })
@@ -285,7 +292,7 @@ fn waiting_approval(outcome: &Value) -> Option<&Value> {
 fn post() -> Value {
     json!({
         "idempotency_key": "00000000-0000-4000-8000-000000000001",
-        "input": {"channel_locator": "slack://T123/C456", "text": "A declared approval."},
+        "input": {"channel_locator": "chat://T123/C456", "text": "A declared approval."},
     })
 }
 
@@ -293,7 +300,7 @@ fn reply() -> Value {
     json!({
         "idempotency_key": "probe-reply",
         "input": {
-            "thread_locator": "slack://T123/C456/1700000000.000100",
+            "thread_locator": "chat://T123/C456/1700000000.000100",
             "text": "No approval of its own.",
         },
     })
@@ -303,18 +310,18 @@ fn reply() -> Value {
 fn a_provider_write_that_declares_an_approval_keeps_it_under_ask() -> TestResult {
     let root = crate::support::temp_root("runx-writes-declared-approval");
     std::fs::create_dir_all(&root)?;
-    let slack = Slack::serve(&root)?;
+    let chat = Chat::serve(&root)?;
 
-    let posted = slack.call_in(
+    let posted = chat.call_in(
         &project(&root),
         "write",
         ASKING,
-        "slack__channel_post",
+        "fixture_chat__channel_post",
         post(),
     )?;
     let approval = waiting_approval(&posted).ok_or_else(|| format!("{posted}"))?;
     assert_eq!(approval["gate"]["type"], "operation", "{posted}");
-    assert_eq!(slack.sent()?, Vec::<String>::new(), "{posted}");
+    assert_eq!(chat.sent()?, Vec::<String>::new(), "{posted}");
     std::fs::remove_dir_all(&root)?;
     Ok(())
 }
@@ -323,19 +330,19 @@ fn a_provider_write_that_declares_an_approval_keeps_it_under_ask() -> TestResult
 fn a_provider_write_with_no_approval_of_its_own_waits_on_a_person_under_ask() -> TestResult {
     let root = crate::support::temp_root("runx-writes-undeclared-approval");
     std::fs::create_dir_all(&root)?;
-    let slack = Slack::serve(&root)?;
+    let chat = Chat::serve(&root)?;
 
-    let replied = slack.call_in(
+    let replied = chat.call_in(
         &project(&root),
         "write",
         ASKING,
-        "slack__thread_reply",
+        "fixture_chat__thread_reply",
         reply(),
     )?;
-    let sent = slack.sent()?;
+    let sent = chat.sent()?;
     let approval = waiting_approval(&replied).ok_or_else(|| {
         format!(
-            "a write turn under effects: ask replied in Slack with nothing waiting: reply={replied}\nConnect was asked to perform {sent:?}"
+            "a write turn under effects: ask replied in chat with nothing waiting: reply={replied}\nConnect was asked to perform {sent:?}"
         )
     })?;
     assert_eq!(approval["gate"]["type"], "write", "{replied}");
@@ -356,34 +363,34 @@ fn a_provider_write_with_no_approval_of_its_own_waits_on_a_person_under_ask() ->
 fn a_standing_operations_approval_lets_the_write_it_names_through() -> TestResult {
     let root = crate::support::temp_root("runx-writes-standing-operations");
     std::fs::create_dir_all(&root)?;
-    let slack = Slack::serve(&root)?;
+    let chat = Chat::serve(&root)?;
     let authority = json!({
         "effects": "ask",
         "reach": "workspace",
-        "standing_approvals": [{"operations": {"names": ["slack/thread.reply"]}}],
+        "standing_approvals": [{"operations": {"names": ["fixture/chat/thread.reply"]}}],
     })
     .to_string();
 
-    let replied = slack.call_in(
+    let replied = chat.call_in(
         &project(&root),
         "write",
         &authority,
-        "slack__thread_reply",
+        "fixture_chat__thread_reply",
         reply(),
     )?;
     assert_eq!(replied["status"], "completed", "{replied}");
-    assert_eq!(slack.sent()?, vec!["thread.reply".to_owned()], "{replied}");
+    assert_eq!(chat.sent()?, vec!["thread.reply".to_owned()], "{replied}");
 
     // It names one operation: a post still keeps its own approval.
-    let posted = slack.call_in(
+    let posted = chat.call_in(
         &project(&root),
         "write",
         &authority,
-        "slack__channel_post",
+        "fixture_chat__channel_post",
         post(),
     )?;
     assert!(waiting_approval(&posted).is_some(), "{posted}");
-    assert_eq!(slack.sent()?, vec!["thread.reply".to_owned()], "{posted}");
+    assert_eq!(chat.sent()?, vec!["thread.reply".to_owned()], "{posted}");
     std::fs::remove_dir_all(&root)?;
     Ok(())
 }
@@ -392,18 +399,18 @@ fn a_standing_operations_approval_lets_the_write_it_names_through() -> TestResul
 fn effects_none_refuses_every_provider_write_even_one_with_its_own_approval() -> TestResult {
     let root = crate::support::temp_root("runx-writes-none");
     std::fs::create_dir_all(&root)?;
-    let slack = Slack::serve(&root)?;
+    let chat = Chat::serve(&root)?;
     let none = r#"{"effects":"none","reach":"workspace"}"#;
 
     for (tool, input) in [
-        ("slack__thread_reply", reply()),
-        ("slack__channel_post", post()),
+        ("fixture_chat__thread_reply", reply()),
+        ("fixture_chat__channel_post", post()),
     ] {
         let project = project(&root);
-        let run = slack.start_loaded(&project, "write", none)?;
-        assert_unoffered(|| slack.runx(&project), &run, "write", tool, input)?;
+        let run = chat.start_loaded(&project, "write", none)?;
+        assert_unoffered(|| chat.runx(&project), &run, "write", tool, input)?;
     }
-    assert_eq!(slack.sent()?, Vec::<String>::new());
+    assert_eq!(chat.sent()?, Vec::<String>::new());
     std::fs::remove_dir_all(&root)?;
     Ok(())
 }
@@ -415,19 +422,19 @@ fn effects_none_refuses_every_provider_write_even_one_with_its_own_approval() ->
 fn a_read_turn_changes_nothing_at_any_depth_whatever_its_host_allows() -> TestResult {
     let root = crate::support::temp_root("runx-writes-read-wall");
     std::fs::create_dir_all(&root)?;
-    let slack = Slack::serve(&root)?;
+    let chat = Chat::serve(&root)?;
     let allowing = r#"{"effects":"allow","reach":"workspace"}"#;
 
     // A provider write the read turn reaches, even one with its own approval.
     for (tool, input) in [
-        ("slack__thread_reply", reply()),
-        ("slack__channel_post", post()),
+        ("fixture_chat__thread_reply", reply()),
+        ("fixture_chat__channel_post", post()),
     ] {
         let project = project(&root);
-        let run = slack.start_loaded(&project, "read", allowing)?;
-        assert_unoffered(|| slack.runx(&project), &run, "read", tool, input)?;
+        let run = chat.start_loaded(&project, "read", allowing)?;
+        assert_unoffered(|| chat.runx(&project), &run, "read", tool, input)?;
     }
-    assert_eq!(slack.sent()?, Vec::<String>::new());
+    assert_eq!(chat.sent()?, Vec::<String>::new());
 
     // A project skill the read turn loads, whose process would write a file.
     let marker = project(&root).join("marker");
@@ -444,9 +451,9 @@ fn a_read_turn_changes_nothing_at_any_depth_whatever_its_host_allows() -> TestRe
             marker.display()
         ),
     )?;
-    let run = start_session(slack.runx(&project(&root))?, "read", allowing)?;
+    let run = start_session(chat.runx(&project(&root))?, "read", allowing)?;
     let loaded = turn_call(
-        slack.runx(&project(&root))?,
+        chat.runx(&project(&root))?,
         &run,
         "read",
         "load",
@@ -458,7 +465,7 @@ fn a_read_turn_changes_nothing_at_any_depth_whatever_its_host_allows() -> TestRe
         .and_then(|tool| tool["name"].as_str())
         .ok_or_else(|| format!("the load offers the method: {loaded}"))?
         .to_owned();
-    let called = turn_call(slack.runx(&project(&root))?, &run, "read", &tool, json!({}))?;
+    let called = turn_call(chat.runx(&project(&root))?, &run, "read", &tool, json!({}))?;
     assert_ne!(called["status"], "completed", "{called}");
     assert!(
         called

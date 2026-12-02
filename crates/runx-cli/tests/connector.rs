@@ -879,10 +879,7 @@ fn a_skill_local_connector_offers_setup_before_execution_and_loop_start() -> Tes
         let needed = &waited["requests"][0]["requirements"][0]["readiness"]["setup"];
         assert_eq!(needed["binding"]["connector"], "google/calendar");
         assert_eq!(needed["scopes"], serde_json::json!(["events.read"]));
-        assert_eq!(
-            needed["choices"],
-            serde_json::json!([{"kind": "begin_connect"}])
-        );
+        assert_eq!(needed["choices"], serde_json::json!([{"kind": "connect"}]));
         let package = package.to_str().ok_or("non-UTF-8 fixture directory")?;
         let (ok, inspected) =
             connector(&root, &["inspect", "google/calendar", "--skill", package])?;
