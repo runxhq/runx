@@ -1,24 +1,36 @@
 # The link
 
-A link is your runx and one client, such as the app in your phone's browser,
-carried by a relay. runx dials the relay and holds one connection open, so
-nothing listens on your network and no port is opened. The relay forwards and
-stores nothing of yours; it can't act as you, because runx verifies every
-message a client sends with the key that client registered when it linked.
+A link is your runx and one client, such as the app in your phone's browser.
+runx serves the client itself, at an address you give it, or a relay carries
+the link when your runx has no address a browser can reach. Either way the
+client speaks the same protocol, and runx verifies every message a client
+sends with the key that client registered when it linked.
 
 ```
-client ──HTTPS──► relay ◄──WebSocket── runx (your machine)
-  signs each        forwards           verifies each signature,
-  message           by client          serves views and commands
+client ──HTTPS──► your tunnel or proxy ──► runx (your machine)    served
+client ──HTTPS──► relay ◄──WebSocket── runx (your machine)         relayed
+  signs each                               verifies each signature,
+  message                                  serves views and commands
 ```
+
+Served, what you see and do passes only through the tunnel or proxy you chose.
+Relayed, runx dials the relay and holds one connection open, so nothing
+listens on your network.
 
 ## Words
 
 | Words | What it does |
 |---|---|
+| `runx link --serve <address>` | runx serves its own link at `address`, such as `127.0.0.1:47950`, while it's on, and prints a one-time code. Point a tunnel or a reverse proxy at that address; nothing else of runx's is reached there |
 | `runx link [address]` | Prints a one-time code. The client that enters it is linked: runx registers its key and, from then on, the always-on runx keeps a connection to the relay at `address` (by default, runx's own) while it's on. Linked already, it says how its links stand |
 | `runx unlink` | Forgets every client and the relay. Nothing dials out |
 | `runx status` | Says whether runx is connected to its relay, since when, or why not |
+
+A code for another way of reaching the home, served where it was relayed, or
+through another relay, lets the old link go as `runx unlink` does: its clients,
+and its relay told to forget the home. A relay that can't be told is set aside,
+dialed by nothing, and told again by each later `runx link` or `runx unlink`.
+A served link given a new address keeps its clients.
 
 ## Linking
 
@@ -93,6 +105,56 @@ before serving it: the client is linked; its signature verifies over
 for an `initialize`; its time is within a minute of runx's clock; and the
 session hasn't sent that JSON-RPC id before. A message that fails is answered
 with an error saying which, and served nothing.
+
+## Served by runx
+
+With `--serve`, the always-on listens at the address it was given, apart from
+its own port, which stays on loopback for the CLI, local agents and webhooks.
+That address serves only what a browser needs:
+
+| Path | What it is |
+|---|---|
+| `/app/` | The app, from the `app` folder beside the runx binary |
+| `/link/clients` | Linking, as above |
+| `/link/mcp` | Sessions, as above |
+| `/link/notify…` | Notifications, as below |
+| `/health` | `{"status": "ok"}` |
+
+runx keeps `{serve, home, codes}` in `<home>/link.json`. It mints its home id
+the first time, as a relay would, and registers nowhere. A client links and
+speaks exactly as it would through a relay, so the app is the same either way:
+runx answers `/link/clients` from its own codes and `/link/mcp` from its own
+sessions. What a relay checks for a session itself, the stream a `GET` holds
+and a `DELETE`, runx checks the same way, by the words below.
+
+## Notifications
+
+A linked browser can be told what waits on the person while the app is closed.
+Each request is signed by a linked client, with the key it linked with, over
+`runx-cloud\n{runx-time}\n{METHOD} {path}\n{body}`, whose first line is no MCP
+message's, so neither can be taken for the other. A session's `GET` and
+`DELETE` are signed the same way, with the session as the body.
+
+| Request | What it does |
+|---|---|
+| `GET /link/notify` | The push key browsers subscribe with, the person's choices, and each browser told |
+| `POST /link/notify/push` | `{endpoint, keys: {p256dh, auth}}`: this browser is told, at most 16 a home. Its endpoint is a browser's push service |
+| `DELETE /link/notify/push` | This browser is told no more |
+| `POST /link/notify/choices` | `{waits?, failing?}`: what the person is told of |
+| `POST /link/notify/shown` | `{notices: ["sha256:…"]}`: what the app drew while visible, never told |
+| `POST /link/notify/test` | A test to every browser told, at most every ten seconds |
+
+A notice that comes to wait starts a two-minute hold, so an open app shows it
+first and a burst goes as one. When the hold ends, what still waits, wasn't told
+and wasn't shown goes to each browser as one notification that counts what waits
+and what's failing and names none of it. Each notice is told once.
+
+Served, runx keeps all of this in `<home>/link-notify.json`: its push key pair,
+made in the home, each browser's subscription, the person's choices and what
+each notice was told. It sends each push itself, encrypted to the browser
+(RFC 8291) and signed with its own key (RFC 8292), only to a browser's push
+service at a public address. Relayed, the relay keeps it and pushes, told by
+`attention`.
 
 ## What a relay can and can't do
 

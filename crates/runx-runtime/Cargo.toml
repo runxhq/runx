@@ -52,8 +52,9 @@ mcp-http-server = [
     "dep:hyper-util",
     "dep:tower-service",
 ]
-# The link: the always-on runx dials its relay, holds one WebSocket open,
-# and serves each linked client's session its control server.
+# The link: the always-on runx serves its link at the person's address, or
+# dials its relay and holds one WebSocket open, and serves each linked
+# client's session its control server.
 link = [
     "mcp-http-server",
     "rmcp/transport-async-rw",
@@ -113,6 +114,8 @@ rmcp = { version = "=3.12.0", default-features = false, features = ["client", "s
 # The link's one WebSocket to its relay.
 futures-util = { version = "0.3.33", default-features = false, features = ["sink"], optional = true }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"], optional = true }
+# A served link's pushes: its own key's ECDH with each browser's (RFC 8291)
+# and its ES256 signature on the request (RFC 8292).
 # Parse a remote MCP server's bounded SSE body into rmcp's event stream; the same
 # version rmcp's client uses.
 sse-stream = { version = "=0.2.6", optional = true }

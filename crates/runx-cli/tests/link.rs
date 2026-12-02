@@ -1612,3 +1612,308 @@ fn backlog_request(listener: &TcpListener) -> TestResult<(String, TcpStream)> {
     let ticket = context["inputs"]["ticket"].as_str().ok_or("no ticket")?;
     Ok((ticket.to_owned(), stream))
 }
+
+/// One request to a served link, read whole: its status, its headers by
+/// lowercase name, and its body.
+fn http(
+    address: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: &str,
+) -> TestResult<(u16, std::collections::BTreeMap<String, String>, String)> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.write_all(request(address, method, path, headers, body).as_bytes())?;
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer)?;
+    let answer = String::from_utf8(answer)?;
+    let (head, body) = answer.split_once("\r\n\r\n").ok_or("an answer's head")?;
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .ok_or("a status")?
+        .parse()?;
+    let headers = lines
+        .filter_map(|line| line.split_once(": "))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+        .collect();
+    Ok((status, headers, body.to_owned()))
+}
+
+fn request(
+    address: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: &str,
+) -> String {
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    request
+}
+
+impl Client {
+    fn sign(&self, words: &str) -> TestResult<String> {
+        let signature = self
+            .key
+            .sign(&SystemRandom::new(), words.as_bytes())
+            .map_err(|_| "a signature")?;
+        Ok(b64(signature.as_ref()))
+    }
+
+    /// The headers of a message to runx, signed under `session`.
+    fn message_headers(
+        &self,
+        home: &str,
+        id: &str,
+        session: &str,
+        body: &str,
+    ) -> TestResult<Vec<(&'static str, String)>> {
+        let time = chrono::Utc::now().to_rfc3339();
+        let signature = self.sign(&format!("{time}\n{session}\n{body}"))?;
+        let mut headers = vec![
+            ("runx-home", home.to_owned()),
+            ("runx-client", id.to_owned()),
+            ("runx-time", time),
+            ("runx-signature", signature),
+            ("content-type", "application/json".to_owned()),
+        ];
+        if !session.is_empty() {
+            headers.push(("mcp-session-id", session.to_owned()));
+        }
+        Ok(headers)
+    }
+
+    /// The headers of a request the link answers itself, signed over its
+    /// method, path and body.
+    fn link_headers(
+        &self,
+        home: &str,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> TestResult<Vec<(&'static str, String)>> {
+        let time = chrono::Utc::now().to_rfc3339();
+        let signature = self.sign(&format!("runx-cloud\n{time}\n{method} {path}\n{body}"))?;
+        Ok(vec![
+            ("runx-home", home.to_owned()),
+            ("runx-client", id.to_owned()),
+            ("runx-time", time),
+            ("runx-signature", signature),
+        ])
+    }
+}
+
+/// A browser links to the runx that serves its link, with nothing between
+/// them: it pairs by the code runx printed, opens a session and reads a view
+/// that says the link is served, is refused a message it sent before, holds
+/// the session's stream until it ends the session, and keeps its
+/// notification choices with runx's own push key.
+#[test]
+fn a_browser_links_to_and_talks_with_the_runx_that_serves_its_link() -> TestResult {
+    use std::io::BufRead as _;
+
+    let root = temp_root("runx-served-link");
+    fs::create_dir_all(&root)?;
+    let _off = AlwaysOn::of(&root);
+    let mut on = runx(&root, &["on", "--foreground"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut said = std::io::BufReader::new(on.stdout.take().ok_or("its log")?).lines();
+    let mut until = |wanted: &dyn Fn(&str) -> bool| -> TestResult {
+        loop {
+            let line = said.next().ok_or("runx ended before it said so")??;
+            if wanted(&line) {
+                return Ok(());
+            }
+        }
+    };
+    until(&|line| line.contains(", port "))?;
+    let address = format!(
+        "127.0.0.1:{}",
+        TcpListener::bind("127.0.0.1:0")?.local_addr()?.port()
+    );
+    let linked = runx(&root, &["link", "--serve", &address]).output()?;
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let printed = String::from_utf8(linked.stdout)?;
+    assert!(
+        printed.contains(&format!("served at {address}")),
+        "{printed}"
+    );
+    let code = printed
+        .split_whitespace()
+        .nth(1)
+        .ok_or("a code")?
+        .replace('-', "");
+    until(&|line| line.ends_with(&format!("serving its link at {address}")))?;
+
+    // Pairing: the proof only the code's holder can make.
+    let client = Client::new()?;
+    let proof = b64(ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, code.as_bytes()),
+        &client.spki,
+    )
+    .as_ref());
+    let pairing = json!({"code": code_digest(&code), "name": "the test", "key": b64(&client.spki), "proof": proof}).to_string();
+    let (status, _, body) = http(
+        &address,
+        "POST",
+        "/link/clients",
+        &[("content-type", "application/json".to_owned())],
+        &pairing,
+    )?;
+    assert_eq!(status, 200, "{body}");
+    let paired: Value = serde_json::from_str(&body)?;
+    let (home, id) = (
+        paired["home"].as_str().ok_or("a home")?,
+        paired["client"].as_str().ok_or("a client")?,
+    );
+    // The code is spent.
+    let (again, _, _) = http(&address, "POST", "/link/clients", &[], &pairing)?;
+    assert_eq!(again, 404);
+
+    // A session: initialize, signed under no session yet.
+    let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "the test", "version": "0"}}})
+    .to_string();
+    let (status, headers, body) = http(
+        &address,
+        "POST",
+        "/link/mcp",
+        &client.message_headers(home, id, "", &initialize)?,
+        &initialize,
+    )?;
+    assert_eq!(status, 200, "{body}");
+    let session = headers.get("mcp-session-id").ok_or("a session")?.clone();
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+    let (status, _, _) = http(
+        &address,
+        "POST",
+        "/link/mcp",
+        &client.message_headers(home, id, &session, &initialized)?,
+        &initialized,
+    )?;
+    assert_eq!(status, 202);
+
+    // A view, which says the link is served here.
+    let read = json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "runx://settings"}}).to_string();
+    let signed = client.message_headers(home, id, &session, &read)?;
+    let (status, _, body) = http(&address, "POST", "/link/mcp", &signed, &read)?;
+    assert_eq!(status, 200, "{body}");
+    let answered: Value = serde_json::from_str(&body)?;
+    let settings: Value = serde_json::from_str(
+        answered["result"]["contents"][0]["text"]
+            .as_str()
+            .ok_or_else(|| format!("{answered}"))?,
+    )?;
+    assert_eq!(settings["link"]["served"], address.as_str(), "{settings}");
+    assert!(settings["link"].get("relay").is_none(), "{settings}");
+    // The same message again is refused, and served nothing.
+    let (status, _, body) = http(&address, "POST", "/link/mcp", &signed, &read)?;
+    assert_eq!(status, 200);
+    assert!(
+        body.contains("the session sent that message before"),
+        "{body}"
+    );
+
+    // The session's stream holds until the session ends.
+    let mut stream = TcpStream::connect(&address)?;
+    stream.write_all(
+        request(
+            &address,
+            "GET",
+            "/link/mcp",
+            &[
+                client.link_headers(home, id, "GET", "/link/mcp", &session)?,
+                vec![("mcp-session-id", session.clone())],
+            ]
+            .concat(),
+            "",
+        )
+        .as_bytes(),
+    )?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0_u8];
+        stream.read_exact(&mut byte)?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head)?;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("text/event-stream"), "{head}");
+    let delete = [
+        client.link_headers(home, id, "DELETE", "/link/mcp", &session)?,
+        vec![("mcp-session-id", session.clone())],
+    ]
+    .concat();
+    let (status, _, body) = http(&address, "DELETE", "/link/mcp", &delete, "")?;
+    assert_eq!(status, 204, "{body}");
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest)?;
+    let ping = json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string();
+    let (status, _, body) = http(
+        &address,
+        "POST",
+        "/link/mcp",
+        &client.message_headers(home, id, &session, &ping)?,
+        &ping,
+    )?;
+    assert_eq!(status, 404, "{body}");
+
+    // Notifications: runx's own push key, and the person's choices.
+    let (status, _, body) = http(
+        &address,
+        "GET",
+        "/link/notify",
+        &client.link_headers(home, id, "GET", "/link/notify", "")?,
+        "",
+    )?;
+    assert_eq!(status, 200, "{body}");
+    let notify: Value = serde_json::from_str(&body)?;
+    assert_eq!(notify["key"].as_str().map(str::len), Some(87), "{notify}");
+    assert_eq!(notify["on"], json!({"waits": true, "failing": true}));
+    let choices = json!({"failing": false}).to_string();
+    let (status, _, body) = http(
+        &address,
+        "POST",
+        "/link/notify/choices",
+        &client.link_headers(home, id, "POST", "/link/notify/choices", &choices)?,
+        &choices,
+    )?;
+    assert_eq!(
+        (status, serde_json::from_str::<Value>(&body)?),
+        (200, json!({"on": {"waits": true, "failing": false}}))
+    );
+    // Signed by no linked client, it's refused.
+    let stranger = Client::new()?;
+    let (status, _, _) = http(
+        &address,
+        "GET",
+        "/link/notify",
+        &stranger.link_headers(home, id, "GET", "/link/notify", "")?,
+        "",
+    )?;
+    assert_eq!(status, 401);
+
+    let off = runx(&root, &["off"]).output()?;
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
+    on.wait()?;
+    Ok(())
+}

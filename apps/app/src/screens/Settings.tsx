@@ -74,6 +74,13 @@ function Notifications() {
   ]);
 }
 
+/** How the home's link stands: served by runx at its address, or carried by its relay, since when or why not. */
+function LinkRow({ link, t }: { readonly link: NonNullable<SettingsView["link"]>; readonly t: number }) {
+  const at = link.served ?? link.relay ?? "", since = link.connected_since;
+  const said = since ? `${at} · ${link.served ? "serving" : "connected"} since ${when(instant(since), t)}` : link.why ?? at;
+  return <div class={`srow ${link.why ? "bad" : ""}`}><b>{link.served ? "Served" : "Relay"}</b><em>{said}</em><i class={`dot ${since ? "ok" : "failing"}`} /></div>;
+}
+
 export function Settings() {
   const { now, ui, here } = useApp(), { settings: s, wsName, unread } = useCore();
   if (!s) return <Unread title="Settings" error={unread.settings} cls="settings" />;
@@ -88,7 +95,7 @@ export function Settings() {
         <div class="srow"><b>Always on</b><em>{[s.runx.version, s.runx.port ? `localhost:${s.runx.port}` : null, s.runx.since ? `up ${ago(t - instant(s.runx.since))}` : null].filter(Boolean).join(" · ")}</em><code class="how">{s.runx.on ? "runx off" : "runx on"}</code><Chip text={s.runx.on ? "on" : "off"} cls={s.runx.on ? "ok" : ""} /></div>
         {s.runx.sim ? <div class="srow sim"><b>Simulated time</b><em>{`at ${stamp(instant(s.runx.sim.at))} · ${s.runx.sim.holding ? "holding until you answer what waits on you" : "moving to the next time something is due"}`}</em><code class="how">runx off</code><Chip text={s.runx.sim.holding ? "holding" : "moving"} cls={s.runx.sim.holding ? "you" : "ok"} /></div> : null}
         <div class="srow"><b>On at login</b><em /><code class="how">{s.runx.at_login ? "runx on --not-at-login" : "runx on --at-login"}</code><Chip text={s.runx.at_login ? "yes" : "no"} cls={s.runx.at_login ? "ok" : ""} /></div>
-        {s.link ? <div class={`srow ${s.link.why ? "bad" : ""}`}><b>Relay</b><em>{s.link.connected_since ? `${s.link.relay} · connected since ${when(instant(s.link.connected_since), t)}` : s.link.why ?? s.link.relay}</em><i class={`dot ${s.link.connected_since ? "ok" : "failing"}`} /></div> : null}
+        {s.link ? <LinkRow link={s.link} t={t} /> : null}
         <div class="srow"><b>Appearance</b><em /><Seg<Theme> options={[["", "System"], ["light", "Light"], ["dark", "Dark"]]} value={ui.theme.value as Theme} pick={(value) => { ui.theme.value = value; }} /></div>
       </div></section>
       {models.length || unready.length ? <section><h2>{models.length + unready.length > 1 ? "Models" : "Model"}{models.length + unready.length > 1 ? <span class="count">{models.length + unready.length}</span> : null}</h2><div class="box">

@@ -1,21 +1,22 @@
 //! The link's words (`docs/link.md`): `runx link` prints a one-time code
 //! for a client, such as the app, to enter, and `runx unlink` ends every
-//! link. The runtime's link owns the protocol: the relay's registration, its
-//! connection, which the always-on runx holds, and each client's signed
-//! messages.
+//! link. The runtime's link owns the protocol: the address runx serves it
+//! at, or the relay's registration and connection, which the always-on runx
+//! holds, and each client's signed messages.
 
 use std::process::ExitCode;
 
 use runx_runtime::WorkspaceEnv;
-use runx_runtime::link::CODE_LIVES_MINUTES;
+use runx_runtime::link::{CODE_LIVES_MINUTES, Reach, Through};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkPlan {
-    Link { address: Option<String> },
+    Link { through: Option<Through> },
     Unlink,
 }
 
-/// Parse `runx link [address]` and `runx unlink`.
+/// Parse `runx link [address]`, `runx link --serve <address>` and
+/// `runx unlink`.
 ///
 /// # Errors
 ///
@@ -26,25 +27,35 @@ pub fn parse_link_plan(args: &[std::ffi::OsString]) -> Result<LinkPlan, String> 
         .map(|arg| arg.to_str().ok_or("arguments must be UTF-8"))
         .collect::<Result<Vec<_>, _>>()?;
     match words.as_slice() {
-        ["link"] => Ok(LinkPlan::Link { address: None }),
+        ["link"] => Ok(LinkPlan::Link { through: None }),
+        ["link", "--serve", address] if !address.starts_with('-') => Ok(LinkPlan::Link {
+            through: Some(Through::Serve((*address).to_owned())),
+        }),
         ["link", address] if !address.starts_with('-') => Ok(LinkPlan::Link {
-            address: Some((*address).to_owned()),
+            through: Some(Through::Relay((*address).to_owned())),
         }),
         ["unlink"] => Ok(LinkPlan::Unlink),
-        _ => Err("usage: runx link [address] | runx unlink".to_owned()),
+        _ => {
+            Err("usage: runx link [address] | runx link --serve <address> | runx unlink".to_owned())
+        }
     }
 }
 
-/// This home's relay, and how its connection stands, when it's linked.
+/// How this home's link is reached and stands, when it's linked.
 pub(crate) fn link_status(
     workspace: &WorkspaceEnv,
 ) -> Result<Option<runx_contracts::views::LinkStatus>, String> {
-    let Some(relay) = runx_runtime::link::relay(workspace)? else {
+    let Some(reach) = runx_runtime::link::reach(workspace)? else {
         return Ok(None);
     };
     let standing = crate::always_on::link_standing(workspace);
+    let (relay, served) = match reach {
+        Reach::Relay(relay) => (Some(relay.into()), None),
+        Reach::Served(address) => (None, Some(address.into())),
+    };
     Ok(Some(runx_contracts::views::LinkStatus {
-        relay: relay.into(),
+        relay,
+        served,
         connected_since: standing.connected_since,
         why: standing.why,
     }))
@@ -52,7 +63,7 @@ pub(crate) fn link_status(
 
 pub fn run_native_link(plan: LinkPlan, workspace: &WorkspaceEnv) -> ExitCode {
     let said = match plan {
-        LinkPlan::Link { address } => link(workspace, address.as_deref()),
+        LinkPlan::Link { through } => link(workspace, through.as_ref()),
         LinkPlan::Unlink => unlink(workspace),
     };
     match said {
@@ -61,12 +72,14 @@ pub fn run_native_link(plan: LinkPlan, workspace: &WorkspaceEnv) -> ExitCode {
     }
 }
 
-/// Print a code for a client to enter, registering this home with the relay
-/// the first time, and say how its links stand.
-fn link(workspace: &WorkspaceEnv, address: Option<&str>) -> Result<String, String> {
-    let issued = runx_runtime::link::issue_code(workspace, address)?;
+/// Print a code for a client to enter, serving the link at the address
+/// asked, or registering this home with the relay the first time, and say
+/// how its links stand.
+fn link(workspace: &WorkspaceEnv, through: Option<&Through>) -> Result<String, String> {
+    let issued = runx_runtime::link::issue_code(workspace, through)?;
     crate::always_on::serve_workspace(workspace)?;
-    // The always-on runx holds the relay's connection and tells it the code.
+    // The always-on runx serves the link, or holds the relay's connection
+    // and tells it the code.
     crate::always_on::start_for_link(workspace)?;
     let clients = runx_runtime::link::linked_clients(workspace)?;
     let shown = issued
@@ -76,14 +89,25 @@ fn link(workspace: &WorkspaceEnv, address: Option<&str>) -> Result<String, Strin
         .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
         .collect::<Vec<_>>()
         .join("-");
+    let (enter, reached) = match &issued.reach {
+        Reach::Relay(relay) => ("in the app".to_owned(), format!("through {relay}")),
+        Reach::Served(address) => (
+            format!("in the app at http://{address}/app/, or at your tunnel to it,"),
+            format!("served at {address}"),
+        ),
+    };
+    let untold = issued.untold.map_or_else(String::new, |why| {
+        format!(
+            "A relay this home left hasn't forgotten it yet ({why}): the next `runx link` or `runx unlink` tells it again.\n"
+        )
+    });
     Ok(format!(
-        "Enter {shown} in the app within {CODE_LIVES_MINUTES} minutes.\n{} linked through {}; {}\n",
+        "Enter {shown} {enter} within {CODE_LIVES_MINUTES} minutes.\n{} linked {reached}; {}\n{untold}",
         match clients.len() {
             0 => "No client is".to_owned(),
             1 => "1 client is".to_owned(),
             n => format!("{n} clients are"),
         },
-        issued.relay,
         crate::always_on::link_line(workspace),
     ))
 }
@@ -97,7 +121,7 @@ fn unlink(workspace: &WorkspaceEnv) -> Result<String, String> {
                 .to_owned()
         }
         Some(why) => format!(
-            "runx is unlinked: no client reaches it, and nothing dials out. Its relay hasn't forgotten it, so its clients can still change its notifications there ({why}): run `runx unlink` again once the relay is reachable\n"
+            "runx is unlinked: no client reaches it, and nothing dials out. Its relay hasn't forgotten it, so its clients can still change its notifications there ({why}): the next `runx link` or `runx unlink` tells it again\n"
         ),
     })
 }

@@ -900,37 +900,49 @@ const TROUBLES: &str = "troubles.json";
 /// How the link stands, as the always-on runx last said.
 const LINK: &str = "linked.json";
 
-/// How this home's link stands: connected to its relay since when, or why
-/// not.
+/// How this home's link stands: serving it, or connected to its relay, since
+/// when, or why not.
 pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
     if !running(&dir(workspace)) {
         return "runx is off, so nothing reaches it: `runx on`".to_owned();
     }
-    match Some(link_standing(workspace)) {
-        Some(LinkStanding {
-            connected_since: Some(since),
-            ..
-        }) => format!("connected to its relay since {since}"),
-        Some(LinkStanding { why: Some(why), .. }) => {
-            format!("not connected to its relay: {why}")
-        }
-        _ => "connecting to its relay".to_owned(),
+    let served = matches!(
+        runx_runtime::link::reach(workspace),
+        Ok(Some(runx_runtime::link::Reach::Served(_)))
+    );
+    let LinkStanding {
+        connected_since,
+        why,
+        ..
+    } = link_standing(workspace);
+    match (connected_since, why) {
+        (Some(since), _) if served => format!("serving its link since {since}"),
+        (Some(since), _) => format!("connected to its relay since {since}"),
+        (None, Some(why)) if served => format!("not serving its link: {why}"),
+        (None, Some(why)) => format!("not connected to its relay: {why}"),
+        (None, None) if served => "starting to serve its link".to_owned(),
+        (None, None) => "connecting to its relay".to_owned(),
     }
 }
 
-/// How the link stands, as the always-on runx last said; nothing while it's
-/// off.
+/// How the link stands, as the always-on runx last said of this link; nothing
+/// while it's off, or while it hasn't yet said anything of this one.
 pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
     let dir = dir(workspace);
     if !running(&dir) {
         return LinkStanding {
-            connected_since: None,
             why: Some("runx is off".to_owned()),
+            ..LinkStanding::default()
         };
     }
+    let at = runx_runtime::link::reach(workspace)
+        .ok()
+        .flatten()
+        .map(|reach| reach.address().to_owned());
     std::fs::read(dir.join(LINK))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<LinkStanding>(&bytes).ok())
+        .filter(|standing| standing.at == at)
         .unwrap_or_default()
 }
 
@@ -1028,8 +1040,8 @@ struct Attention {
 
 /// Each ring, however many came while it read, has it read the day across
 /// what runx serves again, and give the link what it finds while the link
-/// has a relay to tell: the link tells the relay only when that changed. Why
-/// it couldn't is said once for each reason.
+/// has someone to tell: the link tells its relay, or the browsers it serves,
+/// only when that changed. Why it couldn't is said once for each reason.
 fn attender(home: WorkspaceEnv, link: runx_runtime::link::LinkHolder) -> Attention {
     let (ring, rung) = std::sync::mpsc::channel::<()>();
     let deadline = Arc::new(Mutex::new(None));
@@ -1038,9 +1050,9 @@ fn attender(home: WorkspaceEnv, link: runx_runtime::link::LinkHolder) -> Attenti
         let mut unattended: Option<String> = None;
         while rung.recv().is_ok() {
             while rung.try_recv().is_ok() {}
-            // With no relay to tell, nothing is read, and no deadline is
-            // waited for: a relay linked is runx's own state moving.
-            if runx_runtime::link::relay(&home).ok().flatten().is_none() {
+            // With no link, nothing is read, and no deadline is waited for:
+            // a link made is runx's own state moving.
+            if runx_runtime::link::reach(&home).ok().flatten().is_none() {
                 if let Ok(mut deadline) = next.lock() {
                     *deadline = None;
                 }
@@ -1192,6 +1204,7 @@ fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, String> {
             workspace.clone(),
             dir.join(LINK),
             Arc::new(move || crate::person::actor(&home)),
+            Arc::new(|line: &str| log(line)),
         )
     };
     // runx weighs the skills it bundles once a process; doing it now spares

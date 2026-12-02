@@ -6,6 +6,10 @@
 //! (`hold`), and serves each client's session its control server, as the
 //! client's person.
 
+mod notify;
+mod push;
+mod served;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,15 +47,64 @@ const SESSIONS_EACH: usize = 8;
 /// server waits for room, so none of what it says is dropped.
 const SENDING: usize = 256;
 
-/// This home's link: the relay it dials, its id there and the secret it
-/// connects with, and the codes waiting for a client.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// This home's link: how its clients reach it, its id, and the codes
+/// waiting for a client.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Link {
-    relay: String,
+    #[serde(flatten)]
+    carried: Carried,
     home: String,
-    secret: String,
     #[serde(default)]
     codes: Vec<Code>,
+}
+
+impl Link {
+    /// Whether its clients reach the home as `reach` says: served, at any
+    /// address, or through this same relay.
+    fn carries(&self, reach: &Reach) -> bool {
+        match (&self.carried, reach) {
+            (Carried::Served { .. }, Reach::Served(_)) => true,
+            (Carried::Relay { relay, .. }, Reach::Relay(wanted)) => relay == wanted,
+            _ => false,
+        }
+    }
+}
+
+/// How a home's clients reach it: through a relay it dials, with its secret
+/// there, or served by runx itself at an address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Carried {
+    Relay { relay: String, secret: String },
+    Served { serve: String },
+}
+
+/// How a home's clients reach it, as its link says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Through the relay at this address.
+    Relay(String),
+    /// Served by runx itself at this address.
+    Served(String),
+}
+
+impl Reach {
+    /// Its address: the relay's, or where runx serves it.
+    #[must_use]
+    pub fn address(&self) -> &str {
+        match self {
+            Self::Relay(address) | Self::Served(address) => address,
+        }
+    }
+}
+
+/// Where a code is issued for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Through {
+    /// The relay at this address.
+    Relay(String),
+    /// runx itself, serving at this address.
+    Serve(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +131,11 @@ fn link_path(home: &WorkspaceEnv) -> PathBuf {
 
 fn clients_path(home: &WorkspaceEnv) -> PathBuf {
     home.paths().home().join("clients.json")
+}
+
+/// What a served link keeps of its notifications.
+fn notify_path(home: &WorkspaceEnv) -> PathBuf {
+    home.paths().home().join("link-notify.json")
 }
 
 /// The link of a home unlinked whose relay hasn't been told to forget it
@@ -109,10 +167,23 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 /// to it.
 fn read_link(home: &WorkspaceEnv) -> Result<Option<Link>, String> {
     let link: Option<Link> = read(&link_path(home))?;
-    if let Some(link) = &link {
-        relay_address(&link.relay)?;
+    match link.as_ref().map(|link| &link.carried) {
+        Some(Carried::Relay { relay, .. }) => {
+            relay_address(relay)?;
+        }
+        Some(Carried::Served { serve }) => {
+            served_address(serve)?;
+        }
+        None => {}
     }
     Ok(link)
+}
+
+/// `address` as one runx serves its link at: a host and port it can bind.
+fn served_address(address: &str) -> Result<std::net::SocketAddr, String> {
+    address.parse().map_err(|_| {
+        format!("runx serves its link at a host and port, such as 127.0.0.1:47950, not {address}")
+    })
 }
 
 /// `address` as a relay this home links to: what the hosted API's address
@@ -143,47 +214,86 @@ pub fn linked_clients(home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> 
         .collect())
 }
 
-/// The relay this home dials, when it's linked.
+/// How this home's clients reach it, when it's linked.
 ///
 /// # Errors
 ///
 /// Returns why its link couldn't be read.
-pub fn relay(home: &WorkspaceEnv) -> Result<Option<String>, String> {
-    Ok(read_link(home)?.map(|link| link.relay))
+pub fn reach(home: &WorkspaceEnv) -> Result<Option<Reach>, String> {
+    Ok(read_link(home)?.map(|link| match link.carried {
+        Carried::Relay { relay, .. } => Reach::Relay(relay),
+        Carried::Served { serve } => Reach::Served(serve),
+    }))
 }
 
-/// A code waiting for a client, and the relay the client enters it through.
+/// A code waiting for a client, and how the client reaches this home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
     pub code: String,
-    pub relay: String,
+    pub reach: Reach,
+    /// Why a relay the home left hasn't been told to forget it, if one
+    /// hasn't: the next code or unlink tells it again.
+    pub untold: Option<String>,
 }
 
-/// Make a code for a client to enter, good for `CODE_LIVES_MINUTES`,
-/// registering this home with the relay at `address` the first time, or
-/// when it names another; with no `address`, the relay it dials, else runx's
-/// own. The always-on runx tells the relay the code's digest.
+/// Make a code for a client to enter, good for `CODE_LIVES_MINUTES`:
+/// served by runx at the address `through` names, or through the relay it
+/// names, registering this home there the first time, or when it names
+/// another; with nothing named, how the home is reached already, else
+/// runx's own relay. The always-on runx serves the link, or tells its relay
+/// the code's digest.
 ///
 /// # Errors
 ///
-/// Returns why the relay couldn't be reached or refused, or the link's file
-/// couldn't be written.
-pub fn issue_code(home: &WorkspaceEnv, address: Option<&str>) -> Result<Issued, String> {
+/// Returns why the relay couldn't be reached or refused, the address isn't
+/// one to serve at, or the link's file couldn't be written.
+pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issued, String> {
     let held = read_link(home)?;
-    let relay = match (address, &held) {
-        (Some(address), _) => relay_address(address)?.0,
-        (None, Some(held)) => held.relay.clone(),
-        (None, None) => {
+    let wanted = match (through, &held) {
+        (Some(Through::Serve(address)), _) => Reach::Served(served_address(address)?.to_string()),
+        (Some(Through::Relay(address)), _) => Reach::Relay(relay_address(address)?.0),
+        (None, Some(held)) => match &held.carried {
+            Carried::Relay { relay, .. } => Reach::Relay(relay.clone()),
+            Carried::Served { serve } => Reach::Served(serve.clone()),
+        },
+        (None, None) => Reach::Relay(
             crate::HostedApiEnvironment::resolve_unauthenticated(None, home.env(), home.cwd())
                 .map_err(|error| error.to_string())?
                 .base_url()
                 .trim_end_matches('/')
-                .to_owned()
-        }
+                .to_owned(),
+        ),
     };
-    let mut link = match held {
-        Some(held) if held.relay == relay => held,
-        _ => register(&relay)?,
+    let (kept, left) = match held {
+        Some(held) if held.carries(&wanted) => (Some(held), false),
+        held => (None, held.is_some()),
+    };
+    let mut link = match (kept, &wanted) {
+        // Served at another address: the same home, its clients and codes.
+        (Some(held), Reach::Served(serve)) => Link {
+            carried: Carried::Served {
+                serve: serve.clone(),
+            },
+            ..held
+        },
+        (Some(held), Reach::Relay(_)) => held,
+        (None, Reach::Relay(relay)) => register(relay)?,
+        (None, Reach::Served(serve)) => Link {
+            carried: Carried::Served {
+                serve: serve.clone(),
+            },
+            home: served::mint("h")?,
+            codes: Vec::new(),
+        },
+    };
+    // Reached another way now: the link it leaves is let go as unlinking
+    // lets it go, once the new one is made, so nothing of this home rests
+    // where it's no longer reached. A relay left before and not told yet is
+    // told again either way.
+    let untold = if left {
+        unlink(home)?
+    } else {
+        tell(home, read(&forgetting_path(home))?.unwrap_or_default())?
     };
     let now = wall_millis();
     link.codes
@@ -194,7 +304,11 @@ pub fn issue_code(home: &WorkspaceEnv, address: Option<&str>) -> Result<Issued, 
         until: iso8601_from_unix_millis(now + CODE_LIVES_MINUTES * 60_000),
     });
     write(&link_path(home), &link)?;
-    Ok(Issued { code, relay })
+    Ok(Issued {
+        code,
+        reach: wanted,
+        untold,
+    })
 }
 
 /// Register this home with the relay at `relay`.
@@ -217,9 +331,11 @@ fn register(relay: &str) -> Result<Link, String> {
     )
     .map_err(|error| format!("registering with {relay}: {error}"))?;
     Ok(Link {
-        relay: relay.to_owned(),
+        carried: Carried::Relay {
+            relay: relay.to_owned(),
+            secret: registered.secret,
+        },
         home: registered.home,
-        secret: registered.secret,
         codes: Vec::new(),
     })
 }
@@ -227,60 +343,77 @@ fn register(relay: &str) -> Result<Link, String> {
 /// Unlink this home: no client reaches it, nothing dials out, and its relay
 /// forgets it, with what it kept of its clients for Cloud's own routes,
 /// their keys among them. A relay that can't be told now is told by the
-/// next `runx unlink`: why it couldn't be, if it couldn't.
+/// next code or unlink: why it couldn't be, if it couldn't.
 ///
 /// # Errors
 ///
 /// Returns why its link's files couldn't be changed.
 pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
-    match std::fs::remove_file(clients_path(home)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "removing {}: {error}",
-                clients_path(home).display()
-            ));
+    // Its clients, and what a served link told their browsers.
+    remove(&clients_path(home))?;
+    remove(&notify_path(home))?;
+    // A relayed link is set aside first, beside any relay not told before,
+    // so nothing dials it and a relay not told now is told later.
+    let mut forgetting = read::<Vec<Link>>(&forgetting_path(home))?.unwrap_or_default();
+    if let Some(link) = read_link(home)? {
+        if matches!(link.carried, Carried::Relay { .. })
+            && !forgetting.iter().any(|kept| kept.home == link.home)
+        {
+            forgetting.push(link);
+            write(&forgetting_path(home), &forgetting)?;
         }
+        remove(&link_path(home))?;
     }
-    // Set aside first, so nothing dials it and a relay not told now is told
-    // later.
-    match std::fs::rename(link_path(home), forgetting_path(home)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "setting aside {}: {error}",
-                link_path(home).display()
-            ));
-        }
-    }
-    let Some(forgetting) = read::<Link>(&forgetting_path(home))? else {
-        return Ok(None);
-    };
-    if let Err(why) = forget(&forgetting) {
-        return Ok(Some(why));
-    }
-    std::fs::remove_file(forgetting_path(home))
-        .map(|()| None)
-        .map_err(|error| format!("removing {}: {error}", forgetting_path(home).display()))
+    tell(home, forgetting)
 }
 
-/// Tell `link`'s relay to forget its home, with the home's secret.
+/// Tell each relay this home left to forget it, and keep each that couldn't
+/// be told set aside: why not, if any couldn't.
+fn tell(home: &WorkspaceEnv, mut forgetting: Vec<Link>) -> Result<Option<String>, String> {
+    let mut untold = Vec::new();
+    forgetting.retain(|link| match forget(link) {
+        Ok(()) => false,
+        Err(why) => {
+            untold.push(why);
+            true
+        }
+    });
+    if forgetting.is_empty() {
+        remove(&forgetting_path(home))?;
+        return Ok(None);
+    }
+    write(&forgetting_path(home), &forgetting)?;
+    Ok(Some(untold.join("; ")))
+}
+
+/// Remove the file at `path`, if it's there.
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("removing {}: {error}", path.display())),
+    }
+}
+
+/// Tell `link`'s relay to forget its home, with the home's secret; a link
+/// runx served has no one to tell.
 fn forget(link: &Link) -> Result<(), String> {
-    let (_, local) = relay_address(&link.relay)?;
+    let Carried::Relay { relay, secret } = &link.carried else {
+        return Ok(());
+    };
+    let (_, local) = relay_address(relay)?;
     let transport = crate::hosted_api_transport(local).map_err(|error| error.to_string())?;
     crate::hosted_api::request::send_json::<Value>(
         &transport,
-        &link.relay,
+        relay,
         "link_forget",
         crate::HttpMethod::Delete,
         &format!("/link/homes/{}", link.home),
-        Some(&link.secret),
+        Some(secret),
         None,
     )
     .map(drop)
-    .map_err(|error| format!("telling {} to forget this home: {error}", link.relay))
+    .map_err(|error| format!("telling {relay} to forget this home: {error}"))
 }
 
 fn mint_code() -> Result<String, String> {
@@ -315,10 +448,14 @@ fn point(spki: &[u8]) -> Option<&[u8]> {
     (spki.len() == 91 && spki[..26] == PREFIX).then(|| &spki[26..])
 }
 
-/// How the link stands now, as the always-on runx last said: connected to
-/// its relay since when, or why not.
+/// How the link stands now, as the always-on runx last said: serving it, or
+/// connected to its relay, since when, or why not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStanding {
+    /// The address of the link it says this of: its relay's, or where runx
+    /// serves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +464,10 @@ pub struct LinkStanding {
 
 /// The home's person a linked client acts for.
 pub type HomePerson = Arc<dyn Fn() -> Result<Actor, String> + Send + Sync>;
+
+/// What the link says each time how it stands changes, as the always-on logs
+/// it: serving, connected, or why not.
+pub type LinkTold = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// One thing waiting on the person, as the home announces it to its relay:
 /// its notice id and its kind, and nothing of what it is.
@@ -420,6 +561,7 @@ pub fn hold(
     home: WorkspaceEnv,
     standing: PathBuf,
     person: HomePerson,
+    told: LinkTold,
 ) -> LinkHolder {
     let kick = Arc::new(Notify::new());
     let woken = Arc::clone(&kick);
@@ -433,6 +575,8 @@ pub fn hold(
             person,
             control,
             attending: attended,
+            told,
+            last_told: Arc::default(),
         };
         let mut wait = Duration::from_secs(1);
         loop {
@@ -444,15 +588,21 @@ pub fn hold(
                     continue;
                 }
                 Err(why) => {
-                    link.stands(None, Some(why));
+                    link.stands(None, None, Some(why));
                     woken.notified().await;
                     continue;
                 }
             };
-            match link.connect(&held, &woken).await {
+            let held_until = match &held.carried {
+                Carried::Relay { relay, secret } => {
+                    link.connect(&held, relay, secret, &woken).await
+                }
+                Carried::Served { serve } => link.serve_at(&held, serve, &woken).await,
+            };
+            match held_until {
                 Ok(()) => wait = Duration::from_secs(1),
                 Err(why) => {
-                    link.stands(None, Some(why));
+                    link.stands(Some(&held.carried), None, Some(why));
                     // Tried again sooner when something changes here.
                     let _ = tokio::time::timeout(wait, woken.notified()).await;
                     wait = (wait * 2).min(Duration::from_secs(60));
@@ -465,12 +615,16 @@ pub fn hold(
 
 /// The link being held: its home, where how it stands is written, the
 /// person its clients act for, and the control server their sessions reach.
+#[derive(Clone)]
 struct Linked {
     home: WorkspaceEnv,
     standing: PathBuf,
     person: HomePerson,
     control: Control,
     attending: Attending,
+    told: LinkTold,
+    /// What it last said, so it says each change once.
+    last_told: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// One client's session: what it may send, the requests it sent with the
@@ -485,21 +639,107 @@ struct Session {
 }
 
 impl Linked {
-    fn stands(&self, connected_since: Option<String>, why: Option<String>) {
+    /// How the link `carried` stands, written for runx's words to read, and
+    /// said once each time it changes.
+    fn stands(
+        &self,
+        carried: Option<&Carried>,
+        connected_since: Option<String>,
+        why: Option<String>,
+    ) {
+        let line = match (carried, &why) {
+            (Some(Carried::Served { serve }), None) => format!("serving its link at {serve}"),
+            (Some(Carried::Served { serve }), Some(why)) => {
+                format!("can't serve its link at {serve}: {why}")
+            }
+            (Some(Carried::Relay { relay, .. }), None) => format!("connected to its relay {relay}"),
+            (Some(Carried::Relay { relay, .. }), Some(why)) => {
+                format!("not connected to its relay {relay}: {why}")
+            }
+            (None, Some(why)) => format!("can't read its link: {why}"),
+            (None, None) => String::new(),
+        };
         let _ = write(
             &self.standing,
             &LinkStanding {
+                at: carried.map(|carried| match carried {
+                    Carried::Relay { relay, .. } => relay.clone(),
+                    Carried::Served { serve } => serve.clone(),
+                }),
                 connected_since,
                 why,
             },
         );
+        self.say(line);
+    }
+
+    /// Say `line`, unless it was the last thing said.
+    fn say(&self, line: String) {
+        let mut last = self
+            .last_told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !line.is_empty() && last.as_deref() != Some(line.as_str()) {
+            (self.told)(&line);
+            *last = Some(line);
+        }
+    }
+
+    /// Serve the link at `address`, until it changes: the app beside runx,
+    /// linking, each client's sessions and their notifications, told as what
+    /// waits changes.
+    async fn serve_at(&self, link: &Link, address: &str, woken: &Notify) -> Result<(), String> {
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|error| error.to_string())?;
+        let notifier = notify::Notifier::new(notify_path(&self.home));
+        // The app ships beside runx, as its worker does.
+        let app = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("app")))
+            .filter(|app| app.is_dir());
+        let served =
+            served::Served::new(self.clone(), link.home.clone(), app, Arc::clone(&notifier));
+        let accepting = tokio::spawn(Arc::clone(&served).accept(listener));
+        let since = iso8601_from_unix_millis(wall_millis());
+        self.stands(Some(&link.carried), Some(since), None);
+        let mut announced: Option<Vec<Attention>> = None;
+        loop {
+            match read_link(&self.home) {
+                Ok(Some(now)) if now.carried == link.carried && now.home == link.home => {}
+                _ => break,
+            }
+            let waiting = self
+                .attending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(waiting) = waiting
+                && announced.as_ref() != Some(&waiting)
+            {
+                if let Err(why) = notifier.attention(waiting.clone()).await {
+                    self.say(format!("telling its browsers what waits: {why}"));
+                }
+                announced = Some(waiting);
+            }
+            woken.notified().await;
+        }
+        accepting.abort();
+        served.close_all();
+        Ok(())
     }
 
     /// One connection to the relay, until it ends or the link changes.
-    async fn connect(&self, link: &Link, woken: &Notify) -> Result<(), String> {
+    async fn connect(
+        &self,
+        link: &Link,
+        relay: &str,
+        secret: &str,
+        woken: &Notify,
+    ) -> Result<(), String> {
         let address = format!(
             "{}/link/homes/{}",
-            link.relay
+            relay
                 .replacen("https://", "wss://", 1)
                 .replacen("http://", "ws://", 1),
             link.home
@@ -511,14 +751,18 @@ impl Linked {
             .map_err(|error| format!("{address}: {error}"))?;
         request.headers_mut().insert(
             "authorization",
-            format!("Bearer {}", link.secret)
+            format!("Bearer {secret}")
                 .parse()
                 .map_err(|_| "its secret isn't a header".to_owned())?,
         );
         let (socket, _) = tokio_tungstenite::connect_async(request)
             .await
-            .map_err(|error| format!("reaching {}: {error}", link.relay))?;
-        self.stands(Some(iso8601_from_unix_millis(wall_millis())), None);
+            .map_err(|error| format!("reaching {relay}: {error}"))?;
+        self.stands(
+            Some(&link.carried),
+            Some(iso8601_from_unix_millis(wall_millis())),
+            None,
+        );
         let (mut out, mut incoming) = socket.split();
         let (sends, mut sending) = mpsc::channel::<Value>(SENDING);
         let mut told = BTreeSet::new();
@@ -531,7 +775,7 @@ impl Linked {
             let Ok(Some(now)) = read_link(&self.home) else {
                 return Ok(());
             };
-            if now.relay != link.relay || now.home != link.home {
+            if now.carried != link.carried || now.home != link.home {
                 return Ok(());
             }
             for code in &now.codes {
@@ -840,14 +1084,39 @@ mod tests {
     use super::{Client, SKEW_SECONDS, Session, relay_address, verified};
     use crate::time::{iso8601_from_unix_millis, wall_millis};
 
+    /// The request a relay at `listener` hears next, answered `{}`.
+    fn hear(listener: std::net::TcpListener) -> std::thread::JoinHandle<std::io::Result<String>> {
+        use std::io::{Read as _, Write as _};
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept()?;
+            let mut request = vec![0_u8; 4096];
+            let read = stream.read(&mut request)?;
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+            )?;
+            Ok(String::from_utf8_lossy(&request[..read]).into_owned())
+        })
+    }
+
+    fn relayed(relay: &str, home: &str) -> super::Link {
+        super::Link {
+            carried: super::Carried::Relay {
+                relay: relay.to_owned(),
+                secret: format!("secret-{home}"),
+            },
+            home: home.to_owned(),
+            codes: Vec::new(),
+        }
+    }
+
     /// Unlinking tells the relay to forget the home, with its secret, and
-    /// lets go of its link once it did; a relay that can't be told keeps the
-    /// link set aside, dialed by nothing, for the next unlink to tell it.
+    /// lets go of its link once it did; a relay that can't be told keeps its
+    /// link set aside, dialed by nothing, for each later unlink to tell it
+    /// until it's told. A home that comes to be served lets its relay go the
+    /// same way.
     #[test]
     fn unlinking_tells_the_relay_to_forget_the_home_until_it_did()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::io::{Read as _, Write as _};
-
         let root = tempfile::tempdir()?;
         let home = crate::WorkspaceEnv::from_admitted(BTreeMap::from([
             (
@@ -859,40 +1128,55 @@ mod tests {
         std::fs::create_dir_all(home.paths().home())?;
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let relay = format!("http://{}", listener.local_addr()?);
-        let link = super::Link {
-            relay: relay.clone(),
-            home: "h_1".to_owned(),
-            secret: "secret-1".to_owned(),
-            codes: Vec::new(),
-        };
-        super::write(&super::link_path(&home), &link)?;
-        let heard = std::thread::spawn(move || -> std::io::Result<String> {
-            let (mut stream, _) = listener.accept()?;
-            let mut request = vec![0_u8; 4096];
-            let read = stream.read(&mut request)?;
-            stream.write_all(
-                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
-            )?;
-            Ok(String::from_utf8_lossy(&request[..read]).into_owned())
-        });
+        super::write(&super::link_path(&home), &relayed(&relay, "h_1"))?;
+        let heard = hear(listener.try_clone()?);
         assert_eq!(super::unlink(&home)?, None);
         let request = heard.join().map_err(|_| "the relay")??;
         assert!(request.starts_with("DELETE /link/homes/h_1 "), "{request}");
         assert!(
             request
                 .to_lowercase()
-                .contains("authorization: bearer secret-1")
+                .contains("authorization: bearer secret-h_1")
         );
         assert!(!super::link_path(&home).exists());
         assert!(!super::forgetting_path(&home).exists());
 
         // A relay gone: the link is set aside, and nothing dials it.
-        super::write(&super::link_path(&home), &link)?;
-        let untold = super::unlink(&home)?;
-        assert!(untold.is_some_and(|why| why.contains(&relay)));
+        let gone = format!(
+            "http://{}",
+            std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?
+        );
+        super::write(&super::link_path(&home), &relayed(&gone, "h_2"))?;
+        assert!(super::unlink(&home)?.is_some_and(|why| why.contains(&gone)));
         assert!(!super::link_path(&home).exists());
-        assert!(super::forgetting_path(&home).exists());
-        assert_eq!(super::relay(&home)?, None);
+        assert!(super::reach(&home)?.is_none());
+
+        // Served now: the relay it was linked through is told, its clients
+        // let go, and the relay set aside before stays set aside.
+        super::write(&super::link_path(&home), &relayed(&relay, "h_3"))?;
+        std::fs::write(super::clients_path(&home), "{}")?;
+        let heard = hear(listener.try_clone()?);
+        let issued = super::issue_code(
+            &home,
+            Some(&super::Through::Serve("127.0.0.1:47950".to_owned())),
+        )?;
+        let request = heard.join().map_err(|_| "the relay")??;
+        assert!(request.starts_with("DELETE /link/homes/h_3 "), "{request}");
+        assert!(issued.untold.is_some_and(|why| why.contains(&gone)));
+        assert_eq!(
+            super::reach(&home)?,
+            Some(super::Reach::Served("127.0.0.1:47950".to_owned()))
+        );
+        assert!(!super::clients_path(&home).exists());
+        let set_aside: Vec<super::Link> =
+            super::read(&super::forgetting_path(&home))?.unwrap_or_default();
+        assert_eq!(
+            set_aside
+                .iter()
+                .map(|link| link.home.as_str())
+                .collect::<Vec<_>>(),
+            ["h_2"]
+        );
         Ok(())
     }
 

@@ -119,6 +119,9 @@ export function checkHttpTransportOwnership(findings) {
     "crates/runx-runtime/src/adapters/window.rs",
     // A simulation's providers, told the time sim mode stands at.
     "crates/runx-runtime/src/simulation.rs",
+    // A push to a linked browser's push service (RFC 8030), encrypted to it
+    // and signed with the home's key (RFC 8291, 8292).
+    "crates/runx-runtime/src/link/push.rs",
   ];
   const requestOwnerRoots = [
     "crates/runx-runtime/src/http/",

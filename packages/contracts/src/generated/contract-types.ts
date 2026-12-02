@@ -1940,9 +1940,14 @@ export type LinkedClientContract = {
   readonly name: string;
 };
 
+/** How the home's link stands: carried by a relay or served by runx itself, since when, or why not. */
 export type LinkStatusContract = {
+  /** Connected to its relay, or serving, since then. */
   readonly connected_since?: string;
-  readonly relay: string;
+  /** The relay it dials, when a relay carries it. */
+  readonly relay?: string;
+  /** The address runx serves it at, when runx serves it itself. */
+  readonly served?: string;
   readonly why?: string;
 };
 

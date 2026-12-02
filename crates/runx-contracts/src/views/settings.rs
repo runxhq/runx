@@ -215,10 +215,18 @@ pub struct LinkedClient {
     pub linked_at: NonEmptyString,
 }
 
+/// How the home's link stands: carried by a relay or served by runx itself,
+/// since when, or why not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkStatus {
-    pub relay: NonEmptyString,
+    /// The relay it dials, when a relay carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<NonEmptyString>,
+    /// The address runx serves it at, when runx serves it itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served: Option<NonEmptyString>,
+    /// Connected to its relay, or serving, since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

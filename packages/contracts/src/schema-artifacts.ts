@@ -6706,11 +6706,19 @@ export const runxSchemaArtifacts = {
       },
       "LinkStatus": {
         "additionalProperties": false,
+        "description": "How the home's link stands: carried by a relay or served by runx itself, since when, or why not.",
         "properties": {
           "connected_since": {
+            "description": "Connected to its relay, or serving, since then.",
             "type": "string"
           },
           "relay": {
+            "description": "The relay it dials, when a relay carries it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "served": {
+            "description": "The address runx serves it at, when runx serves it itself.",
             "minLength": 1,
             "type": "string"
           },
@@ -6718,9 +6726,6 @@ export const runxSchemaArtifacts = {
             "type": "string"
           }
         },
-        "required": [
-          "relay"
-        ],
         "title": "LinkStatus",
         "type": "object"
       },
