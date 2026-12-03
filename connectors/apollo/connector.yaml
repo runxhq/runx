@@ -1,7 +1,7 @@
 schema: runx.connector.v1
 name: apollo
 title: Apollo
-description: Inspect the selected Apollo key and enrich a matched person or company through declared, credit-aware operations.
+description: Search for professionals and enrich matched people or companies using the selected Apollo account.
 category: marketing
 service: apollo
 auth:
@@ -36,6 +36,45 @@ operations:
             http_method: GET
             url: https://api.apollo.io/api/v1/auth/health
             headers: {accept: application/json}
+  person.search:
+    description: Search one page of professional profiles on the selected Apollo account. The search does not reveal emails or phone numbers.
+    verb: read
+    scopes: [person.search]
+    credentials: [api_key]
+    cost: {usd_micro: 0, per: request, source: docs, source_url: 'https://docs.apollo.io/reference/people-api-search'}
+    target: {template: 'https://api.apollo.io/api/v1/mixed_people/api_search'}
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query:
+          type: object
+          additionalProperties: false
+          required: [page, per_page]
+          properties:
+            page: {type: integer, minimum: 1, maximum: 500}
+            per_page: {type: integer, minimum: 1, maximum: 100}
+            person_titles: {type: array, maxItems: 100, items: {type: string, maxLength: 150}}
+            person_seniorities: {type: array, maxItems: 20, items: {type: string, maxLength: 40}}
+            person_locations: {type: array, maxItems: 100, items: {type: string, maxLength: 150}}
+            organization_locations: {type: array, maxItems: 100, items: {type: string, maxLength: 150}}
+            q_organization_domains_list: {type: array, maxItems: 500, items: {type: string, maxLength: 253}}
+            q_organization_keyword_tags: {type: array, maxItems: 100, items: {type: string, maxLength: 150}}
+            organization_num_employees_ranges: {type: array, maxItems: 20, items: {type: string, maxLength: 30}}
+            q_keywords: {type: string, maxLength: 2000}
+    result_fields: [search]
+    implementation:
+      http:
+        result_paths: {search: acknowledgement}
+        allowed_hosts: [api.apollo.io]
+        auth: {api_key: {type: header, name: x-api-key, field: api_key}}
+        requests:
+          - id: search
+            http_method: POST
+            url: https://api.apollo.io/api/v1/mixed_people/api_search
+            headers: {accept: application/json}
+            body: {$argument: /query}
   person.enrich:
     description: Match one identified professional and return Apollo evidence; may consume account credits. Personal-email, phone and waterfall expansion are not requested.
     verb: read
@@ -66,6 +105,7 @@ operations:
     result_fields: [match]
     implementation:
       http:
+        result_paths: {match: acknowledgement}
         allowed_hosts: [api.apollo.io]
         auth: {api_key: {type: header, name: x-api-key, field: api_key}}
         requests:

@@ -1,0 +1,67 @@
+name: Buy one domain-constrained search when the company's navigation lacks role evidence
+method: research-company
+inputs:
+  domain: fixture.runx.invalid
+  roles: [owner]
+  company_type: agency
+  page_strategy: site_first
+  public_goal: Identify the owner of this independent agency.
+setup:
+  credentials: [exa]
+  authority: {max_spend_micro_usd: 14000}
+env: {EXA_API_KEY: test-exa-key}
+providers:
+  http:
+    - request: {method: GET, url: 'https://fixture.runx.invalid/', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/html}
+        body: '<h1>Example Studio | Independent Digital Agency.</h1><p>We design campaigns for our clients.</p><a href="/team">Meet our team</a>'
+    - request: {method: GET, url: 'https://fixture.runx.invalid/team', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/plain}
+        body: Our owner and team help businesses reach their customers.
+    - request:
+        method: POST
+        url: https://api.exa.ai/search
+        body:
+          json:
+            query: site:fixture.runx.invalid full names of current owner team leadership about author biographies ownership terms agency client services portfolio case studies
+            numResults: 10
+            type: auto
+            includeDomains: [fixture.runx.invalid]
+      response:
+        status: 200
+        headers: {content-type: application/json}
+        body: '{"requestId":"fixture-1","results":[{"url":"https://fixture.runx.invalid/restricted","title":"Archived team"},{"url":"https://fixture.runx.invalid/leadership","title":"Leadership"}],"costDollars":{"total":0.005}}'
+    - request: {method: GET, url: 'https://fixture.runx.invalid/restricted', body: none}
+      response:
+        status: 403
+        headers: {content-type: text/plain}
+        body: Access is forbidden.
+    - request: {method: GET, url: 'https://fixture.runx.invalid/leadership', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/plain}
+        body: This agency is owned and operated by Nora Reed.
+host:
+  answers:
+    extract:
+      agency_services:
+        - identity: {quote: Example Studio | Independent Digital Agency., page_number: 1}
+          client_work: {quote: We design campaigns for our clients., page_number: 1}
+      candidates:
+        - name: Nora Reed
+          role: owner
+          quote: This agency is owned and operated by Nora Reed.
+          page_number: 3
+expect:
+  status: sealed
+  http_request_counts: [2, 1, 1, 1, 1]
+  output:
+    subset:
+      search_cost_usd: 0.005
+      research:
+        outcome: supported_people
+        pages_read: 3

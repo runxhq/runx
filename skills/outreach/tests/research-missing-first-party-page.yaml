@@ -1,0 +1,37 @@
+name: Continue past a missing company page
+method: research-company
+inputs:
+  domain: fixture.runx.invalid
+  roles: [owner]
+  known_pages: [https://fixture.runx.invalid/missing, https://fixture.runx.invalid/about]
+  public_goal: Identify a current owner from the company's website.
+providers:
+  http:
+    - request: {method: GET, url: 'https://fixture.runx.invalid/missing', body: none}
+      response: {status: 404, headers: {content-type: text/plain}, body: Page not found.}
+    - request: {method: GET, url: 'https://fixture.runx.invalid/about', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/plain}
+        body: This website is owned and operated by Nora Reed.
+host:
+  answers:
+    extract:
+      agency_services: []
+      candidates:
+        - name: Nora Reed
+          role: owner
+          quote: This website is owned and operated by Nora Reed.
+          page_number: 1
+expect:
+  status: sealed
+  http_request_counts: [1, 1]
+  output:
+    subset:
+      research:
+        outcome: supported_people
+        pages_read: 1
+        people:
+          - name: Nora Reed
+            role: owner
+            source: https://fixture.runx.invalid/about

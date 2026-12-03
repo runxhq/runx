@@ -99,7 +99,6 @@ methods:
           plan: {type: object}
   research-company:
     description: Find named people supporting the required role at one exact company, with verifiable captured evidence.
-    effects: none
     inputs:
       domain:
         type: string
@@ -117,6 +116,8 @@ methods:
         optional: true
         maxItems: 4
         items: {type: string, format: uri, maxLength: 1000}
+      company_type: {enum: [any, agency], default: any, optional: true}
+      page_strategy: {enum: [site_only, site_first, search_first], default: site_only, optional: true}
       public_goal:
         type: string
         description: The business relevance to check from public information.
@@ -127,18 +128,24 @@ methods:
       - id: read
         script: {module: outreach.mjs, export: acquire}
         calls:
-          skills: [../web-fetch#web-fetch]
-        max_calls: 5
-        effects: none
-        inputs: {domain: $input.domain, known_pages: $input.known_pages}
+          skills: [../web-fetch#web-fetch, ../web-search#search]
+        max_calls: 6
+        inputs:
+          domain: $input.domain
+          roles: $input.roles
+          known_pages: $input.known_pages
+          company_type: $input.company_type
+          page_strategy: $input.page_strategy
         outputs:
           pages: {type: array, items: {type: object}}
           failures: {type: integer}
+          search_cost_usd: {type: [number, 'null']}
       - id: extract
         agent: extract-people
         inputs:
           company: $input.domain
           required_roles: $input.roles
+          company_type: $input.company_type
           relevance: $input.public_goal
           pages: $steps.read.pages
         outputs:
@@ -154,6 +161,28 @@ methods:
                 role: {type: string, minLength: 1, maxLength: 150}
                 quote: {type: string, minLength: 1, maxLength: 1000}
                 page_number: {type: integer, minimum: 1, maximum: 4}
+          agency_services:
+            type: array
+            maxItems: 1
+            items:
+              type: object
+              required: [identity, client_work]
+              additionalProperties: false
+              properties:
+                identity:
+                  type: object
+                  required: [quote, page_number]
+                  additionalProperties: false
+                  properties:
+                    quote: {type: string, minLength: 1, maxLength: 1000}
+                    page_number: {type: integer, minimum: 1, maximum: 4}
+                client_work:
+                  type: object
+                  required: [quote, page_number]
+                  additionalProperties: false
+                  properties:
+                    quote: {type: string, minLength: 1, maxLength: 1000}
+                    page_number: {type: integer, minimum: 1, maximum: 4}
       - id: check
         script: {module: outreach.mjs, export: check}
         max_calls: 1
@@ -164,5 +193,9 @@ methods:
           pages: $steps.read.pages
           failures: $steps.read.failures
           candidates: $steps.extract.candidates
+          company_type: $input.company_type
+          agency_services: $steps.extract.agency_services
+          search_cost_usd: $steps.read.search_cost_usd
         outputs:
           research: {type: object}
+          search_cost_usd: {type: [number, 'null']}
