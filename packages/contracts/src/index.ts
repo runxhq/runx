@@ -132,6 +132,7 @@ export {
 } from "./internal.js";
 
 // Every contract type, generated from the Rust type that owns its schema.
+export { serviceRecord } from "./service-records.js";
 export type * from "./generated/contract-types.js";
 
 export {

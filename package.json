@@ -31,6 +31,8 @@
     "runtime-capabilities:check": "node scripts/generate-runtime-capabilities.mjs --check",
     "registry-taxonomy:generate": "node scripts/generate-registry-taxonomy.mjs",
     "registry-taxonomy:check": "node scripts/generate-registry-taxonomy.mjs --check",
+    "service-records:generate": "node scripts/generate-service-records.mjs",
+    "service-records:check": "node scripts/generate-service-records.mjs --check",
     "bundled-skills:generate": "node scripts/generate-bundled-skills.mjs",
     "bundled-skills:check": "node scripts/generate-bundled-skills.mjs --check",
     "core-skills:audit": "node scripts/audit-core-skills.mjs --check --json",
