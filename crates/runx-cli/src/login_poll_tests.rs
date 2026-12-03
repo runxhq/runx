@@ -24,11 +24,7 @@ impl PollFixture {
         }
     }
 
-    fn run(
-        &self,
-        interval: u64,
-        deadline: Instant,
-    ) -> Result<HostedProviderTokenLoginResponse, LoginCliError> {
+    fn run(&self, interval: u64, deadline: Instant) -> Result<HostedSignInKey, LoginCliError> {
         wait_for_device_sign_in(
             self,
             "https://runx.test",

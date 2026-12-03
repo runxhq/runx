@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use runx_runtime::{
     HostedApiCredentialPurpose, HostedApiOperationError, HostedDevicePoll, HostedDeviceSignIn,
-    HostedProviderTokenLoginResponse, RuntimeHttpError, RuntimeHttpTransport as Transport,
-    WorkspaceEnv,
+    HostedSignInKey, RuntimeHttpError, RuntimeHttpTransport as Transport, WorkspaceEnv,
 };
 
 use crate::cli_args::{flag_value, os_arg, split_flag};
@@ -23,13 +22,7 @@ const SLOW_DOWN: Duration = Duration::from_secs(5);
 #[derive(Debug, Eq, PartialEq)]
 pub struct LoginPlan {
     pub api_base_url: Option<String>,
-    /// The provider that issued a `--token-stdin` token. Signing in on runx.ai,
-    /// the person chooses there.
-    pub provider: Option<String>,
     pub purpose: Option<HostedApiCredentialPurpose>,
-    /// Sign in with a token from the provider, piped on stdin, instead of
-    /// the browser.
-    pub token_stdin: bool,
     pub allow_local_api: bool,
     pub json: bool,
 }
@@ -43,8 +36,6 @@ pub enum LoginCliError {
     SignInExpired,
     MissingToken,
     MissingPrincipal,
-    TokenStdinNeedsProvider,
-    Stdin(String),
     Environment(String),
     Serialize(serde_json::Error),
 }
@@ -71,11 +62,7 @@ impl fmt::Display for LoginCliError {
                     "public API login completed without a principal identity"
                 )
             }
-            Self::TokenStdinNeedsProvider => write!(
-                formatter,
-                "--token-stdin needs --provider, the provider that issued the token"
-            ),
-            Self::Stdin(error) | Self::Environment(error) => write!(formatter, "{error}"),
+            Self::Environment(error) => write!(formatter, "{error}"),
             Self::Serialize(error) => {
                 write!(formatter, "failed to serialize login result: {error}")
             }
@@ -114,9 +101,7 @@ struct LoginResult {
 // so every accepted spelling and value rule is visible together.
 pub fn parse_login_plan(args: &[OsString]) -> Result<LoginPlan, String> {
     let mut api_base_url = None;
-    let mut provider = None;
     let mut purpose = None;
-    let mut token_stdin = false;
     let mut allow_local_api = false;
     let mut json = false;
     let mut index = 1;
@@ -139,11 +124,6 @@ pub fn parse_login_plan(args: &[OsString]) -> Result<LoginPlan, String> {
                 api_base_url = Some(value);
                 index = next_index;
             }
-            "--provider" => {
-                let (value, next_index) = flag_value(args, index, flag, inline_value, "login")?;
-                provider = Some(value);
-                index = next_index;
-            }
             "--for" => {
                 let (value, next_index) = flag_value(args, index, flag, inline_value, "login")?;
                 purpose = Some(match value.as_str() {
@@ -160,27 +140,12 @@ pub fn parse_login_plan(args: &[OsString]) -> Result<LoginPlan, String> {
                 allow_local_api = true;
                 index += 1;
             }
-            "--token-stdin" => {
-                if inline_value.is_some() {
-                    return Err("--token-stdin does not take a value".to_owned());
-                }
-                token_stdin = true;
-                index += 1;
-            }
             _ => return Err(LoginCliError::UnknownFlag(flag.to_owned()).to_string()),
         }
     }
-    if provider.is_some() && !token_stdin {
-        return Err(
-            "--provider names the provider of a --token-stdin token; runx.ai asks how to sign in on its page"
-                .to_owned(),
-        );
-    }
     Ok(LoginPlan {
         api_base_url,
-        provider,
         purpose,
-        token_stdin,
         allow_local_api,
         json,
     })
@@ -209,64 +174,7 @@ pub fn run_login_command(
 ) -> Result<String, LoginCliError> {
     let transport = runx_runtime::hosted_api_transport(allow_local_api(plan, env))
         .map_err(LoginCliError::TransportInit)?;
-    if plan.token_stdin {
-        let provider = plan
-            .provider
-            .as_deref()
-            .ok_or(LoginCliError::TokenStdinNeedsProvider)?;
-        let token =
-            crate::cli_io::read_stdin_secret("provider token").map_err(LoginCliError::Stdin)?;
-        return run_provider_token_login_with_transport(
-            plan, env, cwd, &transport, provider, &token,
-        );
-    }
     run_login_command_with_transport(plan, env, cwd, &transport, thread::sleep)
-}
-
-fn run_provider_token_login_with_transport<T: Transport>(
-    plan: &LoginPlan,
-    env: &BTreeMap<String, String>,
-    cwd: &Path,
-    transport: &T,
-    provider: &str,
-    provider_token: &str,
-) -> Result<String, LoginCliError> {
-    let environment = runx_runtime::HostedApiEnvironment::resolve_unauthenticated(
-        plan.api_base_url.as_deref(),
-        env,
-        cwd,
-    )?;
-    let base_url = environment.base_url();
-    let completed = runx_runtime::exchange_hosted_provider_token(
-        transport,
-        base_url,
-        provider,
-        plan.purpose.map(HostedApiCredentialPurpose::as_str),
-        provider_token,
-    )?;
-    if completed.status != "success" || completed.token.trim().is_empty() {
-        return Err(LoginCliError::MissingToken);
-    }
-    let principal_id = completed.principal_id.as_str();
-    if principal_id.is_empty() {
-        return Err(LoginCliError::MissingPrincipal);
-    }
-    runx_runtime::store_authenticated_hosted_environment(
-        env,
-        cwd,
-        plan.purpose.unwrap_or_default(),
-        base_url,
-        principal_id,
-        &completed.token,
-    )?;
-    render_login_result(
-        plan.json,
-        &LoginResult {
-            status: "success",
-            principal_id: principal_id.to_owned(),
-            credential_id: completed.credential_id,
-        },
-    )
 }
 
 fn run_login_command_with_transport<T: Transport>(
@@ -333,7 +241,7 @@ fn wait_for_device_sign_in<T: Transport>(
     sleep: &impl Fn(Duration),
     now: &impl Fn() -> Instant,
     deadline: Instant,
-) -> Result<HostedProviderTokenLoginResponse, LoginCliError> {
+) -> Result<HostedSignInKey, LoginCliError> {
     let mut interval = Duration::from_secs(started.interval.max(1));
     loop {
         let remaining = deadline.saturating_duration_since(now());

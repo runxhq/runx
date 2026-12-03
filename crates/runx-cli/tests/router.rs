@@ -59,7 +59,7 @@ fn top_level_help_and_version_are_native() {
     assert_help_line(&help, "runx export <claude|codex> [--project] [--json]");
     assert_help_line(
         &help,
-        "runx login [--for default|publish] [--token-stdin --provider name] [--api-base-url url] [--allow-local-api] [-j|--json]",
+        "runx login [--for default|publish] [--api-base-url url] [--allow-local-api] [-j|--json]",
     );
     assert_help_line(
         &help,
@@ -260,7 +260,7 @@ fn documented_command_help_is_native() -> Result<(), Box<dyn std::error::Error>>
     );
     assert_help_line(
         &help("login"),
-        "runx login [--for default|publish] [--token-stdin --provider name] [--api-base-url url] [--allow-local-api] [-j|--json]",
+        "runx login [--for default|publish] [--api-base-url url] [--allow-local-api] [-j|--json]",
     );
     let resume_help = command_help_text("resume").unwrap_or_default();
     let example = resume_help
@@ -321,20 +321,15 @@ fn routes_login_to_native_plan() {
     assert_eq!(
         plan(&[
             "login",
-            "--provider",
-            "github",
             "--for",
             "publish",
-            "--token-stdin",
             "--api-base-url",
             "https://runx.test",
             "--json",
         ]),
         RouterAction::RunLogin(LoginPlan {
-            provider: Some("github".to_owned()),
             purpose: Some(HostedApiCredentialPurpose::Publish),
             api_base_url: Some("https://runx.test".to_owned()),
-            token_stdin: true,
             allow_local_api: false,
             json: true,
         })

@@ -39,11 +39,8 @@ fn parses_login_plan() -> Result<(), String> {
         OsString::from("login"),
         OsString::from("--api-base-url"),
         OsString::from("https://runx.test/"),
-        OsString::from("--provider"),
-        OsString::from("github"),
         OsString::from("--for"),
         OsString::from("publish"),
-        OsString::from("--token-stdin"),
         OsString::from("--allow-local-api"),
         OsString::from("-j"),
     ];
@@ -51,9 +48,7 @@ fn parses_login_plan() -> Result<(), String> {
         parse_login_plan(&args)?,
         LoginPlan {
             api_base_url: Some("https://runx.test/".to_owned()),
-            provider: Some("github".to_owned()),
             purpose: Some(HostedApiCredentialPurpose::Publish),
-            token_stdin: true,
             allow_local_api: true,
             json: true,
         }
@@ -62,13 +57,12 @@ fn parses_login_plan() -> Result<(), String> {
 }
 
 #[test]
-fn a_provider_goes_only_with_a_piped_token_since_runx_ai_asks_on_its_page() {
-    let result = parse_login_plan(&[
-        OsString::from("login"),
-        OsString::from("--provider"),
-        OsString::from("github"),
-    ]);
-    assert!(matches!(result, Err(message) if message.contains("--token-stdin")));
+fn no_provider_token_signs_in_since_runx_ai_asks_on_its_page() {
+    // A token another app was issued says who holds it, never that they mean to sign in to runx.
+    for flag in ["--provider", "--token-stdin"] {
+        let result = parse_login_plan(&[OsString::from("login"), OsString::from(flag)]);
+        assert!(matches!(result, Err(message) if message.contains("unknown login flag")));
+    }
 }
 
 #[test]
@@ -125,9 +119,7 @@ fn login_exchange_stores_encrypted_public_api_token() -> Result<(), Box<dyn std:
     let output = run_login_command_with_transport(
         &LoginPlan {
             api_base_url: Some("https://runx.test/".to_owned()),
-            provider: None,
             purpose: Some(HostedApiCredentialPurpose::Publish),
-            token_stdin: false,
             allow_local_api: false,
             json: true,
         },
@@ -196,9 +188,7 @@ fn login_surfaces_api_error() -> Result<(), String> {
     let error = match run_login_command_with_transport(
         &LoginPlan {
             api_base_url: Some("https://runx.test/".to_owned()),
-            provider: None,
             purpose: None,
-            token_stdin: false,
             allow_local_api: false,
             json: false,
         },
@@ -211,101 +201,6 @@ fn login_surfaces_api_error() -> Result<(), String> {
         Err(error) => error,
     };
     assert!(error.to_string().contains("[login_request_invalid]"));
-    Ok(())
-}
-
-#[test]
-fn a_provider_token_is_exchanged_without_being_stored_or_printed()
--> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile_dir()?;
-    let env = BTreeMap::from([("RUNX_HOME".to_owned(), temp.to_string_lossy().to_string())]);
-    let transport = StubTransport::with_responses(vec![HttpResponse::new(
-        200,
-        serde_json::json!({
-            "status": "success",
-            "principal_id": "user_from_token",
-            "credential_id": "cred_from_token",
-            "token": "rxk_from_token"
-        })
-        .to_string(),
-    )]);
-    let output = run_provider_token_login_with_transport(
-        &LoginPlan {
-            api_base_url: Some("https://runx.test/".to_owned()),
-            provider: Some("github".to_owned()),
-            purpose: Some(HostedApiCredentialPurpose::Publish),
-            token_stdin: true,
-            allow_local_api: false,
-            json: true,
-        },
-        &env,
-        &temp,
-        &transport,
-        "github",
-        "provider_token_secret",
-    )?;
-
-    assert!(output.contains("user_from_token"));
-    assert!(!output.contains("provider_token_secret"));
-    let requests = transport.requests.borrow();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].url, "https://runx.test/v1/login/provider-token");
-    assert_eq!(
-        request_json_body(&requests[0])?,
-        serde_json::json!({"provider":"github","purpose":"publish"})
-    );
-    assert_eq!(
-        requests[0]
-            .headers
-            .iter()
-            .find(|header| header.name == "authorization")
-            .map(|header| header.value.as_str()),
-        Some("Bearer provider_token_secret")
-    );
-    let config = fs::read_to_string(temp.join("config.json"))?;
-    assert!(!config.contains("provider_token_secret"));
-    assert!(!config.contains("rxk_from_token"));
-    Ok(())
-}
-
-#[test]
-fn a_provider_token_login_rejects_a_noncanonical_principal()
--> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile_dir()?;
-    let env = BTreeMap::from([("RUNX_HOME".to_owned(), temp.to_string_lossy().to_string())]);
-    let transport = StubTransport::with_responses(vec![HttpResponse::new(
-        200,
-        serde_json::json!({
-            "status": "success",
-            "principal_id": " ",
-            "credential_id": "cred_from_token",
-            "token": "rxk_from_token"
-        })
-        .to_string(),
-    )]);
-    let Err(error) = run_provider_token_login_with_transport(
-        &LoginPlan {
-            api_base_url: Some("https://runx.test/".to_owned()),
-            provider: Some("github".to_owned()),
-            purpose: Some(HostedApiCredentialPurpose::Publish),
-            token_stdin: true,
-            allow_local_api: false,
-            json: true,
-        },
-        &env,
-        &temp,
-        &transport,
-        "github",
-        "provider_token_secret",
-    ) else {
-        return Err("login without a principal must fail closed".into());
-    };
-
-    assert!(matches!(
-        error,
-        LoginCliError::Environment(ref message) if message.contains("principal_id must match")
-    ));
-    assert!(!temp.join("config.json").exists());
     Ok(())
 }
 

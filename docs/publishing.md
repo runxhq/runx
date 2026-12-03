@@ -63,15 +63,9 @@ runx login --for publish
 runx registry publish ./skills/<your-skill>/SKILL.md
 ```
 
-If the browser consent step is unavailable, pipe a token from the provider
-instead, for example from GitHub CLI:
-
-```bash
-gh auth token | runx login --provider github --for publish --token-stdin
-```
-
-This verifies the provider identity once and stores only the resulting
-purpose-scoped runx credential. It does not store the provider token.
+The code is confirmed on a runx.ai page, which opens on any device, so a
+machine without a browser signs in the same way. Only the purpose-scoped runx
+key is stored.
 
 For remote publishes the CLI sends a bounded skill package:
 
@@ -118,8 +112,7 @@ still runs first for fast feedback.
 
 `runx login --for publish` shows a code and a runx.ai page. Open the page, sign
 in with GitHub or Google, check it shows the code your terminal shows, and
-allow it. Add `--token-stdin` and `--provider` to sign in with a provider token
-instead. Both paths store
+allow it. runx stores
 a purpose-scoped public API token in the encrypted local config at
 `public.publish_api_token`. The token can publish and report skills, but it
 cannot move money, mutate hosted billing state, or operate unrelated hosted

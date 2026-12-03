@@ -25,8 +25,8 @@ pub use error::{
     parse_hosted_api_error,
 };
 pub use login::{
-    HostedDevicePoll, HostedDeviceSignIn, HostedProviderTokenLoginResponse,
-    exchange_hosted_provider_token, poll_hosted_device_sign_in, start_hosted_device_sign_in,
+    HostedDevicePoll, HostedDeviceSignIn, HostedSignInKey, poll_hosted_device_sign_in,
+    start_hosted_device_sign_in,
 };
 pub use receipts::{ReceiptNotarization, notarize_hosted_receipt};
 

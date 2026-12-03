@@ -184,11 +184,11 @@ pub use hosted_api::{
     AuthenticatedHostedApiEnvironment, DEFAULT_HOSTED_API_BASE_URL, HOSTED_API_BASE_URL_ENV,
     HOSTED_API_TOKEN_ENV, HostedApiCredentialPurpose, HostedApiEnvironment, HostedApiError,
     HostedApiErrorPayload, HostedApiOperationError, HostedConnectAction, HostedConnectStart,
-    HostedDevicePoll, HostedDeviceSignIn, HostedProviderTokenLoginResponse, ReceiptNotarization,
-    exchange_hosted_provider_token, execute_hosted_connect, hosted_api_transport,
-    hosted_private_network_allowed, hosted_provider_api_transport, load_local_public_api_token,
-    notarize_hosted_receipt, parse_hosted_api_error, poll_hosted_device_sign_in,
-    start_hosted_device_sign_in, store_authenticated_hosted_environment,
+    HostedDevicePoll, HostedDeviceSignIn, HostedSignInKey, ReceiptNotarization,
+    execute_hosted_connect, hosted_api_transport, hosted_private_network_allowed,
+    hosted_provider_api_transport, load_local_public_api_token, notarize_hosted_receipt,
+    parse_hosted_api_error, poll_hosted_device_sign_in, start_hosted_device_sign_in,
+    store_authenticated_hosted_environment,
 };
 pub use http::RuntimeHttpError;
 pub use http::{

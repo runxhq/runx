@@ -21,7 +21,7 @@ pub struct HostedDeviceSignIn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostedDevicePoll {
     /// The person allowed it: the key, which runx.ai hands over once.
-    SignedIn(HostedProviderTokenLoginResponse),
+    SignedIn(HostedSignInKey),
     /// The person hasn't confirmed the code yet.
     Pending,
     /// runx polled sooner than it was told to: it waits longer from now on.
@@ -32,20 +32,13 @@ pub enum HostedDevicePoll {
     Expired,
 }
 
+/// The key a sign-in hands this terminal, once.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct HostedProviderTokenLoginResponse {
+pub struct HostedSignInKey {
     pub status: String,
     pub principal_id: String,
     pub credential_id: String,
     pub token: String,
-}
-
-#[derive(Serialize)]
-struct LoginStartRequest<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    purpose: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -130,29 +123,6 @@ pub fn poll_hosted_device_sign_in(
         _ => None,
     };
     state.ok_or(error)
-}
-
-pub fn exchange_hosted_provider_token(
-    transport: &impl RuntimeHttpTransport,
-    base_url: &str,
-    provider: &str,
-    purpose: Option<&str>,
-    provider_token: &str,
-) -> Result<HostedProviderTokenLoginResponse, HostedApiOperationError> {
-    let body = serde_json::to_string(&LoginStartRequest {
-        provider: Some(provider),
-        purpose: non_empty(purpose),
-    })
-    .map_err(|error| invalid_request("provider-token login request", error))?;
-    send_json(
-        transport,
-        base_url,
-        "provider-token login",
-        HttpMethod::Post,
-        "/v1/login/provider-token",
-        Some(provider_token),
-        Some(body),
-    )
 }
 
 fn invalid_request(operation: &'static str, error: serde_json::Error) -> HostedApiOperationError {
