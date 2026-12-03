@@ -61,11 +61,13 @@ pub fn check_connector_against_service(
             format!("names no service, or not '{}'", record.name),
         );
     }
+    // Every host a connector names is one the record's APIs serve: a host that
+    // only overlaps one (`*.example.com` beside `api.example.com`) also names others.
     let served = |host: &str| {
         record
             .apis
             .values()
-            .any(|api| host_matches(origin_host(api.origin.as_str()), host))
+            .any(|api| host_within(origin_host(api.origin.as_str()), host))
     };
     if let Some(delegated) = &manifest.auth.delegated {
         check_principal(
@@ -299,6 +301,13 @@ fn presents_as(presentation: &HttpAuth, takes: &CredentialPresentation) -> bool 
 /// An origin's host: `api.github.com` of `https://api.github.com`.
 fn origin_host(origin: &str) -> &str {
     origin.strip_prefix("https://").unwrap_or(origin)
+}
+
+/// Whether every host a connector's host names is the record's host: one
+/// named whole, since a record names each label and a leading `*.` admits any
+/// number of them.
+fn host_within(record: &str, connector: &str) -> bool {
+    !connector.starts_with("*.") && host_matches(record, connector)
 }
 
 /// Whether a record's host (its `{name}` labels any one label) and a

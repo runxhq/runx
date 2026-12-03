@@ -149,6 +149,11 @@ fn the_check_catches_each_fact_a_connector_gets_wrong() -> Result<(), String> {
             "audience: [api.github.com, github.com]",
             "audience: [api.github.com, gist.github.com]",
         ),
+        // Hosts that take in the record's and others beside.
+        (
+            "audience: [api.github.com, github.com]",
+            "audience: [\"*.github.com\", github.com]",
+        ),
     ] {
         assert!(source.contains(right), "GitHub's manifest holds {right:?}");
         let broken = source.replacen(right, wrong, 1);
