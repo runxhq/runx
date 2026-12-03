@@ -103,6 +103,10 @@ pub struct ServiceApi {
     /// Each way it takes a credential. An API that needs none lists none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<CredentialPresentation>,
+    /// The API it serves the same operations as, on another origin, as a
+    /// sandbox does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrors: Option<ServiceKey>,
     pub source: ServiceKey,
 }
 
@@ -137,9 +141,10 @@ pub struct ServiceIdentity {
     pub id: NonEmptyString,
     /// Where the answer holds the account's name, as a dotted path.
     pub login: NonEmptyString,
-    /// The provider's own scopes it runs under, under OAuth.
+    /// The provider's own scopes it runs under, under OAuth, as an
+    /// operation's are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scopes: Vec<NonEmptyString>,
+    pub scopes: Vec<ScopeSet>,
     pub source: ServiceKey,
 }
 
@@ -281,13 +286,18 @@ pub struct ServiceOperation {
     /// The path on the API's origin, a `{name}` placeholder for each part the
     /// caller fills in: `/repos/{owner}/{repo}/issues/{issue_number}`.
     pub path: NonEmptyString,
-    /// The provider's own scopes it runs under, under OAuth: any one of them
-    /// lets it run, as far as that scope reaches.
+    /// The provider's own scopes it runs under, under OAuth. Each set is one
+    /// way to run it, needing all of its scopes; any one set lets it run, as
+    /// far as its scopes reach. A provider that lists several scopes any of
+    /// which will do has one set per scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scopes: Vec<NonEmptyString>,
+    pub scopes: Vec<ScopeSet>,
     /// The pages these facts come from.
     pub sources: NonEmptyVec<ServiceKey>,
 }
+
+/// Scopes needed together.
+pub type ScopeSet = NonEmptyVec<NonEmptyString>;
 
 /// What makes a record's facts disagree with each other.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -306,6 +316,8 @@ pub enum ServiceRecordError {
     NotPath { operation: String, value: String },
     #[error("the identity request {url} is on none of the record's APIs")]
     IdentityOffApi { url: String },
+    #[error("API '{api}' mirrors '{mirrored}', which is no API of the record's own")]
+    UnknownMirror { api: String, mirrored: String },
 }
 
 impl ServiceRecord {
@@ -342,6 +354,18 @@ impl ServiceRecord {
                 errors.push(ServiceRecordError::NotOrigin {
                     api: name.to_string(),
                     value: api.origin.to_string(),
+                });
+            }
+            if let Some(mirrored) = &api.mirrors
+                && (mirrored == name
+                    || self
+                        .apis
+                        .get(mirrored)
+                        .is_none_or(|target| target.mirrors.is_some()))
+            {
+                errors.push(ServiceRecordError::UnknownMirror {
+                    api: name.to_string(),
+                    mirrored: mirrored.to_string(),
                 });
             }
             for presentation in &api.takes {

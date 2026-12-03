@@ -36,20 +36,20 @@ authorization:
   grant: {refreshes: false, lifetime: {kind: idle, seconds: 31536000}}
   sources: [authorizing, oauth-applications, token-expiration]
 operations:
-  issues.list_for_repo: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues", scopes: [repo], sources: [issues, scopes]}
-  issues.create: {api: rest, method: POST, path: "/repos/{owner}/{repo}/issues", scopes: [repo], sources: [issues, scopes]}
-  issues.get: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/{issue_number}", scopes: [repo], sources: [issues, scopes]}
-  issues.update: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/issues/{issue_number}", scopes: [repo], sources: [issues, scopes]}
-  issues.list_comments: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/{issue_number}/comments", scopes: [repo], sources: [issue-comments, scopes]}
-  issues.create_comment: {api: rest, method: POST, path: "/repos/{owner}/{repo}/issues/{issue_number}/comments", scopes: [repo], sources: [issue-comments, scopes]}
-  issues.get_comment: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/comments/{comment_id}", scopes: [repo], sources: [issue-comments, scopes]}
-  issues.update_comment: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/issues/comments/{comment_id}", scopes: [repo], sources: [issue-comments, scopes]}
-  pulls.list: {api: rest, method: GET, path: "/repos/{owner}/{repo}/pulls", scopes: [repo], sources: [pulls, scopes]}
-  pulls.create: {api: rest, method: POST, path: "/repos/{owner}/{repo}/pulls", scopes: [repo], sources: [pulls, scopes]}
-  pulls.get: {api: rest, method: GET, path: "/repos/{owner}/{repo}/pulls/{pull_number}", scopes: [repo], sources: [pulls, scopes]}
-  pulls.update: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/pulls/{pull_number}", scopes: [repo], sources: [pulls, scopes]}
-  repos.compare_commits: {api: rest, method: GET, path: "/repos/{owner}/{repo}/compare/{basehead}", scopes: [repo], sources: [commits, scopes]}
-  checks.list_for_ref: {api: rest, method: GET, path: "/repos/{owner}/{repo}/commits/{ref}/check-runs", scopes: [repo], sources: [check-runs, scopes]}
-  git.get_commit: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/commits/{commit_sha}", scopes: [repo], sources: [git-commits, scopes]}
-  git.get_tree: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/trees/{tree_sha}", scopes: [repo], sources: [git-trees, scopes]}
-  git.get_blob: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/blobs/{file_sha}", scopes: [repo], sources: [git-blobs, scopes]}
+  issues.list_for_repo: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues", scopes: [[repo]], sources: [issues, scopes]}
+  issues.create: {api: rest, method: POST, path: "/repos/{owner}/{repo}/issues", scopes: [[repo]], sources: [issues, scopes]}
+  issues.get: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/{issue_number}", scopes: [[repo]], sources: [issues, scopes]}
+  issues.update: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/issues/{issue_number}", scopes: [[repo]], sources: [issues, scopes]}
+  issues.list_comments: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/{issue_number}/comments", scopes: [[repo]], sources: [issue-comments, scopes]}
+  issues.create_comment: {api: rest, method: POST, path: "/repos/{owner}/{repo}/issues/{issue_number}/comments", scopes: [[repo]], sources: [issue-comments, scopes]}
+  issues.get_comment: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/comments/{comment_id}", scopes: [[repo]], sources: [issue-comments, scopes]}
+  issues.update_comment: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/issues/comments/{comment_id}", scopes: [[repo]], sources: [issue-comments, scopes]}
+  pulls.list: {api: rest, method: GET, path: "/repos/{owner}/{repo}/pulls", scopes: [[repo]], sources: [pulls, scopes]}
+  pulls.create: {api: rest, method: POST, path: "/repos/{owner}/{repo}/pulls", scopes: [[repo]], sources: [pulls, scopes]}
+  pulls.get: {api: rest, method: GET, path: "/repos/{owner}/{repo}/pulls/{pull_number}", scopes: [[repo]], sources: [pulls, scopes]}
+  pulls.update: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/pulls/{pull_number}", scopes: [[repo]], sources: [pulls, scopes]}
+  repos.compare_commits: {api: rest, method: GET, path: "/repos/{owner}/{repo}/compare/{basehead}", scopes: [[repo]], sources: [commits, scopes]}
+  checks.list_for_ref: {api: rest, method: GET, path: "/repos/{owner}/{repo}/commits/{ref}/check-runs", scopes: [[repo]], sources: [check-runs, scopes]}
+  git.get_commit: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/commits/{commit_sha}", scopes: [[repo]], sources: [git-commits, scopes]}
+  git.get_tree: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/trees/{tree_sha}", scopes: [[repo]], sources: [git-trees, scopes]}
+  git.get_blob: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/blobs/{file_sha}", scopes: [[repo]], sources: [git-blobs, scopes]}

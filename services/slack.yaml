@@ -46,19 +46,19 @@ operations:
     api: web
     method: POST
     path: "/api/assistant.search.context"
-    scopes: ["search:read.files", "search:read.im", "search:read.mpim", "search:read.private", "search:read.public", "search:read.users"]
+    scopes: [["search:read.files"], ["search:read.im"], ["search:read.mpim"], ["search:read.private"], ["search:read.public"], ["search:read.users"]]
     sources: [search-context]
   conversations.replies:
     api: web
     method: GET
     path: "/api/conversations.replies"
-    scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    scopes: [["channels:history"], ["groups:history"], ["im:history"], ["mpim:history"]]
     sources: [conversations-replies]
   conversations.history:
     api: web
     method: GET
     path: "/api/conversations.history"
-    scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    scopes: [["channels:history"], ["groups:history"], ["im:history"], ["mpim:history"]]
     sources: [conversations-history]
-  chat.post_message: {api: web, method: POST, path: "/api/chat.postMessage", scopes: ["chat:write"], sources: [chat-post-message]}
-  files.info: {api: web, method: GET, path: "/api/files.info", scopes: ["files:read"], sources: [files-info]}
+  chat.post_message: {api: web, method: POST, path: "/api/chat.postMessage", scopes: [["chat:write"]], sources: [chat-post-message]}
+  files.info: {api: web, method: GET, path: "/api/files.info", scopes: [["files:read"]], sources: [files-info]}

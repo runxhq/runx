@@ -38,7 +38,7 @@ fn github() -> Value {
                 "api": "rest",
                 "method": "GET",
                 "path": "/repos/{owner}/{repo}/issues/{issue_number}",
-                "scopes": ["repo"],
+                "scopes": [["repo"]],
                 "sources": ["issues", "oauth-apps"]
             }
         }
@@ -51,7 +51,7 @@ fn a_record_whose_facts_each_cite_a_listed_page_checks() {
     assert_eq!(github.check(), Ok(()));
     let (api, operation) = github.operation("issues.get").expect("the operation");
     assert_eq!(api.origin.as_str(), "https://api.github.com");
-    assert_eq!(operation.scopes[0].as_str(), "repo");
+    assert_eq!(operation.scopes[0].as_slice()[0].as_str(), "repo");
     // It reads back as it was written.
     assert_eq!(
         serde_json::to_value(&github).expect("serializes"),
@@ -133,4 +133,18 @@ fn a_record_names_no_field_it_does_not_define() {
     let mut value = github();
     value["apis"]["rest"]["base_path"] = json!("/v3");
     assert!(serde_json::from_value::<ServiceRecord>(value).is_err());
+}
+
+#[test]
+fn an_api_mirrors_one_that_is_itself_no_mirror() {
+    let mut value = github();
+    value["apis"]["sandbox"] = json!({"origin": "https://api.sandbox.github.com", "mirrors": "rest", "source": "rest-auth"});
+    assert_eq!(record(value.clone()).check(), Ok(()));
+    value["apis"]["staging"] = json!({"origin": "https://api.staging.github.com", "mirrors": "sandbox", "source": "rest-auth"});
+    assert!(record(value).check().expect_err("refused").contains(
+        &ServiceRecordError::UnknownMirror {
+            api: "staging".to_owned(),
+            mirrored: "sandbox".to_owned(),
+        }
+    ));
 }

@@ -1,0 +1,41 @@
+schema: runx.service.v1
+name: paypal
+title: PayPal
+sources:
+  rest: {url: "https://developer.paypal.com/api/rest/", checked: 2026-12-03}
+  orders: {url: "https://raw.githubusercontent.com/paypal/paypal-rest-api-specifications/main/openapi/checkout_orders_v2.json", checked: 2026-12-03}
+  payments: {url: "https://raw.githubusercontent.com/paypal/paypal-rest-api-specifications/main/openapi/payments_payment_v2.json", checked: 2026-12-03}
+apis:
+  # An app's client id and secret, as basic auth for a client credentials
+  # token.
+  live:
+    origin: "https://api-m.paypal.com"
+    takes: [{type: oauth2_client_credentials, token_url: "https://api-m.paypal.com/v1/oauth2/token"}]
+    source: orders
+  sandbox:
+    origin: "https://api-m.sandbox.paypal.com"
+    takes: [{type: oauth2_client_credentials, token_url: "https://api-m.sandbox.paypal.com/v1/oauth2/token"}]
+    mirrors: live
+    source: rest
+operations:
+  orders.create:
+    api: live
+    method: POST
+    path: "/v2/checkout/orders"
+    scopes: [["https://uri.paypal.com/services/payments/payment", "https://uri.paypal.com/services/payments/orders/deprecating-jssdk-migration-for-limited-merchants"]]
+    sources: [orders]
+  orders.get:
+    api: live
+    method: GET
+    path: "/v2/checkout/orders/{id}"
+    scopes: [["https://uri.paypal.com/services/payments/payment", "https://uri.paypal.com/services/payments/orders/deprecating-jssdk-migration-for-limited-merchants"]]
+    sources: [orders]
+  orders.capture:
+    api: live
+    method: POST
+    path: "/v2/checkout/orders/{id}/capture"
+    scopes: [["https://uri.paypal.com/services/payments/payment", "https://uri.paypal.com/services/payments/orders/deprecating-jssdk-migration-for-limited-merchants"]]
+    sources: [orders]
+  captures.get: {api: live, method: GET, path: "/v2/payments/captures/{capture_id}", scopes: [["https://uri.paypal.com/services/payments/payment/authcapture"]], sources: [payments]}
+  captures.refund: {api: live, method: POST, path: "/v2/payments/captures/{capture_id}/refund", scopes: [["https://uri.paypal.com/services/payments/refund"]], sources: [payments]}
+  refunds.get: {api: live, method: GET, path: "/v2/payments/refunds/{refund_id}", scopes: [["https://uri.paypal.com/services/payments/refund"]], sources: [payments]}

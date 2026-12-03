@@ -32,5 +32,5 @@ operations:
     api: graphql
     method: POST
     path: "/graphql"
-    scopes: [read, write, admin, "issues:create", "comments:create"]
+    scopes: [[read], [write], [admin], ["issues:create"], ["comments:create"]]
     sources: [graphql, oauth]

@@ -1,0 +1,23 @@
+schema: runx.service.v1
+name: stripe
+title: Stripe
+sources:
+  openapi: {url: "https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json", checked: 2026-12-03}
+apis:
+  # A secret or restricted key, as a bearer or as basic auth's user.
+  rest: {origin: "https://api.stripe.com", takes: [{type: bearer}, {type: basic}], source: openapi}
+operations:
+  account.get: {api: rest, method: GET, path: "/v1/account", sources: [openapi]}
+  payment_intents.create: {api: rest, method: POST, path: "/v1/payment_intents", sources: [openapi]}
+  payment_intents.retrieve: {api: rest, method: GET, path: "/v1/payment_intents/{intent}", sources: [openapi]}
+  payment_intents.search: {api: rest, method: GET, path: "/v1/payment_intents/search", sources: [openapi]}
+  refunds.create: {api: rest, method: POST, path: "/v1/refunds", sources: [openapi]}
+  refunds.retrieve: {api: rest, method: GET, path: "/v1/refunds/{refund}", sources: [openapi]}
+  charges.list: {api: rest, method: GET, path: "/v1/charges", sources: [openapi]}
+  charges.retrieve: {api: rest, method: GET, path: "/v1/charges/{charge}", sources: [openapi]}
+  disputes.retrieve: {api: rest, method: GET, path: "/v1/disputes/{dispute}", sources: [openapi]}
+  disputes.update: {api: rest, method: POST, path: "/v1/disputes/{dispute}", sources: [openapi]}
+  balance_transactions.list: {api: rest, method: GET, path: "/v1/balance_transactions", sources: [openapi]}
+  subscriptions.list: {api: rest, method: GET, path: "/v1/subscriptions", sources: [openapi]}
+  invoices.list: {api: rest, method: GET, path: "/v1/invoices", sources: [openapi]}
+  customers.retrieve: {api: rest, method: GET, path: "/v1/customers/{customer}", sources: [openapi]}

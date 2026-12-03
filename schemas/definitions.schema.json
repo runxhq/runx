@@ -12675,6 +12675,12 @@
       "additionalProperties": false,
       "description": "An API: where its requests go and how it takes a credential.",
       "properties": {
+        "mirrors": {
+          "description": "The API it serves the same operations as, on another origin, as a sandbox does.",
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
         "origin": {
           "description": "The origin every request goes to, `https://api.github.com`. A label the account chooses is a `{name}` placeholder: `https://{account}.app.n8n.cloud`.",
           "minLength": 1,
@@ -12842,10 +12848,14 @@
           "type": "string"
         },
         "scopes": {
-          "description": "The provider's own scopes it runs under, under OAuth.",
+          "description": "The provider's own scopes it runs under, under OAuth, as an operation's are.",
           "items": {
-            "minLength": 1,
-            "type": "string"
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "minItems": 1,
           "type": "array"
@@ -12889,10 +12899,14 @@
           "type": "string"
         },
         "scopes": {
-          "description": "The provider's own scopes it runs under, under OAuth: any one of them lets it run, as far as that scope reaches.",
+          "description": "The provider's own scopes it runs under, under OAuth. Each set is one way to run it, needing all of its scopes; any one set lets it run, as far as its scopes reach. A provider that lists several scopes any of which will do has one set per scope.",
           "items": {
-            "minLength": 1,
-            "type": "string"
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "minItems": 1,
           "type": "array"

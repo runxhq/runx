@@ -8,5 +8,5 @@ apis:
   # A project's cloud: `us` or `eu`.
   private: {origin: "https://{region}.posthog.com", takes: [{type: bearer}], source: api}
 operations:
-  insights.list: {api: private, method: GET, path: "/api/projects/{project_id}/insights/", scopes: ["insight:read"], sources: [schema]}
-  insights.retrieve: {api: private, method: GET, path: "/api/projects/{project_id}/insights/{id}/", scopes: ["insight:read"], sources: [schema]}
+  insights.list: {api: private, method: GET, path: "/api/projects/{project_id}/insights/", scopes: [["insight:read"]], sources: [schema]}
+  insights.retrieve: {api: private, method: GET, path: "/api/projects/{project_id}/insights/{id}/", scopes: [["insight:read"]], sources: [schema]}

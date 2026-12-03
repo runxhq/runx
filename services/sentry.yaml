@@ -12,17 +12,17 @@ operations:
     api: rest
     method: GET
     path: "/api/0/projects/{organization_id_or_slug}/{project_id_or_slug}/issues/"
-    scopes: ["event:read"]
+    scopes: [["event:read"]]
     sources: [project-issues]
   issues.retrieve:
     api: rest
     method: GET
     path: "/api/0/organizations/{organization_id_or_slug}/issues/{issue_id}/"
-    scopes: ["event:admin", "event:read", "event:write"]
+    scopes: [["event:admin"], ["event:read"], ["event:write"]]
     sources: [issue]
   issues.events.retrieve:
     api: rest
     method: GET
     path: "/api/0/organizations/{organization_id_or_slug}/issues/{issue_id}/events/{event_id}/"
-    scopes: ["event:admin", "event:read", "event:write"]
+    scopes: [["event:admin"], ["event:read"], ["event:write"]]
     sources: [issue-event]

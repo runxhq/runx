@@ -4494,6 +4494,8 @@ export type ServedWorkspaceContract = {
 
 /** An API: where its requests go and how it takes a credential. */
 export type ServiceApiContract = {
+  /** The API it serves the same operations as, on another origin, as a sandbox does. */
+  readonly mirrors?: string;
   /** The origin every request goes to, `https://api.github.com`. A label the account chooses is a `{name}` placeholder: `https://{account}.app.n8n.cloud`. */
   readonly origin: string;
   readonly source: string;
@@ -4554,8 +4556,8 @@ export type ServiceIdentityContract = {
   readonly id: string;
   /** Where the answer holds the account's name, as a dotted path. */
   readonly login: string;
-  /** The provider's own scopes it runs under, under OAuth. */
-  readonly scopes?: readonly string[];
+  /** The provider's own scopes it runs under, under OAuth, as an operation's are. */
+  readonly scopes?: readonly readonly string[][];
   readonly source: string;
   /** An `https` URL on one of the record's APIs. */
   readonly url: string;
@@ -4568,8 +4570,8 @@ export type ServiceOperationContract = {
   readonly method: HttpMethodContract;
   /** The path on the API's origin, a `{name}` placeholder for each part the caller fills in: `/repos/{owner}/{repo}/issues/{issue_number}`. */
   readonly path: string;
-  /** The provider's own scopes it runs under, under OAuth: any one of them lets it run, as far as that scope reaches. */
-  readonly scopes?: readonly string[];
+  /** The provider's own scopes it runs under, under OAuth. Each set is one way to run it, needing all of its scopes; any one set lets it run, as far as its scopes reach. A provider that lists several scopes any of which will do has one set per scope. */
+  readonly scopes?: readonly readonly string[][];
   /** The pages these facts come from. */
   readonly sources: readonly string[];
 };

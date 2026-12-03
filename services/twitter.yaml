@@ -1,0 +1,27 @@
+schema: runx.service.v1
+name: twitter
+title: X
+sources:
+  openapi: {url: "https://api.x.com/2/openapi.json", checked: 2026-12-03}
+apis:
+  # A user's OAuth 1.0a signature, an OAuth 2 user token, or an app-only
+  # bearer token for the reads that take one.
+  v2: {origin: "https://api.x.com", takes: [{type: oauth1}, {type: bearer}], source: openapi}
+identity: {url: "https://api.x.com/2/users/me", id: data.id, login: data.username, scopes: [[tweet.read, users.read]], source: openapi}
+operations:
+  # Each scope set is the OAuth 2 user token's; an OAuth 1.0a user token
+  # needs none.
+  users.get_me: {api: v2, method: GET, path: "/2/users/me", scopes: [[tweet.read, users.read]], sources: [openapi]}
+  users.get_posts: {api: v2, method: GET, path: "/2/users/{id}/tweets", scopes: [[tweet.read, users.read]], sources: [openapi]}
+  users.get_mentions: {api: v2, method: GET, path: "/2/users/{id}/mentions", scopes: [[tweet.read, users.read]], sources: [openapi]}
+  users.get_following: {api: v2, method: GET, path: "/2/users/{id}/following", scopes: [[follows.read, tweet.read, users.read]], sources: [openapi]}
+  users.get_followers: {api: v2, method: GET, path: "/2/users/{id}/followers", scopes: [[follows.read, tweet.read, users.read]], sources: [openapi]}
+  posts.search_recent: {api: v2, method: GET, path: "/2/tweets/search/recent", scopes: [[tweet.read, users.read]], sources: [openapi]}
+  posts.create: {api: v2, method: POST, path: "/2/tweets", scopes: [[tweet.read, tweet.write, users.read]], sources: [openapi]}
+  posts.delete: {api: v2, method: DELETE, path: "/2/tweets/{id}", scopes: [[tweet.read, tweet.write, users.read]], sources: [openapi]}
+  posts.like: {api: v2, method: POST, path: "/2/users/{id}/likes", scopes: [[like.write, tweet.read, users.read]], sources: [openapi]}
+  posts.repost: {api: v2, method: POST, path: "/2/users/{id}/retweets", scopes: [[tweet.read, tweet.write, users.read]], sources: [openapi]}
+  users.follow: {api: v2, method: POST, path: "/2/users/{id}/following", scopes: [[follows.write, tweet.read, users.read]], sources: [openapi]}
+  users.unfollow: {api: v2, method: DELETE, path: "/2/users/{source_user_id}/following/{target_user_id}", scopes: [[follows.write, tweet.read, users.read]], sources: [openapi]}
+  users.mute: {api: v2, method: POST, path: "/2/users/{id}/muting", scopes: [[mute.write, tweet.read, users.read]], sources: [openapi]}
+  users.block: {api: v2, method: POST, path: "/2/users/{id}/blocking", scopes: [[block.write, tweet.read, users.read]], sources: [openapi]}
