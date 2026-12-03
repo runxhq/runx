@@ -1,0 +1,108 @@
+schema: runx.connector.v1
+name: prospeo
+title: Prospeo
+description: Search professional profiles and resolve work addresses using a selected Prospeo account.
+category: marketing
+auth:
+  credentials:
+    api_key:
+      kind: api_key
+      fields:
+        - {name: api_key, label: Prospeo API key}
+      delivery: {env: PROSPEO_API_KEY}
+      audience: [api.prospeo.io]
+placements:
+  local:
+    auth: [credentials]
+operations:
+  person.search:
+    description: Return one filtered page of public professional profiles. Prospeo may charge a search credit and omits email and phone numbers.
+    verb: read
+    scopes: [person.search]
+    credentials: [api_key]
+    cost: {per: request, source: docs, source_url: 'https://prospeo.io/api-docs/search-person'}
+    target: {template: 'https://api.prospeo.io/search-person'}
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [page, filters]
+      properties:
+        page: {type: integer, minimum: 1, maximum: 1000}
+        filters:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            company: {type: object}
+            person_job_title: {type: object}
+            person_seniority: {type: object}
+            person_location_search: {type: object}
+            company_location_search: {type: object}
+            company_type: {type: object}
+            company_industry: {type: object}
+            company_headcount_range:
+              type: array
+              maxItems: 20
+              items: {type: string, maxLength: 30}
+            company_keywords: {type: object}
+    result_fields: [search]
+    implementation:
+      http:
+        result_paths: {search: acknowledgement}
+        allowed_hosts: [api.prospeo.io]
+        auth: {api_key: {type: header, name: X-KEY, field: api_key}}
+        requests:
+          - id: search
+            http_method: POST
+            url: https://api.prospeo.io/search-person
+            headers: {accept: application/json}
+            body:
+              page: {$argument: /page}
+              filters: {$argument: /filters}
+  person.enrich:
+    description: Match one identified professional and return profile and work email evidence. Prospeo may charge an enrichment credit. Mobile lookup is disabled.
+    verb: read
+    scopes: [person.enrich]
+    credentials: [api_key]
+    cost: {per: request, source: docs, source_url: 'https://prospeo.io/api-docs/enrich-person'}
+    target: {template: 'https://api.prospeo.io/enrich-person'}
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [only_verified_email, identity]
+      properties:
+        only_verified_email: {type: boolean}
+        identity:
+          type: object
+          additionalProperties: false
+          properties:
+            person_id: {type: string, minLength: 1, maxLength: 128}
+            email: {type: string, format: email, maxLength: 320}
+            linkedin_url: {type: string, format: uri, maxLength: 2000, pattern: '^https://(www\.)?linkedin\.com/in/'}
+            first_name: {type: string, minLength: 1, maxLength: 150}
+            last_name: {type: string, minLength: 1, maxLength: 150}
+            company_website: {type: string, minLength: 1, maxLength: 253}
+          anyOf:
+            - required: [person_id]
+            - required: [email]
+            - required: [linkedin_url]
+            - required: [first_name, last_name, company_website]
+    result_fields: [person]
+    implementation:
+      http:
+        result_paths: {person: acknowledgement}
+        result_on:
+          status: 400
+          fields: {error: true, error_code: NO_MATCH}
+        decode: [{op: auto_json}, {op: reject_true, path: error}]
+        allowed_hosts: [api.prospeo.io]
+        auth: {api_key: {type: header, name: X-KEY, field: api_key}}
+        requests:
+          - id: person
+            http_method: POST
+            url: https://api.prospeo.io/enrich-person
+            headers: {accept: application/json}
+            body:
+              only_verified_email: {$argument: /only_verified_email}
+              enrich_mobile: false
+              data: {$argument: /identity}

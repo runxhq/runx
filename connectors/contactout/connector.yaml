@@ -1,0 +1,59 @@
+schema: runx.connector.v1
+name: contactout
+title: ContactOut
+description: Enrich one identified professional with work email evidence.
+category: marketing
+auth:
+  credentials:
+    api_key:
+      kind: api_key
+      fields:
+        - {name: api_key, label: ContactOut API key}
+      delivery: {env: CONTACTOUT_API_KEY}
+      audience: [api.contactout.com]
+placements:
+  local:
+    auth: [credentials]
+operations:
+  person.enrich:
+    description: Resolve a professional by exact profile, address, or name and company. Request work emails only.
+    verb: read
+    scopes: [person.enrich]
+    credentials: [api_key]
+    cost: {per: request, source: docs, source_url: 'https://api.contactout.com/'}
+    target: {template: 'https://api.contactout.com/v1/people/enrich'}
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        email: {type: string, format: email, maxLength: 320}
+        linkedin_url: {type: string, format: uri, maxLength: 2000, pattern: '^https://(www\\.)?linkedin\\.com/in/'}
+        first_name: {type: string, minLength: 1, maxLength: 150}
+        last_name: {type: string, minLength: 1, maxLength: 150}
+        company_domain:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {type: string, minLength: 1, maxLength: 253}
+      anyOf:
+        - required: [email]
+        - required: [linkedin_url]
+        - required: [first_name, last_name, company_domain]
+    result_fields: [profile]
+    implementation:
+      http:
+        result_paths: {profile: acknowledgement}
+        allowed_hosts: [api.contactout.com]
+        auth: {api_key: {type: header, name: token, field: api_key}}
+        requests:
+          - id: profile
+            http_method: POST
+            url: https://api.contactout.com/v1/people/enrich
+            headers: {accept: application/json}
+            body:
+              include: [work_email]
+              email: {$argument: /email}
+              linkedin_url: {$argument: /linkedin_url}
+              first_name: {$argument: /first_name}
+              last_name: {$argument: /last_name}
+              company_domain: {$argument: /company_domain}

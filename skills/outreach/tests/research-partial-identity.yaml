@@ -1,0 +1,36 @@
+name: Keep a partial owner identity unresolved
+method: research-company
+inputs:
+  domain: fixture.runx.invalid
+  roles: [owner]
+  known_pages: ["https://fixture.runx.invalid/about"]
+  public_goal: Identify the current owner of this company.
+providers:
+  http:
+    - request:
+        method: GET
+        url: https://fixture.runx.invalid/about
+        body: none
+      response:
+        status: 200
+        headers:
+          content-type: text/plain
+        body: This website is owned and operated by Nora.
+host:
+  answers:
+    extract:
+      agency_services: []
+      candidates:
+        - name: Nora
+          role: owner
+          quote: This website is owned and operated by Nora.
+          page_number: 1
+expect:
+  status: sealed
+  http_request_counts: [1]
+  output:
+    subset:
+      research:
+        outcome: incomplete
+        candidates_rejected: 1
+        people: []

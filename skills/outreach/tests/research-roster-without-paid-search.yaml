@@ -1,0 +1,49 @@
+name: Use the saved first-party case study and current team page without a second search
+method: research-company
+inputs:
+  domain: fixture.runx.invalid
+  roles: [owner]
+  company_type: agency
+  page_strategy: site_first
+  known_pages: ['https://fixture.runx.invalid/case-studies/bright', 'https://other.runx.invalid/work']
+  public_goal: Identify the owner of this independent agency.
+providers:
+  http:
+    - request: {method: GET, url: 'https://fixture.runx.invalid/', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/html}
+        body: '<h1>Example Studio | Independent Digital Agency.</h1><a href="/team">Meet our team</a><a href="https://other.runx.invalid/work">Partner work</a>'
+    - request: {method: GET, url: 'https://fixture.runx.invalid/team', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/plain}
+        body: This agency is owned and operated by Nora Reed.
+    - request: {method: GET, url: 'https://fixture.runx.invalid/case-studies/bright', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/plain}
+        body: We design campaigns for our clients.
+host:
+  answers:
+    extract:
+      agency_services:
+        - identity: {quote: Example Studio | Independent Digital Agency., page_number: 1}
+          client_work: {quote: We design campaigns for our clients., page_number: 3}
+      candidates:
+        - name: Nora Reed
+          role: owner
+          quote: This agency is owned and operated by Nora Reed.
+          page_number: 2
+expect:
+  status: sealed
+  http_request_counts: [2, 1, 1]
+  output:
+    subset:
+      search_cost_usd: null
+      research:
+        outcome: supported_people
+        pages_read: 3
+        agency_services:
+          identity: {quote: Example Studio | Independent Digital Agency., source: 'https://fixture.runx.invalid/'}
+          client_work: {quote: We design campaigns for our clients., source: 'https://fixture.runx.invalid/case-studies/bright'}
