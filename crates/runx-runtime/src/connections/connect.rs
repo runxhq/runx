@@ -44,11 +44,12 @@ impl std::fmt::Debug for Pending {
 pub enum Collected {
     /// The person hasn't consented yet: ask again after this long.
     Waiting { poll_after_ms: Option<u64> },
-    /// Consented: the tokens, the ticket a refresh carries, and what runx
-    /// schedules refreshes by.
+    /// Consented: the tokens, the ticket a refresh carries, runx.ai's app it
+    /// was made through, and what runx schedules refreshes by.
     Ready {
         tokens: Tokens,
         ticket: String,
+        app: String,
         facts: Facts,
     },
     /// Its time passed, or the person refused; it's forgotten here.
@@ -196,10 +197,12 @@ pub fn collect(
                 .get("tokens")
                 .cloned()
                 .ok_or("runx.ai's answer holds no tokens")?;
-            let ticket = answer
-                .get("ticket")
-                .and_then(serde_json::Value::as_str)
+            let text = |key: &str| answer.get(key).and_then(serde_json::Value::as_str);
+            let ticket = text("ticket")
                 .ok_or("runx.ai's answer holds no ticket")?
+                .to_owned();
+            let app = text("app")
+                .ok_or("runx.ai's answer names no app")?
                 .to_owned();
             let facts = answer
                 .get("facts")
@@ -211,6 +214,7 @@ pub fn collect(
             Ok(Collected::Ready {
                 tokens: Tokens::from_answer(tokens)?,
                 ticket,
+                app,
                 facts,
             })
         }

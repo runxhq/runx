@@ -2813,6 +2813,10 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
+          "ended": {
+            "description": "Why its provider ended its connection, when it did: the person connects it again with `runx connector use <connector> --connect`.",
+            "type": "string"
+          },
           "instance": {
             "minLength": 1,
             "type": "string"

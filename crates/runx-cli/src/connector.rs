@@ -20,7 +20,7 @@ use runx_contracts::schema::NonEmptyString;
 use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject, JsonValue, Readiness};
 use runx_runtime::kernel::connector_setup::{
     AuthoritySources, ConnectorSetup, FinishConnect, HOSTED_GRANT_WAIT, Revoked, UseOptions,
-    UseOutcome, UseRequest, setup_forms,
+    UseOutcome, UseRequest, connection_ended, setup_forms,
 };
 use runx_runtime::kernel::{admission, setup};
 use runx_runtime::{
@@ -346,6 +346,7 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
                 .and_then(|scope| scope.reachable())
                 .map_err(|error| error.to_string())?;
             let sources = ConnectorSetup::new(&instances, workspace).sources()?;
+            let listed = listed(workspace, &sources.instances)?;
             if plan.json {
                 let connectors = connectors
                     .iter()
@@ -365,12 +366,12 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
                     .collect();
                 return render_json(&Output::Connectors {
                     connectors,
-                    instances: sources.instances.iter().map(InstanceView::from).collect(),
+                    instances: listed.iter().map(InstanceView::from).collect(),
                     grants: sources.grants.as_ref().ok(),
                     grants_unavailable: sources.grants.as_ref().err(),
                 });
             }
-            Ok(list_text(&connectors, &sources))
+            Ok(list_text(&connectors, &sources, &listed))
         }
         ConnectorAction::Inspect { connector } => {
             let (connector, scope) = in_workspace(workspace, connector, plan)?;
@@ -384,35 +385,59 @@ fn execute(plan: &ConnectorPlan, workspace: &WorkspaceEnv) -> Result<String, Str
                 .into_iter()
                 .filter(|record| record.instance.connector == connector.name)
                 .collect::<Vec<_>>();
+            let listed = listed(workspace, &records)?;
             if plan.json {
                 return render_json(&Output::Inspect {
                     connector: &connector.manifest,
                     connector_binding: connector.binding(),
-                    instances: records.iter().map(InstanceView::from).collect(),
+                    instances: listed.iter().map(InstanceView::from).collect(),
                     readiness: &readiness,
                 });
             }
-            Ok(inspect_text(&connector, &records, &readiness))
+            Ok(inspect_text(&connector, &listed, &readiness))
         }
         ConnectorAction::Revoke { name } => {
             let revoked = ConnectorSetup::new(&instances, workspace).revoke(name)?;
-            let (kind, name, untold) = match &revoked {
-                Revoked::Instance(name) => ("instance", name, None),
-                Revoked::Grant(name) => ("grant", name, None),
-                Revoked::Connection { instance, untold } => {
-                    ("connection", instance, untold.as_deref())
-                }
+            let (kind, name, untold, ended) = match &revoked {
+                Revoked::Instance(name) => ("instance", name, None, &[][..]),
+                Revoked::Grant(name) => ("grant", name, None, &[][..]),
+                Revoked::Connection {
+                    instance,
+                    untold,
+                    ended,
+                } => ("connection", instance, untold.as_deref(), ended.as_slice()),
             };
             if plan.json {
                 return render_json(&Output::Revoke {
                     revoked: kind,
                     name,
+                    untold,
+                    ended: ended
+                        .iter()
+                        .map(|connection| EndedView {
+                            connection: &connection.id,
+                            connector: &connection.connector,
+                        })
+                        .collect(),
                 });
             }
-            Ok(match untold {
-                None => format!("revoked {kind} {name}\n"),
-                Some(why) => format!(
+            Ok(match (untold, ended) {
+                (Some(why), _) => format!(
                     "revoked {kind} {name}; its provider wasn't told ({why}), so it may still list runx's app until you remove it there\n"
+                ),
+                (None, []) => format!("revoked {kind} {name}\n"),
+                (None, ended) => format!(
+                    "revoked {kind} {name}; {} shared its grant at the provider, so {} ended with it: connect one again with `runx connector use <connector> --connect`\n",
+                    ended
+                        .iter()
+                        .map(|connection| connection.connector.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if ended.len() == 1 {
+                        "its connection"
+                    } else {
+                        "their connections"
+                    }
                 ),
             })
         }
@@ -794,9 +819,31 @@ fn placements(manifest: &ConnectorManifest) -> Vec<&'static str> {
     .collect()
 }
 
+/// An instance as runx lists it: its record, and why its connection ended,
+/// when its provider ended it.
+struct Listed<'a> {
+    record: &'a InstanceRecord,
+    ended: Option<String>,
+}
+
+fn listed<'a>(
+    workspace: &WorkspaceEnv,
+    records: &'a [InstanceRecord],
+) -> Result<Vec<Listed<'a>>, String> {
+    records
+        .iter()
+        .map(|record| {
+            Ok(Listed {
+                record,
+                ended: connection_ended(workspace.paths(), &record.instance)?,
+            })
+        })
+        .collect()
+}
+
 fn inspect_text(
     connector: &LoadedConnector,
-    records: &[InstanceRecord],
+    records: &[Listed<'_>],
     readiness: &[Readiness],
 ) -> String {
     let manifest = &connector.manifest;
@@ -867,7 +914,11 @@ fn inspect_text(
 
 /// Each connector in reach with the instance it uses, then every instance
 /// and the signed-in account's grants.
-fn list_text(connectors: &[Arc<LoadedConnector>], sources: &AuthoritySources) -> String {
+fn list_text(
+    connectors: &[Arc<LoadedConnector>],
+    sources: &AuthoritySources,
+    listed: &[Listed<'_>],
+) -> String {
     let mut out = String::new();
     for connector in connectors {
         let manifest = &connector.manifest;
@@ -884,9 +935,9 @@ fn list_text(connectors: &[Arc<LoadedConnector>], sources: &AuthoritySources) ->
                 .unwrap_or_default()
         ));
     }
-    if !sources.instances.is_empty() {
+    if !listed.is_empty() {
         out.push_str("instances:\n");
-        for record in &sources.instances {
+        for record in listed {
             out.push_str(&format!("  {}", instance_line(record)));
         }
     }
@@ -906,12 +957,21 @@ fn list_text(connectors: &[Arc<LoadedConnector>], sources: &AuthoritySources) ->
     out
 }
 
-fn instance_line(record: &InstanceRecord) -> String {
+fn instance_line(listed: &Listed<'_>) -> String {
+    let record = listed.record;
     format!(
-        "{}{}{}\n",
+        "{}{}{}{}\n",
         instance_summary(&record.instance),
         if record.selected { ", selected" } else { "" },
-        if record.revoked { ", revoked" } else { "" }
+        if record.revoked { ", revoked" } else { "" },
+        listed
+            .ended
+            .as_ref()
+            .map(|why| format!(
+                ", ended by its provider ({why}): connect it again with `runx connector use {} --connect`",
+                record.instance.connector
+            ))
+            .unwrap_or_default()
     )
 }
 
@@ -955,6 +1015,12 @@ enum Output<'a> {
     Revoke {
         revoked: &'static str,
         name: &'a str,
+        /// Why its provider wasn't told, when it wasn't.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        untold: Option<&'a str>,
+        /// The connections that shared its grant at the provider, ended with it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        ended: Vec<EndedView<'a>>,
     },
     Use {
         selected: &'a ConnectorInstance,
@@ -980,16 +1046,26 @@ struct InstanceView<'a> {
     instance: &'a ConnectorInstance,
     selected: bool,
     revoked: bool,
+    /// Why its connection's provider ended it, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended: Option<&'a str>,
 }
 
-impl<'a> From<&'a InstanceRecord> for InstanceView<'a> {
-    fn from(record: &'a InstanceRecord) -> Self {
+impl<'a> From<&'a Listed<'a>> for InstanceView<'a> {
+    fn from(listed: &'a Listed<'a>) -> Self {
         Self {
-            instance: &record.instance,
-            selected: record.selected,
-            revoked: record.revoked,
+            instance: &listed.record.instance,
+            selected: listed.record.selected,
+            revoked: listed.record.revoked,
+            ended: listed.ended.as_deref(),
         }
     }
+}
+
+#[derive(Serialize)]
+struct EndedView<'a> {
+    connection: &'a str,
+    connector: &'a str,
 }
 
 /// A hosted grant waiting on the person: the session and what finishes it.

@@ -227,6 +227,7 @@ fn a_refresh_through_runx_ai_is_signed_and_its_end_is_the_connections() -> Resul
     let (_dir, paths) = home()?;
     let issuer = Issuer::RunxAi {
         api: "https://api.runx.example".to_owned(),
+        app: "google".to_owned(),
         ticket: "ticket-1".to_owned(),
     };
     made(&paths, issuer, 0)?;
@@ -279,6 +280,80 @@ fn a_refresh_through_runx_ai_is_signed_and_its_end_is_the_connections() -> Resul
         }
         other => return Err(format!("{other:?}")),
     }
+    Ok(())
+}
+
+/// Revoking a connection whose provider keeps one grant per account for the
+/// app ends the account's other connections through that app, and no one
+/// else's.
+#[test]
+fn a_revoke_ends_the_connections_that_share_its_grant() -> Result<(), String> {
+    let (_dir, paths) = home()?;
+    let connection = |id: &str, connector: &str, account: &str, tokens| Made {
+        id: id.to_owned(),
+        connector: connector.to_owned(),
+        account: Account {
+            id: account.to_owned(),
+            login: account.to_owned(),
+        },
+        scopes: Vec::new(),
+        issuer: Issuer::RunxAi {
+            api: "https://api.runx.example".to_owned(),
+            app: "google".to_owned(),
+            ticket: format!("ticket-{id}"),
+        },
+        facts: Facts {
+            combined_grant: Some(true),
+            ..Facts::default()
+        },
+        tokens,
+        made_at: "2026-12-03T00:00:00Z".to_owned(),
+    };
+    for (id, connector, account) in [
+        ("connection_mail", "google/gmail", "sub-1"),
+        ("connection_calendar", "google/calendar", "sub-1"),
+        ("connection_theirs", "google/calendar", "sub-2"),
+    ] {
+        let tokens = Tokens::from_answer(json!({"access_token": "a", "refresh_token": "r"}))?;
+        keep(&paths, connection(id, connector, account, tokens)).map_err(|f| f.to_string())?;
+    }
+    let runx_ai = Answers::of(vec![Ok(RuntimeHttpResponse::new(204, ""))]);
+    let revocation = super::revoke(&paths, "connection_mail", &runx_ai, &|| {
+        ConnectKey::of(&paths)
+    })
+    .map_err(|f| f.to_string())?;
+    assert_eq!(revocation.untold, None);
+    assert_eq!(
+        revocation
+            .ended
+            .iter()
+            .map(|ended| ended.id.as_str())
+            .collect::<Vec<_>>(),
+        ["connection_calendar"]
+    );
+    assert!(
+        read(&paths, "connection_mail")
+            .map_err(|f| f.to_string())?
+            .is_none()
+    );
+    match access_token(
+        &paths,
+        "connection_calendar",
+        Need::Fresh,
+        &runx_ai,
+        &no_key,
+    ) {
+        Err(ConnectionFault::Ended { why, .. }) => assert_eq!(
+            why,
+            "its grant was revoked with google/gmail's connection connection_mail"
+        ),
+        other => return Err(format!("{other:?}")),
+    }
+    let theirs = read(&paths, "connection_theirs")
+        .map_err(|f| f.to_string())?
+        .ok_or("theirs is kept")?;
+    assert!(theirs.ended.is_none());
+    assert_eq!(runx_ai.sent().len(), 1);
     Ok(())
 }
 

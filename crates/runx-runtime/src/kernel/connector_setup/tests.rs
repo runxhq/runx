@@ -943,6 +943,7 @@ fn consented() -> Value {
     json!({
         "tokens": {"access_token": "a1", "refresh_token": "r1", "expires_in": 3600, "scope": "repo read:user"},
         "ticket": "ticket-1",
+        "app": "fixture",
         "facts": {"rotates": true, "refresh_lifetime": {"kind": "fixed", "seconds": 15_897_600}},
     })
 }
@@ -1028,10 +1029,16 @@ fn a_connection_serves_only_what_its_provider_granted() -> Result<(), String> {
     )?)?;
     assert_eq!(connect.sent("/v1/connections")[0]["scopes"], json!([]));
     let InstanceAuthority::Connection { scopes, .. } = &instance.authority else {
-        return Err(format!("selected {:?}, not a connection", instance.authority));
+        return Err(format!(
+            "selected {:?}, not a connection",
+            instance.authority
+        ));
     };
     assert_eq!(
-        scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
+        scopes
+            .iter()
+            .map(|scope| scope.as_str())
+            .collect::<Vec<_>>(),
         ["mail.send"]
     );
     Ok(())

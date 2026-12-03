@@ -201,6 +201,10 @@ pub struct Connection {
     pub scopes: Vec<NonEmptyString>,
     /// Whether it's the connector's default here.
     pub selected: bool,
+    /// Why its provider ended its connection, when it did: the person
+    /// connects it again with `runx connector use <connector> --connect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
     /// The loops whose skill may call its connector, its child skills'
     /// included.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

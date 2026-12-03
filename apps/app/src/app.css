@@ -1182,6 +1182,8 @@ u.seen { background: var(--mark); }
 .srow.conn .conn-who code { color: var(--sec); font-size: 11.5px; }
 .srow.conn .ws { color: var(--mut); font-size: 11.5px; }
 .srow.conn em.why { flex: none; }
+.srow.conn .cl em { color: var(--sec); font-size: 12.5px; }
+.srow.conn .cl em code { color: var(--text); font-size: 11.5px; white-space: nowrap; }
 .cl { display: flex; flex: 1; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .facts .cl { flex: 0 1 auto; }
 .cl a, .cl i { padding: 1px 7px; border-radius: 5px; background: color-mix(in oklch, var(--text) 6%, transparent); color: var(--sec); font-size: 11.5px; font-style: normal; }

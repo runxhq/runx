@@ -151,16 +151,38 @@ impl AuthoritySources {
     }
 }
 
+/// Why `instance`'s connection ended, when its provider ended it: it's
+/// listed so, and connected again with `runx connector use <connector>
+/// --connect`.
+///
+/// # Errors
+///
+/// Returns why the connection's record couldn't be read.
+pub fn connection_ended(
+    paths: &crate::paths::RunxPaths,
+    instance: &ConnectorInstance,
+) -> Result<Option<String>, String> {
+    let InstanceAuthority::Connection { connection, .. } = &instance.authority else {
+        return Ok(None);
+    };
+    Ok(crate::connections::read(paths, connection.as_str())
+        .map_err(|fault| fault.to_string())?
+        .and_then(|held| held.ended)
+        .map(|ended| ended.why))
+}
+
 /// What `runx connector revoke` removed.
 #[derive(Clone, Debug)]
 pub enum Revoked {
     Instance(String),
     Grant(String),
     /// A connection's instance, its connection revoked and forgotten; why
-    /// its provider wasn't told, when it wasn't.
+    /// its provider wasn't told, when it wasn't; and the connections that
+    /// shared its grant at the provider, ended with it.
     Connection {
         instance: String,
         untold: Option<String>,
+        ended: Vec<crate::connections::Connection>,
     },
 }
 
@@ -547,7 +569,7 @@ impl<'a> ConnectorSetup<'a> {
         {
             // A connection's grant is revoked at its provider and its tokens
             // forgotten, before its instance goes.
-            let untold = match &record.instance.authority {
+            let revocation = match &record.instance.authority {
                 InstanceAuthority::Connection { connection, .. } => {
                     let paths = self.workspace.paths();
                     let api = match crate::connections::read(paths, connection.as_str())
@@ -577,10 +599,11 @@ impl<'a> ConnectorSetup<'a> {
             self.instances
                 .revoke(name)
                 .map_err(|error| error.to_string())?;
-            return Ok(match untold {
-                Some(untold) => Revoked::Connection {
+            return Ok(match revocation {
+                Some(revocation) => Revoked::Connection {
                     instance: name.to_owned(),
-                    untold,
+                    untold: revocation.untold,
+                    ended: revocation.ended,
                 },
                 None => Revoked::Instance(name.to_owned()),
             });
@@ -1276,10 +1299,16 @@ impl<'a> ConnectorSetup<'a> {
                 Collected::Ready {
                     tokens,
                     ticket,
+                    app,
                     facts,
                 } => {
+                    let issuer = crate::connections::Issuer::RunxAi {
+                        api: pending.api.clone(),
+                        app,
+                        ticket,
+                    };
                     let instance =
-                        self.keep_connection(connector, pending, tokens, ticket, facts, options)?;
+                        self.keep_connection(connector, pending, tokens, issuer, facts, options)?;
                     crate::connections::connect::forget_pending(paths, &pending.id);
                     return Ok(UseOutcome::Selected(Box::new(instance)));
                 }
@@ -1314,7 +1343,7 @@ impl<'a> ConnectorSetup<'a> {
         connector: &LoadedConnector,
         pending: &crate::connections::connect::Pending,
         tokens: crate::connections::Tokens,
-        ticket: String,
+        issuer: crate::connections::Issuer,
         facts: crate::connections::Facts,
         options: &UseOptions,
     ) -> Result<ConnectorInstance, String> {
@@ -1340,10 +1369,7 @@ impl<'a> ConnectorSetup<'a> {
                     login: account.login,
                 },
                 scopes: granted,
-                issuer: crate::connections::Issuer::RunxAi {
-                    api: pending.api.clone(),
-                    ticket,
-                },
+                issuer,
                 facts,
                 tokens,
                 made_at: crate::time::iso8601_from_unix_millis(crate::time::wall_millis()),

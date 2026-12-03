@@ -39,10 +39,14 @@ const RECORD_MOST: u64 = 64 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Issuer {
-    /// runx.ai, which holds the secret of runx's own app: each refresh is
-    /// signed by this home's connect key and carries the ticket runx.ai
-    /// gave when the connection was collected.
-    RunxAi { api: String, ticket: String },
+    /// runx.ai, which holds the secret of runx's own app, named `app` (such
+    /// as `google`): each refresh is signed by this home's connect key and
+    /// carries the ticket runx.ai gave when the connection was collected.
+    RunxAi {
+        api: String,
+        app: String,
+        ticket: String,
+    },
     /// The provider's token endpoint, for an app that needs no secret
     /// (PKCE), or the person's own app, whose secret is a runx secret.
     Direct {
@@ -53,8 +57,8 @@ pub enum Issuer {
     },
 }
 
-/// What runx schedules a connection's refreshes by, as its issuer said:
-/// each absent when unknown.
+/// What runx schedules a connection's refreshes by, and what its revoke
+/// ends, as its issuer said: each absent when unknown.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     /// Each refresh gives a new refresh token and ends the old one.
@@ -66,6 +70,10 @@ pub struct Facts {
     pub grace_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_lifetime: Option<Lifetime>,
+    /// The provider keeps one grant per account for the app, as Google does:
+    /// revoking any token ends every connection the account made through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combined_grant: Option<bool>,
 }
 
 /// How long a refresh token lives.
@@ -283,10 +291,20 @@ pub fn forget(paths: &RunxPaths, id: &str) -> Result<bool, ConnectionFault> {
     Ok(true)
 }
 
+/// What revoking a connection did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Revocation {
+    /// Why its provider wasn't told, when it wasn't: it may still list
+    /// runx's app, which the person can remove there.
+    pub untold: Option<String>,
+    /// The connections that shared its grant, ended with it.
+    pub ended: Vec<Connection>,
+}
+
 /// Revoke the connection `id` at its provider, through runx.ai when runx.ai
-/// holds the app, then forget it here either way. Why the provider wasn't
-/// told, when it wasn't: it may still list runx's app, which the person can
-/// remove there.
+/// holds the app, then forget it here either way. A provider that keeps one
+/// grant per account for the app ended the account's other connections
+/// through it too, so they're ended here first.
 ///
 /// # Errors
 ///
@@ -296,12 +314,12 @@ pub fn revoke(
     id: &str,
     transport: &(dyn RuntimeHttpTransport + Send + Sync),
     key: &dyn Fn() -> Result<ConnectKey, String>,
-) -> Result<Option<String>, ConnectionFault> {
+) -> Result<Revocation, ConnectionFault> {
     let Some(connection) = read(paths, id)? else {
-        return Ok(None);
+        return Ok(Revocation::default());
     };
     let untold = match &connection.issuer {
-        Issuer::RunxAi { api, ticket } => {
+        Issuer::RunxAi { api, ticket, .. } => {
             let held = tokens(paths, &connection)?;
             let token = held.refresh_token().unwrap_or(held.access_token());
             let body = serde_json::json!({"ticket": ticket, "token": token}).to_string();
@@ -322,8 +340,43 @@ pub fn revoke(
         }
         Issuer::Direct { .. } => Some("runx doesn't revoke at this provider".to_owned()),
     };
+    let ended = if untold.is_none() && connection.facts.combined_grant == Some(true) {
+        end_sharing(paths, &connection)?
+    } else {
+        Vec::new()
+    };
     forget(paths, id)?;
-    Ok(untold)
+    Ok(Revocation { untold, ended })
+}
+
+/// End each other connection that shares `revoked`'s grant: through the
+/// same app at the same runx.ai, for the same account.
+fn end_sharing(
+    paths: &RunxPaths,
+    revoked: &Connection,
+) -> Result<Vec<Connection>, ConnectionFault> {
+    let Issuer::RunxAi { api, app, .. } = &revoked.issuer else {
+        return Ok(Vec::new());
+    };
+    let shares = |other: &Connection| {
+        other.id != revoked.id
+            && other.ended.is_none()
+            && other.account.id == revoked.account.id
+            && matches!(&other.issuer, Issuer::RunxAi { api: at, app: through, .. } if at == api && through == app)
+    };
+    let why = format!(
+        "its grant was revoked with {}'s connection {}",
+        revoked.connector, revoked.id
+    );
+    let mut ended = Vec::new();
+    for other in list(paths)?.iter().filter(|other| shares(other)) {
+        let _held = Lock::take(paths, &other.id)?;
+        if let Some(mut other) = read(paths, &other.id)?.filter(|other| shares(other)) {
+            mark_ended(paths, &mut other, why.clone())?;
+            ended.push(other);
+        }
+    }
+    Ok(ended)
 }
 
 /// The connection's tokens, unsealed now.
@@ -423,7 +476,7 @@ pub fn access_token(
         return Err(end(paths, &mut connection, why.to_owned()));
     };
     let answered = match &connection.issuer {
-        Issuer::RunxAi { api, ticket } => {
+        Issuer::RunxAi { api, ticket, .. } => {
             let key = key().map_err(ConnectionFault::Home)?;
             refresh_at_runx(transport, &key, api, ticket, refresh_token)
         }
@@ -467,11 +520,7 @@ pub fn access_token(
 /// End `connection` with `why`: kept, so it's said until the person
 /// connects again, and never refreshed again.
 fn end(paths: &RunxPaths, connection: &mut Connection, why: String) -> ConnectionFault {
-    connection.ended = Some(Ended {
-        at: iso8601_from_unix_millis(wall_millis()),
-        why: why.clone(),
-    });
-    if let Err(fault) = write(paths, connection) {
+    if let Err(fault) = mark_ended(paths, connection, why.clone()) {
         return fault;
     }
     ConnectionFault::Ended {
@@ -479,6 +528,18 @@ fn end(paths: &RunxPaths, connection: &mut Connection, why: String) -> Connectio
         connector: connection.connector.clone(),
         why,
     }
+}
+
+fn mark_ended(
+    paths: &RunxPaths,
+    connection: &mut Connection,
+    why: String,
+) -> Result<(), ConnectionFault> {
+    connection.ended = Some(Ended {
+        at: iso8601_from_unix_millis(wall_millis()),
+        why,
+    });
+    write(paths, connection)
 }
 
 /// Why a refresh didn't give tokens.

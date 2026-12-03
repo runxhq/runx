@@ -112,9 +112,12 @@ export function Settings() {
           const who = accountWords(c);
           return <div class="srow conn" key={c.instance}><ConnectorMark name={c.connector} cls="md" />
             <span class="conn-who"><b><ConnectorTitle name={c.connector} /></b><em><code>{who.name}</code>{` · ${who.kind}`}</em></span>
-            <span class="cl">{c.scopes?.map((scope) => <i key={scope}>{scope}</i>)}</span>
+            {/* An ended connection says, where its scopes were, how to connect it again; why its provider ended it is the line's title. */}
+            <span class="cl">{c.ended
+              ? <em title={c.ended}>Connect again with <code>{`runx connector use ${c.connector} --connect`}</code></em>
+              : c.scopes?.map((scope) => <i key={scope}>{scope}</i>)}</span>
             {s.workspaces.length > 1 ? <code class="ws">{wsName(c.workspace)}</code> : null}
-            {c.selected ? <Chip text="default" cls="ok" /> : null}</div>;
+            {c.ended ? <Chip text="Ended" cls="failed" /> : c.selected ? <Chip text="default" cls="ok" /> : null}</div>;
         })}
         {s.connections.length ? null : <div class="srow"><em>None yet: <code>runx connector use</code> connects one</em></div>}
       </div></section>

@@ -35,7 +35,8 @@ export function setupInputs(
     const names = allowed.map((name) => {
       const held = (settings?.connections ?? []).filter((connection) => connection.workspace === workspace && connection.connector === name);
       const bound = held.find((connection) => connection.selected) ?? (held.length === 1 ? held[0] : undefined);
-      return { name, account: bound?.account, available: !!bound };
+      // A connection its provider ended serves nothing until it's connected again.
+      return { name, account: bound?.account, available: !!bound && !bound.ended, ended: !!bound?.ended };
     });
     const segments = path.split(".");
     const pointer = `/inputs/${segments.map((part) => part.replaceAll("~", "~0").replaceAll("/", "~1")).join("/")}`;
@@ -47,8 +48,8 @@ export function setupInputs(
     }
     looks[pointer] = { render: ({ value, set, invalid }) => <select aria-label="Connection" aria-invalid={invalid || undefined} value={String(value ?? "")} onChange={(event) => set(event.currentTarget.value || undefined)}>
       <option value="">Choose a connection</option>
-      {names.map(({ name, account, available: connected }) => <option key={name} value={name}>
-        {name}{account ? ` · ${account}` : connected ? "" : " · setup required"}
+      {names.map(({ name, account, available: connected, ended }) => <option key={name} value={name}>
+        {name}{ended ? " · ended, connect it again" : account ? ` · ${account}` : connected ? "" : " · setup required"}
       </option>)}
     </select> };
   }

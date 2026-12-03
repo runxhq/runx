@@ -201,6 +201,10 @@ fn of_workspace(
                 _ => Vec::new(),
             },
             selected: record.selected,
+            ended: runx_runtime::kernel::connector_setup::connection_ended(
+                workspace.paths(),
+                &record.instance,
+            )?,
             loops,
         });
     }

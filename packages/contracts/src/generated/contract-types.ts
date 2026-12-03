@@ -609,6 +609,8 @@ export type ConnectionContract = {
   /** The provider account it acts as, pinned when it was confirmed. */
   readonly account?: string;
   readonly connector: string;
+  /** Why its provider ended its connection, when it did: the person connects it again with `runx connector use <connector> --connect`. */
+  readonly ended?: string;
   readonly instance: string;
   /** The loops whose skill may call its connector, its child skills' included. */
   readonly loops?: readonly string[];
