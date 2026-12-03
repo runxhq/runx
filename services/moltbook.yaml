@@ -1,0 +1,11 @@
+schema: runx.service.v1
+name: moltbook
+title: Moltbook
+sources:
+  skill: {url: "https://www.moltbook.com/skill.md", checked: 2026-12-03}
+apis:
+  # Always www: the bare domain redirects and drops the Authorization header.
+  rest: {origin: "https://www.moltbook.com", takes: [{type: bearer}], source: skill}
+operations:
+  posts.list: {api: rest, method: GET, path: "/api/v1/posts", sources: [skill]}
+  posts.create: {api: rest, method: POST, path: "/api/v1/posts", sources: [skill]}

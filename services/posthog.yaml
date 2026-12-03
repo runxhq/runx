@@ -1,0 +1,12 @@
+schema: runx.service.v1
+name: posthog
+title: PostHog
+sources:
+  api: {url: "https://posthog.com/docs/api", checked: 2026-12-03}
+  schema: {url: "https://us.posthog.com/api/schema/?format=json", checked: 2026-12-03}
+apis:
+  # A project's cloud: `us` or `eu`.
+  private: {origin: "https://{region}.posthog.com", takes: [{type: bearer}], source: api}
+operations:
+  insights.list: {api: private, method: GET, path: "/api/projects/{project_id}/insights/", scopes: ["insight:read"], sources: [schema]}
+  insights.retrieve: {api: private, method: GET, path: "/api/projects/{project_id}/insights/{id}/", scopes: ["insight:read"], sources: [schema]}

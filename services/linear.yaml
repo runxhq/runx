@@ -1,0 +1,36 @@
+schema: runx.service.v1
+name: linear
+title: Linear
+sources:
+  graphql: {url: "https://linear.app/developers/graphql", checked: 2026-12-03}
+  oauth: {url: "https://linear.app/developers/oauth-2-0-authentication", checked: 2026-12-03}
+apis:
+  graphql:
+    origin: "https://api.linear.app"
+    # An OAuth token as a bearer; a personal API key as the whole
+    # Authorization header, with no scheme.
+    takes: [{type: bearer}, {type: header, name: authorization}]
+    source: graphql
+authorization:
+  authorize_url: "https://linear.app/oauth/authorize"
+  token_url: "https://api.linear.app/oauth/token"
+  # The token goes in the `token` form field.
+  revoke: {url: "https://api.linear.app/oauth/revoke", protocol: rfc7009}
+  # Linear takes HTTP basic or the id and secret as form fields.
+  client_authentication: basic
+  pkce: true
+  scope_parameter: scope
+  scope_separator: ","
+  # Each refresh gives a new refresh token, good for 30 days from issue; a
+  # lost answer can be retried with the old one for 30 minutes.
+  grant: {refreshes: true, rotates: true, grace_seconds: 1800, access_seconds: 86400, lifetime: {kind: fixed, seconds: 2592000}}
+  sources: [oauth]
+operations:
+  # One endpoint for every query and mutation: what a request may do is what
+  # its token's scope reaches.
+  graphql.post:
+    api: graphql
+    method: POST
+    path: "/graphql"
+    scopes: [read, write, admin, "issues:create", "comments:create"]
+    sources: [graphql, oauth]

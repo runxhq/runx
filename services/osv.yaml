@@ -1,0 +1,13 @@
+schema: runx.service.v1
+name: osv
+title: OSV
+sources:
+  api: {url: "https://google.github.io/osv.dev/api/", checked: 2026-12-03}
+  querybatch: {url: "https://google.github.io/osv.dev/post-v1-querybatch/", checked: 2026-12-03}
+apis:
+  # Public: no credential.
+  rest: {origin: "https://api.osv.dev", source: querybatch}
+operations:
+  query.post: {api: rest, method: POST, path: "/v1/query", sources: [api, querybatch]}
+  querybatch.post: {api: rest, method: POST, path: "/v1/querybatch", sources: [querybatch]}
+  vulns.get: {api: rest, method: GET, path: "/v1/vulns/{id}", sources: [api, querybatch]}

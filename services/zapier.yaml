@@ -1,0 +1,10 @@
+schema: runx.service.v1
+name: zapier
+title: Zapier
+sources:
+  catch-hook: {url: "https://help.zapier.com/hc/en-us/articles/8496288690317-Trigger-Zaps-from-webhooks", checked: 2026-12-03}
+apis:
+  # A Catch Hook's own URL is its secret.
+  hooks: {origin: "https://hooks.zapier.com", takes: [{type: url}], source: catch-hook}
+operations:
+  hooks.catch: {api: hooks, method: POST, path: "/hooks/catch/{account}/{hook}", sources: [catch-hook]}

@@ -1,0 +1,12 @@
+schema: runx.service.v1
+name: national-weather-service
+title: National Weather Service
+sources:
+  api: {url: "https://www.weather.gov/documentation/services-web-api", checked: 2026-12-03}
+apis:
+  # No key yet; every request names its app in User-Agent.
+  rest: {origin: "https://api.weather.gov", source: api}
+operations:
+  # Its answer's properties.forecast is the gridpoint forecast's URL.
+  points.get: {api: rest, method: GET, path: "/points/{latitude},{longitude}", sources: [api]}
+  gridpoints.forecast: {api: rest, method: GET, path: "/gridpoints/{wfo}/{x},{y}/forecast", sources: [api]}

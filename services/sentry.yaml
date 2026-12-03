@@ -1,0 +1,28 @@
+schema: runx.service.v1
+name: sentry
+title: Sentry
+sources:
+  project-issues: {url: "https://docs.sentry.io/api/events/list-a-projects-issues/", checked: 2026-12-03}
+  issue: {url: "https://docs.sentry.io/api/events/retrieve-an-issue/", checked: 2026-12-03}
+  issue-event: {url: "https://docs.sentry.io/api/events/retrieve-an-issue-event/", checked: 2026-12-03}
+apis:
+  rest: {origin: "https://sentry.io", takes: [{type: bearer}], source: project-issues}
+operations:
+  projects.list_issues:
+    api: rest
+    method: GET
+    path: "/api/0/projects/{organization_id_or_slug}/{project_id_or_slug}/issues/"
+    scopes: ["event:read"]
+    sources: [project-issues]
+  issues.retrieve:
+    api: rest
+    method: GET
+    path: "/api/0/organizations/{organization_id_or_slug}/issues/{issue_id}/"
+    scopes: ["event:admin", "event:read", "event:write"]
+    sources: [issue]
+  issues.events.retrieve:
+    api: rest
+    method: GET
+    path: "/api/0/organizations/{organization_id_or_slug}/issues/{issue_id}/events/{event_id}/"
+    scopes: ["event:admin", "event:read", "event:write"]
+    sources: [issue-event]

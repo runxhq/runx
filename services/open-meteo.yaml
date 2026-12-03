@@ -1,0 +1,16 @@
+schema: runx.service.v1
+name: open-meteo
+title: Open-Meteo
+sources:
+  forecast: {url: "https://open-meteo.com/en/docs", checked: 2026-12-03}
+  geocoding: {url: "https://open-meteo.com/en/docs/geocoding-api", checked: 2026-12-03}
+  air-quality: {url: "https://open-meteo.com/en/docs/air-quality-api", checked: 2026-12-03}
+apis:
+  # No key for non-commercial use; each reads its query string.
+  forecast: {origin: "https://api.open-meteo.com", source: forecast}
+  geocoding: {origin: "https://geocoding-api.open-meteo.com", source: geocoding}
+  air-quality: {origin: "https://air-quality-api.open-meteo.com", source: air-quality}
+operations:
+  forecast.get: {api: forecast, method: GET, path: "/v1/forecast", sources: [forecast]}
+  geocoding.search: {api: geocoding, method: GET, path: "/v1/search", sources: [geocoding]}
+  air_quality.get: {api: air-quality, method: GET, path: "/v1/air-quality", sources: [air-quality]}

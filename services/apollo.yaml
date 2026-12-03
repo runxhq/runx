@@ -1,0 +1,11 @@
+schema: runx.service.v1
+name: apollo
+title: Apollo
+sources:
+  people-enrichment: {url: "https://docs.apollo.io/reference/people-enrichment", checked: 2026-12-03}
+  organization-enrichment: {url: "https://docs.apollo.io/reference/organization-enrichment", checked: 2026-12-03}
+apis:
+  rest: {origin: "https://api.apollo.io", takes: [{type: header, name: x-api-key}], source: people-enrichment}
+operations:
+  people.match: {api: rest, method: POST, path: "/api/v1/people/match", sources: [people-enrichment]}
+  organizations.enrich: {api: rest, method: GET, path: "/api/v1/organizations/enrich", sources: [organization-enrichment]}

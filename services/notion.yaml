@@ -1,0 +1,16 @@
+schema: runx.service.v1
+name: notion
+title: Notion
+sources:
+  search: {url: "https://developers.notion.com/reference/post-search", checked: 2026-12-03}
+  page: {url: "https://developers.notion.com/reference/retrieve-a-page", checked: 2026-12-03}
+  data-source: {url: "https://developers.notion.com/reference/retrieve-a-data-source", checked: 2026-12-03}
+  block-children: {url: "https://developers.notion.com/reference/get-block-children", checked: 2026-12-03}
+apis:
+  # Every request also names a Notion-Version.
+  rest: {origin: "https://api.notion.com", takes: [{type: bearer}], source: search}
+operations:
+  search.post: {api: rest, method: POST, path: "/v1/search", sources: [search]}
+  pages.retrieve: {api: rest, method: GET, path: "/v1/pages/{page_id}", sources: [page]}
+  data_sources.retrieve: {api: rest, method: GET, path: "/v1/data_sources/{data_source_id}", sources: [data-source]}
+  blocks.children_list: {api: rest, method: GET, path: "/v1/blocks/{block_id}/children", sources: [block-children]}

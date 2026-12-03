@@ -1,0 +1,9 @@
+schema: runx.service.v1
+name: exa
+title: Exa
+sources:
+  search: {url: "https://docs.exa.ai/reference/search", checked: 2026-12-03}
+apis:
+  rest: {origin: "https://api.exa.ai", takes: [{type: header, name: x-api-key}, {type: bearer}], source: search}
+operations:
+  search.post: {api: rest, method: POST, path: "/search", sources: [search]}

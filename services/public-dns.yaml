@@ -1,0 +1,10 @@
+schema: runx.service.v1
+name: public-dns
+title: Google Public DNS
+sources:
+  doh: {url: "https://developers.google.com/speed/public-dns/docs/doh", checked: 2026-12-03}
+apis:
+  # Public: no credential.
+  json: {origin: "https://dns.google", source: doh}
+operations:
+  resolve.get: {api: json, method: GET, path: "/resolve", sources: [doh]}
