@@ -3,6 +3,7 @@ name: notion
 title: Notion
 description: Search authorized Notion titles and read selected page, data-source and block evidence.
 category: productivity
+service: notion
 auth:
   credentials:
     access_token:
@@ -37,6 +38,7 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: POST
+            calls: search.post
             url: https://api.notion.com/v1/search
             headers: {accept: application/json, Notion-Version: '2026-03-11'}
             body:
@@ -65,6 +67,7 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: GET
+            calls: pages.retrieve
             url: {$concat: ['https://api.notion.com/v1/pages/', {$argument: /page_id}]}
             headers: {accept: application/json, Notion-Version: '2026-03-11'}
   datasource.read:
@@ -87,6 +90,7 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: GET
+            calls: data_sources.retrieve
             url: {$concat: ['https://api.notion.com/v1/data_sources/', {$argument: /data_source_id}]}
             headers: {accept: application/json, Notion-Version: '2026-03-11'}
   blocks.list:
@@ -111,6 +115,7 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: GET
+            calls: blocks.children_list
             url: {$concat: ['https://api.notion.com/v1/blocks/', {$argument: /block_id}, '/children']}
             headers: {accept: application/json, Notion-Version: '2026-03-11'}
             query:

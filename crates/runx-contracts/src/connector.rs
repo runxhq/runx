@@ -120,6 +120,11 @@ pub struct ConnectorManifest {
     /// uncategorized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<NonEmptyString>,
+    /// The service record its provider's facts are checked against,
+    /// `services/<name>.yaml` beside `connectors/` in its plugin, and in its
+    /// package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<crate::service::ServiceName>,
     pub auth: ConnectorAuth,
     /// The JSON Schema of what an instance pins besides its authority, such
     /// as a store's location. Templates bind them as `$parameter`.
@@ -709,6 +714,10 @@ pub struct ConnectorOperation {
     /// The provider's own permissions, needed under delegated auth.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_scopes: Vec<NonEmptyString>,
+    /// The operations in the connector's service record it calls, when it
+    /// runs as a process tool or a driver; each HTTP request names its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<OperationName>,
     /// How the local placement runs it. The hosted placement sends an `http`
     /// implementation's declared requests itself, and runs an operation with
     /// no implementation through a private driver.
@@ -1323,6 +1332,9 @@ pub struct HttpRequest {
     /// `{"$response": "write.<path>"}`; `write` is reserved for that.
     #[serde(default = "default_request_id")]
     pub id: NonEmptyString,
+    /// The operation in the connector's service record it calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<OperationName>,
     /// Send this request once per element of the array this renders to,
     /// binding the element as `{"$item": ...}`. A read decodes the answers
     /// as an array in the same order; a write is a repeated write, one

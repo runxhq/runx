@@ -3,6 +3,7 @@ name: osv
 title: OSV
 description: Query the OSV open source vulnerability database by exact package version and read advisory records.
 category: dev-tools
+service: osv
 auth:
   none: {}
 placements:
@@ -73,6 +74,7 @@ operations:
         requests:
           - each:
               $argument: /batches
+            calls: querybatch.post
             http_method: POST
             url: https://api.osv.dev/v1/querybatch
             body:
@@ -108,6 +110,7 @@ operations:
         requests:
           - each:
               $argument: /ids
+            calls: vulns.get
             http_method: GET
             url:
               $concat:
@@ -170,6 +173,7 @@ operations:
         requests:
           - each:
               $argument: /queries
+            calls: query.post
             http_method: POST
             url: https://api.osv.dev/v1/query
             body:

@@ -567,30 +567,35 @@ fn connector_digest_binds_the_manifest_and_each_tool_it_runs() {
     let manifest = Digest::of(b"manifest");
     let push = Digest::of(b"push tool");
     let read = Digest::of(b"read tool");
-    let base = connector_digest(&manifest, [("push", &push), ("read", &read)]).expect("digest");
+    let base =
+        connector_digest(&manifest, [("push", &push), ("read", &read)], None).expect("digest");
 
     // The tool list is a set by name; the order it arrives in is not identity.
     assert_eq!(
-        connector_digest(&manifest, [("read", &read), ("push", &push)]).expect("digest"),
+        connector_digest(&manifest, [("read", &read), ("push", &push)], None).expect("digest"),
         base
     );
     // A changed tool or an added one changes the connector; so does its manifest.
     let changed = Digest::of(b"push tool, edited");
     assert_ne!(
-        connector_digest(&manifest, [("push", &changed), ("read", &read)]).expect("digest"),
+        connector_digest(&manifest, [("push", &changed), ("read", &read)], None).expect("digest"),
         base
     );
     assert_ne!(
-        connector_digest(&manifest, [("push", &push)]).expect("digest"),
+        connector_digest(&manifest, [("push", &push)], None).expect("digest"),
         base
     );
     assert_ne!(
-        connector_digest(&Digest::of(b"other"), [("push", &push), ("read", &read)])
-            .expect("digest"),
+        connector_digest(
+            &Digest::of(b"other"),
+            [("push", &push), ("read", &read)],
+            None
+        )
+        .expect("digest"),
         base
     );
     // A tool-less connector is its manifest alone, still not the manifest digest.
-    let bare = connector_digest(&manifest, []).expect("digest");
+    let bare = connector_digest(&manifest, [], None).expect("digest");
     assert_ne!(bare, manifest);
     assert_eq!(
         bare.as_str(),
@@ -598,5 +603,19 @@ fn connector_digest_binds_the_manifest_and_each_tool_it_runs() {
             .expect("digest")
             .as_str()
     );
-    assert!(connector_digest(&manifest, [("push", &push), ("push", &read)]).is_err());
+    assert!(connector_digest(&manifest, [("push", &push), ("push", &read)], None).is_err());
+    // The service record it was checked against is part of it.
+    let record = Digest::of(b"service record");
+    let checked = connector_digest(&manifest, [("push", &push), ("read", &read)], Some(&record))
+        .expect("digest");
+    assert_ne!(checked, base);
+    assert_ne!(
+        connector_digest(
+            &manifest,
+            [("push", &push), ("read", &read)],
+            Some(&Digest::of(b"edited"))
+        )
+        .expect("digest"),
+        checked
+    );
 }

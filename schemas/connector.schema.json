@@ -74,6 +74,12 @@
     "schema": {
       "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorSchema"
     },
+    "service": {
+      "description": "The service record its provider's facts are checked against, `services/<name>.yaml` beside `connectors/` in its plugin, and in its package.",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
+      "type": "string"
+    },
     "title": {
       "description": "Its display name, such as \"GitHub\".",
       "minLength": 1,

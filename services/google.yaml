@@ -38,9 +38,9 @@ apis:
 # `sub` never changes and is never reused; Google may withhold the rest.
 identity: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub, scopes: [[openid]], source: openid-connect}
 authorization:
-  authorize_url: "https://accounts.google.com/o/oauth2/v2/auth"
-  token_url: "https://oauth2.googleapis.com/token"
-  revoke: {url: "https://oauth2.googleapis.com/revoke", protocol: rfc7009}
+  authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth"
+  token_endpoint: "https://oauth2.googleapis.com/token"
+  revocation: {endpoint: "https://oauth2.googleapis.com/revoke", protocol: rfc7009}
   # Google takes client_secret_post and client_secret_basic.
   client_authentication: post
   pkce: true

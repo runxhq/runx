@@ -3,6 +3,7 @@ name: paypal
 title: PayPal
 description: Create checkout orders, collect approved payments and refund original captures with exact merchant binding and independent processor readback.
 category: payments
+service: paypal
 auth:
   credentials:
     app:
@@ -164,6 +165,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: order
+            calls: orders.create
             http_method: POST
             url:
               $concat:
@@ -206,6 +208,7 @@ operations:
         readbacks:
           - request:
               id: order_read
+              calls: orders.get
               http_method: GET
               url:
                 $concat:
@@ -313,6 +316,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: order
+            calls: orders.get
             http_method: GET
             url:
               $concat:
@@ -472,6 +476,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: capture
+            calls: orders.capture
             http_method: POST
             url:
               $concat:
@@ -494,6 +499,7 @@ operations:
         preconditions:
           - request:
               id: approved_order
+              calls: orders.get
               http_method: GET
               url:
                 $concat:
@@ -547,6 +553,7 @@ operations:
         readbacks:
           - request:
               id: captured_order
+              calls: orders.get
               http_method: GET
               url:
                 $concat:
@@ -619,6 +626,7 @@ operations:
                 observed: order_id
           - request:
               id: capture_read
+              calls: captures.get
               http_method: GET
               url:
                 $concat:
@@ -723,6 +731,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: capture
+            calls: captures.get
             http_method: GET
             url:
               $concat:
@@ -880,6 +889,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: refund
+            calls: captures.refund
             http_method: POST
             url:
               $concat:
@@ -910,6 +920,7 @@ operations:
         preconditions:
           - request:
               id: original_capture
+              calls: captures.get
               http_method: GET
               url:
                 $concat:
@@ -948,6 +959,7 @@ operations:
         readbacks:
           - request:
               id: refund_read
+              calls: refunds.get
               http_method: GET
               url:
                 $concat:
@@ -1069,6 +1081,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: refund
+            calls: refunds.get
             http_method: GET
             url:
               $concat:
@@ -1145,6 +1158,7 @@ operations:
             client_secret: client_secret
         requests:
           - id: order
+            calls: orders.get
             http_method: GET
             url:
               $concat:

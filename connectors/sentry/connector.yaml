@@ -3,6 +3,7 @@ name: sentry
 title: Sentry
 description: Read bounded issue and event evidence from a selected Sentry organization.
 category: dev-tools
+service: sentry
 auth:
   credentials:
     access_token:
@@ -48,6 +49,7 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: GET
+            calls: projects.list_issues
             url: {$concat: ['https://sentry.io/api/0/projects/', {$parameter: /organization}, '/', {$argument: /project}, '/issues/']}
             query:
               limit: {$argument: /limit}
@@ -76,6 +78,7 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: GET
+            calls: issues.retrieve
             url: {$concat: ['https://sentry.io/api/0/organizations/', {$parameter: /organization}, '/issues/', {$argument: /issue_id}, '/']}
             headers: {accept: application/json}
   event.read:
@@ -99,5 +102,6 @@ operations:
         auth: {access_token: {type: bearer, field: access_token}}
         requests:
           - http_method: GET
+            calls: issues.events.retrieve
             url: {$concat: ['https://sentry.io/api/0/organizations/', {$parameter: /organization}, '/issues/', {$argument: /issue_id}, '/events/', {$argument: /event_id}, '/']}
             headers: {accept: application/json}

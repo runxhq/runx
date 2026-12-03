@@ -9,3 +9,4 @@ apis:
 operations:
   posts.list: {api: rest, method: GET, path: "/api/v1/posts", sources: [skill]}
   posts.create: {api: rest, method: POST, path: "/api/v1/posts", sources: [skill]}
+  posts.get: {api: rest, method: GET, path: "/api/v1/posts/{post_id}", sources: [skill]}

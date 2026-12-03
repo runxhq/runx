@@ -3,6 +3,7 @@ name: exa
 title: Exa
 description: Search public web sources within explicit query and result limits.
 category: search
+service: exa
 auth:
   credentials:
     api_key:
@@ -46,6 +47,7 @@ operations:
         auth: {api_key: {type: bearer, field: api_key}}
         requests:
           - http_method: POST
+            calls: search.post
             url: https://api.exa.ai/search
             headers: {accept: application/json}
             body:

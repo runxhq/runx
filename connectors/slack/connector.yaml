@@ -3,6 +3,7 @@ name: slack
 title: Slack
 description: Search, read and post messages in Slack workspaces.
 category: communication
+service: slack
 auth:
   delegated: {principal: {url: "https://slack.com/api/auth.test", id: user_id, login: user}, credential: token}
   credentials:
@@ -27,6 +28,7 @@ operations:
       template: "slack://messages"
     result_fields: [provider, external_tenant_ref, connected_subject_ref, messages, next_cursor]
     provider_scopes: ["search:read.public", "search:read.private", "search:read.im", "search:read.mpim"]
+    calls: [assistant.search.context]
     implementation:
       process:
         tool: slack.api
@@ -39,6 +41,7 @@ operations:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, thread_locator, messages, next_cursor]
     provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    calls: [conversations.replies]
     implementation:
       process:
         tool: slack.api
@@ -51,6 +54,7 @@ operations:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, thread_locator, message_locator, occurred_at, content_digest, idempotency_key]
     provider_scopes: ["chat:write"]
+    calls: [chat.post_message]
     implementation:
       process:
         tool: slack.api
@@ -67,6 +71,7 @@ operations:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, thread_locator, message_locator, occurred_at, content_digest]
     provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    calls: [conversations.replies]
     implementation:
       process:
         tool: slack.api
@@ -79,6 +84,7 @@ operations:
       template: {"$argument": "/file_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, file_locator, name, mimetype, size_bytes, image_width, image_height, content_digest, data_base64]
     provider_scopes: ["files:read"]
+    calls: [files.info]
     implementation:
       process:
         tool: slack.api
@@ -97,6 +103,7 @@ operations:
       kind: thread
       locator: {"$result": "/message_locator"}
     provider_scopes: ["chat:write"]
+    calls: [chat.post_message]
     implementation:
       process:
         tool: slack.api
@@ -113,6 +120,7 @@ operations:
       template: {"$argument": "/conversation_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, message_locator, occurred_at, content_digest]
     provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    calls: [conversations.history]
     implementation:
       process:
         tool: slack.api

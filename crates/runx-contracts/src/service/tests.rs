@@ -23,9 +23,9 @@ fn github() -> Value {
         },
         "identity": {"url": "https://api.github.com/user", "id": "id", "login": "login", "source": "rest-auth"},
         "authorization": {
-            "authorize_url": "https://github.com/login/oauth/authorize",
-            "token_url": "https://github.com/login/oauth/access_token",
-            "revoke": {"url": "https://api.github.com/applications/{client_id}/grant", "protocol": "github"},
+            "authorization_endpoint": "https://github.com/login/oauth/authorize",
+            "token_endpoint": "https://github.com/login/oauth/access_token",
+            "revocation": {"endpoint": "https://api.github.com/applications/{client_id}/grant", "protocol": "github"},
             "client_authentication": "post",
             "pkce": true,
             "scope_parameter": "scope",
@@ -116,13 +116,13 @@ fn an_account_label_is_a_placeholder_and_the_identity_is_on_an_api() {
 #[test]
 fn every_url_is_https() {
     let mut value = github();
-    value["authorization"]["token_url"] = json!("http://github.com/login/oauth/access_token");
+    value["authorization"]["token_endpoint"] = json!("http://github.com/login/oauth/access_token");
     assert!(
         record(value)
             .check()
             .expect_err("refused")
             .contains(&ServiceRecordError::NotHttps {
-                at: "the token URL".to_owned(),
+                at: "the token endpoint".to_owned(),
                 value: "http://github.com/login/oauth/access_token".to_owned(),
             })
     );

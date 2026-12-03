@@ -3,6 +3,7 @@ name: posthog
 title: PostHog
 description: Read saved product insights from an explicitly selected PostHog Cloud project and region.
 category: analytics
+service: posthog
 auth:
   credentials:
     personal_key:
@@ -45,6 +46,7 @@ operations:
         auth: {personal_key: {type: bearer, field: personal_key}}
         requests:
           - http_method: GET
+            calls: insights.list
             url: {$concat: [{$parameter: /api_origin}, '/api/projects/', {$parameter: /project_id}, '/insights/']}
             query:
               limit: {$argument: /limit}
@@ -78,6 +80,7 @@ operations:
         auth: {personal_key: {type: bearer, field: personal_key}}
         requests:
           - http_method: GET
+            calls: insights.retrieve
             url: {$concat: [{$parameter: /api_origin}, '/api/projects/', {$parameter: /project_id}, '/insights/', {$argument: /insight_id}, '/']}
             query: {refresh: force_cache}
             headers: {accept: application/json}

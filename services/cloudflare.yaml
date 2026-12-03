@@ -11,6 +11,7 @@ sources:
   zone: {url: "https://developers.cloudflare.com/api/resources/zones/methods/get/", checked: 2026-12-03}
   dns-records-list: {url: "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/", checked: 2026-12-03}
   dns-records-create: {url: "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/", checked: 2026-12-03}
+  dns-record-get: {url: "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/get/", checked: 2026-12-03}
 apis:
   rest:
     origin: "https://api.cloudflare.com"
@@ -23,9 +24,9 @@ identity:
   scopes: [[user-details.read]]
   source: user
 authorization:
-  authorize_url: "https://dash.cloudflare.com/oauth2/auth"
-  token_url: "https://dash.cloudflare.com/oauth2/token"
-  revoke: {url: "https://dash.cloudflare.com/oauth2/revoke", protocol: rfc7009}
+  authorization_endpoint: "https://dash.cloudflare.com/oauth2/auth"
+  token_endpoint: "https://dash.cloudflare.com/oauth2/token"
+  revocation: {endpoint: "https://dash.cloudflare.com/oauth2/revoke", protocol: rfc7009}
   # Cloudflare takes client_secret_basic and client_secret_post from a
   # server-side app.
   client_authentication: basic
@@ -51,6 +52,12 @@ operations:
     path: "/client/v4/zones/{zone_id}/dns_records"
     scopes: [[dns.read], [dns.write]]
     sources: [dns-records-list, oauth-scopes]
+  dns.records.get:
+    api: rest
+    method: GET
+    path: "/client/v4/zones/{zone_id}/dns_records/{dns_record_id}"
+    scopes: [[dns.read], [dns.write]]
+    sources: [dns-record-get, oauth-scopes]
   dns.records.create:
     api: rest
     method: POST

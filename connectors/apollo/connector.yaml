@@ -3,6 +3,7 @@ name: apollo
 title: Apollo
 description: Inspect the selected Apollo key and enrich a matched person or company through declared, credit-aware operations.
 category: marketing
+service: apollo
 auth:
   credentials:
     api_key:
@@ -31,6 +32,7 @@ operations:
         auth: {api_key: {type: header, name: x-api-key, field: api_key}}
         requests:
           - id: health
+            calls: auth.health
             http_method: GET
             url: https://api.apollo.io/api/v1/auth/health
             headers: {accept: application/json}
@@ -68,6 +70,7 @@ operations:
         auth: {api_key: {type: header, name: x-api-key, field: api_key}}
         requests:
           - id: match
+            calls: people.match
             http_method: POST
             url: https://api.apollo.io/api/v1/people/match
             headers: {accept: application/json}
@@ -110,6 +113,7 @@ operations:
         auth: {api_key: {type: header, name: x-api-key, field: api_key}}
         requests:
           - id: match
+            calls: organizations.enrich
             http_method: GET
             url: https://api.apollo.io/api/v1/organizations/enrich
             headers: {accept: application/json}

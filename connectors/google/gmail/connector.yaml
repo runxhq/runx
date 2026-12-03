@@ -3,6 +3,7 @@ name: google/gmail
 title: Gmail
 description: Send mail from the Gmail mailbox a person connected, as a mail connector, and read mail that arrived after they connected it. runx's Google app grants sending alone, so the reads need a connection through the person's own Google app.
 category: communication
+service: google
 auth:
   delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
   credentials:
@@ -44,6 +45,7 @@ operations:
         unless_inbound_since: {type: string, format: date-time, description: "Refused: whether the recipient has written since can't be read with send access alone."}
     result_fields: [id, thread_id, rfc_message_id, to, from_email, from_name, subject, body, in_reply_to, sent_at, scheduled_for]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.send", "openid"]
+    calls: [gmail.users.messages.send]
     # Send access reads nothing: Gmail's acknowledgement is the only evidence,
     # so a send seals as acknowledged, never confirmed.
     guarantees: {readback: unavailable}
@@ -67,6 +69,7 @@ operations:
         id: {type: string, minLength: 1, maxLength: 255}
     result_fields: [item]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    calls: [gmail.users.messages.list, gmail.users.messages.get]
     implementation:
       process:
         tool: google.gmail
@@ -86,6 +89,7 @@ operations:
         thread_id: {type: string, minLength: 1, maxLength: 255, pattern: "^[0-9a-f]{1,64}$"}
     result_fields: [thread_id, messages]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    calls: [gmail.users.threads.get]
     implementation:
       process:
         tool: google.gmail
@@ -105,6 +109,7 @@ operations:
         limit: {type: integer, minimum: 1, maximum: 100}
     result_fields: [events, cursor, more]
     provider_scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"]
+    calls: [gmail.users.get_profile, gmail.users.messages.list, gmail.users.history.list, gmail.users.messages.get, gmail.users.messages.attachments.get]
     implementation:
       process:
         tool: google.gmail

@@ -3,6 +3,7 @@ name: linear
 title: Linear
 description: Read bounded team issues, selected issue context and comments through fixed GraphQL queries.
 category: dev-tools
+service: linear
 auth:
   credentials:
     access_token:
@@ -46,6 +47,7 @@ operations:
           api_key: {type: header, name: authorization, field: api_key}
         requests:
           - http_method: POST
+            calls: graphql.post
             url: https://api.linear.app/graphql
             headers: {accept: application/json}
             body:
@@ -87,6 +89,7 @@ operations:
           api_key: {type: header, name: authorization, field: api_key}
         requests:
           - http_method: POST
+            calls: graphql.post
             url: https://api.linear.app/graphql
             headers: {accept: application/json}
             body:
@@ -127,6 +130,7 @@ operations:
           api_key: {type: header, name: authorization, field: api_key}
         requests:
           - http_method: POST
+            calls: graphql.post
             url: https://api.linear.app/graphql
             headers: {accept: application/json}
             body:

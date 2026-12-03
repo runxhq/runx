@@ -121,8 +121,8 @@ pub enum CredentialPresentation {
     /// HTTP basic authentication.
     Basic,
     /// A short-lived bearer token from the OAuth 2 client credentials grant
-    /// at `token_url`.
-    Oauth2ClientCredentials { token_url: NonEmptyString },
+    /// at `token_endpoint`.
+    Oauth2ClientCredentials { token_endpoint: NonEmptyString },
     /// An OAuth 1.0a signature.
     Oauth1,
     /// The request's whole URL is the secret, as a webhook's is.
@@ -152,13 +152,13 @@ pub struct ServiceIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceAuthorization {
-    /// Where the person consents.
-    pub authorize_url: NonEmptyString,
+    /// Where the person consents (RFC 8414's names, here and below).
+    pub authorization_endpoint: NonEmptyString,
     /// Where a code and a refresh token are exchanged.
-    pub token_url: NonEmptyString,
+    pub token_endpoint: NonEmptyString,
     /// Where a grant is revoked, when the provider offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revoke: Option<ServiceRevoke>,
+    pub revocation: Option<ServiceRevocation>,
     /// How the token endpoint authenticates the app.
     pub client_authentication: ClientAuthentication,
     /// Whether the provider checks a PKCE challenge (S256).
@@ -197,8 +197,8 @@ pub struct ServiceAuthorization {
 /// Where and how a grant is revoked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ServiceRevoke {
-    pub url: NonEmptyString,
+pub struct ServiceRevocation {
+    pub endpoint: NonEmptyString,
     pub protocol: RevokeProtocol,
 }
 
@@ -369,11 +369,12 @@ impl ServiceRecord {
                 });
             }
             for presentation in &api.takes {
-                if let CredentialPresentation::Oauth2ClientCredentials { token_url } = presentation
+                if let CredentialPresentation::Oauth2ClientCredentials { token_endpoint } =
+                    presentation
                 {
                     https(
-                        format!("API '{name}' token URL"),
-                        token_url.as_str(),
+                        format!("API '{name}' token endpoint"),
+                        token_endpoint.as_str(),
                         &mut errors,
                     );
                 }
@@ -405,19 +406,19 @@ impl ServiceRecord {
                 cite("the authorization".to_owned(), source, &mut errors);
             }
             https(
-                "the authorize URL".to_owned(),
-                authorization.authorize_url.as_str(),
+                "the authorization endpoint".to_owned(),
+                authorization.authorization_endpoint.as_str(),
                 &mut errors,
             );
             https(
-                "the token URL".to_owned(),
-                authorization.token_url.as_str(),
+                "the token endpoint".to_owned(),
+                authorization.token_endpoint.as_str(),
                 &mut errors,
             );
-            if let Some(revoke) = &authorization.revoke {
+            if let Some(revocation) = &authorization.revocation {
                 https(
-                    "the revoke URL".to_owned(),
-                    revoke.url.as_str(),
+                    "the revocation endpoint".to_owned(),
+                    revocation.endpoint.as_str(),
                     &mut errors,
                 );
             }
@@ -451,6 +452,18 @@ impl ServiceRecord {
         } else {
             Err(errors)
         }
+    }
+
+    /// The record's digest: its canonical JSON, so its YAML's layout and
+    /// comments don't change it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record doesn't serialize.
+    pub fn digest(
+        &self,
+    ) -> Result<crate::connector::Digest, crate::connector::ConnectorDigestError> {
+        crate::connector::stable_digest(self)
     }
 
     /// The API an operation is on, and the operation.

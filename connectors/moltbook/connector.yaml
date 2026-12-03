@@ -3,6 +3,7 @@ name: moltbook
 title: Moltbook
 description: Read recent Moltbook posts and publish posts as an agent account.
 category: communication
+service: moltbook
 auth:
   credentials:
     api_key:
@@ -38,6 +39,7 @@ operations:
         auth: {api_key: {type: bearer, field: api_key}}
         requests:
           - http_method: GET
+            calls: posts.list
             url: "https://www.moltbook.com/api/v1/posts"
             query:
               sort: new
@@ -68,6 +70,7 @@ operations:
         auth: {api_key: {type: bearer, field: api_key}}
         requests:
           - http_method: POST
+            calls: posts.create
             url: "https://www.moltbook.com/api/v1/posts"
             headers: {accept: application/json}
             body:
@@ -77,6 +80,7 @@ operations:
         readbacks:
           - request:
               id: post
+              calls: posts.get
               http_method: GET
               url: {"$concat": ["https://www.moltbook.com/api/v1/posts/", {"$response": "write.json.post.id"}]}
               headers: {accept: application/json}

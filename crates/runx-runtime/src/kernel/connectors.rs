@@ -53,7 +53,21 @@ pub struct LoadedConnector {
     pub origin: ConnectorOrigin,
     /// The tool packages its process operations run, by tool name.
     pub tools: BTreeMap<String, ConnectorTool>,
+    /// The service record it was checked against, when it names one.
+    pub service: Option<LoadedService>,
 }
+
+/// A connector's service record, as the runtime read and checked it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedService {
+    pub record: runx_contracts::service::ServiceRecord,
+    pub digest: Digest,
+    /// Its file, shipped as read: `services/<name>.yaml` in a package.
+    pub source: String,
+}
+
+/// Where a plugin, or an installed package, keeps its service records.
+pub(crate) const SERVICES_DIR: &str = "services";
 
 impl LoadedConnector {
     /// Whether this exact binding is supplied by the current binary. An
@@ -207,6 +221,7 @@ fn load_runtime_capabilities() -> Result<RuntimeCapabilities, ConnectorRegistryE
                     validated,
                     ConnectorOrigin::RuntimeCapability,
                     BTreeMap::new(),
+                    None,
                 )
                 .map_err(|message| invalid(id, message))?,
             ),
@@ -219,12 +234,14 @@ fn loaded(
     validated: ValidatedConnector,
     origin: ConnectorOrigin,
     tools: BTreeMap<String, ConnectorTool>,
+    service: Option<LoadedService>,
 ) -> Result<LoadedConnector, String> {
     let connector_digest = connector_digest(
         &validated.manifest_digest,
         tools
             .iter()
             .map(|(name, tool)| (name.as_str(), &tool.digest)),
+        service.as_ref().map(|service| &service.digest),
     )
     .map_err(|error| error.to_string())?;
     Ok(LoadedConnector {
@@ -235,6 +252,7 @@ fn loaded(
         operation_digests: validated.operation_digests,
         origin,
         tools,
+        service,
     })
 }
 
@@ -1269,7 +1287,8 @@ fn load_directory(
         .collect::<Result<BTreeMap<_, _>, _>>()
         .map_err(&invalid)?;
     tools_take_their_arguments(&validated.manifest, &tools).map_err(&invalid)?;
-    let connector = loaded(validated, origin, tools).map_err(&invalid)?;
+    let service = checked_service(&validated.manifest, &origin).map_err(&invalid)?;
+    let connector = loaded(validated, origin, tools, service).map_err(&invalid)?;
     if let Some(capability) = runtime_capabilities()?.connectors.get(&connector.name) {
         if capability.connector_digest == connector.connector_digest {
             return Ok(Arc::clone(capability));
@@ -1282,6 +1301,43 @@ fn load_directory(
         }
     }
     Ok(Arc::new(connector))
+}
+
+/// The service record `manifest` names, read beside `connectors/` in its
+/// plugin or at the root of its installed package, and the manifest checked
+/// against it. A connector that names a record it doesn't ship, or states a
+/// fact the record doesn't hold, doesn't load.
+fn checked_service(
+    manifest: &ConnectorManifest,
+    origin: &ConnectorOrigin,
+) -> Result<Option<LoadedService>, String> {
+    let Some(name) = &manifest.service else {
+        return Ok(None);
+    };
+    let root = match origin {
+        ConnectorOrigin::Plugin { root } => root,
+        ConnectorOrigin::Installed { directory } => directory,
+        ConnectorOrigin::RuntimeCapability => {
+            return Err(format!(
+                "a runtime capability names the service record {name}"
+            ));
+        }
+    };
+    let path = root.join(SERVICES_DIR).join(format!("{name}.yaml"));
+    let source = read_bounded(&path)
+        .map_err(|error| format!("its service record {}: {error}", path.display()))?;
+    let record = runx_parser::service::parse_service_record(&source)
+        .map_err(|error| format!("its service record {}: {error}", path.display()))?;
+    let record = runx_parser::service::validate_service_record(record)
+        .map_err(|errors| format!("its service record {}: {errors:?}", path.display()))?;
+    runx_parser::service::check_connector_against_service(manifest, &record)
+        .map_err(|errors| format!("it disagrees with its service record {name}: {errors:?}"))?;
+    let digest = record.digest().map_err(|error| error.to_string())?;
+    Ok(Some(LoadedService {
+        record,
+        digest,
+        source,
+    }))
 }
 
 pub(crate) fn embedded_manifest(connector: &LoadedConnector) -> Option<&'static str> {

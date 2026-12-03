@@ -737,6 +737,8 @@ export type ConnectorManifestContract = {
   /** What the connector's locators name, so references to them are classified without the runtime knowing the provider. */
   readonly references?: readonly ReferenceDeclarationContract[];
   readonly schema: ConnectorSchemaContract;
+  /** The service record its provider's facts are checked against, `services/<name>.yaml` beside `connectors/` in its plugin, and in its package. */
+  readonly service?: string;
   /** Its display name, such as "GitHub". */
   readonly title: string;
 };
@@ -745,6 +747,8 @@ export type ConnectorManifestContract = {
 export type ConnectorOperationContract = {
   readonly amount?: "none" | AmountBindingContract;
   readonly approval?: "required";
+  /** The operations in the connector's service record it calls, when it runs as a process tool or a driver; each HTTP request names its own. */
+  readonly calls?: readonly string[];
   /** What the provider charges per call; absent when no charge is known. */
   readonly cost?: OperationCostContract;
   /** Named credentials that may authorize this operation (any of). */
@@ -1008,7 +1012,7 @@ export type CredentialPresentationContract = {
 } | {
   readonly type: "basic";
 } | {
-  readonly token_url: string;
+  readonly token_endpoint: string;
   readonly type: "oauth2_client_credentials";
 } | {
   readonly type: "oauth1";
@@ -1819,6 +1823,8 @@ export type HttpRequestContract = {
   readonly body?: JsonValue;
   /** The wire representation of a request's body. Forms render a flat object of string, number and boolean values; nested form names are literal keys. */
   readonly body_encoding?: "form";
+  /** The operation in the connector's service record it calls. */
+  readonly calls?: string;
   /** Send this request once per element of the array this renders to, binding the element as `{"$item": ...}`. A read decodes the answers as an array in the same order; a write is a repeated write, one outcome per element. Bounded by the input schema's `maxItems`. */
   readonly each?: JsonValue;
   readonly headers?: JsonObject;
@@ -4505,12 +4511,12 @@ export type ServiceApiContract = {
 
 /** OAuth 2: how a person grants an app access, and how the grant lives. */
 export type ServiceAuthorizationContract = {
+  /** Where the person consents (RFC 8414's names, here and below). */
+  readonly authorization_endpoint: string;
   /** Parameters every authorization carries, such as Google's offline access. */
   readonly authorize_parameters?: {
     readonly [key: string]: string;
   };
-  /** Where the person consents. */
-  readonly authorize_url: string;
   /** How the token endpoint authenticates the app. */
   readonly client_authentication: ClientAuthenticationContract;
   /** The provider keeps one grant per account for the app: a new consent joins it, and revoking any of its tokens ends all of it. */
@@ -4524,7 +4530,7 @@ export type ServiceAuthorizationContract = {
   /** Whether the provider checks a PKCE challenge (S256). */
   readonly pkce: boolean;
   /** Where a grant is revoked, when the provider offers it. */
-  readonly revoke?: ServiceRevokeContract;
+  readonly revocation?: ServiceRevocationContract;
   /** The authorize parameter the scopes go in. Slack takes a person's own scopes as `user_scope`. */
   readonly scope_parameter: ScopeParameterContract;
   readonly scope_separator: ScopeSeparatorContract;
@@ -4533,7 +4539,7 @@ export type ServiceAuthorizationContract = {
   /** Where the token answer holds the person's token, as a dotted path, when not at its top: Slack's `authed_user`. */
   readonly token_at?: string;
   /** Where a code and a refresh token are exchanged. */
-  readonly token_url: string;
+  readonly token_endpoint: string;
 };
 
 /** How a grant lives: by its refresh token when the provider gives one, and otherwise by its access token. */
@@ -4557,7 +4563,7 @@ export type ServiceIdentityContract = {
   /** Where the answer holds the account's name, as a dotted path. */
   readonly login: string;
   /** The provider's own scopes it runs under, under OAuth, as an operation's are. */
-  readonly scopes?: readonly readonly string[][];
+  readonly scopes?: readonly (readonly string[])[];
   readonly source: string;
   /** An `https` URL on one of the record's APIs. */
   readonly url: string;
@@ -4571,7 +4577,7 @@ export type ServiceOperationContract = {
   /** The path on the API's origin, a `{name}` placeholder for each part the caller fills in: `/repos/{owner}/{repo}/issues/{issue_number}`. */
   readonly path: string;
   /** The provider's own scopes it runs under, under OAuth. Each set is one way to run it, needing all of its scopes; any one set lets it run, as far as its scopes reach. A provider that lists several scopes any of which will do has one set per scope. */
-  readonly scopes?: readonly readonly string[][];
+  readonly scopes?: readonly (readonly string[])[];
   /** The pages these facts come from. */
   readonly sources: readonly string[];
 };
@@ -4601,9 +4607,9 @@ export type ServiceRecordContract = {
 };
 
 /** Where and how a grant is revoked. */
-export type ServiceRevokeContract = {
+export type ServiceRevocationContract = {
+  readonly endpoint: string;
   readonly protocol: RevokeProtocolContract;
-  readonly url: string;
 };
 
 export type ServiceSchemaContract = "runx.service.v1";

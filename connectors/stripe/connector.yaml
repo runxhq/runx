@@ -3,6 +3,7 @@ name: stripe
 title: Stripe
 description: Collect and refund payments on your Stripe account, with exact terms and independent processor readback, and read its balance, charges, subscriptions, invoices and customers.
 category: payments
+service: stripe
 auth:
   credentials:
     key:
@@ -54,6 +55,7 @@ operations:
             field: api_key
         requests:
         - id: account
+          calls: account.get
           http_method: GET
           url: https://api.stripe.com/v1/account
           headers:
@@ -125,6 +127,7 @@ operations:
             field: api_key
         requests:
         - id: collect
+          calls: payment_intents.create
           http_method: POST
           url: https://api.stripe.com/v1/payment_intents
           headers: &id002
@@ -156,6 +159,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: &id001
@@ -176,6 +180,7 @@ operations:
         readbacks:
         - request:
             id: payment
+            calls: payment_intents.retrieve
             http_method: GET
             url:
               $concat:
@@ -272,6 +277,7 @@ operations:
             field: api_key
         requests:
         - id: payment
+          calls: payment_intents.retrieve
           http_method: GET
           url:
             $concat:
@@ -291,6 +297,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: *id001
@@ -358,6 +365,7 @@ operations:
             field: api_key
         requests:
         - id: lookup
+          calls: payment_intents.search
           http_method: GET
           url: https://api.stripe.com/v1/payment_intents/search
           query:
@@ -386,6 +394,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: *id001
@@ -460,6 +469,7 @@ operations:
             field: api_key
         requests:
         - id: refund
+          calls: refunds.create
           http_method: POST
           url: https://api.stripe.com/v1/refunds
           headers: *id002
@@ -479,6 +489,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: *id001
@@ -494,6 +505,7 @@ operations:
             observed: account_id
         - request:
             id: original
+            calls: payment_intents.retrieve
             http_method: GET
             url:
               $concat:
@@ -527,6 +539,7 @@ operations:
         readbacks:
         - request:
             id: refund_read
+            calls: refunds.retrieve
             http_method: GET
             url:
               $concat:
@@ -619,6 +632,7 @@ operations:
             field: api_key
         requests:
         - id: refund
+          calls: refunds.retrieve
           http_method: GET
           url:
             $concat:
@@ -637,6 +651,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: *id001
@@ -700,6 +715,7 @@ operations:
             field: api_key
         requests:
         - id: charge
+          calls: charges.retrieve
           http_method: GET
           url:
             $concat:
@@ -719,6 +735,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: *id001
@@ -792,6 +809,7 @@ operations:
             field: api_key
         requests:
         - id: dispute
+          calls: disputes.retrieve
           http_method: GET
           url:
             $concat:
@@ -821,6 +839,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers:
@@ -1030,6 +1049,7 @@ operations:
             field: api_key
         requests:
         - id: file
+          calls: disputes.update
           http_method: POST
           url:
             $concat:
@@ -1064,6 +1084,7 @@ operations:
         preconditions:
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers:
@@ -1082,6 +1103,7 @@ operations:
             observed: account_id
         - request:
             id: before
+            calls: disputes.retrieve
             http_method: GET
             url:
               $concat:
@@ -1143,6 +1165,7 @@ operations:
             observed: evidence
         - request:
             id: charge_before
+            calls: charges.retrieve
             http_method: GET
             url:
               $concat:
@@ -1179,6 +1202,7 @@ operations:
         readbacks:
         - request:
             id: after
+            calls: disputes.retrieve
             http_method: GET
             url:
               $concat:
@@ -1300,6 +1324,7 @@ operations:
             field: api_key
         requests:
         - id: transactions
+          calls: balance_transactions.list
           http_method: GET
           url: https://api.stripe.com/v1/balance_transactions
           query:
@@ -1337,6 +1362,7 @@ operations:
         preconditions: &id009
         - request:
             id: account
+            calls: account.get
             http_method: GET
             url: https://api.stripe.com/v1/account
             headers: *id001
@@ -1394,6 +1420,7 @@ operations:
             field: api_key
         requests:
         - id: charges
+          calls: charges.list
           http_method: GET
           url: https://api.stripe.com/v1/charges
           query:
@@ -1475,6 +1502,7 @@ operations:
             field: api_key
         requests:
         - id: subscriptions
+          calls: subscriptions.list
           http_method: GET
           url: https://api.stripe.com/v1/subscriptions
           query:
@@ -1563,6 +1591,7 @@ operations:
             field: api_key
         requests:
         - id: invoices
+          calls: invoices.list
           http_method: GET
           url: https://api.stripe.com/v1/invoices
           query:
@@ -1651,6 +1680,7 @@ operations:
             field: api_key
         requests:
         - id: customer
+          calls: customers.retrieve
           http_method: GET
           url:
             $concat:

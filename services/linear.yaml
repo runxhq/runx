@@ -12,10 +12,10 @@ apis:
     takes: [{type: bearer}, {type: header, name: authorization}]
     source: graphql
 authorization:
-  authorize_url: "https://linear.app/oauth/authorize"
-  token_url: "https://api.linear.app/oauth/token"
+  authorization_endpoint: "https://linear.app/oauth/authorize"
+  token_endpoint: "https://api.linear.app/oauth/token"
   # The token goes in the `token` form field.
-  revoke: {url: "https://api.linear.app/oauth/revoke", protocol: rfc7009}
+  revocation: {endpoint: "https://api.linear.app/oauth/revoke", protocol: rfc7009}
   # Linear takes HTTP basic or the id and secret as form fields.
   client_authentication: basic
   pkce: true

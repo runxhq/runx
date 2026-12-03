@@ -3,6 +3,7 @@ name: twitter
 title: X (Twitter)
 description: Read accounts and posts on X, publish posts, and act on accounts and posts.
 category: communication
+service: twitter
 auth:
   credentials:
     user:
@@ -43,6 +44,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - http_method: GET
+            calls: users.get_me
             url: "https://api.x.com/2/users/me"
             query:
               user.fields: "created_at,description,public_metrics"
@@ -69,11 +71,13 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - id: self
+            calls: users.get_me
             http_method: GET
             url: "https://api.x.com/2/users/me"
             query:
               user.fields: "created_at,description,public_metrics"
           - id: posts
+            calls: users.get_posts
             http_method: GET
             url: {"$concat": ["https://api.x.com/2/users/", {"$response": "self.json.data.id"}, "/tweets"]}
             query:
@@ -109,11 +113,13 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - id: self
+            calls: users.get_me
             http_method: GET
             url: "https://api.x.com/2/users/me"
             query:
               user.fields: "created_at,description,public_metrics"
           - id: posts
+            calls: users.get_mentions
             http_method: GET
             url: {"$concat": ["https://api.x.com/2/users/", {"$response": "self.json.data.id"}, "/mentions"]}
             query:
@@ -149,11 +155,13 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - id: self
+            calls: users.get_me
             http_method: GET
             url: "https://api.x.com/2/users/me"
             query:
               user.fields: "created_at,description,public_metrics"
           - id: users
+            calls: users.get_following
             http_method: GET
             url: {"$concat": ["https://api.x.com/2/users/", {"$response": "self.json.data.id"}, "/following"]}
             query:
@@ -189,11 +197,13 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - id: self
+            calls: users.get_me
             http_method: GET
             url: "https://api.x.com/2/users/me"
             query:
               user.fields: "created_at,description,public_metrics"
           - id: users
+            calls: users.get_followers
             http_method: GET
             url: {"$concat": ["https://api.x.com/2/users/", {"$response": "self.json.data.id"}, "/followers"]}
             query:
@@ -231,6 +241,7 @@ operations:
         auth: {user: {type: oauth1}, app: {type: bearer}}
         requests:
           - http_method: GET
+            calls: users.get_posts
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/user_id"}, "/tweets"]}
             query:
               tweet.fields: "created_at,public_metrics,entities,referenced_tweets,in_reply_to_user_id"
@@ -266,6 +277,7 @@ operations:
         auth: {user: {type: oauth1}, app: {type: bearer}}
         requests:
           - http_method: GET
+            calls: users.get_mentions
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/user_id"}, "/mentions"]}
             query:
               tweet.fields: "created_at,public_metrics,entities,referenced_tweets,in_reply_to_user_id"
@@ -301,6 +313,7 @@ operations:
         auth: {user: {type: oauth1}, app: {type: bearer}}
         requests:
           - http_method: GET
+            calls: users.get_following
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/user_id"}, "/following"]}
             query:
               user.fields: "created_at,description,public_metrics"
@@ -336,6 +349,7 @@ operations:
         auth: {user: {type: oauth1}, app: {type: bearer}}
         requests:
           - http_method: GET
+            calls: users.get_followers
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/user_id"}, "/followers"]}
             query:
               user.fields: "created_at,description,public_metrics"
@@ -371,6 +385,7 @@ operations:
         auth: {user: {type: oauth1}, app: {type: bearer}}
         requests:
           - http_method: GET
+            calls: posts.search_recent
             url: "https://api.x.com/2/tweets/search/recent"
             query:
               query: {"$argument": "/query"}
@@ -412,11 +427,13 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - http_method: POST
+            calls: posts.create
             url: "https://api.x.com/2/tweets"
             body: {text: {"$argument": "/text"}}
         readbacks:
           - request:
               id: posted
+              calls: posts.get_by_id
               http_method: GET
               url: {"$concat": ["https://api.x.com/2/tweets/", {"$response": "write.json.data.id"}]}
             matches:
@@ -453,6 +470,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - http_method: POST
+            calls: posts.create
             url: "https://api.x.com/2/tweets"
             body:
               text: {"$argument": "/text"}
@@ -460,6 +478,7 @@ operations:
         readbacks:
           - request:
               id: posted
+              calls: posts.get_by_id
               http_method: GET
               url: {"$concat": ["https://api.x.com/2/tweets/", {"$response": "write.json.data.id"}]}
             matches:
@@ -496,6 +515,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - http_method: POST
+            calls: posts.create
             url: "https://api.x.com/2/tweets"
             body:
               text: {"$argument": "/text"}
@@ -503,6 +523,7 @@ operations:
         readbacks:
           - request:
               id: posted
+              calls: posts.get_by_id
               http_method: GET
               url: {"$concat": ["https://api.x.com/2/tweets/", {"$response": "write.json.data.id"}]}
             matches:
@@ -534,6 +555,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/post_ids"}
+            calls: posts.delete
             http_method: DELETE
             url: {"$concat": ["https://api.x.com/2/tweets/", {"$item": ""}]}
         rate_limit: {reset_header: x-rate-limit-reset}
@@ -562,6 +584,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/user_ids"}
+            calls: users.unfollow
             http_method: DELETE
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/source_user_id"}, "/following/", {"$item": ""}]}
         rate_limit: {reset_header: x-rate-limit-reset}
@@ -590,6 +613,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/user_ids"}
+            calls: users.follow
             http_method: POST
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/source_user_id"}, "/following"]}
             body: {target_user_id: {"$item": ""}}
@@ -619,6 +643,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/user_ids"}
+            calls: users.mute
             http_method: POST
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/source_user_id"}, "/muting"]}
             body: {target_user_id: {"$item": ""}}
@@ -648,6 +673,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/user_ids"}
+            calls: users.block
             http_method: POST
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/source_user_id"}, "/blocking"]}
             body: {target_user_id: {"$item": ""}}
@@ -677,6 +703,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/post_ids"}
+            calls: posts.like
             http_method: POST
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/source_user_id"}, "/likes"]}
             body: {tweet_id: {"$item": ""}}
@@ -706,6 +733,7 @@ operations:
         auth: {user: {type: oauth1}}
         requests:
           - each: {"$argument": "/post_ids"}
+            calls: posts.repost
             http_method: POST
             url: {"$concat": ["https://api.x.com/2/users/", {"$argument": "/source_user_id"}, "/retweets"]}
             body: {tweet_id: {"$item": ""}}

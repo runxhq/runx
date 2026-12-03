@@ -3,6 +3,7 @@ name: zapier
 title: Zapier
 description: Deliver a governed handoff to a Zapier Catch Hook.
 category: orchestration
+service: zapier
 auth:
   credentials:
     catch_hook:
@@ -47,6 +48,7 @@ operations:
           catch_hook: {type: url, field: url}
         requests:
           - http_method: POST
+            calls: hooks.catch
             url: https://hooks.zapier.com/hooks/catch/
             headers:
               accept: application/json

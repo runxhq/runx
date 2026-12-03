@@ -1292,6 +1292,7 @@ operations:
                     .tools
                     .iter()
                     .map(|(name, tool)| (name.as_str(), &tool.digest)),
+                connector.service.as_ref().map(|service| &service.digest),
             )
         };
         assert_eq!(

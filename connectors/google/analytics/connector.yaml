@@ -3,6 +3,7 @@ name: google/analytics
 title: Google Analytics
 description: Read Google Analytics 4 properties, metadata and reports.
 category: analytics
+service: google
 auth:
   delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
   credentials:
@@ -25,6 +26,7 @@ operations:
       template: "google-analytics://properties"
     result_fields: [properties]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    calls: [analyticsadmin.account_summaries.list]
     implementation:
       process:
         tool: google.analytics
@@ -37,6 +39,7 @@ operations:
       template: {"$argument": "/property"}
     result_fields: [property, dimensions, metrics, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    calls: [analyticsdata.properties.get_metadata]
     implementation:
       process:
         tool: google.analytics
@@ -49,6 +52,7 @@ operations:
       template: {"$argument": "/property"}
     result_fields: [property, request, dimension_headers, metric_headers, rows, row_count, pagination, metadata, property_quota, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    calls: [analyticsdata.properties.run_report]
     implementation:
       process:
         tool: google.analytics
@@ -61,6 +65,7 @@ operations:
       template: {"$argument": "/property"}
     result_fields: [property, request, dimension_headers, metric_headers, rows, row_count, pagination, metadata, property_quota, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/analytics.readonly", "openid"]
+    calls: [analyticsdata.properties.run_realtime_report]
     implementation:
       process:
         tool: google.analytics

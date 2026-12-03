@@ -1078,6 +1078,12 @@ export const runxSchemaArtifacts = {
       "schema": {
         "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ConnectorSchema"
       },
+      "service": {
+        "description": "The service record its provider's facts are checked against, `services/<name>.yaml` beside `connectors/` in its plugin, and in its package.",
+        "maxLength": 64,
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
+        "type": "string"
+      },
       "title": {
         "description": "Its display name, such as \"GitHub\".",
         "minLength": 1,
@@ -3075,6 +3081,16 @@ export const runxSchemaArtifacts = {
             ],
             "type": "string"
           },
+          "calls": {
+            "description": "The operations in the connector's service record it calls, when it runs as a process tool or a driver; each HTTP request names its own.",
+            "items": {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
           "cost": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/OperationCost",
             "description": "What the provider charges per call; absent when no charge is known."
@@ -4018,9 +4034,9 @@ export const runxSchemaArtifacts = {
           },
           {
             "additionalProperties": false,
-            "description": "A short-lived bearer token from the OAuth 2 client credentials grant at `token_url`.",
+            "description": "A short-lived bearer token from the OAuth 2 client credentials grant at `token_endpoint`.",
             "properties": {
-              "token_url": {
+              "token_endpoint": {
                 "minLength": 1,
                 "type": "string"
               },
@@ -4031,7 +4047,7 @@ export const runxSchemaArtifacts = {
             },
             "required": [
               "type",
-              "token_url"
+              "token_endpoint"
             ],
             "type": "object"
           },
@@ -6295,6 +6311,12 @@ export const runxSchemaArtifacts = {
             "enum": [
               "form"
             ],
+            "type": "string"
+          },
+          "calls": {
+            "description": "The operation in the connector's service record it calls.",
+            "maxLength": 100,
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
             "type": "string"
           },
           "each": {
@@ -14103,6 +14125,11 @@ export const runxSchemaArtifacts = {
         "additionalProperties": false,
         "description": "OAuth 2: how a person grants an app access, and how the grant lives.",
         "properties": {
+          "authorization_endpoint": {
+            "description": "Where the person consents (RFC 8414's names, here and below).",
+            "minLength": 1,
+            "type": "string"
+          },
           "authorize_parameters": {
             "additionalProperties": {
               "type": "string"
@@ -14110,11 +14137,6 @@ export const runxSchemaArtifacts = {
             "description": "Parameters every authorization carries, such as Google's offline access.",
             "minProperties": 1,
             "type": "object"
-          },
-          "authorize_url": {
-            "description": "Where the person consents.",
-            "minLength": 1,
-            "type": "string"
           },
           "client_authentication": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ClientAuthentication",
@@ -14146,8 +14168,8 @@ export const runxSchemaArtifacts = {
             "description": "Whether the provider checks a PKCE challenge (S256).",
             "type": "boolean"
           },
-          "revoke": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceRevoke",
+          "revocation": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceRevocation",
             "description": "Where a grant is revoked, when the provider offers it."
           },
           "scope_parameter": {
@@ -14172,15 +14194,15 @@ export const runxSchemaArtifacts = {
             "minLength": 1,
             "type": "string"
           },
-          "token_url": {
+          "token_endpoint": {
             "description": "Where a code and a refresh token are exchanged.",
             "minLength": 1,
             "type": "string"
           }
         },
         "required": [
-          "authorize_url",
-          "token_url",
+          "authorization_endpoint",
+          "token_endpoint",
           "client_authentication",
           "pkce",
           "scope_parameter",
@@ -14323,23 +14345,23 @@ export const runxSchemaArtifacts = {
         "title": "ServiceOperation",
         "type": "object"
       },
-      "ServiceRevoke": {
+      "ServiceRevocation": {
         "additionalProperties": false,
         "description": "Where and how a grant is revoked.",
         "properties": {
-          "protocol": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RevokeProtocol"
-          },
-          "url": {
+          "endpoint": {
             "minLength": 1,
             "type": "string"
+          },
+          "protocol": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RevokeProtocol"
           }
         },
         "required": [
-          "url",
+          "endpoint",
           "protocol"
         ],
-        "title": "ServiceRevoke",
+        "title": "ServiceRevocation",
         "type": "object"
       },
       "ServiceSchema": {

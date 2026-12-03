@@ -25,9 +25,9 @@ apis:
     source: working-with-files
 identity: {url: "https://slack.com/api/auth.test", id: user_id, login: user, source: auth-test}
 authorization:
-  authorize_url: "https://slack.com/oauth/v2/authorize"
-  token_url: "https://slack.com/api/oauth.v2.access"
-  revoke: {url: "https://slack.com/api/auth.revoke", protocol: slack}
+  authorization_endpoint: "https://slack.com/oauth/v2/authorize"
+  token_endpoint: "https://slack.com/api/oauth.v2.access"
+  revocation: {endpoint: "https://slack.com/api/auth.revoke", protocol: slack}
   # Slack also takes the id and secret as form fields, and recommends basic.
   client_authentication: basic
   # An app Slack doesn't permit PKCE for is refused with pkce_not_allowed.

@@ -152,15 +152,19 @@ pub fn tool_package_digest<'a>(
 struct ConnectorIdentity<'a> {
     manifest: &'a Digest,
     tools: BTreeMap<&'a str, &'a Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service: Option<&'a Digest>,
 }
 
 /// A connector's digest: its manifest digest beside the package digest of
-/// each tool its process operations run, by tool name. A changed tool changes
-/// the connector even when the manifest does not. Its README and mark are
-/// presentation and stay out.
+/// each tool its process operations run, by tool name, and the digest of the
+/// service record it was checked against, when it names one. A changed tool
+/// or record changes the connector even when the manifest does not. Its
+/// README and mark are presentation and stay out.
 pub fn connector_digest<'a>(
     manifest: &'a Digest,
     tools: impl IntoIterator<Item = (&'a str, &'a Digest)>,
+    service: Option<&'a Digest>,
 ) -> Result<Digest, ConnectorDigestError> {
     let mut by_name = BTreeMap::new();
     for (name, digest) in tools {
@@ -173,6 +177,7 @@ pub fn connector_digest<'a>(
     stable_digest(&ConnectorIdentity {
         manifest,
         tools: by_name,
+        service,
     })
 }
 

@@ -3,6 +3,7 @@ name: google/calendar
 title: Google Calendar
 description: Read Google Calendar events and busy intervals.
 category: productivity
+service: google
 auth:
   delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
   credentials:
@@ -26,6 +27,7 @@ operations:
       template: {"$argument": "/calendar_id"}
     result_fields: [calendar_id, time_min, time_max, events, page_token, complete, next_page_token, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/calendar.events.readonly", "openid"]
+    calls: [calendar.events.list]
     implementation:
       process:
         tool: google.calendar
@@ -39,6 +41,7 @@ operations:
       template: {"$argument": "/calendar_id"}
     result_fields: [calendar_id, time_min, time_max, complete, errors, busy, fetched_at]
     provider_scopes: ["https://www.googleapis.com/auth/calendar.events.freebusy", "openid"]
+    calls: [calendar.freebusy.query]
     implementation:
       process:
         tool: google.calendar

@@ -130,11 +130,13 @@ pub(super) fn package_connectors(
             };
             let package = connector_package(&connector, directory.as_deref())?;
             for file in package.files.into_iter().filter(|_| !runtime_capability) {
-                super::files::insert_source_file(
-                    files,
-                    &format!("{PACKAGE_CONNECTORS_DIR}/{}/{}", connector.name, file.path),
-                    file.content.as_bytes(),
-                )?;
+                // A service record sits beside `connectors/` at the skill
+                // package's root, where its plugin's loader finds it.
+                let path = match &connector.service {
+                    Some(service) if file.path == service_path(&service.record.name) => file.path,
+                    _ => format!("{PACKAGE_CONNECTORS_DIR}/{}/{}", connector.name, file.path),
+                };
+                super::files::insert_source_file(files, &path, file.content.as_bytes())?;
             }
             Ok(RegistryConnectorMetadata {
                 connector_digest: connector.connector_digest.clone(),
@@ -237,6 +239,16 @@ fn ship_connector(
         }
     }
 
+    // The record it was checked against, where an installed package's
+    // loader finds it.
+    if let Some(service) = &connector.service {
+        super::files::insert_source_file(
+            files,
+            &service_path(&service.record.name),
+            service.source.as_bytes(),
+        )?;
+    }
+
     if let Some(readme) = package_asset(connector, directory, README_FILE).map_err(&invalid)? {
         super::files::insert_source_file(files, README_FILE, &readme)?;
     }
@@ -245,6 +257,11 @@ fn ship_connector(
         super::files::insert_source_file(files, MARK_FILE, &mark)?;
     }
     Ok(())
+}
+
+/// Where a package keeps a service record.
+fn service_path(name: &runx_contracts::service::ServiceName) -> String {
+    format!("{}/{name}.yaml", crate::kernel::connectors::SERVICES_DIR)
 }
 
 fn package_asset(

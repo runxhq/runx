@@ -10,11 +10,11 @@ apis:
   # token.
   live:
     origin: "https://api-m.paypal.com"
-    takes: [{type: oauth2_client_credentials, token_url: "https://api-m.paypal.com/v1/oauth2/token"}]
+    takes: [{type: oauth2_client_credentials, token_endpoint: "https://api-m.paypal.com/v1/oauth2/token"}]
     source: orders
   sandbox:
     origin: "https://api-m.sandbox.paypal.com"
-    takes: [{type: oauth2_client_credentials, token_url: "https://api-m.sandbox.paypal.com/v1/oauth2/token"}]
+    takes: [{type: oauth2_client_credentials, token_endpoint: "https://api-m.sandbox.paypal.com/v1/oauth2/token"}]
     mirrors: live
     source: rest
 operations:

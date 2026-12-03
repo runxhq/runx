@@ -3,6 +3,7 @@ name: public-dns
 title: Public DNS
 description: Observe an exact public DNS name through a recursive resolver, without credentials.
 category: cloud-infrastructure
+service: public-dns
 auth:
   none: {}
 placements:
@@ -26,6 +27,7 @@ operations:
         allowed_hosts: [dns.google]
         requests:
           - http_method: GET
+            calls: resolve.get
             url: https://dns.google/resolve
             query:
               name: {$argument: /name}

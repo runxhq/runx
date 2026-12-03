@@ -544,7 +544,16 @@ mod tests {
                 "/../../connectors/slack/connector.yaml"
             )),
         )?;
-        // The connector as installed: its tool beside its manifest.
+        // The connector as installed: its service record and its tool beside
+        // its manifest.
+        std::fs::create_dir_all(installed.join("services"))?;
+        std::fs::write(
+            installed.join("services/slack.yaml"),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../services/slack.yaml"
+            )),
+        )?;
         let tool = installed.join("tools/slack/api");
         std::fs::create_dir_all(&tool)?;
         std::fs::write(

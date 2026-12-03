@@ -18,6 +18,7 @@ operations:
   users.get_followers: {api: v2, method: GET, path: "/2/users/{id}/followers", scopes: [[follows.read, tweet.read, users.read]], sources: [openapi]}
   posts.search_recent: {api: v2, method: GET, path: "/2/tweets/search/recent", scopes: [[tweet.read, users.read]], sources: [openapi]}
   posts.create: {api: v2, method: POST, path: "/2/tweets", scopes: [[tweet.read, tweet.write, users.read]], sources: [openapi]}
+  posts.get_by_id: {api: v2, method: GET, path: "/2/tweets/{id}", scopes: [[tweet.read, users.read]], sources: [openapi]}
   posts.delete: {api: v2, method: DELETE, path: "/2/tweets/{id}", scopes: [[tweet.read, tweet.write, users.read]], sources: [openapi]}
   posts.like: {api: v2, method: POST, path: "/2/users/{id}/likes", scopes: [[like.write, tweet.read, users.read]], sources: [openapi]}
   posts.repost: {api: v2, method: POST, path: "/2/users/{id}/retweets", scopes: [[tweet.read, tweet.write, users.read]], sources: [openapi]}

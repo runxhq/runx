@@ -16,17 +16,23 @@ sources:
   git-commits: {url: "https://docs.github.com/en/rest/git/commits", checked: 2026-12-03}
   git-trees: {url: "https://docs.github.com/en/rest/git/trees", checked: 2026-12-03}
   git-blobs: {url: "https://docs.github.com/en/rest/git/blobs", checked: 2026-12-03}
+  remote-repositories: {url: "https://docs.github.com/en/get-started/git-basics/about-remote-repositories", checked: 2026-12-03}
 apis:
   rest:
     origin: "https://api.github.com"
     takes: [{type: bearer}]
     source: authenticating
+  # Git over HTTPS: a token is the password.
+  git:
+    origin: "https://github.com"
+    takes: [{type: basic}]
+    source: remote-repositories
 identity: {url: "https://api.github.com/user", id: id, login: login, source: users}
 authorization:
-  authorize_url: "https://github.com/login/oauth/authorize"
-  token_url: "https://github.com/login/oauth/access_token"
+  authorization_endpoint: "https://github.com/login/oauth/authorize"
+  token_endpoint: "https://github.com/login/oauth/access_token"
   # One token: an app's grant would end every token the person gave the app.
-  revoke: {url: "https://api.github.com/applications/{client_id}/token", protocol: github}
+  revocation: {endpoint: "https://api.github.com/applications/{client_id}/token", protocol: github}
   client_authentication: post
   pkce: true
   scope_parameter: scope

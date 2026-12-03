@@ -3,6 +3,7 @@ name: national-weather-service
 title: National Weather Service
 description: Resolve US gridpoints and read the National Weather Service forecast at a point.
 category: public-data
+service: national-weather-service
 auth:
   none: {}
 placements:
@@ -29,6 +30,7 @@ operations:
         allowed_hosts: [api.weather.gov]
         requests:
           - http_method: GET
+            calls: points.get
             url: {"$concat": ["https://api.weather.gov/points/", {"$argument": "/lat"}, ",", {"$argument": "/lon"}]}
             headers:
               user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
@@ -53,12 +55,14 @@ operations:
         allowed_hosts: [api.weather.gov]
         requests:
           - id: points
+            calls: points.get
             http_method: GET
             url: {"$concat": ["https://api.weather.gov/points/", {"$argument": "/latitude"}, ",", {"$argument": "/longitude"}]}
             headers:
               user-agent: "runx-weather-skills/0.1 (https://github.com/runxhq/runx)"
               accept: "application/geo+json, application/json"
           - id: forecast
+            calls: gridpoints.forecast
             http_method: GET
             url: {"$response": "points.json.properties.forecast"}
             headers:

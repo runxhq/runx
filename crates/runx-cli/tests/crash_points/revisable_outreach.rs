@@ -415,6 +415,8 @@ fn project(root: &Path, reuse: bool) -> TestResult<PathBuf> {
     )?;
     let repo = crate::support::repo_root()?;
     crate::support::copy_dir(&repo.join("connectors"), &root.join("connectors"))?;
+    // Each connector's service record, beside them as in runx's own tree.
+    crate::support::copy_dir(&repo.join("services"), &root.join("services"))?;
     for name in [
         "cold-outreach",
         "lead-enrichment",

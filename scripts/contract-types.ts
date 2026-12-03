@@ -176,6 +176,9 @@ function describedAs(schema: Schema): string | undefined {
 
 /** Parenthesize a union or intersection so a suffix binds to all of it. */
 function wrap(type: string): string {
+  // An array type as an element is `(readonly T[])[]`: `readonly` binds only
+  // to the array written right after it.
+  if (type.startsWith("readonly ")) return `(${type})`;
   let depth = 0;
   for (const character of type) {
     if (character === "{" || character === "(" || character === "[") depth += 1;
