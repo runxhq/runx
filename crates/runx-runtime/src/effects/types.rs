@@ -249,7 +249,10 @@ pub struct EffectStepRequest<'a> {
     /// The run's claim the step reaches the world under, and the role this
     /// effect has under it: its attempt is linked to it, and recovery reads
     /// that link first.
-    pub(crate) claim: Option<(&'a crate::kernel::claim_link::ClaimId, crate::kernel::claim_link::Role)>,
+    pub(crate) claim: Option<(
+        &'a crate::kernel::claim_link::ClaimId,
+        crate::kernel::claim_link::Role,
+    )>,
     /// The person's approval of this call as they revised it, when it's the
     /// revised call admitted again.
     pub(crate) revision: Option<&'a Revision>,

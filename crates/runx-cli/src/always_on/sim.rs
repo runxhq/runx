@@ -109,8 +109,8 @@ impl Sim {
         home: &WorkspaceEnv,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        let waiting = crate::control::attention(home, now)
-            .map_or(true, |(waiting, _)| !waiting.is_empty());
+        let waiting =
+            crate::control::attention(home, now).map_or(true, |(waiting, _)| !waiting.is_empty());
         let holding = waiting || acting(home).unwrap_or(true);
         if holding != self.holding {
             self.holding = holding;

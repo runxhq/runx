@@ -867,9 +867,12 @@ fn a_claimed_purchases_attempt_is_linked_to_its_claim() {
         panic!("the approved purchase is bought");
     };
     let claim = project.claim.as_ref().unwrap();
-    let entries =
-        crate::kernel::claim_link::entries(&project.store, claim, crate::kernel::claim_link::Role::Purchase)
-            .unwrap();
+    let entries = crate::kernel::claim_link::entries(
+        &project.store,
+        claim,
+        crate::kernel::claim_link::Role::Purchase,
+    )
+    .unwrap();
     let [entry] = entries.as_slice() else {
         panic!("one attempt linked, not {}", entries.len());
     };

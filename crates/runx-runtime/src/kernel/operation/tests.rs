@@ -2520,7 +2520,8 @@ fn a_claimed_writes_attempt_is_linked_to_its_claim() {
     ))
     .unwrap();
     let entries =
-        crate::kernel::claim_link::entries(&store, &claim, crate::kernel::claim_link::Role::Act).unwrap();
+        crate::kernel::claim_link::entries(&store, &claim, crate::kernel::claim_link::Role::Act)
+            .unwrap();
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0].attempted, 1);
 }

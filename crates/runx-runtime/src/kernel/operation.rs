@@ -572,7 +572,10 @@ pub(crate) struct OperationAdmission {
     reconciliation: Option<crate::effects::Reconciliation>,
     /// The run's claim the call is made under, and its role there: its
     /// attempt is linked to it.
-    run_claim: Option<(crate::kernel::claim_link::ClaimId, crate::kernel::claim_link::Role)>,
+    run_claim: Option<(
+        crate::kernel::claim_link::ClaimId,
+        crate::kernel::claim_link::Role,
+    )>,
     /// The record the write claims before it acts, when it claims one: an
     /// admitted store append of its own, which settles with the write.
     claim: Option<Box<OperationAdmission>>,

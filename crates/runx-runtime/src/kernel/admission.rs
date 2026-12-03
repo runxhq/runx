@@ -33,10 +33,10 @@ use runx_parser::{ConnectorRequirement, OperationStepTarget};
 
 use super::authority::RunAuthority;
 use super::capability::{self, Capability, CapabilityRequest};
+use super::claim_link::{ClaimId, Role};
 use super::connectors::{ConnectorScope, LoadedConnector};
 use super::custody::{Done, EffectCustody, Followed, Pending, Settled, UNTAKEN};
 use super::instances::Instances;
-use super::claim_link::{ClaimId, Role};
 use super::operation::call::{ApprovalText, OperationCall};
 use super::operation::hosted::HostedClient;
 use super::spend::{self, Charge, SpendError};

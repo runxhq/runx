@@ -665,7 +665,9 @@ pub(crate) fn buy(call: &PurchaseCall<'_>, host: &mut dyn Host) -> Result<Bought
                 implementation_digest: None,
                 admitted_at: recorded.head,
                 sequence: recorded.sequence,
-                claim: call.claim.map(|claim| (claim, super::claim_link::Role::Purchase)),
+                claim: call
+                    .claim
+                    .map(|claim| (claim, super::claim_link::Role::Purchase)),
                 pinned: super::custody::Pinned {
                     spend: spend
                         .as_ref()

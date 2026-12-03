@@ -46,8 +46,8 @@ use thiserror::Error;
 use super::engine::{StepOutcome, StepRun};
 use crate::config::ModelName;
 use crate::kernel::authority::RunAuthority;
-use crate::kernel::custody::Settlement;
 pub(crate) use crate::kernel::claim_link::ClaimId;
+use crate::kernel::custody::Settlement;
 use crate::kernel::store::{
     Append, Blob, Durability, Expected, Head, IndexedReceipt, KernelStore, KernelStoreError,
     Recorded, StreamEvent,
@@ -2606,11 +2606,14 @@ impl RunLog {
             links,
         };
         let inherited = match &predecessor {
-            Some(predecessor) => crate::kernel::claim_link::inherited(&self.0.store, predecessor, &claim)
-                .map_err(|error| RunRecordError::Invalid {
-                    run_id: self.0.run_id.clone(),
-                    reason: format!("carrying a retried claim's links: {error}"),
-                })?,
+            Some(predecessor) => {
+                crate::kernel::claim_link::inherited(&self.0.store, predecessor, &claim).map_err(
+                    |error| RunRecordError::Invalid {
+                        run_id: self.0.run_id.clone(),
+                        reason: format!("carrying a retried claim's links: {error}"),
+                    },
+                )?
+            }
             None => Vec::new(),
         };
         let committed = self.commit(
