@@ -1,4 +1,4 @@
-//! Browser login owns a challenge on stderr and one final result on stdout.
+//! Device login shows its code on stderr and one final result on stdout.
 //! All HTTP responses and credentials in this journey are local fixtures.
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -10,47 +10,64 @@ use std::thread;
 
 use crate::support::{temp_root, unsigned_runx_command_at};
 
-const CHALLENGE: &str = "https://runx.test/connect/login_fixture";
-const LOGIN_TOKEN: &str = "fixture_poll_ticket";
+const USER_CODE: &str = "BCDF-GHJK";
+const PAGE: &str = "https://runx.test/device";
+const COMPLETE: &str = "https://runx.test/device?user_code=BCDF-GHJK";
+const DEVICE_CODE: &str = "rxd_fixture_device_code";
 const API_TOKEN: &str = "rxk_fixture_login";
 
 #[test]
-fn json_login_exposes_challenge_before_completion() -> Result<(), Box<dyn std::error::Error>> {
-    browser_login_journey(true)
+fn json_login_shows_its_code_before_it_is_allowed() -> Result<(), Box<dyn std::error::Error>> {
+    device_login_journey(true)
 }
 
 #[test]
-fn human_login_exposes_challenge_before_completion() -> Result<(), Box<dyn std::error::Error>> {
-    browser_login_journey(false)
+fn human_login_shows_its_code_before_it_is_allowed() -> Result<(), Box<dyn std::error::Error>> {
+    device_login_journey(false)
 }
 
-fn browser_login_journey(json: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn started(device_code: &str, user_code: &str, complete: &str) -> serde_json::Value {
+    serde_json::json!({
+        "device_code": device_code,
+        "user_code": user_code,
+        "verification_uri": PAGE,
+        "verification_uri_complete": complete,
+        "expires_in": 600,
+        "interval": 1
+    })
+}
+
+fn device_login_journey(json: bool) -> Result<(), Box<dyn std::error::Error>> {
     let root = ScratchRoot::new()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let base_url = format!("http://{address}");
-    let (challenge_seen, challenge_ready) = mpsc::channel();
+    let (code_seen, code_shown) = mpsc::channel();
     let server = thread::spawn(move || -> Result<(), String> {
-        let started = serde_json::json!({
-            "status": "pending",
-            "session_id": "login_fixture",
-            "login_token": LOGIN_TOKEN,
-            "authorization_url": CHALLENGE,
-            "poll_after_ms": 0
-        });
-        serve_json(&listener, "/v1/login/sessions", &started)?;
-        // Success is impossible until the operator has received the challenge.
-        // The stderr reader holds the only sender, so this ends when it sends
-        // or when the child's stderr closes without the challenge.
-        challenge_ready
-            .recv()
-            .map_err(|_| "browser challenge was not observed before completion".to_owned())?;
         serve_json(
             &listener,
-            "/v1/login/sessions/login_fixture/complete",
+            "/v1/login/device",
+            200,
+            &started(DEVICE_CODE, USER_CODE, COMPLETE),
+        )?;
+        // Nobody can allow it until the person has been shown the code. The
+        // stderr reader holds the only sender, so this ends when it sends or
+        // when the child's stderr closes without the code.
+        code_shown
+            .recv()
+            .map_err(|_| "the code was not shown before the sign-in was allowed".to_owned())?;
+        serve_json(
+            &listener,
+            "/v1/login/device/token",
+            400,
+            &serde_json::json!({ "code": "authorization_pending", "error": "Waiting." }),
+        )?;
+        serve_json(
+            &listener,
+            "/v1/login/device/token",
+            200,
             &serde_json::json!({
                 "status": "success",
-                "session_id": "login_fixture",
                 "principal_id": "user_fixture",
                 "credential_id": "cred_fixture",
                 "token": API_TOKEN
@@ -83,8 +100,8 @@ fn browser_login_journey(json: bool) -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Ok(output);
             }
-            if line.strip_suffix(b"\n") == Some(CHALLENGE.as_bytes()) {
-                let _ignored = challenge_seen.send(());
+            if line.strip_suffix(b"\n") == Some(COMPLETE.as_bytes()) {
+                let _ignored = code_seen.send(());
             }
             output.extend_from_slice(&line);
         }
@@ -108,7 +125,7 @@ fn browser_login_journey(json: bool) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         prompt,
         format!(
-            "Open this URL to sign in to runx:\n{CHALLENGE}\n\nWaiting for public API login...\n"
+            "To sign in, open this page and check it shows {USER_CODE}:\n{COMPLETE}\n\nOr open {PAGE} and enter {USER_CODE}.\n\nWaiting for you to allow it on runx.ai...\n"
         )
     );
     let stdout_text = std::str::from_utf8(&stdout)?;
@@ -128,8 +145,8 @@ fn browser_login_journey(json: bool) -> Result<(), Box<dyn std::error::Error>> {
         assert!(stdout_text.contains("user_fixture"));
         assert!(stdout_text.contains("cred_fixture"));
     }
-    assert!(!stdout_text.contains(CHALLENGE));
-    for secret in [LOGIN_TOKEN, API_TOKEN] {
+    assert!(!stdout_text.contains(COMPLETE));
+    for secret in [DEVICE_CODE, API_TOKEN] {
         assert!(!prompt.contains(secret));
         assert!(!stdout_text.contains(secret));
     }
@@ -138,30 +155,23 @@ fn browser_login_journey(json: bool) -> Result<(), Box<dyn std::error::Error>> {
     assert!(config["public"]["api_token_material_id"].as_str().is_some());
     let config = config.to_string();
     assert!(!config.contains(API_TOKEN));
-    assert!(!config.contains(LOGIN_TOKEN));
+    assert!(!config.contains(DEVICE_CODE));
     Ok(())
 }
 
 #[test]
-fn json_login_rejects_missing_or_blank_challenge() -> Result<(), Box<dyn std::error::Error>> {
-    for authorization_url in [serde_json::Value::Null, serde_json::json!("   ")] {
+fn json_login_refuses_a_sign_in_it_cannot_confirm() -> Result<(), Box<dyn std::error::Error>> {
+    for start in [
+        started(DEVICE_CODE, "   ", COMPLETE),
+        started("", USER_CODE, COMPLETE),
+        started(DEVICE_CODE, USER_CODE, "javascript:alert(1)"),
+    ] {
         let root = ScratchRoot::new()?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let base_url = format!("http://{address}");
-        let server = thread::spawn(move || {
-            serve_json(
-                &listener,
-                "/v1/login/sessions",
-                &serde_json::json!({
-                    "status": "pending",
-                    "session_id": "login_fixture",
-                    "login_token": LOGIN_TOKEN,
-                    "authorization_url": authorization_url
-                }),
-            )
-        });
-        // No completion request is served: invalid challenges must fail before polling.
+        let server = thread::spawn(move || serve_json(&listener, "/v1/login/device", 200, &start));
+        // No poll is served: a start nobody can confirm fails before polling.
         let mut child = ChildGuard(
             unsigned_runx_command_at(&root.0)
                 .args([
@@ -199,7 +209,7 @@ fn json_login_rejects_missing_or_blank_challenge() -> Result<(), Box<dyn std::er
             result["error"]["message"]
                 .as_str()
                 .ok_or("missing error message")?
-                .contains("browser sign-in URL")
+                .contains("no page to confirm it on")
         );
         assert!(!root.0.join("home/config.json").exists());
     }
@@ -220,7 +230,12 @@ fn release_server(address: SocketAddr) {
     let _ignored = TcpStream::connect(address);
 }
 
-fn serve_json(listener: &TcpListener, path: &str, body: &serde_json::Value) -> Result<(), String> {
+fn serve_json(
+    listener: &TcpListener,
+    path: &str,
+    status: u16,
+    body: &serde_json::Value,
+) -> Result<(), String> {
     // The child closes the connection when it exits, so a short request ends
     // the read; release_server ends the accept.
     let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
@@ -261,7 +276,8 @@ fn serve_json(listener: &TcpListener, path: &str, body: &serde_json::Value) -> R
             .map_err(|e| e.to_string())?;
     }
     let body = body.to_string();
-    write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body)
+    let reason = if status == 200 { "OK" } else { "Bad Request" };
+    write!(stream, "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body)
         .map_err(|e| e.to_string())
 }
 

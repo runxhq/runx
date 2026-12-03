@@ -68,7 +68,7 @@ pub fn start_hosted_device_sign_in(
         purpose: non_empty(purpose),
     })
     .map_err(|error| invalid_request("device sign-in request", error))?;
-    send_json(
+    let started: HostedDeviceSignIn = send_json(
         transport,
         base_url,
         "device sign-in",
@@ -76,7 +76,23 @@ pub fn start_hosted_device_sign_in(
         "/v1/login/device",
         None,
         Some(body),
-    )
+    )?;
+    // The person confirms the code on a page: a start without both, or with a
+    // page that isn't a web page, can't be confirmed, so nothing is polled.
+    let page = |value: &str| {
+        url::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
+    };
+    if started.device_code.trim().is_empty()
+        || started.user_code.trim().is_empty()
+        || !page(&started.verification_uri)
+        || !page(&started.verification_uri_complete)
+    {
+        return Err(HostedApiOperationError::InvalidJson {
+            operation: "device sign-in",
+            message: "runx.ai named no code, or no page to confirm it on".to_owned(),
+        });
+    }
+    Ok(started)
 }
 
 /// One poll of a device sign-in. runx.ai answers a sign-in still waiting, or
