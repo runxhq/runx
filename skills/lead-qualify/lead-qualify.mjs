@@ -1,4 +1,12 @@
 // ICP judgment belongs to the agent; these are domain admission and decision rules.
+const ASSESSMENT_MAX_AGE_SECONDS = 604800;
+
+export async function assessQualification(ctx, { qualification_context: { subject, facts, criteria } }) {
+  return ctx.skill(".#assess", { subject, facts, criteria }, {
+    reuse: { max_age_seconds: ASSESSMENT_MAX_AGE_SECONDS },
+  });
+}
+
 export function admitQualification({ enrichment_packet, criteria, contact_eligibility }) {
   const blockers = [];
   if (!["enriched", "partial"].includes(enrichment_packet.decision) || !enrichment_packet.facts.length) {

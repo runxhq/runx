@@ -1,3 +1,6 @@
+/** The workspace's own voice guide, as every turn of the run is given it whole in <voice>. */
+const VOICE_SOURCE = "voice";
+
 export function indexSources(inputs) {
   const brand = text(inputs.brand);
   const supplied = Array.isArray(inputs.source_material) ? inputs.source_material : [];
@@ -6,13 +9,25 @@ export function indexSources(inputs) {
   const allowedKinds = new Set(["approved", "rejected", "draft", "operator_note"]);
 
   if (!brand) blockers.push("brand is missing");
-  if (supplied.length === 0) blockers.push("source_material is empty");
+  // VOICE.md is the brand's own guide: an approved source, read once by its
+  // digest, whose words each turn is given whole in <voice>, never twice.
+  const [voice] = Array.isArray(object(inputs.voice).files) ? inputs.voice.files : [];
+  if (text(voice?.contents)) {
+    sources.push({
+      source_id: VOICE_SOURCE,
+      kind: "approved",
+      label: `${text(voice.path)}, the brand's own voice guide, given whole in <voice>`,
+      digest: text(voice.content_digest),
+    });
+  }
+  if (supplied.length === 0 && sources.length === 0) blockers.push("source_material is empty");
   if (supplied.length > 50) blockers.push("source_material exceeds 50 items");
 
   for (const [index, raw] of supplied.slice(0, 50).entries()) {
     const item = object(raw);
     const kind = text(item.kind);
     const content = text(item.content);
+    const note = text(item.note);
     if (!allowedKinds.has(kind)) {
       blockers.push(`source_material[${index}].kind is invalid`);
       continue;
@@ -26,6 +41,9 @@ export function indexSources(inputs) {
       kind,
       label: text(item.label),
       content,
+      // The person's own words about this example, such as why they declined
+      // it, go with it: an example without its reason is read for one.
+      ...(note ? { note } : {}),
     });
   }
 
@@ -85,6 +103,13 @@ export function finalizeVoice(inputs) {
     }
   }
 
+  // An operator's note is a principle in the words it was written in, first,
+  // whatever the synthesis made of it: a summary of a stated rule isn't the rule.
+  const stated = sources
+    .filter((source) => source.kind === "operator_note")
+    .map((source) => ({ rule: text(source.content), source_ids: [text(source.source_id)] }));
+  const kept = new Set(stated.map(({ rule }) => rule));
+  const released = [...stated, ...principles.filter((item) => !kept.has(text(item?.rule)))];
   const ready = index.decision === "ready" && findings.length === 0;
   return {
     brand_voice_packet: {
@@ -97,7 +122,7 @@ export function finalizeVoice(inputs) {
       },
       brand_voice: ready ? {
         ...voice,
-        voice_principles: principles.map((item) => text(item.rule)),
+        voice_principles: released.map((item) => text(item.rule)),
         claim_rules: { ...claims, safe: safeClaims.map((item) => text(item.rule)) },
       } : {
         voice_principles: [],
@@ -112,8 +137,11 @@ export function finalizeVoice(inputs) {
           source_id: text(source.source_id),
           kind: text(source.kind),
           label: text(source.label),
+          ...(text(source.digest) ? { digest: text(source.digest) } : {}),
         })),
-        bindings: ready ? bindings : [],
+        bindings: ready
+          ? [...stated, ...bindings.filter(({ rule }) => !kept.has(rule))]
+          : [],
       },
       redactions: ready && Array.isArray(draft.redactions) ? draft.redactions : [],
       stop_conditions: ready && Array.isArray(draft.stop_conditions) ? draft.stop_conditions : [],

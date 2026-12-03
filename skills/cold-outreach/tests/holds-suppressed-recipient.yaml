@@ -5,7 +5,7 @@ inputs:
   audience: documentation maintainers
   purpose: Offer a useful documentation review
   offer: A bounded review of public docs
-  required_footer: Example team. Reply to opt out.
+  required_footer: Example team
   contact_policy:
     recipient: operator@example.org
     status: eligible
@@ -15,7 +15,7 @@ inputs:
   evidence_pack:
     decision: ready
     research_brief:
-      objective: Explain the strongest Runx architecture signal.
+      objective: Explain the strongest runx architecture signal.
       scope: agent infrastructure
       summary: Evidence-bound portable execution is the strongest signal.
       open_questions: []
@@ -37,7 +37,7 @@ inputs:
     validation: {status: pass, findings: []}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, hold]
+  steps: [admit, hold]
   step_outputs:
     hold:
       subset:

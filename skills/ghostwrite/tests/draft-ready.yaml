@@ -1,13 +1,13 @@
 name: ghostwrite-draft-binds-evidence
 method: draft
 inputs:
-  objective: Explain the strongest Runx architecture signal.
+  objective: Explain the strongest runx architecture signal.
   audience: operators
   channel: brief
   evidence_pack:
     decision: ready
     research_brief:
-      objective: Explain the strongest Runx architecture signal.
+      objective: Explain the strongest runx architecture signal.
       scope: agent infrastructure
       summary: Evidence-bound portable execution is the strongest signal.
       open_questions: []
@@ -29,28 +29,31 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     author:
       content_draft:
         decision: ready
-        content_brief: {objective: Explain the strongest Runx architecture signal., audience: operators, channel: brief}
         draft:
           title: Evidence-bound execution is the architecture
-          body: Receipts bind operator actions to explicit authority evidence.
-          claims:
-            - claim: Receipts bind operator actions to explicit authority evidence.
+          statements:
+            - said_by: sender
               source_digests:
                 - sha256:1111111111111111111111111111111111111111111111111111111111111111
+              support: [Receipts bind actions to authority evidence.]
+              text: Receipts bind operator actions to explicit authority evidence.
         review_checklist: [Confirm the source remains current.]
-        distribution_notes: {primary_channel: brief}
         context_binding: {applied: []}
 expect:
   status: sealed
-  steps: [admit, author, finalize]
+  steps: [admit, recall-plan, author, finalize, review-draft, keep]
   step_outputs:
     finalize:
       subset:
         content_draft_packet:
           decision: ready
+          content_brief: {objective: Explain the strongest runx architecture signal., audience: operators, channel: brief}
+          distribution_notes: {primary_channel: brief, source_assurance: validated_research_packet}
           validation: {status: pass}
           evidence_binding:
             source_digests:

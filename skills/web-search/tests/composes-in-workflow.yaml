@@ -1,4 +1,5 @@
 name: web-search-composes-in-workflow
 package: fixtures/composed
 expect:
-  status: policy_denied
+  status: needs_setup
+  receipt: {schema: runx.receipt.v1, outcome: deferred}

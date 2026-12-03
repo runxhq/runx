@@ -1,29 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { admitContact, finalizeReview } from "./cold-outreach.mjs";
+import { admitContact, contactCheck, finalizeReview, sequenceBlockers } from "./cold-outreach.mjs";
 
 function inputs() {
   return {
     sender: { name: "Example team", from_address: "hello@example.com", reply_to: "hello@example.com" },
     prospect: { email: "operator@example.org", company: "Example" },
+    audience: "documentation maintainers",
     purpose: "Offer a useful documentation review", offer: "A bounded review of public docs",
-    required_footer: "Example team. Reply to opt out.",
+    required_footer: "Example team",
     contact_policy: { recipient: "operator@example.org", status: "eligible", suppressed: false, policy_id: "policy:outreach", evidence_ids: ["decision:recipient-1"] },
-    evidence_context: { decision: "ready", blockers: [] },
+    facts: ["The recipient publishes a guide to receipts."],
   };
 }
 
-test("admission returns the structured brief the draft is written from, with no assembled prose", () => {
+test("admission returns the brief it judged and what ghostwrite is given to write the email", () => {
   const value = inputs();
-  const { contact_brief } = admitContact(value);
+  const { contact_brief, writing } = admitContact(value);
   assert.equal(contact_brief.decision, "eligible_for_draft");
   assert.deepEqual(
     { sender: contact_brief.sender, prospect: contact_brief.prospect, purpose: contact_brief.purpose, offer: contact_brief.offer, required_footer: contact_brief.required_footer },
     { sender: value.sender, prospect: value.prospect, purpose: value.purpose, offer: value.offer, required_footer: value.required_footer },
   );
   assert.deepEqual(Object.keys(contact_brief).sort(), [
-    "blockers", "decision", "offer", "policy_evidence_ids", "policy_id", "prospect", "purpose", "required_footer", "sender",
+    "blockers", "decision", "follows", "offer", "policy_evidence_ids", "policy_id", "prospect", "purpose", "required_footer", "sender",
   ]);
+  assert.deepEqual(writing, {
+    objective: "Example team writes to operator@example.org at Example for the first time.\nOffer a useful documentation review\nThe offer, in the sender's words to put in a sentence of your own: \"A bounded review of public docs\"",
+    audience: "documentation maintainers",
+    channel: "email",
+    facts: value.facts,
+    quoted: [value.offer],
+    footer: value.required_footer,
+    // A cold email makes a claim its evidence holds, which cold-outreach
+    // asks of ghostwrite: the offer alone is the sender's to say to anyone.
+    requires_claim: true,
+    focus: value.prospect.email,
+  });
 });
 
 test("holds suppression, unknown eligibility, unbound policy and a different policy recipient", () => {
@@ -43,20 +56,17 @@ test("holds suppression, unknown eligibility, unbound policy and a different pol
   }
 });
 
-test("withheld evidence or writing context holds an otherwise eligible contact with its reasons", () => {
-  const value = inputs();
-  value.evidence_context = { decision: "needs_more_evidence", blockers: ["brand_voice context does not apply to the requested audience"] };
-  const { contact_brief } = admitContact(value);
-  assert.equal(contact_brief.decision, "hold");
-  const { outreach_review } = finalizeReview({ contact_brief });
+test("ghostwrite's reasons for withholding the draft hold the contact", () => {
+  const { contact_brief } = admitContact(inputs());
+  const { outreach_review } = finalizeReview({ contact_brief, content_draft_packet: { decision: "needs_more_evidence", review_checklist: ["brand_voice context does not apply to the requested audience"] } });
   assert.equal(outreach_review.decision, "hold");
   assert.equal(outreach_review.draft, null);
-  assert.deepEqual(outreach_review.blockers, ["brand_voice context does not apply to the requested audience"]);
+  assert.deepEqual(outreach_review.blockers, ["the draft was withheld: brand_voice context does not apply to the requested audience"]);
 });
 
 test("requires a supported draft and the exact footer before review readiness", () => {
   const { contact_brief } = admitContact(inputs());
-  const valid = { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body: "Useful offer.\nExample team. Reply to opt out." } };
+  const valid = { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body: "Useful offer.\nExample team" } };
   const draft_packet_digest = `sha256:${"a".repeat(64)}`;
   const review = (content_draft_packet) => finalizeReview({ contact_brief, content_draft_packet, draft_packet_digest }).outreach_review;
   assert.equal(review(valid).decision, "ready_for_review");
@@ -70,15 +80,56 @@ test("requires a supported draft and the exact footer before review readiness", 
   assert.deepEqual(review({ ...valid, draft: { title: "A useful review", body: "Useful offer." } }).blockers, ["the exact required footer is missing"]);
 });
 
-test("memory is searched for the recipient only for a draft, and only at the levels the caller names", () => {
+test("a draft recalls what memory holds of its recipient where the run works, unless the caller admits its own", () => {
+  const { writing } = admitContact(inputs());
+  assert.equal(writing.focus, "operator@example.org");
+  assert.equal("memory" in writing, false, "where the run works is the run's, not a level the caller names");
   const levels = [{ level: "personal" }];
-  assert.deepEqual(admitContact({ ...inputs(), memory: levels }).memory_search, {
-    path: "search",
-    levels,
-    query: "operator@example.org",
+  assert.deepEqual(admitContact({ ...inputs(), memory: levels }).writing.memory, levels, "a caller may narrow it");
+  assert.equal("focus" in admitContact({ ...inputs(), recipient_memory: false }).writing, false);
+});
+
+test("a withheld draft stays held when its recorded reasons exceed the review packet bounds", () => {
+  const { contact_brief } = admitContact(inputs());
+  const review_checklist = ["The supplied evidence does not establish a timely need.", "📝".repeat(1002), ...Array.from({ length: 32 }, (_, index) => `Missing source ${index + 1}`)];
+  const findings = [{ message: "candidate decision is not ready" }];
+  const { outreach_review } = finalizeReview({
+    contact_brief, content_draft_packet: { decision: "needs_more_evidence", review_checklist, validation: { status: "fail", findings } },
   });
-  assert.deepEqual(admitContact(inputs()).memory_search, { path: "none" });
-  const held = { ...inputs(), memory: levels };
-  held.contact_policy = { ...held.contact_policy, suppressed: true };
-  assert.deepEqual(admitContact(held).memory_search, { path: "none" });
+  assert.equal(outreach_review.decision, "hold");
+  assert.equal(outreach_review.draft, null);
+  assert.equal(outreach_review.blockers.length, 32);
+  assert.equal(outreach_review.blockers[0], `the draft was withheld: ${review_checklist[0]}`);
+  assert.equal(Array.from(outreach_review.blockers[1]).length, 1000);
+  assert.equal(outreach_review.blockers[2], review_checklist[2]);
+  assert.equal(outreach_review.blockers.at(-1), "Further reasons are in the draft record.");
+  // With no reason given, what the verifier found is why.
+  assert.deepEqual(finalizeReview({ contact_brief, content_draft_packet: { decision: "needs_more_evidence", validation: { status: "fail", findings } } }).outreach_review.blockers, ["the draft was withheld: candidate decision is not ready"]);
+});
+
+test("a follow-up holds past the limit or after a reply, opt-out, complaint or bounce, and never repeats", () => {
+  const earlier = [{ subject: "A useful review", body: "Useful offer.\nExample team", sent_at: "2026-11-17T00:00:00Z" }];
+  const follows = (since, number = 1, limit = 2) => ({ earlier, since, number, limit });
+  const at = (kind) => ({ kind, received_at: "2026-11-18T00:00:00Z" });
+  assert.deepEqual(sequenceBlockers(follows([at("auto_reply")])), [], "an away message is no answer");
+  assert.deepEqual(sequenceBlockers(follows([], 3)), ["follow-up 3 is past the 2 the user allows"]);
+  assert.deepEqual(sequenceBlockers(follows([at("reply")])), ["a reply ends the cold sequence"]);
+  assert.deepEqual(sequenceBlockers(follows([at("unsubscribed"), at("bounce")])), ["an opt-out stops the sequence", "an invalid address stops the sequence"]);
+  // A follow-up is written in the sequence it follows, told plainly what
+  // passed, and its own words are read for what they say of earlier contact.
+  const first = { subject: "A useful review", body: "Hi Ana,\n\nWe will review one release pipeline for free.\n\nExample team", sent_at: "2026-11-17T00:00:00Z" };
+  const { contact_brief: brief, writing } = admitContact({ ...inputs(), follows: { earlier: [first], since: [], number: 1, limit: 2 } });
+  assert.equal(brief.decision, "eligible_for_draft");
+  assert.deepEqual(writing.follows, { earlier: [first], history: brief.follows.history });
+  assert.equal(brief.follows.history, "You have sent the recipient one email, on 17 November 2026. They have not replied. You have not spoken or met, and nothing else has passed between you.");
+  const fresh = "Hi Ana,\n\nSince we last spoke, the team has added a rollback rehearsal to the review.\n\nExample team";
+  const packet = { decision: "ready", validation: { status: "pass" }, draft: { title: "A useful review", body: fresh } };
+  assert.deepEqual(contactCheck({ contact_brief: brief, content_draft_packet: packet }), { read: true, body: fresh });
+  assert.equal(contactCheck({ contact_brief: admitContact(inputs()).contact_brief, content_draft_packet: packet }).read, false, "a first contact has no sequence to hold it to");
+  const review = (contact) => finalizeReview({ contact_brief: brief, content_draft_packet: packet, draft_packet_digest: `sha256:${"a".repeat(64)}`, contact }).outreach_review;
+  const read = (value) => ({ decision: "ready", value });
+  assert.deepEqual(review(read({ replied: [], spoke: ["Since we last spoke"], met: [] })).blockers, [`a follow-up goes to someone who hasn't answered, and this says otherwise: "Since we last spoke"`]);
+  assert.equal(review(read({ replied: [], spoke: [], met: [] })).decision, "ready_for_review");
+  // Words extract couldn't bind to the draft hold it: what it says of contact is unknown.
+  assert.deepEqual(review({ decision: "held", value: null }).blockers, ["what the follow-up says of earlier contact couldn't be read from its words"]);
 });

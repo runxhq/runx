@@ -32,11 +32,6 @@ function sendKey(campaign, recipient) {
   return `cold-outreach/${campaign}/${recipient.toLowerCase()}`;
 }
 
-// How long a lead's qualification is reused: a week, the revisions of one
-// campaign. It judges only what it's given, which reuse matches exactly, so
-// only the judgment itself ages.
-const QUALIFICATION_MAX_AGE_SECONDS = 604800;
-
 // One lead's outcome. A batch past 64 KiB reaches the script lead by lead,
 // each a reference ctx.read reads; under it, ctx.read gives the lead back as
 // it is. Reading is the lead's first stage, inside its own try, so a lead
@@ -63,7 +58,6 @@ async function outcome(ctx, item, inputs) {
         criteria: inputs.criteria,
         ...eligibility(lead),
       },
-      { reuse: { max_age_seconds: QUALIFICATION_MAX_AGE_SECONDS } },
     );
     stage = "prepare";
     const { outreach_review } = await ctx.skill(".#prepare", {
@@ -76,6 +70,8 @@ async function outcome(ctx, item, inputs) {
       contact_policy: lead.contact_policy,
       qualification: lead_qualification,
       ...(inputs.memory === undefined ? {} : { memory: inputs.memory }),
+      ...(inputs.recipient_memory === undefined ? {} : { recipient_memory: inputs.recipient_memory }),
+      ...(inputs.brand_context == null ? {} : { brand_context: inputs.brand_context }),
       ...(lead.facts === undefined ? {} : { facts: lead.facts }),
     });
     return { ...named, status: "fulfilled", outreach_review };

@@ -2,6 +2,8 @@ name: brand-voice-forwards-to-two-writing-tasks
 package: fixtures/forward-writing-context
 host:
   answers:
+    reader:
+      reading: {decision: ready, reason: ""}
     synthesize:
       brand_voice_draft:
         decision: ready
@@ -28,7 +30,7 @@ host:
             - Concise engineering sentences.
           claim_rules:
             safe:
-              - rule: Runx receipts bind operator actions to authority evidence.
+              - rule: runx receipts bind operator actions to authority evidence.
                 source_ids: [source:1]
             requires_proof:
               - Hosted production readiness.
@@ -42,30 +44,30 @@ host:
     author:
       content_draft:
         decision: ready
-        content_brief:
-          objective: Explain the strongest Runx architecture signal.
-          audience: advanced software builders
-          channel: public_update
         draft:
-          title: Governed action stays visible
-          body: Runx receipts bind operator actions to authority evidence.
-          claims:
-            - claim: Receipts bind actions to authority evidence.
-              source_digests:
-                - sha256:1111111111111111111111111111111111111111111111111111111111111111
+          title: "Governed action stays visible"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:1111111111111111111111111111111111111111111111111111111111111111"], support: ["Receipts bind actions to authority evidence."], text: "runx receipts bind operator actions to authority evidence."}
         context_binding:
           applied:
-            - packet_digest: sha256:0161656cdc04f8e2002bd699c0ec2928bcabce90f59304384d147ba1cf5fc85d
+            - packet_digest: sha256:abd07f80d3c915d54ee1811724301380de4a70aca5675bbf496a2839f183ba6c
               applied_rules:
                 - Lead with governed action and proof.
               scope_review:
                 decision: applies
                 reason: This writing task uses the declared channel and audience of the supplied profile; its factual claims remain separately sourced.
         review_checklist: []
-        distribution_notes:
-          primary_channel: public_update
+    social-plan/write/0/author#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: "Receipts"
+          statements:
+          - {said_by: "sender", source_digests: ["sha256:50c80585df736f9760276c9cc1e6706a621853b02ecb52b77f21d46f02802c6a"], support: ["runx receipts bind operator actions to authority evidence."], text: "runx receipts bind operator actions to authority evidence."}
+        review_checklist: []
+        context_binding: {applied: []}
     draft:
-      twitter_plan:
+      plan:
         decision: ready
         objective: Prepare one exact public update about governed receipts.
         principal: account:@runx
@@ -73,11 +75,11 @@ host:
           - act_id: act-001
             kind: post
             params:
-              text: Runx receipts bind operator actions to authority evidence.
+              say: [runx receipts bind operator actions to authority evidence.]
             consequence: public_send
             rationale: Uses the admitted safe claim and voice principle.
         context_bindings:
-          - packet_digest: sha256:0161656cdc04f8e2002bd699c0ec2928bcabce90f59304384d147ba1cf5fc85d
+          - packet_digest: sha256:abd07f80d3c915d54ee1811724301380de4a70aca5675bbf496a2839f183ba6c
             applied_rules:
               - Lead with governed action and proof.
         gates:
@@ -109,7 +111,7 @@ expect:
           context_binding:
             required:
               - type: brand_voice
-                packet_digest: sha256:0161656cdc04f8e2002bd699c0ec2928bcabce90f59304384d147ba1cf5fc85d
+                packet_digest: sha256:abd07f80d3c915d54ee1811724301380de4a70aca5675bbf496a2839f183ba6c
           validation:
             status: pass
     social-plan:
@@ -117,7 +119,7 @@ expect:
         twitter_plan:
           decision: ready
           context_bindings:
-            - packet_digest: sha256:0161656cdc04f8e2002bd699c0ec2928bcabce90f59304384d147ba1cf5fc85d
+            - packet_digest: sha256:abd07f80d3c915d54ee1811724301380de4a70aca5675bbf496a2839f183ba6c
               applied_rules:
                 - Lead with governed action and proof.
   receipt:

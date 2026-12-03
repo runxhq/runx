@@ -5,13 +5,21 @@ description: Discover a bounded set of fresh web source candidates from one expl
 
 # Web search
 
-Discover sources for a specific question. The initial `search` method uses the
-selected Exa account for one query and at most 20 results. It normalizes source
-identity, removes exact duplicate URLs, rejects malformed non-web candidates
-and preserves the provider operation alongside the result. It does not silently
-choose another provider, execute extra queries, fetch full pages or write a
-research conclusion. Exa is the initial executable backend; additional backends
-need their own declared operations and result mapping.
+Discover sources for a specific question. The `search` method makes one query
+for at most 20 results through the `search` slot, which several connectors fill.
+The first in the slot's order that can serve the call serves it:
+
+- Exa, once the person has connected it and the run's money limit covers its
+  quote;
+- otherwise runx's browser, which reads a search engine's results page as a
+  person does. It needs no account and charges nothing, but can't filter by
+  publication date.
+
+Every connector answers in the same format, so the method normalizes source
+identity, removes exact duplicate URLs, rejects malformed non-web candidates and
+preserves the provider operation alongside the result, whichever served. The
+receipt names each connector passed over and why. The method never runs extra
+queries, fetches full pages or writes a research conclusion.
 
 ## Search procedure
 
@@ -22,13 +30,12 @@ when the task requires authoritative sources. Use publication-date bounds for a
 time-sensitive question, remembering that a publication date is not necessarily
 the event date. Do not add filters that exclude the contrary evidence you need.
 
-Limit queries and results to the caller's actual budget. Search may consume paid
-credits: each one quotes up to $0.014, so it's sent only in a run that states a
-money limit (`runx skill --max-spend`), and refused before anything is sent in
-one that doesn't. The result includes reported cost when available; missing
-cost remains unknown. The result cap is not a money limit. This
-package adds no billing authority or automatic retry after an uncertain paid
-request.
+Limit queries and results to the caller's actual budget. An Exa search quotes up
+to $0.014, so Exa serves only a run whose money limit covers that
+(`runx skill --max-spend`); any other run is served by the browser. The result
+includes reported cost when the provider reports it; missing cost remains
+unknown. The result cap is not a money limit. This package adds no billing
+authority or automatic retry after an uncertain paid request.
 
 ## Result and composition
 

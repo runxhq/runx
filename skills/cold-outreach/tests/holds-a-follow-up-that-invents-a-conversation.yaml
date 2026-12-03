@@ -1,0 +1,106 @@
+name: holds-a-follow-up-that-invents-a-conversation
+inputs:
+  sender: {name: Example team, from_address: hello@example.com, reply_to: hello@example.com}
+  prospect: {email: operator@example.org, company: Example}
+  audience: documentation maintainers
+  purpose: Offer a useful documentation review
+  offer: A bounded review of public docs
+  required_footer: "Example team"
+  # One email sent, and nothing back: a follow-up is told so in words, and
+  # code holds one that says the two spoke or says the first email again.
+  follows:
+    earlier:
+      - subject: A review of your public guide
+        body: "Your public guide explains how receipts bind actions to authority evidence. We will review one release pipeline for free and show you where the risk hides.\n\nExample team"
+        sent_at: '2026-11-17T00:00:00Z'
+    since: []
+    number: 1
+    limit: 2
+  contact_policy:
+    recipient: operator@example.org
+    status: eligible
+    suppressed: false
+    policy_id: policy:outreach
+    evidence_ids: ['decision:recipient-1']
+  evidence_pack:
+    decision: ready
+    research_brief:
+      objective: Explain the strongest runx architecture signal.
+      scope: agent infrastructure
+      summary: The recipient published a guide about receipts binding actions to authority evidence. The sender offers a bounded public documentation review.
+      open_questions: []
+    evidence_log:
+    - claim: The recipient published a guide about receipts binding actions to authority evidence; the sender offers a bounded public documentation review.
+      source_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      confidence: verified
+      relevance: Supports the governance claim.
+    decision_support: []
+    risks: []
+    source_evidence:
+    - evidence_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      source_uri: https://example.com/evidence
+      source_kind: fetch
+      provenance: {observed_at: '2026-07-17T00:00:00Z', bytes: 0, status: 200, redirects: []}
+    index_digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    validation: {status: pass, findings: []}
+host:
+  answers:
+    # The first draft says the first email again, which its reader holds
+    # and ghostwrite sends back; the revision drops it but says the two
+    # spoke, which the sequence never held, and extract quotes it from the
+    # draft.
+    write/author#reader:
+      reading: {decision: hold, reason: "\"As I said, we will review one release pipeline for free\" repeats the first email: say what's new."}
+    write/revise#reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: A review of your public guide
+          statements:
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: 'Since we last spoke, the review has grown to cover rollback rehearsals.'}
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: 'As I said, we will review one release pipeline for free and show you where the risk hides.'}
+        review_checklist: []
+        context_binding: {applied: []}
+    write/revise#author:
+      content_draft:
+        decision: ready
+        draft:
+          title: A review of your public guide
+          statements:
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['the sender offers a bounded public documentation review'], text: 'Since we last spoke, the review has grown to cover rollback rehearsals.'}
+        review_checklist: []
+        context_binding: {applied: []}
+    extract:
+      extraction:
+        value: {replied: [], spoke: [Since we last spoke], met: []}
+        citations: [{pointer: /spoke/0, quote: Since we last spoke}]
+        missing_fields: []
+expect:
+  status: sealed
+  steps: [admit, write, digest-draft, contact-check, contact, review-follow-up]
+  step_outputs:
+    admit:
+      subset:
+        contact_brief:
+          follows:
+            history: You have sent the recipient one email, on 17 November 2026. They have not replied. You have not spoken or met, and nothing else has passed between you.
+    write:
+      subset:
+        content_draft_packet:
+          decision: ready
+          draft:
+            title: A review of your public guide
+            body: "Since we last spoke, the review has grown to cover rollback rehearsals.\n\nExample team"
+    review-follow-up:
+      subset:
+        outreach_review:
+          decision: hold
+          draft_status: withheld
+          draft: null
+          blockers:
+            - "a follow-up goes to someone who hasn't answered, and this says otherwise: \"Since we last spoke\""
+  receipt: {schema: runx.receipt.v1}

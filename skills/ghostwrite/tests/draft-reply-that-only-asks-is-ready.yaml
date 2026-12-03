@@ -1,0 +1,43 @@
+name: ghostwrite-a-reply-that-only-greets-and-asks-is-ready
+method: draft
+inputs:
+  objective: Ask the venue for a better price.
+  audience: operators
+  channel: email
+  replying_to: "Mia at Harbour Hall wrote on 2026-11-18: \"We can do the room for A$900 on the 3rd.\""
+  evidence_pack:
+    decision: ready
+    research_brief: {objective: Ask the venue for a better price., scope: test, summary: One supported claim., open_questions: []}
+    evidence_log:
+      - {claim: Our budget for the room is fixed., source_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111, content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, confidence: verified, relevance: test}
+    source_evidence:
+      - {evidence_digest: sha256:1111111111111111111111111111111111111111111111111111111111111111, content_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, source_uri: https://example.com/evidence, source_kind: fetch, provenance: {observed_at: "2026-07-17T00:00:00Z", bytes: 0, status: 200, redirects: []}}
+    decision_support: []
+    risks: []
+    index_digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    validation: {status: pass, findings: []}
+host:
+  answers:
+    reader:
+      reading: {decision: ready, reason: ""}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: "Re: the room"
+          statements:
+            - {said_by: none, source_digests: [], support: [], text: "Hi Mia,"}
+            - {said_by: none, source_digests: [], support: [], text: "Could you hold the room for us?", starts_paragraph: true}
+        review_checklist: []
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  steps: [admit, recall-plan, author, finalize, review-draft, keep]
+  step_outputs:
+    finalize:
+      subset:
+        content_draft_packet:
+          decision: ready
+          validation: {status: pass}
+          draft: {claims: []}
+  receipt: {schema: runx.receipt.v1}

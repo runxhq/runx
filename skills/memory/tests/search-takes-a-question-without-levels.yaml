@@ -1,11 +1,8 @@
-name: observe-keeps-an-observation-that-matches-nothing-at-once
-method: observe
+name: search-takes-a-question-without-levels
+method: search
+# With no level named, the person's own memory and the workspace's.
 inputs:
-  level: personal
-  text: The build runs on Node 26.
-  summary: The build's Node version
-  date: 2026-11-09
-  sources: [package.json]
+  query: what does sam@brightleaf.example order?
 setup:
   authority:
     delegations:
@@ -19,4 +16,7 @@ setup:
               packages: [runx/memory, project:memory]
 expect:
   status: sealed
-  steps: [entry, likely, change, append, handle]
+  step_outputs:
+    search:
+      subset:
+        entries: []

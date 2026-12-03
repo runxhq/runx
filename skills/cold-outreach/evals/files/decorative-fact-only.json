@@ -1,0 +1,30 @@
+{
+  "sender": {
+    "name": "Mae",
+    "from_address": "mae@example.com",
+    "reply_to": "mae@example.com"
+  },
+  "prospect": {
+    "email": "mara@example.org",
+    "name": "Mara",
+    "company": "Aster Studio"
+  },
+  "audience": "independent Shopify developers",
+  "purpose": "Start a conversation about a possible partnership.",
+  "offer": "Mae would like to explore a partnership and trade introductions sometime.",
+  "required_footer": "Mae",
+  "contact_policy": {
+    "recipient": "mara@example.org",
+    "status": "eligible",
+    "suppressed": false,
+    "policy_id": "fixture:outreach",
+    "evidence_ids": [
+      "fixture:eligible"
+    ]
+  },
+  "facts": [
+    "Mae does email work for ecommerce brands.",
+    "Aster Studio recently unveiled a new wordmark.",
+    "Mara works at Aster Studio."
+  ]
+}

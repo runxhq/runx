@@ -40,6 +40,10 @@ a matching lead without contact-policy evidence returns `fit: fit` with
 Supply independently sourced eligibility when a composed outreach workflow
 needs that additional decision.
 
+The assessment can be reused for up to one week for the same subject, facts
+and criteria. Each qualification binds the current enrichment digest and
+contact policy separately.
+
 `lead_qualification` records the exact enrichment digest, subject, criteria,
 assessments, contact-eligibility evidence and a bounded next action:
 `prepare_outreach`, `request_evidence`, `resolve_contact_policy` or `stop`.
@@ -54,6 +58,8 @@ The calling application owns task assignment, refresh, follow-up timing and
 continuing work.
 
 ## Agent task: lead-qualify-assess
+
+Uses: [Procedure](#procedure).
 
 Apply each supplied criterion to the admitted facts. Return one assessment per
 criterion ID, with status, rationale and exact `fact_fields`. Use `unknown`

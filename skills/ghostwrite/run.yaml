@@ -1,10 +1,44 @@
-version: "0.4.9"
+version: "0.5.0"
 minimum_runx: 0.12.0
 default_method: draft
-catalog:
-  visibility: public
-  category: content
+visibility: public
+category: content
 shared_inputs:
+  profile_schema:
+    type: object
+    default:
+      type: object
+      required: [applied]
+      properties:
+        applied:
+          type: array
+          description: Bind only evidence_context.writing_contexts. Return an empty array when writing_contexts is empty.
+          items:
+            type: object
+            properties:
+              packet_digest:
+                type: string
+                description: The packet_digest of the admitted writing_contexts entry this binds.
+              applied_rules:
+                type: array
+                items:
+                  type: string
+              scope_review:
+                type: object
+                properties:
+                  decision:
+                    type: string
+                    enum: [applies, out_of_scope, uncertain]
+                  reason:
+                    type: string
+                required:
+                  - decision
+                  - reason
+            required:
+              - packet_digest
+              - applied_rules
+              - scope_review
+    description: The schema for writing-profile reviews. Admission restricts the allowed digests to the profiles it receives. The original packet supplies the verification contract.
   objective:
     type: string
     description: What the content must accomplish.
@@ -25,17 +59,69 @@ shared_inputs:
       minLength: 1
       maxLength: 4000
     optional: true
+  replying_to:
+    type: string
+    description: The message this draft answers, as its writer wrote it, with who wrote it and when. It's admitted as evidence of what its writer said, never of what's true and never of what the sender agreed, so a claim may report it as theirs, and no claim made for the sender rests on it.
+    minLength: 1
+    maxLength: 65536
+    optional: true
+  earlier:
+    type: array
+    description: The messages before the one a reply answers, oldest first, each with who wrote it, when, and what it said. Each is admitted by its own digest; the sender's are the sender's evidence, which a statement of theirs may rest on, and theirs are evidence of what they said, as `replying_to` is.
+    maxItems: 50
+    items:
+      type: object
+      additionalProperties: false
+      required: [by, text]
+      properties:
+        by: {enum: [sender, them]}
+        at: {type: string, format: date-time}
+        text: {type: string, minLength: 1, maxLength: 32768}
+    optional: true
   brand_context:
     packet: runx/brand-voice.context.v1
     description: Validated runx/brand-voice.context.v1 packet.
     optional: true
-  taste_context:
-    packet: runx/taste-profile.context.v1
-    description: Validated runx/taste-profile.context.v1 packet.
+  follows:
+    type: object
+    description: The sender's earlier messages in the thread this one follows, oldest first, and what has passed between them since, said plainly. The writer's context, never evidence. A draft that follows them keeps the first one's subject and says nothing they said.
+    additionalProperties: false
+    required: [earlier, history]
+    properties:
+      earlier:
+        type: array
+        minItems: 1
+        maxItems: 10
+        items:
+          type: object
+          additionalProperties: false
+          required: [subject, body, sent_at]
+          properties:
+            subject: {type: string, minLength: 1, maxLength: 998}
+            body: {type: string, minLength: 1, maxLength: 20000}
+            sent_at: {type: string, format: date-time}
+      history: {type: string, minLength: 1, maxLength: 2000}
+    optional: true
+  footer:
+    type: string
+    description: The sender's exact sign-off and any notice the sending policy requires, appended unchanged after the body. The writer leaves the sign-off to it.
+    minLength: 1
+    maxLength: 3000
+    optional: true
+  quoted:
+    type: array
+    description: The sender's own words the draft may state that aren't evidence, such as the offer it makes. The writer and its reader take them as the sender's own.
+    maxItems: 10
+    items: {type: string, maxLength: 3000}
+    optional: true
+  requires_claim:
+    type: boolean
+    description: Whether the draft must make at least one claim its evidence holds, which the skill that asks for it knows. A first email, a brief or a post does. A reply that only greets and asks doesn't, so without it none is required.
+    default: false
     optional: true
 methods:
   draft:
-    description: Write one evidence-bound draft from a ready research or evidence packet, admitting the evidence, writing, then verifying every claim against its source.
+    description: Write one draft from admitted evidence and check its claim and writing-context bindings.
     inputs:
       objective: {}
       audience: {}
@@ -48,11 +134,37 @@ methods:
         type: string
         description: Additional project-specific voice constraints.
         optional: true
+      quoted: {}
       brand_context: {}
-      taste_context: {}
+      memory:
+        type: array
+        description: The memory levels to recall what's known about the draft's focus from, as runx/memory#index takes them, narrowing where the run works ($run.memory), which it reads without them; an empty list recalls nothing. What it recalls reaches the writing turn as context, never as evidence a claim may cite. The person's standing rules aren't recalled here, since every turn of the run is given them.
+        minItems: 1
+        maxItems: 8
+        items:
+          type: object
+          additionalProperties: false
+          required: [level]
+          properties:
+            level: {enum: [personal, workspace, project, brand]}
+            project: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", maxLength: 64}
+            brand: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", maxLength: 64}
+        optional: true
+      focus:
+        type: string
+        description: What the draft is about, such as the person it's written to, so what memory holds about it is recalled. Without one, nothing is.
+        minLength: 1
+        maxLength: 512
+        optional: true
+      replying_to: {}
+      earlier: {}
+      follows: {}
+      footer: {}
+      requires_claim: {}
     result_from:
       - reject
-      - finalize
+      - keep
+      - verify-revision
     examples:
       - objective: Announce that exports now run in the background.
         audience: existing customers
@@ -68,8 +180,9 @@ methods:
           channel: $input.channel
           evidence_pack: $input.evidence_pack
           facts: $input.facts
+          replying_to: $input.replying_to
+          earlier: $input.earlier
           brand_context: $input.brand_context
-          taste_context: $input.taste_context
       - id: reject
         when:
           value: $steps.admit.evidence_context.decision
@@ -79,119 +192,33 @@ methods:
           evidence_context: $steps.admit.evidence_context
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
-      - id: author
-        when:
-          value: $steps.admit.evidence_context.decision
-          equals: ready
-        agent: ghostwrite-draft
-        outputs:
-          content_draft:
-            type: object
-            properties:
-              decision:
-                type: string
-              content_brief:
-                type: object
-                properties:
-                  objective:
-                    type: string
-                  audience:
-                    type: string
-                  channel:
-                    type: string
-                required:
-                  - objective
-                  - audience
-                  - channel
-              draft:
-                type: object
-                properties:
-                  title:
-                    type: string
-                  body:
-                    type: string
-                  claims:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        claim:
-                          type: string
-                        source_digests:
-                          type: array
-                          items:
-                            type: string
-                      required:
-                        - claim
-                        - source_digests
-                required:
-                  - title
-                  - body
-                  - claims
-              context_binding:
-                type: object
-                properties:
-                  applied:
-                    type: array
-                    description: Bind only evidence_context.writing_contexts. Return an empty array when writing_contexts is empty.
-                    items:
-                      type: object
-                      properties:
-                        packet_digest:
-                          type: string
-                          description: The packet_digest of the admitted writing_contexts entry this binds.
-                        applied_rules:
-                          type: array
-                          items:
-                            type: string
-                        scope_review:
-                          type: object
-                          properties:
-                            decision:
-                              type: string
-                              enum: [applies, out_of_scope, uncertain]
-                            reason:
-                              type: string
-                          required:
-                            - decision
-                            - reason
-                      required:
-                        - packet_digest
-                        - applied_rules
-                        - scope_review
-                required:
-                  - applied
-              review_checklist:
-                type: array
-                items:
-                  type: string
-              distribution_notes:
-                type: object
-                properties:
-                  primary_channel:
-                    type: string
-            required:
-              - decision
-            if:
-              properties:
-                decision:
-                  pattern: ^ready
-            then:
-              required:
-                - content_brief
-                - draft
-                - context_binding
-                - review_checklist
-                - distribution_notes
+      - id: recall-plan
+        tool: {module: ghostwrite.mjs, export: recallPlan}
         inputs:
-          objective: $input.objective
-          audience: $input.audience
-          channel: $input.channel
-          voice_guide: $input.voice_guide
+          memory: $input.memory
+          place: $run.memory
+          focus: $input.focus
+          replying_to: $input.replying_to
+        outputs:
+          memory_recall:
+            type: object
+            additionalProperties: false
+            required: [path]
+            properties:
+              path: {enum: [index, none]}
+              inputs: {type: object}
+      - id: author
+        when: {value: $steps.admit.evidence_context.decision, equals: ready}
+        skill: .#write
+        inputs:
           evidence_context: $steps.admit.evidence_context
-          evidence_pack: $input.evidence_pack
-          brand_context: $input.brand_context
-          taste_context: $input.taste_context
+          voice_guide: $input.voice_guide
+          memory_recall: $steps.recall-plan.memory_recall
+          profile_schema: $steps.admit.profile_schema
+          follows: $input.follows
+          quoted: $input.quoted
+        outputs:
+          content_draft: {type: object}
       - id: finalize
         when:
           value: $steps.admit.evidence_context.decision
@@ -200,10 +227,188 @@ methods:
         inputs:
           evidence_context: $steps.admit.evidence_context
           content_draft: $steps.author.content_draft
+          quoted: $input.quoted
+          footer: $input.footer
+          follows: $input.follows
+          requires_claim: $input.requires_claim
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
+      - id: review-draft
+        when: {value: $steps.admit.evidence_context.decision, equals: ready}
+        tool: {module: ghostwrite.mjs, export: draftFeedback}
+        inputs: {candidate: $steps.author.content_draft, verified: $steps.finalize.content_draft_packet}
+        outputs:
+          revise: {type: boolean}
+          findings: {type: array, items: {type: string}}
+      - id: revise
+        when: {value: $steps.review-draft.revise, equals: true}
+        skill: .#write
+        inputs:
+          evidence_context: $steps.admit.evidence_context
+          voice_guide: $input.voice_guide
+          memory_recall: $steps.recall-plan.memory_recall
+          profile_schema: $steps.admit.profile_schema
+          follows: $input.follows
+          quoted: $input.quoted
+          revision:
+            candidate: $steps.author.content_draft
+            findings: $steps.review-draft.findings
+        outputs:
+          content_draft: {type: object}
+      - id: verify-revision
+        when: {value: $steps.review-draft.revise, equals: true}
+        skill: .#verify
+        inputs:
+          evidence_context: $steps.admit.evidence_context
+          content_draft: $steps.revise.content_draft
+          quoted: $input.quoted
+          footer: $input.footer
+          follows: $input.follows
+          requires_claim: $input.requires_claim
+        outputs:
+          content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
+      - id: keep
+        when: {value: $steps.review-draft.revise, equals: false}
+        tool: {module: ghostwrite.mjs, export: draftResult}
+        inputs: {verified: $steps.finalize.content_draft_packet}
+        outputs:
+          content_draft_packet: {packet: runx/ghostwrite.draft.v1}
+  write:
+    description: Author or revise a candidate for verification from one admitted evidence context, and read it as its reader would before it's verified.
+    inputs:
+      evidence_context: {type: object}
+      voice_guide: {type: string, optional: true}
+      memory_recall: {type: object}
+      revision: {type: object, optional: true}
+      profile_schema: {}
+      follows: {}
+      quoted: {}
+    result_from: [withheld, read]
+    steps:
+      - id: recall
+        when: {value: $input.memory_recall.path, equals: index}
+        skill: runx/memory#index
+        inputs:
+          levels: $input.memory_recall.inputs.levels
+          focus: $input.memory_recall.inputs.focus
+          standing_only: $input.memory_recall.inputs.standing_only
+      - id: author
+        agent: ghostwrite-draft
+        # The writer writes in the workspace's voice, so it is given it.
+        context:
+          voice: true
+          entries: [$steps.recall.entries]
+        inputs:
+          evidence_context: $input.evidence_context
+          voice_guide: $input.voice_guide
+          follows: $input.follows
+          quoted: $input.quoted
+          revision: $input.revision
+        outputs:
+          content_draft:
+            type: object
+            additionalProperties: false
+            properties:
+              decision:
+                enum: [ready, needs_more_evidence]
+              draft:
+                type: [object, 'null']
+                description: The supported draft, or null when the evidence supports no draft.
+                properties:
+                  title:
+                    type: string
+                  statements:
+                    type: array
+                    description: The draft's statements in the order they're read, which runx joins into its body.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        said_by:
+                          type: string
+                          enum: [sender, them, none]
+                          description: "sender: the sender's, resting on the sender's evidence or quoted words. them: reports what they said. none: a greeting or a question."
+                        source_digests:
+                          type: array
+                          items:
+                            type: string
+                        support:
+                          type: array
+                          description: The exact words of what it rests on that say it.
+                          items:
+                            type: string
+                        text:
+                          type: string
+                        starts_paragraph:
+                          type: boolean
+                        starts_line:
+                          type: boolean
+                          description: It starts a line of its own within its paragraph, as a list item does.
+                      required:
+                        - said_by
+                        - source_digests
+                        - support
+                        - text
+                required:
+                  - title
+                  - statements
+              context_binding: $input.profile_schema
+              review_checklist:
+                type: array
+                items:
+                  type: string
+            required:
+              - decision
+              - draft
+              - context_binding
+              - review_checklist
+      # What's read is what was checked: the body is joined from the statements.
+      - id: assemble
+        tool: {module: ghostwrite.mjs, export: assembleDraft}
+        inputs: {content_draft: $steps.author.content_draft}
+        outputs:
+          content_draft: {type: object}
+      - id: withheld
+        when: {value: $steps.author.content_draft.decision, not_equals: ready}
+        tool: {module: ghostwrite.mjs, export: asWritten}
+        inputs: {content_draft: $steps.assemble.content_draft}
+        outputs:
+          content_draft: {type: object}
+      - id: reader
+        when: {value: $steps.author.content_draft.decision, equals: ready}
+        agent: ghostwrite-reader
+        calls: {script: false}
+        context:
+          inherit: false
+          entries: [$steps.recall.entries]
+        inputs:
+          draft: $steps.assemble.content_draft.draft
+          evidence_context: $input.evidence_context
+          voice_guide: $input.voice_guide
+          follows: $input.follows
+          quoted: $input.quoted
+        outputs:
+          reading:
+            type: object
+            additionalProperties: false
+            required: [decision, reason]
+            properties:
+              decision: {enum: [ready, hold]}
+              reason:
+                type: string
+                maxLength: 800
+                description: Empty when ready. On a hold, the exact problem words and the one fix that matters most.
+      - id: read
+        when: {value: $steps.author.content_draft.decision, equals: ready}
+        tool: {module: ghostwrite.mjs, export: foldReading}
+        inputs:
+          content_draft: $steps.assemble.content_draft
+          reading: $steps.reader.reading
+          revision: $input.revision
+        outputs:
+          content_draft: {type: object}
   admit:
-    description: Admit the evidence packet, and any voice or taste context, that a draft may use, by digest. For a skill that composes its own writing turn.
+    description: Admit the evidence packet, and any brand voice context, that a draft may use, by digest.
     inputs:
       objective: {}
       audience: {}
@@ -212,8 +417,10 @@ methods:
         description: Intended content channel.
       evidence_pack: {}
       facts: {}
+      replying_to: {}
+      earlier: {}
       brand_context: {}
-      taste_context: {}
+      profile_schema: {}
     result_from:
       - prepare
     steps:
@@ -230,18 +437,18 @@ methods:
         tool: data.digest
         inputs:
           value: $steps.select-source.selected_source.evidence
+      - id: digest-their-message
+        tool: data.digest
+        inputs:
+          value:
+            type: their_message
+            text: $input.replying_to
       - id: digest-brand-context
         tool: data.digest
         inputs:
           value:
             type: brand_voice
             packet: $input.brand_context
-      - id: digest-taste-context
-        tool: data.digest
-        inputs:
-          value:
-            type: taste_profile
-            packet: $input.taste_context
       - id: prepare
         inputs:
           objective: $input.objective
@@ -249,24 +456,31 @@ methods:
           channel: $input.channel
           evidence_pack: $steps.select-source.selected_source.evidence
           evidence_kind: $steps.select-source.selected_source.kind
+          replying_to: $input.replying_to
+          earlier: $input.earlier
           brand_context: $input.brand_context
-          taste_context: $input.taste_context
+          profile_schema: $input.profile_schema
+          their_message_digest: $steps.digest-their-message.digest_result.digest
           evidence_packet_digest: $steps.digest-evidence.digest_result.digest
           brand_context_digest: $steps.digest-brand-context.digest_result.digest
-          taste_context_digest: $steps.digest-taste-context.digest_result.digest
         tool:
           module: ghostwrite.mjs
           export: prepareEvidence
         outputs:
           evidence_context: {type: object}
+          profile_schema: {type: object}
   verify:
-    description: Check every material claim and context binding of a draft against what was admitted, withholding what it cannot bind.
+    description: Finish a draft with its sign-off and the subject of the thread it follows, then check each statement's words against what it cites and its claim and writing-context bindings against the admitted evidence.
     inputs:
       evidence_context:
         description: Evidence context returned by `admit`, the authority for source digests and context rules.
       content_draft:
         description: Candidate draft written from that evidence context; absent when admission withheld the draft.
         optional: true
+      quoted: {}
+      footer: {}
+      follows: {}
+      requires_claim: {}
     result_from:
       - reject
       - finalize
@@ -310,12 +524,10 @@ methods:
               source_path: evidence_packet_digest
             - target_path: evidence_binding.source_digests
               source_path: source_digests
-            - target_path: context_binding.required
-              source_path: context_requirements
             - target_path: review_checklist
               source_path: blockers
           source_digests: $input.evidence_context.source_digests
-          context_requirements: $input.evidence_context.context_requirements
+          context_requirements: []
           fallback_source: $input.evidence_context
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
@@ -329,6 +541,9 @@ methods:
         inputs:
           evidence_context: $input.evidence_context
           content_draft: $input.content_draft
+          quoted: $input.quoted
+          footer: $input.footer
+          follows: $input.follows
         outputs:
           reviewed_draft: {type: object}
           review_context: {type: object}
@@ -339,21 +554,22 @@ methods:
         tool: evidence.verify_artifact
         inputs:
           artifact_name: content_draft_packet
+          # Every statement a draft makes was checked against what it rests
+          # on. Whether it must make a claim at all is the rule of the skill
+          # that asked for it: a reply that only greets and asks makes none.
+          require_claim_bindings: $input.requires_claim
           required_paths:
-            - content_brief.objective
-            - content_brief.audience
-            - content_brief.channel
             - draft.title
             - draft.body
-            - draft.claims
-          required_value_bindings:
-            - candidate_path: content_brief.objective
-              source_path: objective
-            - candidate_path: content_brief.audience
-              source_path: audience
-            - candidate_path: content_brief.channel
-              source_path: channel
           authoritative_bindings:
+            - target_path: content_brief.objective
+              source_path: objective
+            - target_path: content_brief.audience
+              source_path: audience
+            - target_path: content_brief.channel
+              source_path: channel
+            - target_path: distribution_notes.primary_channel
+              source_path: channel
             - target_path: distribution_notes.source_assurance
               source_path: evidence_assurance
             - target_path: evidence_binding.evidence_packet_digest
@@ -396,12 +612,11 @@ methods:
             - target_path: review_checklist
               source_path: blockers
           candidate: $steps.review-context.reviewed_draft
-          identity_source: $input.evidence_context
-          authoritative_source: $input.evidence_context
+          authoritative_source: $steps.review-context.review_context
           fallback_source: $steps.review-context.review_context
           source_digests: $input.evidence_context.source_digests
           claim_bindings: $steps.review-context.reviewed_draft.draft.claims
-          context_requirements: $input.evidence_context.context_requirements
+          context_requirements: $steps.review-context.review_context.context_requirements
           context_bindings: $steps.review-context.reviewed_draft.context_binding.applied
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}

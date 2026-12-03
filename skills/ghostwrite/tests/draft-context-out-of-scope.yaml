@@ -1,14 +1,14 @@
 name: ghostwrite-draft-rejects-out-of-scope-context
 method: draft
 inputs:
-  objective: Explain the strongest Runx architecture signal.
+  objective: Explain the strongest runx architecture signal.
   audience: buyers
   channel: email
   evidence_pack:
     decision: ready
     research_brief:
-      objective: Explain the strongest Runx architecture signal.
-      scope: Runx receipt architecture.
+      objective: Explain the strongest runx architecture signal.
+      scope: runx receipt architecture.
       summary: Receipts bind actions to authority evidence.
       open_questions: []
     evidence_log:
@@ -32,7 +32,7 @@ inputs:
       findings: []
   brand_context:
     decision: ready
-    brand: Runx
+    brand: runx
     applicability:
       channels:
         - reddit
@@ -60,7 +60,7 @@ inputs:
       sources:
         - source_id: source:1
           kind: approved
-          label: Approved Runx engineering note.
+          label: Approved runx engineering note.
       bindings:
         - rule: Lead with governed action and proof.
           source_ids:
@@ -85,81 +85,25 @@ inputs:
     validation:
       status: pass
       findings: []
-  taste_context:
-    decision: ready
-    subject: Runx operators
-    applicability:
-      surfaces:
-        - email
-      audience: buyers
-      expires_when:
-        - The evidence set changes materially.
-    taste_profile:
-      principles:
-        - Make the workflow visible.
-      likes:
-        - Dense operational surfaces.
-      dislikes:
-        - Decorative filler.
-      decision_rules:
-        - Choose operational clarity.
-      examples_to_emulate: []
-      examples_to_avoid: []
-    evidence:
-      evidence_digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
-      sources:
-        - source_id: source:1
-          kind: liked
-          label: Operator-approved surface.
-      bindings:
-        - rule: Make the workflow visible.
-          source_ids:
-            - source:1
-          confidence: explicit
-        - rule: Dense operational surfaces.
-          source_ids:
-            - source:1
-          confidence: explicit
-        - rule: Decorative filler.
-          source_ids:
-            - source:1
-          confidence: explicit
-        - rule: Choose operational clarity.
-          source_ids:
-            - source:1
-          confidence: explicit
-    redactions: []
-    stop_conditions: []
-    receipt_notes:
-      authority: context-only
-      mutation: false
-    validation:
-      status: pass
-      findings: []
 host:
   answers:
     author:
       content_draft:
         decision: needs_more_evidence
-        content_brief:
-          objective: Explain the strongest Runx architecture signal.
-          audience: buyers
-          channel: email
-        draft:
-          title: ""
-          body: ""
-          claims: []
+        draft: null
         context_binding:
           applied: []
         review_checklist:
           - The brand voice is scoped to an engineering Reddit discussion; applicability to a buyer email has not been established.
-        distribution_notes: {}
 expect:
   status: sealed
   steps:
     - admit
+    - recall-plan
     - author
     - finalize
+    - review-draft
+    - keep
   step_outputs:
     finalize:
       subset:

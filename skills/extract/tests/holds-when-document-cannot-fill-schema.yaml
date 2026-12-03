@@ -1,0 +1,30 @@
+expect:
+  output:
+    subset:
+      structured_extraction_result:
+        decision: held
+        missing_fields:
+        - /total
+        value: null
+  status: sealed
+host:
+  answers:
+    extract:
+      extraction:
+        citations: []
+        missing_fields:
+        - /total
+        value: null
+inputs:
+  content: Invoice INV-104. Customer Northstar.
+  objective: Extract the total without inventing it.
+  schema:
+    additionalProperties: false
+    properties:
+      total:
+        type: number
+    required:
+    - total
+    type: object
+  source_id: document:invoice-104
+name: holds-when-document-cannot-fill-schema

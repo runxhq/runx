@@ -1,9 +1,8 @@
 version: "0.1.1"
 minimum_runx: 0.12.0
 
-catalog:
-  visibility: internal
-  category: research
+visibility: internal
+category: research
 
 methods:
   analyze:

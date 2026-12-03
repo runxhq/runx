@@ -1,0 +1,39 @@
+name: withholds-a-misleading-subject
+inputs:
+  sender: {name: Mae, from_address: mae@example.com, reply_to: mae@example.com}
+  prospect: {name: Mara, email: mara@example.org, company: Aster Studio}
+  audience: Shopify developers
+  purpose: Ask about availability for a paid build
+  offer: A wholesale build for North Pier Coffee in January.
+  required_footer: Mae
+  contact_policy: {recipient: mara@example.org, status: eligible, suppressed: false, policy_id: fixture, evidence_ids: [fixture:eligible]}
+  facts:
+  - North Pier Coffee asked Mae to find a Shopify developer for January.
+  - Mara built the wholesale checkout for Morrow Coffee.
+host:
+  answers:
+    # Its reader holds the subject, which names the previous client, and
+    # holds the revision too, so the email is withheld for that reason.
+    reader:
+      reading: {decision: hold, reason: "\"Shopify build for Morrow Coffee\" names the previous client: name North Pier Coffee's wholesale build."}
+    author:
+      content_draft:
+        decision: ready
+        draft:
+          title: Shopify build for Morrow Coffee
+          statements:
+          - {said_by: none, source_digests: [], support: [], text: Can you take on a wholesale build for North Pier Coffee in January?}
+        review_checklist: []
+        context_binding: {applied: []}
+expect:
+  status: sealed
+  steps: [admit, write, digest-draft, contact-check, review]
+  step_outputs:
+    review:
+      subset:
+        outreach_review:
+          decision: hold
+          draft: null
+          delivery_status: not_sent
+          blockers: ["the draft was withheld: \"Shopify build for Morrow Coffee\" names the previous client: name North Pier Coffee's wholesale build."]
+  receipt: {schema: runx.receipt.v1}

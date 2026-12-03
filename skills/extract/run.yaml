@@ -1,13 +1,12 @@
 version: "0.1.14"
 minimum_runx: 0.12.0
 default_method: extract
-catalog:
-  visibility: public
-  category: data
-  tags:
-  - extraction
-  - schema-validation
-  - provenance
+visibility: public
+category: data
+tags:
+- extraction
+- schema-validation
+- provenance
 methods:
   extract:
     description: Extract the fields your JSON schema names from text you supply, each value bound to a quotation from it.
@@ -71,43 +70,52 @@ methods:
       inputs:
         content: $input.content
         source_id: $input.source_id
-        schema: $input.schema
+        source_digest: $steps.source.digest_result.digest
         objective: $input.objective
       outputs:
-        value: {}
-        citations:
-          type: array
-          maxItems: 500
-          items:
-            type: object
-            required:
-            - pointer
-            - quote
-            additionalProperties: false
-            properties:
-              pointer:
+        extraction:
+          type: object
+          additionalProperties: false
+          required: [value, citations, missing_fields]
+          properties:
+            value:
+              anyOf: [$input.schema, {type: "null"}]
+            citations:
+              type: array
+              description: Exact source quotations for non-null scalar values.
+              maxItems: 500
+              items:
+                type: object
+                required:
+                - pointer
+                - quote
+                additionalProperties: false
+                properties:
+                  pointer:
+                    type: string
+                    description: A JSON Pointer into value, as /status for value's status field.
+                    maxLength: 2000
+                  quote:
+                    type: string
+                    minLength: 1
+                    maxLength: 4000
+            missing_fields:
+              type: array
+              description: JSON Pointers into value for the requested fields whose values are missing, including fields set to null.
+              maxItems: 100
+              items:
                 type: string
                 maxLength: 2000
-              quote:
-                type: string
-                minLength: 1
-                maxLength: 4000
-        missing_fields:
-          type: array
-          maxItems: 100
-          items:
-            type: string
-            maxLength: 2000
     - id: validate
       tool: data.validate
       inputs:
         schema: $input.schema
         values:
-        - $steps.extract.value
+        - $steps.extract.extraction.value
     - id: output-digest
       tool: data.digest
       inputs:
-        value: $steps.extract.value
+        value: $steps.extract.extraction.value
     - id: finalize
       tool:
         module: extract.mjs
@@ -116,15 +124,79 @@ methods:
         content: $input.content
         source_id: $input.source_id
         source_digest: $steps.source.digest_result.digest
-        value: $steps.extract.value
-        citations: $steps.extract.citations
-        missing_fields: $steps.extract.missing_fields
+        value: $steps.extract.extraction.value
+        citations: $steps.extract.extraction.citations
+        missing_fields: $steps.extract.extraction.missing_fields
         validation: $steps.validate.validation
         output_digest: $steps.output-digest.digest_result.digest
       outputs:
         structured_extraction_result:
           type: object
           packet: runx/extract.result.v1
+  quote:
+    description: Quote and label exact passages of admitted text, each bound to the text word for word, with a digest of the full source.
+    inputs:
+      content: {type: string, maxLength: 262144, description: Exact admitted plain text.}
+      source_id: {type: string, minLength: 1, maxLength: 2000}
+      objective: {type: string, minLength: 1, maxLength: 5000}
+      labels:
+        type: array
+        minItems: 1
+        maxItems: 20
+        uniqueItems: true
+        items: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+    result_from: [source, resolve, empty]
+    steps:
+    - id: source
+      tool: data.digest
+      inputs: {value: $input.content, encoding: utf8_text}
+    - id: text
+      tool: {module: extract.mjs, export: quotable}
+      inputs: {content: $input.content}
+      outputs:
+        available: {type: boolean}
+    - id: select
+      when: {value: $steps.text.available, equals: true}
+      agent: extract-quotes
+      context: {inherit: false}
+      calls: {script: false}
+      inputs: {objective: $input.objective, labels: $input.labels, text: $input.content}
+      outputs:
+        selected:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [quote, label]
+            properties:
+              quote: {type: string, minLength: 1, description: "The passage's words, copied exactly from the text."}
+              label: {type: string, minLength: 1, maxLength: 64}
+    - id: resolve
+      when: {value: $steps.text.available, equals: true}
+      tool: {module: extract.mjs, export: resolveQuotes}
+      inputs: {content: $input.content, labels: $input.labels, selected: $steps.select.selected}
+      outputs:
+        quotes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [label, text]
+            properties:
+              label: {type: string}
+              text: {type: string}
+        unquoted:
+          type: array
+          optional: true
+          description: Each passage the turn gave that the text doesn't hold, or under a label it wasn't offered, with why.
+          items: {type: object}
+    - id: empty
+      when: {value: $steps.text.available, equals: false}
+      tool: {module: extract.mjs, export: resolveQuotes}
+      inputs: {content: "", labels: $input.labels, selected: []}
+      outputs:
+        quotes: {type: array, maxItems: 0}
   from-file:
     description: Extract the fields your JSON schema names from one bounded file in the workspace, each value bound to a quotation from it.
     inputs:
@@ -140,22 +212,9 @@ methods:
         description: What to extract and how to represent missing or ambiguous fields.
         minLength: 1
         maxLength: 5000
-      repo_root:
-        type: string
-        default: .
-        description: Authorized workspace root.
-        optional: true
       path:
         type: string
         description: Workspace-relative text document to admit through native artifact storage.
-      path_scope:
-        type: string
-        default: workspace
-        description: 'Trusted input root: workspace or the owning skill package.'
-        enum:
-        - workspace
-        - skill
-        optional: true
       max_bytes:
         type: number
         default: 1000000
@@ -169,10 +228,8 @@ methods:
     - id: admit
       tool: artifact.admit
       inputs:
-        repo_root: $input.repo_root
         path: $input.path
         media_type: text/plain
-        path_scope: $input.path_scope
     - id: read
       tool: artifact.read
       inputs:

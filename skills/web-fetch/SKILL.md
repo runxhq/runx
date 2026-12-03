@@ -31,7 +31,7 @@ The built-in operation declares zero provider cost: it makes an unauthenticated
 local GET and never performs payment or metered provider dispatch. Host/network
 failures still need real transport evidence; they are not fetched content.
 
-The request path is native Runx code. Skills do not supply a JavaScript HTTP
+The request path is native runx code. Skills do not supply a JavaScript HTTP
 client: the runtime owns public-network enforcement, redirect admission,
 timeouts, retries, the operator's page ceiling, response digests, and
 receipt-safe evidence.
@@ -67,23 +67,25 @@ receipt-safe evidence.
    starts with the exact missing input.
 2. Use `allowlist: ["*"]` when the caller omits it, meaning any publicly
    routable host. A caller-supplied allowlist narrows that default. Match the
-   URL host against the effective allowlist. On a miss, return `policy_denied`
-   before any network call, recording the attempted host and the allowlist it
-   was checked against.
+   URL host against the effective allowlist: an exact host also admits its
+   `www.` form, and an entry written as an address is read as its host. On a
+   miss, return `policy_denied` before any network call, naming the attempted
+   host and the allowlist it was checked against.
 3. Fetch, following redirects, re-checking each redirect target's host against
    the same `allowlist`. A redirect that lands off-allowlist halts the fetch,
    fails with `policy_denied` naming the hop that failed. The page is read
-   whole: a page larger than the operator's ceiling (`RUNX_WEB_READ_MAX_BYTES`,
+   whole: a page larger than the operator's ceiling (`max.web_read_mb`,
    64 MiB by default) fails with `response_too_large` instead of being cut.
 4. Compute `content_digest` over the retrieved body.
 5. Extract per `extract`: `text` (readable body text, default), `metadata`
    (title, description, canonical, declared language, content type), `links`
-   (absolute hrefs found in the document), or `json` (the body as one JSON
-   document).
+   (each link once, as its absolute address and its text, which says what it
+   leads to), or `json` (the body as one JSON document).
 6. Return the `provider_operation` packet whose result holds the final URL,
    status, digest, extracted slice, and provenance. A refused URL, a transport
    failure, or a non-2xx answer fails the step; no result stands for a page
-   that was not read.
+   that was not read. A site that challenges automated readers is not read
+   around: the failure says so, and the caller reads another source.
 
 ## Edge cases and stop conditions
 
@@ -94,8 +96,7 @@ receipt-safe evidence.
 - **Redirect off the allowlist:** halt the fetch, return `policy_denied` naming
   the hop that failed, and discard the partial body.
 - **Page past the ceiling:** fail with `response_too_large`; the operator
-  raises `RUNX_WEB_READ_MAX_BYTES` to read it. A partial page is never
-  returned.
+  raises `max.web_read_mb` to read it. A partial page is never returned.
 - **Raw-body identity:** retain the selected extraction and original
   `content_digest`; do not pass that digest to an artifact reader as if it were
   a registered artifact locator.

@@ -6,6 +6,7 @@ inputs:
   summary: The build's Node version
   date: 2026-11-09
   sources: [package.json]
+  subject: project:build
 setup:
   authority:
     delegations:
@@ -19,3 +20,4 @@ setup:
               packages: [runx/memory, project:memory]
 expect:
   status: sealed
+  steps: [grounded, observed, entry, change, append, handle]

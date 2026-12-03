@@ -1,10 +1,11 @@
 version: "0.1.6"
 minimum_runx: 0.12.0
-catalog:
-  visibility: public
-  category: growth
+default_method: qualify
+visibility: public
+category: growth
 methods:
   qualify:
+    description: Qualify one enriched lead against your ICP criteria, keeping its commercial fit apart from whether it may be contacted, and reusing an assessment of the same facts made within the week.
     inputs:
       enrichment_packet:
         packet: runx/lead-enrichment.enrichment.v1
@@ -92,8 +93,34 @@ methods:
       outputs: {lead_qualification: {type: object, packet: runx/lead-qualify.qualification.v1}}
     - id: assess
       when: {value: $steps.admit.qualification_context.path, equals: assess}
-      agent: lead-qualify-assess
+      script: {module: lead-qualify.mjs, export: assessQualification}
       inputs: {qualification_context: $steps.admit.qualification_context}
+      calls:
+        skills: [.#assess]
+      max_calls: 1
+      effects: none
+      outputs: {assessment_draft: {type: object}}
+    - id: finalize
+      when: {value: $steps.admit.qualification_context.path, equals: assess}
+      tool: {module: lead-qualify.mjs, export: finalizeQualification}
+      inputs:
+        qualification_context: $steps.admit.qualification_context
+        assessment_draft: $steps.assess.assessment_draft
+        enrichment_digest: $steps.digest.digest_result.digest
+      outputs:
+        lead_qualification:
+          type: object
+          packet: runx/lead-qualify.qualification.v1
+  assess:
+    description: Assess the exact admitted subject facts against the supplied commercial criteria.
+    inputs:
+      subject: {type: object, additionalProperties: true}
+      facts: {type: array, items: {type: object, additionalProperties: true}}
+      criteria: {type: array, items: {type: object, additionalProperties: true}}
+    steps:
+    - id: assess
+      agent: lead-qualify-assess
+      inputs: {qualification_context: $input}
       outputs:
         assessment_draft:
           type: object
@@ -118,14 +145,3 @@ methods:
                     maxItems: 30
                     items: {type: string, minLength: 1, maxLength: 200}
                     uniqueItems: true
-    - id: finalize
-      when: {value: $steps.admit.qualification_context.path, equals: assess}
-      tool: {module: lead-qualify.mjs, export: finalizeQualification}
-      inputs:
-        qualification_context: $steps.admit.qualification_context
-        assessment_draft: $steps.assess.assessment_draft
-        enrichment_digest: $steps.digest.digest_result.digest
-      outputs:
-        lead_qualification:
-          type: object
-          packet: runx/lead-qualify.qualification.v1

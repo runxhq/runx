@@ -10,6 +10,10 @@ export function validateQuery({ start_published_at, end_published_at }) {
   return { valid: true };
 }
 
+// The search slot's format, which every connector that fills it answers:
+// `results`, each with `url` and `title`, and `published_at` and `excerpt`
+// when the provider gives them, and the provider's `request_id` and
+// `reported_cost_usd` when it reports them.
 export function normalizeSearch({ query, limit, provider_operation }) {
   const search = provider_operation.result.search;
   if (!search || !Array.isArray(search.results)) throw new Error("search response has no result list");
@@ -40,21 +44,21 @@ export function normalizeSearch({ query, limit, provider_operation }) {
     sources.push({
       url,
       title: title.trim(),
-      published_at: typeof candidate.publishedDate === "string" ? candidate.publishedDate : null,
-      excerpt: typeof candidate.text === "string" ? candidate.text.slice(0, 4000) : null,
+      published_at: typeof candidate.published_at === "string" ? candidate.published_at : null,
+      excerpt: typeof candidate.excerpt === "string" ? candidate.excerpt.slice(0, 4000) : null,
       content_status: "not_fetched",
     });
   }
   return { search_result: {
     decision: sources.length ? "sources_found" : search.results.length ? "unusable_results" : "no_results",
     query,
-    request_id: typeof search.requestId === "string" ? search.requestId : null,
+    request_id: typeof search.request_id === "string" ? search.request_id : null,
     sources,
     returned_count: search.results.length,
     duplicate_count: duplicateCount,
     unusable_count: unusableCount,
-    reported_cost_usd: typeof search.costDollars?.total === "number" && Number.isFinite(search.costDollars.total) && search.costDollars.total >= 0
-      ? search.costDollars.total : null,
+    reported_cost_usd: typeof search.reported_cost_usd === "number" && Number.isFinite(search.reported_cost_usd) && search.reported_cost_usd >= 0
+      ? search.reported_cost_usd : null,
     coverage: "one_query",
   } };
 }

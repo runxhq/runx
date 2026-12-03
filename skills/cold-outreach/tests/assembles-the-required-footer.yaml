@@ -1,11 +1,11 @@
-name: withholds-missing-footer
+name: assembles-the-required-footer
 inputs:
   sender: {name: Example team, from_address: hello@example.com, reply_to: hello@example.com}
   prospect: {email: operator@example.org, company: Example}
   audience: documentation maintainers
   purpose: Offer a useful documentation review
   offer: A bounded review of public docs
-  required_footer: Example team. Reply to opt out.
+  required_footer: "Example team\nDocumentation"
   contact_policy:
     recipient: operator@example.org
     status: eligible
@@ -15,7 +15,7 @@ inputs:
   evidence_pack:
     decision: ready
     research_brief:
-      objective: Explain the strongest Runx architecture signal.
+      objective: Explain the strongest runx architecture signal.
       scope: agent infrastructure
       summary: The recipient published a guide about receipts binding actions to authority evidence. The sender offers a bounded public documentation review.
       open_questions: []
@@ -37,24 +37,36 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    draft:
+    author:
       content_draft:
         decision: ready
-        content_brief: {objective: Offer a useful documentation review, audience: documentation maintainers, channel: email}
         draft:
           title: A review of your public guide
-          body: Your public guide explains how receipts bind actions to authority evidence. Would a short review help?
-          claims:
-          - claim: The recipient has a public guide and the sender offers a bounded documentation review.
-            source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']
+          statements:
+          - {said_by: sender, source_digests: ['sha256:1111111111111111111111111111111111111111111111111111111111111111'], support: ['The recipient published a guide about receipts binding actions to authority evidence'], text: Your public guide explains how receipts bind actions to authority evidence.}
+          - {said_by: none, source_digests: [], support: [], text: Would a short review help?}
+          - {said_by: none, source_digests: [], support: [], text: 'Thanks,', starts_paragraph: true}
+          - {said_by: none, source_digests: [], support: [], text: Example team, starts_line: true}
         review_checklist: [Confirm current contact eligibility before any send.]
-        distribution_notes: {primary_channel: email}
         context_binding: {applied: []}
+    reader:
+      reading: {decision: ready, reason: ""}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, draft, verify, digest-draft, review]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
+    write:
+      subset:
+        content_draft_packet:
+          draft:
+            body: "Your public guide explains how receipts bind actions to authority evidence. Would a short review help?\n\nExample team\nDocumentation"
     review:
       subset:
-        outreach_review: {decision: hold, draft_status: withheld, draft: null, draft_packet_digest: null, delivery_status: not_sent, blockers: [the exact required footer is missing]}
+        outreach_review:
+          decision: ready_for_review
+          draft_status: prepared
+          draft:
+            body: "Your public guide explains how receipts bind actions to authority evidence. Would a short review help?\n\nExample team\nDocumentation"
+          delivery_status: not_sent
+          blockers: []
   receipt: {schema: runx.receipt.v1}

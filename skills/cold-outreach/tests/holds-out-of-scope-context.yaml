@@ -5,7 +5,7 @@ inputs:
   audience: documentation maintainers
   purpose: Offer a useful documentation review
   offer: A bounded review of public docs
-  required_footer: Example team. Reply to opt out.
+  required_footer: Example team
   contact_policy:
     recipient: operator@example.org
     status: eligible
@@ -15,7 +15,7 @@ inputs:
   evidence_pack:
     decision: ready
     research_brief:
-      objective: Explain the strongest Runx architecture signal.
+      objective: Explain the strongest runx architecture signal.
       scope: agent infrastructure
       summary: The recipient published a guide about receipts binding actions to authority evidence. The sender offers a bounded public documentation review.
       open_questions: []
@@ -56,18 +56,15 @@ inputs:
     validation: {status: pass, findings: []}
 host:
   answers:
-    draft:
+    author:
       content_draft:
         decision: needs_more_evidence
-        content_brief: {objective: Offer a useful documentation review, audience: documentation maintainers, channel: email}
-        draft: {title: "", body: "", claims: []}
+        draft: null
+        review_checklist: [The brand voice is scoped to platform engineers on Reddit; it doesn't apply to an email for documentation maintainers.]
         context_binding: {applied: []}
-        review_checklist:
-        - The brand voice is scoped to platform engineers on Reddit; applicability to an email for documentation maintainers has not been established.
-        distribution_notes: {}
 expect:
   status: sealed
-  steps: [admit-evidence, admit, draft, verify, digest-draft, review]
+  steps: [admit, write, digest-draft, contact-check, review]
   step_outputs:
     review:
       subset:
