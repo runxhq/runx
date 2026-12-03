@@ -1,0 +1,42 @@
+# A planned sitemap is submitted once under its key, then read back from what
+# Search Console holds, which names the sitemap and its property.
+name: submits-a-planned-sitemap-and-reads-it-back
+method: submit-sitemap
+inputs:
+  sitemap_plan:
+    schema: runx/google-search-console.sitemap_plan.v1
+    decision: ready_for_execution
+    provider: google-search-console
+    operation: sitemaps.submit
+    property: sc-domain:example.com
+    sitemap_url: https://www.example.com/sitemap.xml
+    provider_status: not_called
+    external_status: not_submitted
+    validation:
+      status: pass
+      findings: []
+    plan_digest: sha256:b4fd8d22720f9a14c8143c467909f424bbe26fab7ace4594eeabf554382226fc
+  idempotency_key: 00000000-0000-4000-8000-000000000001
+setup:
+  connections: [google/search-console]
+providers:
+  processes:
+  - tool: google.search-console
+    arguments: {"connector_operation": "sitemaps.submit", "property": "sc-domain:example.com", "sitemap_url": "https://www.example.com/sitemap.xml", "idempotency_key": "runx:sha256:4c838031830b103fd6dbf0126ff628d57c56ff39d0230c5b9f7b5f4892f657f4", "phase": "perform"}
+    result: {property: sc-domain:example.com, sitemap_url: "https://www.example.com/sitemap.xml", accepted_at: "2026-12-03T01:53:27.422Z", idempotency_key: "runx:sha256:4c838031830b103fd6dbf0126ff628d57c56ff39d0230c5b9f7b5f4892f657f4"}
+  - tool: google.search-console
+    arguments: {"connector_operation": "sitemaps.submit", "phase": "readback", "idempotency_key": "runx:sha256:4c838031830b103fd6dbf0126ff628d57c56ff39d0230c5b9f7b5f4892f657f4", "acknowledgement": {"property": "sc-domain:example.com", "sitemap_url": "https://www.example.com/sitemap.xml", "accepted_at": "2026-12-03T01:53:27.422Z", "idempotency_key": "runx:sha256:4c838031830b103fd6dbf0126ff628d57c56ff39d0230c5b9f7b5f4892f657f4"}, "property": "sc-domain:example.com", "sitemap_url": "https://www.example.com/sitemap.xml"}
+    result: {property: sc-domain:example.com, sitemap_url: "https://www.example.com/sitemap.xml", accepted_at: "2026-12-03T01:53:27.422Z", idempotency_key: "runx:sha256:4c838031830b103fd6dbf0126ff628d57c56ff39d0230c5b9f7b5f4892f657f4"}
+  - tool: google.search-console
+    arguments: {"connector_operation": "sitemaps.get", "property": "sc-domain:example.com", "sitemap_url": "https://www.example.com/sitemap.xml"}
+    result: {property: sc-domain:example.com, sitemap_url: "https://www.example.com/sitemap.xml", status: processed, last_submitted: "2026-12-03T01:53:27.000Z", last_downloaded: "2026-12-02T10:00:00.000Z", error_count: 0, warning_count: 0}
+expect:
+  status: sealed
+  steps: [digest, admit, submit, readback, finalize]
+  step_outputs:
+    finalize:
+      subset:
+        sitemap_submission:
+          decision: completed
+          provider_status: readback_verified
+          external_status: submitted

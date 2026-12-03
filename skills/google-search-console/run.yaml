@@ -588,7 +588,11 @@ methods:
             - last_downloaded
             - error_count
             - warning_count
-          equals: $steps.submit.provider_operation.result
+          # sitemaps.get reads what Search Console holds, which names the
+          # sitemap and its property but not when the submit was accepted.
+          equals:
+            property: $input.sitemap_plan.property
+            sitemap_url: $input.sitemap_plan.sitemap_url
         inputs:
           property: $input.sitemap_plan.property
           sitemap_url: $input.sitemap_plan.sitemap_url
