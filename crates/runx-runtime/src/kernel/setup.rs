@@ -252,8 +252,9 @@ pub(crate) fn bind_secret(
 
 /// Confirm and select the instance a connection this home just made fills
 /// the connector's delegated credential with: pinned to the provider account
-/// the connection holds, granting `scopes`, with the proof this runx home
-/// makes for the binding. The instance names the connection, never a token.
+/// the connection holds, granting `scopes` (every scope when none) as far as
+/// the provider granted them, with the proof this runx home makes for the
+/// binding. The instance names the connection, never a token.
 pub(crate) fn confirm_connection(
     instances: &Instances,
     connector: &LoadedConnector,
@@ -277,7 +278,12 @@ pub(crate) fn confirm_connection(
         })
         .ok_or_else(|| format!("connector {} takes no connection locally", manifest.name))?;
     let parameters = instance_parameters(connector, parameters)?;
-    let scopes = served_scopes(connector, &credential, scopes)?;
+    let scopes = provider_granted(
+        connector,
+        &credential,
+        served_scopes(connector, &credential, scopes)?,
+        &connection.scopes,
+    )?;
     let principal = super::session::Principal {
         id: connection.account.id.clone(),
         login: connection.account.login.clone(),
@@ -310,6 +316,50 @@ pub(crate) fn confirm_connection(
         *held = NonEmptyString::new(proof).ok_or("an empty proof")?;
     }
     confirm(instances, connector, instance)
+}
+
+/// Of `scopes`, those the provider granted the connection: a scope stays
+/// while every operation serving it with `credential` was granted each
+/// provider scope it declares, since a person may grant less than was asked
+/// and an app may be granted less than a connector declares. A provider that
+/// didn't say what it granted leaves `scopes` as they are.
+fn provider_granted(
+    connector: &LoadedConnector,
+    credential: &CredentialName,
+    scopes: BTreeSet<String>,
+    granted: &[String],
+) -> Result<BTreeSet<String>, String> {
+    if granted.is_empty() {
+        return Ok(scopes);
+    }
+    let operations = connector
+        .manifest
+        .operations
+        .values()
+        .filter(|operation| operation.credentials.contains(credential))
+        .collect::<Vec<_>>();
+    let served = scopes
+        .into_iter()
+        .filter(|scope| {
+            operations
+                .iter()
+                .filter(|operation| operation.scopes.iter().any(|held| held.as_str() == scope))
+                .all(|operation| {
+                    operation
+                        .provider_scopes
+                        .iter()
+                        .all(|needed| granted.iter().any(|given| given == needed.as_str()))
+                })
+        })
+        .collect::<BTreeSet<_>>();
+    if served.is_empty() {
+        return Err(format!(
+            "{}'s connection was granted {}, which serves none of its operations",
+            connector.manifest.name,
+            granted.join(" ")
+        ));
+    }
+    Ok(served)
 }
 
 /// Bind the connector's `credential` to the variable its declaration

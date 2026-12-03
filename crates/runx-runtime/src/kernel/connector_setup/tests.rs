@@ -105,6 +105,9 @@ impl crate::http::RuntimeHttpTransport for Connect {
             _ if request.url == "https://api.forge.fixture.invalid/user" => {
                 json!({"id": 7, "login": "octo"})
             }
+            _ if request.url == "https://openidconnect.googleapis.com/v1/userinfo" => {
+                json!({"sub": "sub-1"})
+            }
             _ => return Ok(RuntimeHttpResponse::new(404, r#"{"status":"error"}"#)),
         };
         Ok(RuntimeHttpResponse::new(200, answer.to_string()))
@@ -1001,6 +1004,36 @@ fn a_connection_is_kept_once_the_person_consents() -> Result<(), String> {
     )?;
     assert_eq!(token.field("token")?, "a1");
     assert!(connect.sent("/v1/connections/refresh").is_empty());
+    Ok(())
+}
+
+/// A connection serves what its provider granted, never more than that: one
+/// for the whole connector names no scope, and Gmail granted sending alone,
+/// as runx's Google app is, serves mail.send and never mail.read.
+#[test]
+fn a_connection_serves_only_what_its_provider_granted() -> Result<(), String> {
+    let gmail = crate::ConnectorScope::at(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../connectors/google/gmail"),
+    )
+    .and_then(|scope| scope.connector("google/gmail"))
+    .map_err(|error| error.to_string())?;
+    let mut granted = consented();
+    granted["tokens"]["scope"] = json!("https://www.googleapis.com/auth/gmail.send openid");
+    let connect = Connect::new(connection_started(), &[granted]);
+    let project = Project::new();
+    let instance = selected(project.setup(&connect).use_connector(
+        &gmail,
+        UseRequest::Connect,
+        &options(Duration::from_secs(5)),
+    )?)?;
+    assert_eq!(connect.sent("/v1/connections")[0]["scopes"], json!([]));
+    let InstanceAuthority::Connection { scopes, .. } = &instance.authority else {
+        return Err(format!("selected {:?}, not a connection", instance.authority));
+    };
+    assert_eq!(
+        scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
+        ["mail.send"]
+    );
     Ok(())
 }
 

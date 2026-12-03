@@ -20,7 +20,7 @@ pub struct Pending {
     /// runx.ai's id for it, which the connection keeps.
     pub id: String,
     pub connector: String,
-    /// The runx scopes it was asked for.
+    /// The runx scopes it was asked for; none asks for the whole connector.
     pub scopes: Vec<String>,
     /// runx.ai's API it was started at.
     pub api: String,

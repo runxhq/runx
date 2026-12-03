@@ -1196,23 +1196,11 @@ impl<'a> ConnectorSetup<'a> {
         {
             return Err(format!("{} takes no connection here", connector.name));
         }
-        let scopes = if options.scopes.is_empty() {
-            let mut declared = manifest
-                .operations
-                .values()
-                .flat_map(|operation| {
-                    operation
-                        .scopes
-                        .iter()
-                        .map(|scope| scope.as_str().to_owned())
-                })
-                .collect::<Vec<_>>();
-            declared.sort();
-            declared.dedup();
-            declared
-        } else {
-            options.scopes.clone()
-        };
+        // Named scopes are asked for as named, and runx.ai refuses those its
+        // app for the provider isn't granted. None asks for the whole
+        // connector as far as that app reaches; the instance then serves
+        // what the provider granted.
+        let scopes = options.scopes.clone();
         let paths = self.workspace.paths();
         let key = crate::connections::ConnectKey::of(paths)?;
         let (verifier, challenge) = crate::connections::connect::verifier()?;
