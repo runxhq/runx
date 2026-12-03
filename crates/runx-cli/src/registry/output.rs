@@ -110,7 +110,7 @@ pub(super) fn render_search(
             "  - {}@{}  connector\n    {}\n    trust    {}\n    install  runx registry install {}@{}\n",
             connector.connector,
             connector.version,
-            connector.name,
+            connector.title,
             trust_tier_label(&connector.trust_tier),
             connector.connector,
             connector.version,

@@ -299,7 +299,7 @@ impl LoopbackRegistry {
         let detail = json!({
             "connector": name,
             "version": version,
-            "name": package.manifest.title,
+            "title": package.manifest.title,
             "description": package.manifest.description,
             "content_digest": package.content_digest,
             "manifest_digest": package.manifest_digest,
@@ -1000,7 +1000,7 @@ fn search_connectors(state: &State, query: &BTreeMap<String, String>) -> Vec<Val
                 query,
                 &[
                     &stored.detail["connector"],
-                    &stored.detail["name"],
+                    &stored.detail["title"],
                     &stored.detail["description"],
                 ],
             )
@@ -1010,7 +1010,7 @@ fn search_connectors(state: &State, query: &BTreeMap<String, String>) -> Vec<Val
             json!({
                 "connector": stored.detail["connector"],
                 "version": stored.detail["version"],
-                "name": stored.detail["name"],
+                "title": stored.detail["title"],
                 "description": stored.detail["description"],
                 "runtime_capability": stored.detail["runtime_capability"],
                 "trust_tier": stored.detail["trust_tier"],

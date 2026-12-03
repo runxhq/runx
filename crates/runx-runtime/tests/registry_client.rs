@@ -550,7 +550,7 @@ fn connector_reads_name_the_qualified_ref_and_version() -> Result<(), Box<dyn st
         "connector": {
             "connector": "acme/ops-api",
             "version": "1.0.0",
-            "name": "Ops API",
+            "title": "Ops API",
             "description": "Reads ops items.",
             "content_digest": format!("sha256:{}", "a".repeat(64)),
             "manifest_digest": format!("sha256:{}", "b".repeat(64)),

@@ -260,7 +260,8 @@ pub struct AcquiredRegistrySkill {
 pub struct RegistryConnectorDetail {
     pub connector: runx_contracts::connector::ConnectorName,
     pub version: String,
-    pub name: String,
+    /// Its display name, as the registry's public contract names it.
+    pub title: String,
     pub description: String,
     pub content_digest: runx_contracts::connector::Digest,
     pub manifest_digest: runx_contracts::connector::Digest,
@@ -277,7 +278,8 @@ pub struct RegistryConnectorDetail {
 pub struct RegistryConnectorSearchResult {
     pub connector: runx_contracts::connector::ConnectorName,
     pub version: String,
-    pub name: String,
+    /// Its display name, as the registry's public contract names it.
+    pub title: String,
     pub description: String,
     pub runtime_capability: bool,
     pub trust_tier: TrustTier,

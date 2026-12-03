@@ -611,7 +611,7 @@ mod tests {
                 connector: runx_contracts::connector::ConnectorName::new("github")
                     .ok_or("github is a connector name")?,
                 version: "sha-f92dd1307b53".to_owned(),
-                name: "GitHub".to_owned(),
+                title: "GitHub".to_owned(),
                 description: "Read and update GitHub repositories.".to_owned(),
                 runtime_capability: false,
                 trust_tier: TrustTier::Verified,
