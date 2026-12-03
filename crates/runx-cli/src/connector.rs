@@ -872,12 +872,13 @@ fn list_text(connectors: &[Arc<LoadedConnector>], sources: &AuthoritySources) ->
     for connector in connectors {
         let manifest = &connector.manifest;
         let selected = sources.selected(connector);
+        let operations = manifest.operations.len();
         out.push_str(&format!(
-            "{}  {}  [{}]  {} operations{}\n",
+            "{}  {}  [{}]  {operations} operation{}{}\n",
             connector.name,
             manifest.title,
             placements(manifest).join(", "),
-            manifest.operations.len(),
+            if operations == 1 { "" } else { "s" },
             selected
                 .map(|record| format!("  using {}", record.instance.instance_id))
                 .unwrap_or_default()
