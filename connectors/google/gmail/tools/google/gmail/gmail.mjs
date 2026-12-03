@@ -1,7 +1,8 @@
 // The mail slot on Gmail, run by the person's own runx with their
 // connection's token (runx plans/connections.md): message.send, message.read,
 // thread.read and inbox.read, each mail as the slot's Standard Webhooks
-// envelope. Gmail backs no feed here: a feed is a read runx carries out
+// envelope. runx's Google app grants gmail.send alone, so a send reads
+// nothing; the reads need a connection through the person's own Google app. Gmail backs no feed here: a feed is a read runx carries out
 // itself, never a process (loop contract E4), so a mail loop on Gmail reads
 // its inbox on from its cursor.
 //
@@ -171,12 +172,6 @@ function requiredBody(value) {
     throw new Refusal(`body must be non-empty plain text of at most ${TEXT_MAX} characters.`);
   }
   return value;
-}
-
-function instant(value, label) {
-  const at = Date.parse(requiredText(value, 64, label));
-  if (Number.isNaN(at)) throw new Refusal(`${label} must be a time.`);
-  return at;
 }
 
 const labels = (message) => (Array.isArray(message.labelIds) ? message.labelIds.filter((label) => typeof label === "string") : []);
@@ -349,42 +344,17 @@ async function getMessage(id, format = "full") {
   }
 }
 
-/** The send-as address must be the mailbox's own or one Gmail verified. */
-async function assertSender(fromEmail) {
-  const listed = record(await gmail("GET", "/settings/sendAs"));
-  const allowed = recordArray(listed.sendAs).some((alias) =>
-    String(alias.sendAsEmail ?? "").toLowerCase() === fromEmail
-    && (alias.isPrimary === true || alias.verificationStatus === "accepted"));
-  if (!allowed) throw new Refusal("from_email is neither the Gmail mailbox nor one of its verified send-as addresses.");
-}
-
-/** Whether `from` wrote to the mailbox after `since`, to the millisecond. */
-async function wroteSince(from, since) {
-  const page = record(await gmail("GET", "/messages", { q: `from:${from} after:${Math.floor(since / 1000) - 1}`, maxResults: 100 }));
-  // A further page holds more of their mail than one second could.
-  if (optionalText(page.nextPageToken, 2000)) return true;
-  for (const item of recordArray(page.messages)) {
-    const message = await getMessage(gmailId(item.id, "message id"), "minimal");
-    if (message && Number(message.internalDate) > since) return true;
-  }
-  return false;
-}
-
-// message.send: one message per key, read back from Sent by the Message-ID
-// the key sets. A lookup finds what was sent under the key; a readback finds
-// it or fails.
+// message.send: send only. runx's Google app is granted gmail.send and no
+// read access, so nothing is looked up before a send or read back after it:
+// the answer is the message runx sent, under the Message-ID its key sets,
+// with the id and thread Gmail acknowledged it by. A send whose outcome is
+// unknown is never sent again, since only runx's own records can tell.
 async function send(input) {
+  if (input.phase !== undefined && input.phase !== "perform") {
+    throw new Error(`message.send has no ${input.phase}: Gmail is sent through with send access alone.`);
+  }
   const key = requiredText(input.idempotency_key, 255, "idempotency_key");
   const messageId = keyMessageId(key);
-  if (input.phase === "lookup") {
-    const held = await findByMessageId(messageId);
-    return held ? sentMessage(held) : null;
-  }
-  if (input.phase === "readback") {
-    const held = await findByMessageId(messageId);
-    if (!held) throw new Error("no message was sent under the key");
-    return sentMessage(held);
-  }
   const to = address(input.to, "to");
   const fromEmail = address(input.from_email, "from_email");
   const fromName = requiredText(input.from_name, 255, "from_name");
@@ -394,22 +364,9 @@ async function send(input) {
   if (input.outreach === true) {
     throw new Refusal("outreach: Gmail keeps no opt-out list, so a first contact or follow-up doesn't go out through it.");
   }
-  const held = await findByMessageId(messageId);
-  if (held) {
-    const sent = sentMessage(held);
-    if (sent.to !== to || sent.subject !== subject || sent.body !== body.replace(/\r\n/gu, "\n") || sent.from_email !== fromEmail) {
-      throw new Refusal("key_reused: another message was sent under this key.");
-    }
-    return sent;
+  if (input.unless_inbound_since !== undefined && input.unless_inbound_since !== null) {
+    throw new Refusal("unless_inbound_since: Gmail is sent through with send access alone, so whether the recipient has written can't be read.");
   }
-  await assertSender(fromEmail);
-  if (input.unless_inbound_since !== undefined) {
-    const since = instant(input.unless_inbound_since, "unless_inbound_since");
-    if (await wroteSince(to, since)) throw new Refusal("inbound_since: the recipient has written since then.");
-  }
-  const parent = inReplyTo ? await findByMessageId(inReplyTo) : undefined;
-  const parentHeaders = parent ? headersOf(parent) : undefined;
-  const references = inReplyTo ? [parentHeaders?.get("references"), inReplyTo].filter(Boolean).join(" ") : undefined;
   const raw = mime({
     from: `${encodedPhrase(fromName)} <${fromEmail}>`,
     to,
@@ -417,20 +374,25 @@ async function send(input) {
     body,
     messageId,
     date: new Date(),
-    ...(inReplyTo ? { inReplyTo, references } : {}),
+    ...(inReplyTo ? { inReplyTo, references: inReplyTo } : {}),
   });
-  const threadId = parent ? requiredText(parent.threadId, 64, "parent thread") : undefined;
   performed = true;
   const accepted = record(await gmail("POST", "/messages/send", undefined, {
     raw: Buffer.from(raw, "utf8").toString("base64url"),
-    ...(threadId ? { threadId } : {}),
   }));
-  const copy = record(await gmail("GET", `/messages/${gmailId(accepted.id, "sent message id")}`, { format: "full" }));
-  const sent = sentMessage(copy);
-  if (sent.rfc_message_id?.toLowerCase() !== messageId.toLowerCase()) {
-    throw new Error("Gmail sent the message under a Message-ID of its own, so it can't be read back by its key; it was sent once and must not be sent again.");
-  }
-  return sent;
+  return {
+    id: gmailId(accepted.id, "sent message id"),
+    thread_id: gmailId(accepted.threadId, "sent thread id"),
+    rfc_message_id: messageId,
+    to,
+    from_email: fromEmail,
+    from_name: fromName,
+    subject,
+    body: body.replace(/\r\n/gu, "\n"),
+    in_reply_to: inReplyTo ?? null,
+    sent_at: new Date().toISOString(),
+    scheduled_for: null,
+  };
 }
 
 // message.read: one sent message by its key or its Gmail id.

@@ -44,41 +44,36 @@ function run(input, routes) {
 }
 
 const keyId = (key) => `<${createHash("sha256").update(key).digest("hex").slice(0, 40)}@runx.ai>`;
-const b64 = (text) => Buffer.from(text, "utf8").toString("base64url");
-
-function message(id, headers, labelIds, text = "Hello", internalDate = Date.parse("2026-12-02T10:00:00Z")) {
-  return {
-    id, threadId: "7e1", labelIds, internalDate: String(internalDate),
-    payload: { mimeType: "text/plain", headers: Object.entries(headers).map(([name, value]) => ({ name, value })), body: { data: b64(text) } },
-  };
-}
 
 const sendInput = {
   connector_operation: "message.send", phase: "perform", idempotency_key: "welcome-1",
   to: "priya@northwind.example", from_email: "sam@acme.example", from_name: "Sam", subject: "Welcome", body: "Hello",
 };
 
-test("a new key sends one message under the Message-ID the key sets, and answers it as Gmail read it back", () => {
-  const sent = message("a1", { From: "\"Sam\" <sam@acme.example>", To: "priya@northwind.example", Subject: "Welcome", "Message-ID": keyId("welcome-1") }, ["SENT"]);
-  const { answer, calls } = run(sendInput, [
-    { method: "GET", path: "/messages", query: { q: `rfc822msgid:${keyId("welcome-1").slice(1, -1)}` }, body: {}, once: true },
-    { method: "GET", path: "/settings/sendAs", body: { sendAs: [{ sendAsEmail: "sam@acme.example", isPrimary: true }] } },
-    { method: "POST", path: "/messages/send", body: { id: "a1" } },
-    { method: "GET", path: "/messages/a1", body: sent },
+test("a send is one call to Gmail, under the Message-ID its key sets, answered by what Gmail acknowledged", () => {
+  const { answer, calls } = run({ ...sendInput, in_reply_to: "<parent-1@acme.example>" }, [
+    { method: "POST", path: "/messages/send", body: { id: "a1", threadId: "7e1", labelIds: ["SENT"] } },
   ]);
-  assert.equal(answer.id, "a1");
-  assert.equal(answer.rfc_message_id, keyId("welcome-1"));
-  assert.equal(answer.body, "Hello");
-  const raw = Buffer.from(calls.find((call) => call.method === "POST").body.raw, "base64url").toString("utf8");
+  // Send access alone: nothing is looked up before or read after.
+  assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), ["POST /messages/send"]);
+  assert.equal(calls[0].auth, "Bearer token-1");
+  assert.deepEqual(
+    { id: answer.id, thread_id: answer.thread_id, rfc_message_id: answer.rfc_message_id, body: answer.body, in_reply_to: answer.in_reply_to },
+    { id: "a1", thread_id: "7e1", rfc_message_id: keyId("welcome-1"), body: "Hello", in_reply_to: "<parent-1@acme.example>" },
+  );
+  const raw = Buffer.from(calls[0].body.raw, "base64url").toString("utf8");
   assert.match(raw, new RegExp(`^Message-ID: ${keyId("welcome-1")}\\r$`, "m"));
   assert.match(raw, /^From: "Sam" <sam@acme\.example>\r$/m);
-  assert.ok(calls.every((call) => call.auth === "Bearer token-1"));
+  assert.match(raw, /^In-Reply-To: <parent-1@acme\.example>\r$/m);
+  assert.match(raw, /^References: <parent-1@acme\.example>\r$/m);
 });
 
-test("outreach is refused before anything is sent", () => {
-  const { answer, calls } = run({ ...sendInput, outreach: true }, []);
-  assert.match(answer.refused, /^outreach/);
-  assert.equal(calls.length, 0);
+test("outreach, and a send held back on the recipient writing, are refused before anything is sent", () => {
+  for (const extra of [{ outreach: true }, { unless_inbound_since: "2026-12-01T00:00:00Z" }]) {
+    const { answer, calls } = run({ ...sendInput, ...extra }, []);
+    assert.match(answer.refused, /^(outreach|unless_inbound_since)/);
+    assert.equal(calls.length, 0);
+  }
 });
 
 test("a token Gmail doesn't take is said so, for runx to renew it", () => {

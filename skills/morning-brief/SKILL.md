@@ -10,7 +10,8 @@ much else arrived, and what couldn't be read. It composes runx's skills and
 keeps no judgment of its own:
 
 - `message#receive` reads the mailbox through whichever mail connector the
-  loop names: `google/gmail`, `nitrosend` or `mailsim`.
+  loop names: `google/gmail` (connected through the person's own Google app,
+  since runx's sends only), `nitrosend` or `mailsim`.
 - `github#activity` reads what changed in each repository.
 - `google-calendar#events` reads the rest of the day.
 - `attention-review#review` chooses what needs the person, twenty

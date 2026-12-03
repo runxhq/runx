@@ -482,7 +482,7 @@ const base = {
       reply: "You declined 3 of the 9 drafts you reviewed this week, and all 3 opened with Quaywise's own figures. The 6 you approved opened with a fact about the company.\n\n`reflect` already proposed that line for `outreach`'s brief last night. It waits on you, and nothing changes until you accept it." },
     { loop: "runx", who: "you", text: "what's overdue, and why", at: H(16, 39) }],
   changed: [
-    { loop: "outreach", what: "4 messages sent, each read back from gmail", at: H(9, 14) },
+    { loop: "outreach", what: "4 messages sent through gmail", at: H(9, 14) },
     { loop: "issues", what: "pull request **#480** merged by jchen", at: H(10, 48) },
     { loop: "payables", what: "INV-2288 paid, AUD 310.00, read back from link", at: H(8, 45) },
     { loop: "support", what: "31 requests answered, 2 routed to you", at: H(16, 20) },
@@ -511,7 +511,7 @@ function quiet() {
   s.messages.push({ loop: "runx", who: "you", text: "find the PostgreSQL 18 release notes", at: H(20, 15), took: 19, script: "converse:searched",
     reply: "PostgreSQL 18's release notes are on postgresql.org. The headline changes are an asynchronous I/O subsystem, faster upgrades that keep planner statistics, and virtual generated columns by default. I read them from the page itself: postgresql.org/docs/18/release-18.html." });
   s.changed = [
-    { loop: "outreach", what: "4 messages sent, each read back from gmail", at: H(16, 54) },
+    { loop: "outreach", what: "4 messages sent through gmail", at: H(16, 54) },
     { loop: "issues", what: "pull request #482 opened", at: H(16, 59) },
     { loop: "issues", what: "pull request #483 opened", at: H(17, 20) },
     { loop: "releases", what: "2.4.0 published, read back from the registry", at: H(17, 9) },

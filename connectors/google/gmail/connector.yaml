@@ -1,7 +1,7 @@
 schema: runx.connector.v1
 name: google/gmail
 title: Gmail
-description: Send and read mail in the Gmail mailbox a person connected, as a mail connector. It reads only mail that arrived after the mailbox was connected, and sends one message per key, which it reads back from Sent.
+description: Send mail from the Gmail mailbox a person connected, as a mail connector, and read mail that arrived after they connected it. runx's Google app grants sending alone, so the reads need a connection through the person's own Google app.
 category: communication
 auth:
   delegated: {principal: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub}, credential: token}
@@ -17,7 +17,7 @@ placements:
     auth: [delegated]
 operations:
   message.send:
-    description: Send one plain-text email to one recipient from the connected mailbox or one of its verified send-as addresses, in the thread of the message it answers when in_reply_to names one. One message per key, so a retry under the same key never sends twice; it is read back from Sent by its Message-ID, which the key sets. Refused when the recipient has written since unless_inbound_since, and for outreach, since Gmail keeps no opt-out list.
+    description: Send one plain-text email to one recipient from the connected mailbox, as the reply to the message it answers when in_reply_to names one. Gmail is sent through with send access alone, so nothing is read back; the answer is the message sent, under the Message-ID its key sets, with the id and thread Gmail acknowledged, and a send whose outcome is unknown is never sent again. A from_email that isn't the mailbox's own or one of its verified send-as addresses is sent from the mailbox's own address by Gmail. Refused with unless_inbound_since, since whether the recipient has written can't be read, and for outreach, since Gmail keeps no opt-out list.
     verb: write
     scopes: [mail.send]
     credentials: [token]
@@ -41,22 +41,15 @@ operations:
         body: {type: string, minLength: 1, maxLength: 262144}
         in_reply_to: {type: string, maxLength: 998, pattern: "^<[^<>\\s]+>$"}
         outreach: {type: boolean, description: A first contact, or a follow-up to someone who hasn't written. Refused.}
-        unless_inbound_since: {type: string, format: date-time, description: "Not sent when the recipient has written since this time."}
+        unless_inbound_since: {type: string, format: date-time, description: "Refused: whether the recipient has written since can't be read with send access alone."}
     result_fields: [id, thread_id, rfc_message_id, to, from_email, from_name, subject, body, in_reply_to, sent_at, scheduled_for]
-    provider_scopes: ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly", "openid"]
-    guarantees:
-      provider_idempotency: enforced
+    provider_scopes: ["https://www.googleapis.com/auth/gmail.send", "openid"]
+    # Send access reads nothing: Gmail's acknowledgement is the only evidence,
+    # so a send seals as acknowledged, never confirmed.
+    guarantees: {readback: unavailable}
     implementation:
       process:
         tool: google.gmail
-        readback:
-          by_key: true
-          matches:
-            - {expected: {source: argument, path: to}, observed: to}
-            - {expected: {source: argument, path: from_email}, observed: from_email}
-            - {expected: {source: argument, path: subject}, observed: subject}
-            - {expected: {source: argument, path: in_reply_to}, observed: in_reply_to}
-            - {expected: {source: acknowledgement, path: id}, observed: id}
   message.read:
     description: Read one message sent from the mailbox, by the key it was sent under or its Gmail id, with its status, which is sent, since Gmail sends at once. No item means no message has that key.
     verb: read

@@ -7,8 +7,9 @@ description: Send one exact email from a mailbox and read what comes back to it,
 
 One mailbox, sending and receiving, the same way through every mail
 connector: mailsim for rehearsal, Nitrosend, Gmail (`google/gmail`, through
-the person's connection, which has no feed, so a loop reads its inbox on from
-its cursor), and any other that offers the mail slot's operations (`message.send`, `message.read`, `inbox.read`,
+the person's connection: runx's Google app sends only, so reading needs their
+own Google app, and with no feed a loop reads its inbox on from its cursor),
+and any other that offers the mail slot's operations (`message.send`, `message.read`, `inbox.read`,
 `thread.read`). The run chooses the connector with `mail.connector`. A skill
 that sends or reads mail composes this one, so the mail connectors are listed
 once, here.
@@ -20,10 +21,11 @@ Reply-To.
 
 - `send` (default): one exact email to one person, in its thread when
   `in_reply_to` names the message it answers or follows. The person approves
-  it at the gate, it's sent once under `idempotency_key`, and the connector
-  reads it back by the key. A first contact or a follow-up to someone who
-  hasn't written sets `outreach`; `unless_inbound_since` holds it back if
-  they've written since. A provider that queues the send returns no `sent_at`
+  it at the gate, it's sent once under `idempotency_key`, and a connector that
+  can read reads it back by the key; Gmail answers with what it acknowledged.
+  A first contact or a follow-up to someone who hasn't written sets
+  `outreach`; `unless_inbound_since` holds it back if they've written since,
+  where the connector can read that. A provider that queues the send returns no `sent_at`
   and the time it's `scheduled_for`; `message.read` on the connector says
   when it went.
 - `receive`: what arrived, each message once by its id, with its kind
