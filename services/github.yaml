@@ -1,0 +1,55 @@
+schema: runx.service.v1
+name: github
+title: GitHub
+sources:
+  authenticating: {url: "https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api", checked: 2026-12-03}
+  users: {url: "https://docs.github.com/en/rest/users/users", checked: 2026-12-03}
+  authorizing: {url: "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps", checked: 2026-12-03}
+  oauth-applications: {url: "https://docs.github.com/en/rest/apps/oauth-applications", checked: 2026-12-03}
+  token-expiration: {url: "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation", checked: 2026-12-03}
+  scopes: {url: "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps", checked: 2026-12-03}
+  issues: {url: "https://docs.github.com/en/rest/issues/issues", checked: 2026-12-03}
+  issue-comments: {url: "https://docs.github.com/en/rest/issues/comments", checked: 2026-12-03}
+  pulls: {url: "https://docs.github.com/en/rest/pulls/pulls", checked: 2026-12-03}
+  commits: {url: "https://docs.github.com/en/rest/commits/commits", checked: 2026-12-03}
+  check-runs: {url: "https://docs.github.com/en/rest/checks/runs", checked: 2026-12-03}
+  git-commits: {url: "https://docs.github.com/en/rest/git/commits", checked: 2026-12-03}
+  git-trees: {url: "https://docs.github.com/en/rest/git/trees", checked: 2026-12-03}
+  git-blobs: {url: "https://docs.github.com/en/rest/git/blobs", checked: 2026-12-03}
+apis:
+  rest:
+    origin: "https://api.github.com"
+    takes: [{type: bearer}]
+    source: authenticating
+identity: {url: "https://api.github.com/user", id: id, login: login, source: users}
+authorization:
+  authorize_url: "https://github.com/login/oauth/authorize"
+  token_url: "https://github.com/login/oauth/access_token"
+  # One token: an app's grant would end every token the person gave the app.
+  revoke: {url: "https://api.github.com/applications/{client_id}/token", protocol: github}
+  client_authentication: post
+  pkce: true
+  scope_parameter: scope
+  scope_separator: " "
+  # An OAuth app's token never expires unless the app opts into expiring
+  # tokens, and GitHub revokes it after a year unused.
+  grant: {refreshes: false, lifetime: {kind: idle, seconds: 31536000}}
+  sources: [authorizing, oauth-applications, token-expiration]
+operations:
+  issues.list_for_repo: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues", scopes: [repo], sources: [issues, scopes]}
+  issues.create: {api: rest, method: POST, path: "/repos/{owner}/{repo}/issues", scopes: [repo], sources: [issues, scopes]}
+  issues.get: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/{issue_number}", scopes: [repo], sources: [issues, scopes]}
+  issues.update: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/issues/{issue_number}", scopes: [repo], sources: [issues, scopes]}
+  issues.list_comments: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/{issue_number}/comments", scopes: [repo], sources: [issue-comments, scopes]}
+  issues.create_comment: {api: rest, method: POST, path: "/repos/{owner}/{repo}/issues/{issue_number}/comments", scopes: [repo], sources: [issue-comments, scopes]}
+  issues.get_comment: {api: rest, method: GET, path: "/repos/{owner}/{repo}/issues/comments/{comment_id}", scopes: [repo], sources: [issue-comments, scopes]}
+  issues.update_comment: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/issues/comments/{comment_id}", scopes: [repo], sources: [issue-comments, scopes]}
+  pulls.list: {api: rest, method: GET, path: "/repos/{owner}/{repo}/pulls", scopes: [repo], sources: [pulls, scopes]}
+  pulls.create: {api: rest, method: POST, path: "/repos/{owner}/{repo}/pulls", scopes: [repo], sources: [pulls, scopes]}
+  pulls.get: {api: rest, method: GET, path: "/repos/{owner}/{repo}/pulls/{pull_number}", scopes: [repo], sources: [pulls, scopes]}
+  pulls.update: {api: rest, method: PATCH, path: "/repos/{owner}/{repo}/pulls/{pull_number}", scopes: [repo], sources: [pulls, scopes]}
+  repos.compare_commits: {api: rest, method: GET, path: "/repos/{owner}/{repo}/compare/{basehead}", scopes: [repo], sources: [commits, scopes]}
+  checks.list_for_ref: {api: rest, method: GET, path: "/repos/{owner}/{repo}/commits/{ref}/check-runs", scopes: [repo], sources: [check-runs, scopes]}
+  git.get_commit: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/commits/{commit_sha}", scopes: [repo], sources: [git-commits, scopes]}
+  git.get_tree: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/trees/{tree_sha}", scopes: [repo], sources: [git-trees, scopes]}
+  git.get_blob: {api: rest, method: GET, path: "/repos/{owner}/{repo}/git/blobs/{file_sha}", scopes: [repo], sources: [git-blobs, scopes]}

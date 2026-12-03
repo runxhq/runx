@@ -1311,6 +1311,14 @@
       "title": "CliHelpFlag",
       "type": "string"
     },
+    "ClientAuthentication": {
+      "enum": [
+        "basic",
+        "post"
+      ],
+      "title": "ClientAuthentication",
+      "type": "string"
+    },
     "CloseOutcome": {
       "enum": [
         "declined",
@@ -2566,6 +2574,125 @@
       ],
       "title": "CredentialField",
       "type": "object"
+    },
+    "CredentialPresentation": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "`Authorization: Bearer <token>`.",
+          "properties": {
+            "type": {
+              "const": "bearer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The whole value of a named header.",
+          "properties": {
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "header",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "HTTP basic authentication.",
+          "properties": {
+            "type": {
+              "const": "basic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A short-lived bearer token from the OAuth 2 client credentials grant at `token_url`.",
+          "properties": {
+            "token_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "oauth2_client_credentials",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "token_url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An OAuth 1.0a signature.",
+          "properties": {
+            "type": {
+              "const": "oauth1",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The request's whole URL is the secret, as a webhook's is.",
+          "properties": {
+            "type": {
+              "const": "url",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A field of the JSON body, at `pointer` (RFC 6901).",
+          "properties": {
+            "pointer": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "body",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "pointer"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "How a request presents a credential.",
+      "title": "CredentialPresentation"
     },
     "CriteriaSchema": {
       "enum": [
@@ -4324,6 +4451,32 @@
       ],
       "title": "GoalWindow",
       "type": "object"
+    },
+    "GrantLifetime": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GrantLifetimeKind"
+        },
+        "seconds": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "seconds"
+      ],
+      "title": "GrantLifetime",
+      "type": "object"
+    },
+    "GrantLifetimeKind": {
+      "enum": [
+        "idle",
+        "fixed"
+      ],
+      "title": "GrantLifetimeKind",
+      "type": "string"
     },
     "Holding": {
       "additionalProperties": false,
@@ -10691,6 +10844,16 @@
       "description": "Whether a call that asked to reuse a result reused one.",
       "title": "ReuseDecision"
     },
+    "RevokeProtocol": {
+      "description": "How a provider takes a revoke.",
+      "enum": [
+        "rfc7009",
+        "github",
+        "slack"
+      ],
+      "title": "RevokeProtocol",
+      "type": "string"
+    },
     "RunAfter": {
       "anyOf": [
         {
@@ -12357,6 +12520,22 @@
       "title": "ScheduledWake",
       "type": "object"
     },
+    "ScopeParameter": {
+      "enum": [
+        "scope",
+        "user_scope"
+      ],
+      "title": "ScopeParameter",
+      "type": "string"
+    },
+    "ScopeSeparator": {
+      "enum": [
+        " ",
+        ","
+      ],
+      "title": "ScopeSeparator",
+      "type": "string"
+    },
     "Seal": {
       "additionalProperties": false,
       "description": "Exactly one seal. `deferred` expresses a suspended (waiting/delegated) run. It closes when the receipt is created, so the receipt's `created_at` is its one time.",
@@ -12490,6 +12669,301 @@
         "name"
       ],
       "title": "ServedWorkspace",
+      "type": "object"
+    },
+    "ServiceApi": {
+      "additionalProperties": false,
+      "description": "An API: where its requests go and how it takes a credential.",
+      "properties": {
+        "origin": {
+          "description": "The origin every request goes to, `https://api.github.com`. A label the account chooses is a `{name}` placeholder: `https://{account}.app.n8n.cloud`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "source": {
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "takes": {
+          "description": "Each way it takes a credential. An API that needs none lists none.",
+          "items": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/CredentialPresentation"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "origin",
+        "source"
+      ],
+      "title": "ServiceApi",
+      "type": "object"
+    },
+    "ServiceAuthorization": {
+      "additionalProperties": false,
+      "description": "OAuth 2: how a person grants an app access, and how the grant lives.",
+      "properties": {
+        "authorize_parameters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Parameters every authorization carries, such as Google's offline access.",
+          "minProperties": 1,
+          "type": "object"
+        },
+        "authorize_url": {
+          "description": "Where the person consents.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "client_authentication": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ClientAuthentication",
+          "description": "How the token endpoint authenticates the app."
+        },
+        "combined_grant": {
+          "const": true,
+          "description": "The provider keeps one grant per account for the app: a new consent joins it, and revoking any of its tokens ends all of it.",
+          "type": "boolean"
+        },
+        "expiring_grant": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceGrant",
+          "description": "How a grant lives once an app turns on the provider's expiring tokens, where the provider offers them. Which an app uses is the app's own setting."
+        },
+        "grant": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceGrant",
+          "description": "How a grant lives."
+        },
+        "offline_scopes": {
+          "description": "Scopes an authorization asks for so its grant gets a refresh token, such as Cloudflare's `offline_access`.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "pkce": {
+          "description": "Whether the provider checks a PKCE challenge (S256).",
+          "type": "boolean"
+        },
+        "revoke": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceRevoke",
+          "description": "Where a grant is revoked, when the provider offers it."
+        },
+        "scope_parameter": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScopeParameter",
+          "description": "The authorize parameter the scopes go in. Slack takes a person's own scopes as `user_scope`."
+        },
+        "scope_separator": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ScopeSeparator"
+        },
+        "sources": {
+          "description": "The pages these facts come from.",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "token_at": {
+          "description": "Where the token answer holds the person's token, as a dotted path, when not at its top: Slack's `authed_user`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "token_url": {
+          "description": "Where a code and a refresh token are exchanged.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "authorize_url",
+        "token_url",
+        "client_authentication",
+        "pkce",
+        "scope_parameter",
+        "scope_separator",
+        "grant",
+        "sources"
+      ],
+      "title": "ServiceAuthorization",
+      "type": "object"
+    },
+    "ServiceGrant": {
+      "additionalProperties": false,
+      "description": "How a grant lives: by its refresh token when the provider gives one, and otherwise by its access token.",
+      "properties": {
+        "access_seconds": {
+          "description": "How long an access token lasts, when it ends.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grace_seconds": {
+          "description": "How long an old refresh token still works after a refresh.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lifetime": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/GrantLifetime",
+          "description": "When the grant ends, when it does."
+        },
+        "refreshes": {
+          "description": "The token answer carries a refresh token.",
+          "type": "boolean"
+        },
+        "rotates": {
+          "const": true,
+          "description": "Each refresh gives a new refresh token and ends the old one.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "refreshes"
+      ],
+      "title": "ServiceGrant",
+      "type": "object"
+    },
+    "ServiceIdentity": {
+      "additionalProperties": false,
+      "description": "The request that names whose credential it is, sent with the credential.",
+      "properties": {
+        "id": {
+          "description": "Where the answer holds the account's stable id, as a dotted path.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "login": {
+          "description": "Where the answer holds the account's name, as a dotted path.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "scopes": {
+          "description": "The provider's own scopes it runs under, under OAuth.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "source": {
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "url": {
+          "description": "An `https` URL on one of the record's APIs.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "id",
+        "login",
+        "source"
+      ],
+      "title": "ServiceIdentity",
+      "type": "object"
+    },
+    "ServiceOperation": {
+      "additionalProperties": false,
+      "description": "One operation a connector reaches.",
+      "properties": {
+        "api": {
+          "description": "The API it's on.",
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "method": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HttpMethod"
+        },
+        "path": {
+          "description": "The path on the API's origin, a `{name}` placeholder for each part the caller fills in: `/repos/{owner}/{repo}/issues/{issue_number}`.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "scopes": {
+          "description": "The provider's own scopes it runs under, under OAuth: any one of them lets it run, as far as that scope reaches.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "sources": {
+          "description": "The pages these facts come from.",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "api",
+        "method",
+        "path",
+        "sources"
+      ],
+      "title": "ServiceOperation",
+      "type": "object"
+    },
+    "ServiceRevoke": {
+      "additionalProperties": false,
+      "description": "Where and how a grant is revoked.",
+      "properties": {
+        "protocol": {
+          "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/RevokeProtocol"
+        },
+        "url": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "protocol"
+      ],
+      "title": "ServiceRevoke",
+      "type": "object"
+    },
+    "ServiceSchema": {
+      "enum": [
+        "runx.service.v1"
+      ],
+      "title": "ServiceSchema",
+      "type": "string"
+    },
+    "ServiceSource": {
+      "additionalProperties": false,
+      "description": "A page a fact comes from.",
+      "properties": {
+        "checked": {
+          "description": "The day someone last read it and found it still says what the record cites it for.",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "type": "string"
+        },
+        "url": {
+          "description": "The page, an `https` URL.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "checked"
+      ],
+      "title": "ServiceSource",
       "type": "object"
     },
     "SessionAuth": {

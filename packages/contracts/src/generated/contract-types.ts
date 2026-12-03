@@ -525,6 +525,8 @@ export type ChangedFileContract = {
 
 export type CheckOutcomeContract = "pass" | "fail" | "required" | "unknown";
 
+export type ClientAuthenticationContract = "basic" | "post";
+
 /** What `cli.capture_help` returns: one CLI's help output, redacted, and how it exited. */
 export type CliHelpContract = {
   readonly args: readonly string[];
@@ -995,6 +997,26 @@ export type CredentialFieldContract = {
   readonly prefixes?: readonly string[];
   readonly required?: false;
   readonly secret?: false;
+};
+
+/** How a request presents a credential. */
+export type CredentialPresentationContract = {
+  readonly type: "bearer";
+} | {
+  readonly name: string;
+  readonly type: "header";
+} | {
+  readonly type: "basic";
+} | {
+  readonly token_url: string;
+  readonly type: "oauth2_client_credentials";
+} | {
+  readonly type: "oauth1";
+} | {
+  readonly type: "url";
+} | {
+  readonly pointer: string;
+  readonly type: "body";
 };
 
 /** A fixed set of checks a verdict answers. Deterministic steps produce it, bound to the subject's revision, or a person writes it, and whoever produced the subject can't change it. */
@@ -1667,6 +1689,13 @@ export type GoalWindowContract = {
   readonly from: string;
   readonly until: string;
 };
+
+export type GrantLifetimeContract = {
+  readonly kind: GrantLifetimeKindContract;
+  readonly seconds: number;
+};
+
+export type GrantLifetimeKindContract = "idle" | "fixed";
 
 /** A loop's latest runs that all ended one way, up to the one before them that ended otherwise. */
 export type HoldingContract = {
@@ -3830,6 +3859,9 @@ export type ReuseDecisionContract = {
   readonly reason: RecomputeReasonContract;
 };
 
+/** How a provider takes a revoke. */
+export type RevokeProtocolContract = "rfc7009" | "github" | "slack";
+
 /** How a run stands after the person answered it. */
 export type RunAfterContract = {
   readonly as: "running";
@@ -4418,6 +4450,10 @@ export type ScheduleViewContract = {
 
 export type ScheduleViewSchemaContract = "runx.schedule.v1";
 
+export type ScopeParameterContract = "scope" | "user_scope";
+
+export type ScopeSeparatorContract = " " | ",";
+
 /** Exactly one seal. `deferred` expresses a suspended (waiting/delegated) run. It closes when the receipt is created, so the receipt's `created_at` is its one time. */
 export type SealContract = {
   readonly criteria: readonly CriterionBindingContract[];
@@ -4454,6 +4490,128 @@ export type ServedWorkspaceContract = {
   readonly name: string;
   /** Operator-confirmed facts setup may suggest for this workspace. */
   readonly profile?: WorkspaceProfileContract;
+};
+
+/** An API: where its requests go and how it takes a credential. */
+export type ServiceApiContract = {
+  /** The origin every request goes to, `https://api.github.com`. A label the account chooses is a `{name}` placeholder: `https://{account}.app.n8n.cloud`. */
+  readonly origin: string;
+  readonly source: string;
+  /** Each way it takes a credential. An API that needs none lists none. */
+  readonly takes?: readonly CredentialPresentationContract[];
+};
+
+/** OAuth 2: how a person grants an app access, and how the grant lives. */
+export type ServiceAuthorizationContract = {
+  /** Parameters every authorization carries, such as Google's offline access. */
+  readonly authorize_parameters?: {
+    readonly [key: string]: string;
+  };
+  /** Where the person consents. */
+  readonly authorize_url: string;
+  /** How the token endpoint authenticates the app. */
+  readonly client_authentication: ClientAuthenticationContract;
+  /** The provider keeps one grant per account for the app: a new consent joins it, and revoking any of its tokens ends all of it. */
+  readonly combined_grant?: true;
+  /** How a grant lives once an app turns on the provider's expiring tokens, where the provider offers them. Which an app uses is the app's own setting. */
+  readonly expiring_grant?: ServiceGrantContract;
+  /** How a grant lives. */
+  readonly grant: ServiceGrantContract;
+  /** Scopes an authorization asks for so its grant gets a refresh token, such as Cloudflare's `offline_access`. */
+  readonly offline_scopes?: readonly string[];
+  /** Whether the provider checks a PKCE challenge (S256). */
+  readonly pkce: boolean;
+  /** Where a grant is revoked, when the provider offers it. */
+  readonly revoke?: ServiceRevokeContract;
+  /** The authorize parameter the scopes go in. Slack takes a person's own scopes as `user_scope`. */
+  readonly scope_parameter: ScopeParameterContract;
+  readonly scope_separator: ScopeSeparatorContract;
+  /** The pages these facts come from. */
+  readonly sources: readonly string[];
+  /** Where the token answer holds the person's token, as a dotted path, when not at its top: Slack's `authed_user`. */
+  readonly token_at?: string;
+  /** Where a code and a refresh token are exchanged. */
+  readonly token_url: string;
+};
+
+/** How a grant lives: by its refresh token when the provider gives one, and otherwise by its access token. */
+export type ServiceGrantContract = {
+  /** How long an access token lasts, when it ends. */
+  readonly access_seconds?: number;
+  /** How long an old refresh token still works after a refresh. */
+  readonly grace_seconds?: number;
+  /** When the grant ends, when it does. */
+  readonly lifetime?: GrantLifetimeContract;
+  /** The token answer carries a refresh token. */
+  readonly refreshes: boolean;
+  /** Each refresh gives a new refresh token and ends the old one. */
+  readonly rotates?: true;
+};
+
+/** The request that names whose credential it is, sent with the credential. */
+export type ServiceIdentityContract = {
+  /** Where the answer holds the account's stable id, as a dotted path. */
+  readonly id: string;
+  /** Where the answer holds the account's name, as a dotted path. */
+  readonly login: string;
+  /** The provider's own scopes it runs under, under OAuth. */
+  readonly scopes?: readonly string[];
+  readonly source: string;
+  /** An `https` URL on one of the record's APIs. */
+  readonly url: string;
+};
+
+/** One operation a connector reaches. */
+export type ServiceOperationContract = {
+  /** The API it's on. */
+  readonly api: string;
+  readonly method: HttpMethodContract;
+  /** The path on the API's origin, a `{name}` placeholder for each part the caller fills in: `/repos/{owner}/{repo}/issues/{issue_number}`. */
+  readonly path: string;
+  /** The provider's own scopes it runs under, under OAuth: any one of them lets it run, as far as that scope reaches. */
+  readonly scopes?: readonly string[];
+  /** The pages these facts come from. */
+  readonly sources: readonly string[];
+};
+
+/** One provider's facts, each citing the page it came from. */
+export type ServiceRecordContract = {
+  /** Each API it offers, by name. */
+  readonly apis: {
+    readonly [key: string]: ServiceApiContract;
+  };
+  /** How a person grants an app access to their account, when the service offers OAuth. */
+  readonly authorization?: ServiceAuthorizationContract;
+  /** The request that names the account a credential belongs to. */
+  readonly identity?: ServiceIdentityContract;
+  readonly name: string;
+  /** The operations connectors reach, by name. */
+  readonly operations?: {
+    readonly [key: string]: ServiceOperationContract;
+  };
+  readonly schema: ServiceSchemaContract;
+  /** The pages its facts come from, by id. */
+  readonly sources: {
+    readonly [key: string]: ServiceSourceContract;
+  };
+  /** Its display name, such as "GitHub". */
+  readonly title: string;
+};
+
+/** Where and how a grant is revoked. */
+export type ServiceRevokeContract = {
+  readonly protocol: RevokeProtocolContract;
+  readonly url: string;
+};
+
+export type ServiceSchemaContract = "runx.service.v1";
+
+/** A page a fact comes from. */
+export type ServiceSourceContract = {
+  /** The day someone last read it and found it still says what the record cites it for. */
+  readonly checked: string;
+  /** The page, an `https` URL. */
+  readonly url: string;
 };
 
 /** A local session: authority the person already holds on this machine. */

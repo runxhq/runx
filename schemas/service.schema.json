@@ -1,0 +1,70 @@
+{
+  "$id": "https://schemas.runx.ai/runx/service/v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One provider's facts, each citing the page it came from.",
+  "properties": {
+    "apis": {
+      "additionalProperties": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceApi"
+      },
+      "description": "Each API it offers, by name.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": "object"
+    },
+    "authorization": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceAuthorization",
+      "description": "How a person grants an app access to their account, when the service offers OAuth."
+    },
+    "identity": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceIdentity",
+      "description": "The request that names the account a credential belongs to."
+    },
+    "name": {
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
+      "type": "string"
+    },
+    "operations": {
+      "additionalProperties": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceOperation"
+      },
+      "description": "The operations connectors reach, by name.",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+      },
+      "type": "object"
+    },
+    "schema": {
+      "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceSchema"
+    },
+    "sources": {
+      "additionalProperties": {
+        "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/ServiceSource"
+      },
+      "description": "The pages its facts come from, by id.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "type": "object"
+    },
+    "title": {
+      "description": "Its display name, such as \"GitHub\".",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "title",
+    "sources",
+    "apis"
+  ],
+  "title": "ServiceRecord",
+  "type": "object",
+  "x-runx-schema": "runx.service.v1"
+}

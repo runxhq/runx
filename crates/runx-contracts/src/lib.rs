@@ -53,6 +53,7 @@ pub mod schema;
 pub mod schema_artifacts;
 pub mod schema_definitions;
 mod schema_reconcile;
+pub mod service;
 pub mod skill_authoring;
 pub mod skill_inspection;
 pub mod skill_output;

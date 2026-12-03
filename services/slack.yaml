@@ -1,0 +1,64 @@
+schema: runx.service.v1
+name: slack
+title: Slack
+sources:
+  installing: {url: "https://docs.slack.dev/authentication/installing-with-oauth/", checked: 2026-12-03}
+  oauth-v2-access: {url: "https://docs.slack.dev/reference/methods/oauth.v2.access", checked: 2026-12-03}
+  token-rotation: {url: "https://docs.slack.dev/authentication/using-token-rotation", checked: 2026-12-03}
+  auth-revoke: {url: "https://docs.slack.dev/reference/methods/auth.revoke", checked: 2026-12-03}
+  auth-test: {url: "https://docs.slack.dev/reference/methods/auth.test", checked: 2026-12-03}
+  search-context: {url: "https://docs.slack.dev/reference/methods/assistant.search.context", checked: 2026-12-03}
+  conversations-replies: {url: "https://docs.slack.dev/reference/methods/conversations.replies", checked: 2026-12-03}
+  conversations-history: {url: "https://docs.slack.dev/reference/methods/conversations.history", checked: 2026-12-03}
+  chat-post-message: {url: "https://docs.slack.dev/reference/methods/chat.postMessage", checked: 2026-12-03}
+  files-info: {url: "https://docs.slack.dev/reference/methods/files.info", checked: 2026-12-03}
+  working-with-files: {url: "https://docs.slack.dev/messaging/working-with-files", checked: 2026-12-03}
+apis:
+  web:
+    origin: "https://slack.com"
+    takes: [{type: bearer}]
+    source: files-info
+  files:
+    # A file's url_private_download, fetched with the same token.
+    origin: "https://files.slack.com"
+    takes: [{type: bearer}]
+    source: working-with-files
+identity: {url: "https://slack.com/api/auth.test", id: user_id, login: user, source: auth-test}
+authorization:
+  authorize_url: "https://slack.com/oauth/v2/authorize"
+  token_url: "https://slack.com/api/oauth.v2.access"
+  revoke: {url: "https://slack.com/api/auth.revoke", protocol: slack}
+  # Slack also takes the id and secret as form fields, and recommends basic.
+  client_authentication: basic
+  # An app Slack doesn't permit PKCE for is refused with pkce_not_allowed.
+  pkce: true
+  scope_parameter: user_scope
+  scope_separator: ","
+  token_at: authed_user
+  # Without token rotation a token never expires. An app that turns rotation
+  # on can't turn it off; each refresh ends the refresh token it used after
+  # a short grace Slack doesn't publish.
+  grant: {refreshes: false}
+  expiring_grant: {refreshes: true, rotates: true, access_seconds: 43200}
+  sources: [installing, oauth-v2-access, token-rotation, auth-revoke]
+operations:
+  assistant.search.context:
+    api: web
+    method: POST
+    path: "/api/assistant.search.context"
+    scopes: ["search:read.files", "search:read.im", "search:read.mpim", "search:read.private", "search:read.public", "search:read.users"]
+    sources: [search-context]
+  conversations.replies:
+    api: web
+    method: GET
+    path: "/api/conversations.replies"
+    scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    sources: [conversations-replies]
+  conversations.history:
+    api: web
+    method: GET
+    path: "/api/conversations.history"
+    scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
+    sources: [conversations-history]
+  chat.post_message: {api: web, method: POST, path: "/api/chat.postMessage", scopes: ["chat:write"], sources: [chat-post-message]}
+  files.info: {api: web, method: GET, path: "/api/files.info", scopes: ["files:read"], sources: [files-info]}

@@ -11,6 +11,7 @@ pub mod mark;
 pub mod package;
 pub mod packet;
 mod registry_ref;
+pub mod service;
 pub mod skill;
 pub mod test_fixture;
 pub mod tool;

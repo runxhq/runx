@@ -1,0 +1,183 @@
+schema: runx.service.v1
+name: google
+title: Google
+sources:
+  discovery: {url: "https://accounts.google.com/.well-known/openid-configuration", checked: 2026-12-03}
+  web-server: {url: "https://developers.google.com/identity/protocols/oauth2/web-server", checked: 2026-12-03}
+  expiration: {url: "https://developers.google.com/identity/protocols/oauth2#expiration", checked: 2026-12-03}
+  openid-connect: {url: "https://developers.google.com/identity/openid-connect/openid-connect", checked: 2026-12-03}
+  gmail-send: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send", checked: 2026-12-03}
+  gmail-get: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get", checked: 2026-12-03}
+  gmail-list: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list", checked: 2026-12-03}
+  gmail-thread: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.threads/get", checked: 2026-12-03}
+  gmail-profile: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile", checked: 2026-12-03}
+  gmail-history: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list", checked: 2026-12-03}
+  gmail-attachment: {url: "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get", checked: 2026-12-03}
+  calendar-events: {url: "https://developers.google.com/workspace/calendar/api/v3/reference/events/list", checked: 2026-12-03}
+  calendar-freebusy: {url: "https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query", checked: 2026-12-03}
+  webmasters-sites: {url: "https://developers.google.com/webmaster-tools/v1/sites/list", checked: 2026-12-03}
+  webmasters-analytics: {url: "https://developers.google.com/webmaster-tools/v1/searchanalytics/query", checked: 2026-12-03}
+  webmasters-sitemaps-list: {url: "https://developers.google.com/webmaster-tools/v1/sitemaps/list", checked: 2026-12-03}
+  webmasters-sitemaps-get: {url: "https://developers.google.com/webmaster-tools/v1/sitemaps/get", checked: 2026-12-03}
+  webmasters-sitemaps-submit: {url: "https://developers.google.com/webmaster-tools/v1/sitemaps/submit", checked: 2026-12-03}
+  url-inspection: {url: "https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect", checked: 2026-12-03}
+  analytics-accounts: {url: "https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list", checked: 2026-12-03}
+  analytics-metadata: {url: "https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/getMetadata", checked: 2026-12-03}
+  analytics-report: {url: "https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runReport", checked: 2026-12-03}
+  analytics-realtime: {url: "https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runRealtimeReport", checked: 2026-12-03}
+  sheets-get: {url: "https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/get", checked: 2026-12-03}
+  sheets-values: {url: "https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchGet", checked: 2026-12-03}
+apis:
+  openidconnect: {origin: "https://openidconnect.googleapis.com", takes: [{type: bearer}], source: openid-connect}
+  gmail: {origin: "https://gmail.googleapis.com", takes: [{type: bearer}], source: web-server}
+  www: {origin: "https://www.googleapis.com", takes: [{type: bearer}], source: web-server}
+  searchconsole: {origin: "https://searchconsole.googleapis.com", takes: [{type: bearer}], source: web-server}
+  analyticsadmin: {origin: "https://analyticsadmin.googleapis.com", takes: [{type: bearer}], source: web-server}
+  analyticsdata: {origin: "https://analyticsdata.googleapis.com", takes: [{type: bearer}], source: web-server}
+  sheets: {origin: "https://sheets.googleapis.com", takes: [{type: bearer}], source: web-server}
+# `sub` never changes and is never reused; Google may withhold the rest.
+identity: {url: "https://openidconnect.googleapis.com/v1/userinfo", id: sub, login: sub, scopes: [openid], source: openid-connect}
+authorization:
+  authorize_url: "https://accounts.google.com/o/oauth2/v2/auth"
+  token_url: "https://oauth2.googleapis.com/token"
+  revoke: {url: "https://oauth2.googleapis.com/revoke", protocol: rfc7009}
+  # Google takes client_secret_post and client_secret_basic.
+  client_authentication: post
+  pkce: true
+  scope_parameter: scope
+  scope_separator: " "
+  # A refresh token, asked for again each time so Google gives one, and each
+  # consent joined to the account's earlier ones.
+  authorize_parameters: {access_type: offline, prompt: consent, include_granted_scopes: "true"}
+  # A refresh token doesn't rotate and ends after six months unused; Google
+  # keeps at most 100 live per account per client.
+  grant: {refreshes: true, lifetime: {kind: idle, seconds: 15552000}}
+  combined_grant: true
+  sources: [discovery, web-server, expiration]
+operations:
+  gmail.users.messages.send:
+    api: gmail
+    method: POST
+    path: "/gmail/v1/users/{userId}/messages/send"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/gmail.send"]
+    sources: [gmail-send]
+  gmail.users.messages.get:
+    api: gmail
+    method: GET
+    path: "/gmail/v1/users/{userId}/messages/{id}"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.metadata"]
+    sources: [gmail-get]
+  gmail.users.messages.list:
+    api: gmail
+    method: GET
+    path: "/gmail/v1/users/{userId}/messages"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.metadata"]
+    sources: [gmail-list]
+  gmail.users.threads.get:
+    api: gmail
+    method: GET
+    path: "/gmail/v1/users/{userId}/threads/{id}"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.metadata"]
+    sources: [gmail-thread]
+  gmail.users.get_profile:
+    api: gmail
+    method: GET
+    path: "/gmail/v1/users/{userId}/profile"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.metadata"]
+    sources: [gmail-profile]
+  gmail.users.history.list:
+    api: gmail
+    method: GET
+    path: "/gmail/v1/users/{userId}/history"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.metadata"]
+    sources: [gmail-history]
+  gmail.users.messages.attachments.get:
+    api: gmail
+    method: GET
+    path: "/gmail/v1/users/{userId}/messages/{messageId}/attachments/{id}"
+    scopes: ["https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.readonly"]
+    sources: [gmail-attachment]
+  calendar.events.list:
+    api: www
+    method: GET
+    path: "/calendar/v3/calendars/{calendarId}/events"
+    scopes: ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/calendar.events.readonly", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.app.created", "https://www.googleapis.com/auth/calendar.events.freebusy", "https://www.googleapis.com/auth/calendar.events.owned", "https://www.googleapis.com/auth/calendar.events.owned.readonly", "https://www.googleapis.com/auth/calendar.events.public.readonly"]
+    sources: [calendar-events]
+  calendar.freebusy.query:
+    api: www
+    method: POST
+    path: "/calendar/v3/freeBusy"
+    scopes: ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/calendar.events.freebusy", "https://www.googleapis.com/auth/calendar.freebusy"]
+    sources: [calendar-freebusy]
+  webmasters.sites.list:
+    api: www
+    method: GET
+    path: "/webmasters/v3/sites"
+    scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/webmasters"]
+    sources: [webmasters-sites]
+  webmasters.searchanalytics.query:
+    api: www
+    method: POST
+    path: "/webmasters/v3/sites/{siteUrl}/searchAnalytics/query"
+    scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/webmasters"]
+    sources: [webmasters-analytics]
+  webmasters.sitemaps.list:
+    api: www
+    method: GET
+    path: "/webmasters/v3/sites/{siteUrl}/sitemaps"
+    scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/webmasters"]
+    sources: [webmasters-sitemaps-list]
+  webmasters.sitemaps.get:
+    api: www
+    method: GET
+    path: "/webmasters/v3/sites/{siteUrl}/sitemaps/{feedpath}"
+    scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/webmasters"]
+    sources: [webmasters-sitemaps-get]
+  webmasters.sitemaps.submit:
+    api: www
+    method: PUT
+    path: "/webmasters/v3/sites/{siteUrl}/sitemaps/{feedpath}"
+    scopes: ["https://www.googleapis.com/auth/webmasters"]
+    sources: [webmasters-sitemaps-submit]
+  searchconsole.url_inspection.index.inspect:
+    api: searchconsole
+    method: POST
+    path: "/v1/urlInspection/index:inspect"
+    scopes: ["https://www.googleapis.com/auth/webmasters", "https://www.googleapis.com/auth/webmasters.readonly"]
+    sources: [url-inspection]
+  analyticsadmin.account_summaries.list:
+    api: analyticsadmin
+    method: GET
+    path: "/v1beta/accountSummaries"
+    scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/analytics.edit"]
+    sources: [analytics-accounts]
+  analyticsdata.properties.get_metadata:
+    api: analyticsdata
+    method: GET
+    path: "/v1beta/properties/{property}/metadata"
+    scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/analytics"]
+    sources: [analytics-metadata]
+  analyticsdata.properties.run_report:
+    api: analyticsdata
+    method: POST
+    path: "/v1beta/properties/{property}:runReport"
+    scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/analytics"]
+    sources: [analytics-report]
+  analyticsdata.properties.run_realtime_report:
+    api: analyticsdata
+    method: POST
+    path: "/v1beta/properties/{property}:runRealtimeReport"
+    scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/analytics"]
+    sources: [analytics-realtime]
+  sheets.spreadsheets.get:
+    api: sheets
+    method: GET
+    path: "/v4/spreadsheets/{spreadsheetId}"
+    scopes: ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/spreadsheets.readonly"]
+    sources: [sheets-get]
+  sheets.spreadsheets.values.batch_get:
+    api: sheets
+    method: GET
+    path: "/v4/spreadsheets/{spreadsheetId}/values:batchGet"
+    scopes: ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/spreadsheets.readonly"]
+    sources: [sheets-values]

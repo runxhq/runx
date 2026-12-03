@@ -1,0 +1,59 @@
+schema: runx.service.v1
+name: cloudflare
+title: Cloudflare
+sources:
+  discovery: {url: "https://dash.cloudflare.com/.well-known/openid-configuration", checked: 2026-12-03}
+  integrate: {url: "https://developers.cloudflare.com/fundamentals/oauth/integrate-with-cloudflare/", checked: 2026-12-03}
+  oauth-client: {url: "https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/", checked: 2026-12-03}
+  # The source of truth for scope ids, read with an API token.
+  oauth-scopes: {url: "https://api.cloudflare.com/client/v4/oauth/scopes", checked: 2026-12-03}
+  user: {url: "https://developers.cloudflare.com/api/resources/user/methods/get/", checked: 2026-12-03}
+  zone: {url: "https://developers.cloudflare.com/api/resources/zones/methods/get/", checked: 2026-12-03}
+  dns-records-list: {url: "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/", checked: 2026-12-03}
+  dns-records-create: {url: "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/", checked: 2026-12-03}
+apis:
+  rest:
+    origin: "https://api.cloudflare.com"
+    takes: [{type: bearer}]
+    source: user
+identity:
+  url: "https://api.cloudflare.com/client/v4/user"
+  id: result.id
+  login: result.id
+  scopes: [user-details.read]
+  source: user
+authorization:
+  authorize_url: "https://dash.cloudflare.com/oauth2/auth"
+  token_url: "https://dash.cloudflare.com/oauth2/token"
+  revoke: {url: "https://dash.cloudflare.com/oauth2/revoke", protocol: rfc7009}
+  # Cloudflare takes client_secret_basic and client_secret_post from a
+  # server-side app.
+  client_authentication: basic
+  pkce: true
+  scope_parameter: scope
+  scope_separator: " "
+  offline_scopes: [offline_access]
+  # Cloudflare publishes no refresh token lifetime or rotation.
+  grant: {refreshes: true}
+  sources: [discovery, integrate, oauth-client]
+operations:
+  # Each lists the scopes, by Cloudflare's ids, of the permissions its page
+  # accepts that runx's connectors reach for; any one is enough.
+  zones.get:
+    api: rest
+    method: GET
+    path: "/client/v4/zones/{zone_id}"
+    scopes: [zone.read, zone.write, dns.read, dns.write]
+    sources: [zone, oauth-scopes]
+  dns.records.list:
+    api: rest
+    method: GET
+    path: "/client/v4/zones/{zone_id}/dns_records"
+    scopes: [dns.read, dns.write]
+    sources: [dns-records-list, oauth-scopes]
+  dns.records.create:
+    api: rest
+    method: POST
+    path: "/client/v4/zones/{zone_id}/dns_records"
+    scopes: [dns.write]
+    sources: [dns-records-create, oauth-scopes]
