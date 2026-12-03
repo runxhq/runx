@@ -50,6 +50,7 @@ export function indexedCache(build: string): ViewCache {
   let db: Promise<IDBDatabase> | null = null;
   const open = () => (db ??= new Promise((resolve, reject) => {
     const request = indexedDB.open(DB, 2);
+    let blocked = false;
     request.onupgradeneeded = (event) => {
       const store = event.oldVersion < 1
         ? request.result.createObjectStore(STORE, { keyPath: ["scope", "uri"] })
@@ -57,8 +58,28 @@ export function indexedCache(build: string): ViewCache {
       if (event.oldVersion < 1) store.createIndex("scope", "scope");
       if (event.oldVersion < 2) store.createIndex("read", ["scope", "read"]);
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => { db = null; reject(request.error); };
+    request.onblocked = () => {
+      // An older app can hold this upgrade open. Read from runx while it does.
+      blocked = true;
+      db = null;
+      reject(new Error("Another Runx tab is using the view cache."));
+    };
+    request.onsuccess = () => {
+      const connection = request.result;
+      if (blocked) {
+        connection.close();
+        return;
+      }
+      connection.onversionchange = () => {
+        connection.close();
+        db = null;
+      };
+      resolve(connection);
+    };
+    request.onerror = () => {
+      if (!blocked) db = null;
+      reject(request.error);
+    };
   }));
   const done = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error); });
   let pending = new Map<string, Row>(), flushing: number | null = null;
