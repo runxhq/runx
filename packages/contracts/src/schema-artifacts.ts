@@ -11024,7 +11024,7 @@ export const runxSchemaArtifacts = {
       },
       "PurchaseLease": {
         "additionalProperties": false,
-        "description": "One resource a fulfilled purchase bought, held by runx for the purchase's buyer (S10, N11): where it is held and until when, and the digest of the held value, which tells holds apart without showing one.",
+        "description": "One resource a fulfilled purchase bought, held by runx for the purchase's buyer (S10, N11): where it is held and until when, and the digest of what holds the value (on runx.ai, custody's handles to it), which tells holds apart without showing one.",
         "properties": {
           "connector": {
             "minLength": 1,

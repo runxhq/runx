@@ -617,8 +617,9 @@ pub struct PurchaseRead {
 }
 
 /// One resource a fulfilled purchase bought, held by runx for the purchase's
-/// buyer (S10, N11): where it is held and until when, and the digest of the
-/// held value, which tells holds apart without showing one.
+/// buyer (S10, N11): where it is held and until when, and the digest of what
+/// holds the value (on runx.ai, custody's handles to it), which tells holds
+/// apart without showing one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PurchaseLease {

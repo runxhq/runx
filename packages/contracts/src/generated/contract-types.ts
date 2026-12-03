@@ -3345,7 +3345,7 @@ export type PurchaseFailureContract = {
   readonly message: string;
 };
 
-/** One resource a fulfilled purchase bought, held by runx for the purchase's buyer (S10, N11): where it is held and until when, and the digest of the held value, which tells holds apart without showing one. */
+/** One resource a fulfilled purchase bought, held by runx for the purchase's buyer (S10, N11): where it is held and until when, and the digest of what holds the value (on runx.ai, custody's handles to it), which tells holds apart without showing one. */
 export type PurchaseLeaseContract = {
   readonly connector: string;
   readonly credential: string;
