@@ -1,32 +1,35 @@
 use serde::{Deserialize, Serialize};
 
 use super::HostedApiOperationError;
-use super::request::{non_empty, path_identifier, send_json};
+use super::request::{non_empty, send_json};
 use crate::http::{HttpMethod, RuntimeHttpTransport};
 
+/// A sign-in runx.ai started for this terminal (RFC 8628): the code runx polls
+/// with, and the code and page the person confirms it on while signed in to
+/// runx.ai.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct HostedLoginStartResponse {
-    pub status: String,
-    pub session_id: String,
-    pub login_token: String,
-    #[serde(default)]
-    pub authorization_url: Option<String>,
-    #[serde(default)]
-    pub poll_after_ms: Option<u64>,
+pub struct HostedDeviceSignIn {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct HostedLoginCompleteResponse {
-    pub status: String,
-    pub session_id: String,
-    #[serde(default)]
-    pub principal_id: Option<String>,
-    #[serde(default)]
-    pub credential_id: Option<String>,
-    #[serde(default)]
-    pub token: Option<String>,
-    #[serde(default)]
-    pub poll_after_ms: Option<u64>,
+/// Where a device sign-in stands when runx polls it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostedDevicePoll {
+    /// The person allowed it: the key, which runx.ai hands over once.
+    SignedIn(HostedProviderTokenLoginResponse),
+    /// The person hasn't confirmed the code yet.
+    Pending,
+    /// runx polled sooner than it was told to: it waits longer from now on.
+    SlowDown,
+    /// The person denied it on runx.ai.
+    Denied,
+    /// Its time passed, or its key was already taken.
+    Expired,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -46,52 +49,71 @@ struct LoginStartRequest<'a> {
 }
 
 #[derive(Serialize)]
-struct LoginCompleteRequest<'a> {
-    login_token: &'a str,
+struct DeviceStartRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<&'a str>,
 }
 
-pub fn start_hosted_login(
+#[derive(Serialize)]
+struct DevicePollRequest<'a> {
+    device_code: &'a str,
+}
+
+pub fn start_hosted_device_sign_in(
     transport: &impl RuntimeHttpTransport,
     base_url: &str,
-    provider: Option<&str>,
     purpose: Option<&str>,
-) -> Result<HostedLoginStartResponse, HostedApiOperationError> {
-    let body = serde_json::to_string(&LoginStartRequest {
-        provider: non_empty(provider),
+) -> Result<HostedDeviceSignIn, HostedApiOperationError> {
+    let body = serde_json::to_string(&DeviceStartRequest {
         purpose: non_empty(purpose),
     })
-    .map_err(|error| invalid_request("login start request", error))?;
+    .map_err(|error| invalid_request("device sign-in request", error))?;
     send_json(
         transport,
         base_url,
-        "login start",
+        "device sign-in",
         HttpMethod::Post,
-        "/v1/login/sessions",
+        "/v1/login/device",
         None,
         Some(body),
     )
 }
 
-pub fn complete_hosted_login(
+/// One poll of a device sign-in. runx.ai answers a sign-in still waiting, or
+/// ended, as an error with its RFC 8628 code; each is a state here, and any
+/// other refusal stays an error.
+pub fn poll_hosted_device_sign_in(
     transport: &impl RuntimeHttpTransport,
     base_url: &str,
-    session_id: &str,
-    login_token: &str,
-) -> Result<HostedLoginCompleteResponse, HostedApiOperationError> {
-    let body = serde_json::to_string(&LoginCompleteRequest { login_token })
-        .map_err(|error| invalid_request("login completion request", error))?;
-    send_json(
+    device_code: &str,
+) -> Result<HostedDevicePoll, HostedApiOperationError> {
+    let body = serde_json::to_string(&DevicePollRequest { device_code })
+        .map_err(|error| invalid_request("device sign-in poll", error))?;
+    let error = match send_json(
         transport,
         base_url,
-        "login completion",
+        "device sign-in poll",
         HttpMethod::Post,
-        &format!(
-            "/v1/login/sessions/{}/complete",
-            path_identifier("login completion request", "session id", session_id)?
-        ),
+        "/v1/login/device/token",
         None,
         Some(body),
-    )
+    ) {
+        Ok(signed) => return Ok(HostedDevicePoll::SignedIn(signed)),
+        Err(error) => error,
+    };
+    let state = match &error {
+        HostedApiOperationError::Api {
+            status: 400, code, ..
+        } => match code.as_str() {
+            "authorization_pending" => Some(HostedDevicePoll::Pending),
+            "slow_down" => Some(HostedDevicePoll::SlowDown),
+            "access_denied" => Some(HostedDevicePoll::Denied),
+            "expired_token" => Some(HostedDevicePoll::Expired),
+            _ => None,
+        },
+        _ => None,
+    };
+    state.ok_or(error)
 }
 
 pub fn exchange_hosted_provider_token(

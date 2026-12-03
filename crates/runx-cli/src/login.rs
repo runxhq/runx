@@ -10,17 +10,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use runx_runtime::{
-    HostedApiCredentialPurpose, HostedApiOperationError, HostedLoginCompleteResponse,
-    HostedLoginStartResponse, RuntimeHttpError, RuntimeHttpTransport as Transport, WorkspaceEnv,
+    HostedApiCredentialPurpose, HostedApiOperationError, HostedDevicePoll, HostedDeviceSignIn,
+    HostedProviderTokenLoginResponse, RuntimeHttpError, RuntimeHttpTransport as Transport,
+    WorkspaceEnv,
 };
 
 use crate::cli_args::{flag_value, os_arg, split_flag};
 
-const DEFAULT_LOGIN_TIMEOUT_SECONDS: u64 = 180;
+/// How much longer each poll waits once runx.ai says runx polled too soon (RFC 8628 §3.5).
+const SLOW_DOWN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct LoginPlan {
     pub api_base_url: Option<String>,
+    /// The provider that issued a `--token-stdin` token. Signing in on runx.ai,
+    /// the person chooses there.
     pub provider: Option<String>,
     pub purpose: Option<HostedApiCredentialPurpose>,
     /// Sign in with a token from the provider, piped on stdin, instead of
@@ -35,8 +39,8 @@ pub enum LoginCliError {
     UnknownFlag(String),
     TransportInit(RuntimeHttpError),
     Http(HostedApiOperationError),
-    MissingSigninUrl,
-    LoginTimedOut,
+    SignInDenied,
+    SignInExpired,
     MissingToken,
     MissingPrincipal,
     TokenStdinNeedsProvider,
@@ -53,13 +57,11 @@ impl fmt::Display for LoginCliError {
                 write!(formatter, "failed to initialize HTTP transport: {error}")
             }
             Self::Http(error) => write!(formatter, "{error}"),
-            Self::MissingSigninUrl => write!(
+            Self::SignInDenied => write!(formatter, "the sign-in was denied on runx.ai"),
+            Self::SignInExpired => write!(
                 formatter,
-                "public API login response did not include a browser sign-in URL"
+                "the sign-in ended before it was allowed on runx.ai; run runx login again"
             ),
-            Self::LoginTimedOut => {
-                write!(formatter, "public API login timed out before completion")
-            }
             Self::MissingToken => {
                 write!(formatter, "public API login completed without an API token")
             }
@@ -168,6 +170,12 @@ pub fn parse_login_plan(args: &[OsString]) -> Result<LoginPlan, String> {
             _ => return Err(LoginCliError::UnknownFlag(flag.to_owned()).to_string()),
         }
     }
+    if provider.is_some() && !token_stdin {
+        return Err(
+            "--provider names the provider of a --token-stdin token; runx.ai asks how to sign in on its page"
+                .to_owned(),
+        );
+    }
     Ok(LoginPlan {
         api_base_url,
         provider,
@@ -274,95 +282,75 @@ fn run_login_command_with_transport<T: Transport>(
         cwd,
     )?;
     let base_url = environment.base_url();
-    let started = runx_runtime::start_hosted_login(
+    let started = runx_runtime::start_hosted_device_sign_in(
         transport,
         base_url,
-        plan.provider.as_deref(),
         plan.purpose.map(HostedApiCredentialPurpose::as_str),
     )?;
-    let signin_url = started
-        .authorization_url
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(LoginCliError::MissingSigninUrl)?;
-    // The browser challenge is required even when the final result is JSON.
-    // Keep it on stderr so stdout remains a single machine-readable result.
+    // The code to confirm is shown even when the result is JSON. It goes to
+    // stderr so stdout stays a single machine-readable result.
     let _ignored = crate::cli_io::write_stderr(&format!(
-        "Open this URL to sign in to runx:\n{signin_url}\n\nWaiting for public API login...\n"
+        "To sign in, open this page and check it shows {code}:\n{complete}\n\nOr open {page} and enter {code}.\n\nWaiting for you to allow it on runx.ai...\n",
+        code = started.user_code,
+        complete = started.verification_uri_complete,
+        page = started.verification_uri,
     ));
-    let completed = wait_for_login_completion(transport, base_url, &started, &sleep)?;
-    let token = completed
-        .token
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(LoginCliError::MissingToken)?;
-    let principal_id = completed
-        .principal_id
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(LoginCliError::MissingPrincipal)?;
+    let now = Instant::now;
+    let deadline = now() + Duration::from_secs(started.expires_in);
+    let signed = wait_for_device_sign_in(transport, base_url, &started, &sleep, &now, deadline)?;
+    let principal_id = signed.principal_id.as_str();
+    if signed.status != "success" || signed.token.trim().is_empty() {
+        return Err(LoginCliError::MissingToken);
+    }
+    if principal_id.is_empty() {
+        return Err(LoginCliError::MissingPrincipal);
+    }
     runx_runtime::store_authenticated_hosted_environment(
         env,
         cwd,
         plan.purpose.unwrap_or_default(),
         base_url,
         principal_id,
-        token,
+        &signed.token,
     )?;
     render_login_result(
         plan.json,
         &LoginResult {
             status: "success",
             principal_id: principal_id.to_owned(),
-            credential_id: completed.credential_id.unwrap_or_default(),
+            credential_id: signed.credential_id,
         },
     )
 }
 
-fn wait_for_login_completion<T: Transport>(
+// Each poll waits the interval runx.ai named first, as the person needs time to
+// confirm, and none starts at or past the sign-in's end. An in-flight request
+// still owns its own timeout; this never cancels or detaches HTTP work.
+fn wait_for_device_sign_in<T: Transport>(
     transport: &T,
     base_url: &str,
-    started: &HostedLoginStartResponse,
-    sleep: &impl Fn(Duration),
-) -> Result<HostedLoginCompleteResponse, LoginCliError> {
-    let now = Instant::now;
-    let deadline = now() + Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECONDS);
-    wait_for_login_completion_until(transport, base_url, started, sleep, &now, deadline)
-}
-
-// Bound scheduling to a monotonic deadline. An in-flight transport request still
-// owns its request timeout; this helper does not cancel or detach HTTP work.
-fn wait_for_login_completion_until<T: Transport>(
-    transport: &T,
-    base_url: &str,
-    started: &HostedLoginStartResponse,
+    started: &HostedDeviceSignIn,
     sleep: &impl Fn(Duration),
     now: &impl Fn() -> Instant,
     deadline: Instant,
-) -> Result<HostedLoginCompleteResponse, LoginCliError> {
-    let mut poll_after = Duration::from_millis(started.poll_after_ms.unwrap_or(1000));
+) -> Result<HostedProviderTokenLoginResponse, LoginCliError> {
+    let mut interval = Duration::from_secs(started.interval.max(1));
     loop {
-        if now() >= deadline {
-            return Err(LoginCliError::LoginTimedOut);
-        }
-        let completed = runx_runtime::complete_hosted_login(
-            transport,
-            base_url,
-            &started.session_id,
-            &started.login_token,
-        )?;
-        // Preserve the existing treatment of an already-completed request.
-        if completed.status == "success" {
-            return Ok(completed);
-        }
         let remaining = deadline.saturating_duration_since(now());
         if remaining.is_zero() {
-            return Err(LoginCliError::LoginTimedOut);
+            return Err(LoginCliError::SignInExpired);
         }
-        if let Some(next_poll_after) = completed.poll_after_ms {
-            poll_after = Duration::from_millis(next_poll_after);
+        sleep(interval.min(remaining));
+        if now() >= deadline {
+            return Err(LoginCliError::SignInExpired);
         }
-        sleep(poll_after.min(remaining));
+        match runx_runtime::poll_hosted_device_sign_in(transport, base_url, &started.device_code)? {
+            HostedDevicePoll::SignedIn(signed) => return Ok(signed),
+            HostedDevicePoll::Pending => {}
+            HostedDevicePoll::SlowDown => interval += SLOW_DOWN,
+            HostedDevicePoll::Denied => return Err(LoginCliError::SignInDenied),
+            HostedDevicePoll::Expired => return Err(LoginCliError::SignInExpired),
+        }
     }
 }
 

@@ -62,6 +62,16 @@ fn parses_login_plan() -> Result<(), String> {
 }
 
 #[test]
+fn a_provider_goes_only_with_a_piped_token_since_runx_ai_asks_on_its_page() {
+    let result = parse_login_plan(&[
+        OsString::from("login"),
+        OsString::from("--provider"),
+        OsString::from("github"),
+    ]);
+    assert!(matches!(result, Err(message) if message.contains("--token-stdin")));
+}
+
+#[test]
 fn rejects_unknown_login_purpose_before_network_access() {
     let result = parse_login_plan(&[
         OsString::from("login"),
@@ -86,30 +96,25 @@ fn login_exchange_stores_encrypted_public_api_token() -> Result<(), Box<dyn std:
     )?;
     let transport = StubTransport::with_responses(vec![
         HttpResponse::new(
-            201,
+            200,
             serde_json::json!({
-                "status": "pending",
-                "session_id": "login_1",
-                "login_token": "ticket_1",
-                "authorization_url": "https://runx.test/connect/login_1",
-                "poll_after_ms": 0
+                "device_code": "rxd_1",
+                "user_code": "BCDF-GHJK",
+                "verification_uri": "https://connect.runx.test/device",
+                "verification_uri_complete": "https://connect.runx.test/device?user_code=BCDF-GHJK",
+                "expires_in": 600,
+                "interval": 5
             })
             .to_string(),
         ),
         HttpResponse::new(
-            202,
-            serde_json::json!({
-                "status": "pending",
-                "session_id": "login_1",
-                "poll_after_ms": 0
-            })
-            .to_string(),
+            400,
+            serde_json::json!({ "code": "authorization_pending", "error": "Waiting." }).to_string(),
         ),
         HttpResponse::new(
             200,
             serde_json::json!({
                 "status": "success",
-                "session_id": "login_1",
                 "principal_id": "user_1",
                 "credential_id": "cred_1",
                 "token": "rxk_secret"
@@ -120,7 +125,7 @@ fn login_exchange_stores_encrypted_public_api_token() -> Result<(), Box<dyn std:
     let output = run_login_command_with_transport(
         &LoginPlan {
             api_base_url: Some("https://runx.test/".to_owned()),
-            provider: Some("github".to_owned()),
+            provider: None,
             purpose: Some(HostedApiCredentialPurpose::Publish),
             token_stdin: false,
             allow_local_api: false,
@@ -161,24 +166,20 @@ fn login_exchange_stores_encrypted_public_api_token() -> Result<(), Box<dyn std:
     );
 
     let requests = transport.requests.borrow();
-    assert_eq!(requests[0].url, "https://runx.test/v1/login/sessions");
+    assert_eq!(requests[0].url, "https://runx.test/v1/login/device");
     assert_eq!(requests[0].method, HttpMethod::Post);
     assert_eq!(
         request_json_body(&requests[0])?,
-        serde_json::json!({"provider":"github","purpose":"publish"})
+        serde_json::json!({"purpose":"publish"})
     );
-    assert_eq!(
-        requests[1].url,
-        "https://runx.test/v1/login/sessions/login_1/complete"
-    );
-    assert_eq!(
-        request_json_body(&requests[1])?,
-        serde_json::json!({"login_token":"ticket_1"})
-    );
-    assert_eq!(
-        requests[2].url,
-        "https://runx.test/v1/login/sessions/login_1/complete"
-    );
+    for request in &requests[1..] {
+        assert_eq!(request.url, "https://runx.test/v1/login/device/token");
+        assert_eq!(
+            request_json_body(request)?,
+            serde_json::json!({"device_code":"rxd_1"})
+        );
+    }
+    assert_eq!(requests.len(), 3);
     Ok(())
 }
 
@@ -188,14 +189,14 @@ fn login_surfaces_api_error() -> Result<(), String> {
         400,
         serde_json::json!({
             "status": "error",
-            "error": {"code": "login_request_invalid", "detail": "provider must be github"}
+            "error": {"code": "login_request_invalid", "detail": "purpose is default or publish"}
         })
         .to_string(),
     )]);
     let error = match run_login_command_with_transport(
         &LoginPlan {
             api_base_url: Some("https://runx.test/".to_owned()),
-            provider: Some("bad".to_owned()),
+            provider: None,
             purpose: None,
             token_stdin: false,
             allow_local_api: false,

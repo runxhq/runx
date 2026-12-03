@@ -111,13 +111,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         name: "login",
         top_level_usage: &[],
         usage: &[
-            "runx login [--provider name] [--for default|publish] [--token-stdin] [--api-base-url url] [--allow-local-api] [-j|--json]",
+            "runx login [--for default|publish] [--token-stdin --provider name] [--api-base-url url] [--allow-local-api] [-j|--json]",
         ],
         notes: &[],
         options: &[
-            "--provider provider",
             "--for purpose",
-            "--token-stdin        Sign in with a token from --provider, piped on stdin, instead of the browser",
+            "--token-stdin        Sign in with a provider's token, piped on stdin, instead of confirming a code on runx.ai",
+            "--provider provider  The provider that issued the --token-stdin token",
             "--api-base-url url",
             "--allow-local-api",
             "-j, --json",

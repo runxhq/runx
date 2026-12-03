@@ -116,9 +116,10 @@ instead of trusting a client-supplied summary, while keeping local credentials,
 fixtures, source trees, and build trash out of the registry. The local test
 still runs first for fast feedback.
 
-`runx login --for publish` opens the hosted sign-in flow. Add `--provider` and
-`--token-stdin` to sign in with a provider token instead of the browser consent
-step. Both paths store
+`runx login --for publish` shows a code and a runx.ai page. Open the page, sign
+in with GitHub or Google, check it shows the code your terminal shows, and
+allow it. Add `--token-stdin` and `--provider` to sign in with a provider token
+instead. Both paths store
 a purpose-scoped public API token in the encrypted local config at
 `public.publish_api_token`. The token can publish and report skills, but it
 cannot move money, mutate hosted billing state, or operate unrelated hosted
