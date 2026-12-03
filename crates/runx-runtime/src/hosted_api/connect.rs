@@ -50,12 +50,9 @@ pub enum ConnectSession {
     Created { grant: ConnectSessionGrant },
     /// An existing grant already serves the request.
     Unchanged { grant: ConnectSessionGrant },
-    /// Waiting on the account holder, at `authorization_url` when they have
-    /// one to visit.
+    /// Waiting on the account holder.
     Pending {
         session_id: String,
-        #[serde(default)]
-        authorization_url: Option<String>,
         #[serde(default)]
         poll_after_ms: Option<u64>,
         #[serde(default)]

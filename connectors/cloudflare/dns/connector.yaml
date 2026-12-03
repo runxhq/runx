@@ -16,7 +16,6 @@ auth:
       audience: [api.cloudflare.com]
 placements:
   local: {auth: [credentials, delegated]}
-  hosted: {auth: delegated, callers: runtime}
 operations:
   zone.read:
     description: Read the exact Cloudflare zone, its account, and its assigned nameservers.

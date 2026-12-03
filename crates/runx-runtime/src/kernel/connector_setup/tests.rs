@@ -184,12 +184,23 @@ fn options(wait: Duration) -> UseOptions {
     }
 }
 
-fn awaiting_authorization() -> Value {
-    json!({
-        "status": "pending",
-        "session_id": "sess_1",
-        "authorization_url": "https://connect.runx.invalid/authorize/sess_1",
+fn credential_required() -> Value {
+    json!({"status": "credential_required", "session_id": "sess_1"})
+}
+
+fn pending_verification() -> Value {
+    json!({"status": "pending_verification", "session_id": "sess_1", "poll_after_ms": 1})
+}
+
+/// fixture/compute's stored key, as the person enters it.
+fn compute_key(_wanted: &str) -> Result<String, String> {
+    Ok(json!({
+        "region": "us-east-1",
+        "account_id": "123456789012",
+        "access_key_id": "AKIAFIXTURE",
+        "secret_access_key": "fixture-secret",
     })
+    .to_string())
 }
 
 fn pending() -> Value {
@@ -207,52 +218,53 @@ fn grant_of(outcome: UseOutcome) -> Result<String, String> {
 }
 
 #[test]
-fn scoped_finish_returns_the_resume_link_and_terminal_consent_result() {
+fn scoped_finish_returns_the_wait_and_the_session_end() {
     use super::{ConnectEnd, FinishConnect};
 
-    let chat = fixture_scope().connector("fixture/chat").unwrap();
-    let mut awaiting = awaiting_authorization();
-    awaiting["expires_at"] = json!("2026-11-24T00:10:00Z");
+    let compute = fixture_scope().connector("fixture/compute").unwrap();
+    let mut waiting = pending();
+    waiting["expires_at"] = json!("2026-11-24T00:10:00Z");
     let connect = Connect::new(
-        awaiting.clone(),
+        waiting.clone(),
         &[
-            awaiting,
-            json!({"status": "failed", "failure_code": "cancelled"}),
+            waiting,
             json!({"status": "failed", "failure_code": "expired"}),
+            json!({"status": "failed", "error": "the provider refused the key"}),
         ],
     );
     let project = Project::new();
     let setup = project.setup(&connect);
     let options = options(Duration::ZERO);
-    let pending = setup.finish_connect(&chat, "sess_1", &options).unwrap();
+    let pending = setup.finish_connect(&compute, "sess_1", &options).unwrap();
     assert!(
         matches!(pending, FinishConnect::Outcome(UseOutcome::Pending {
-        authorization_url: Some(url), expires_at: Some(expiry), ..
-    }) if url == "https://connect.runx.invalid/authorize/sess_1" && expiry == "2026-11-24T00:10:00Z")
+        authorization_url: None, expires_at: Some(expiry), ..
+    }) if expiry == "2026-11-24T00:10:00Z")
     );
     assert!(matches!(
-        setup.finish_connect(&chat, "sess_1", &options).unwrap(),
-        FinishConnect::Ended(ConnectEnd::Cancelled)
+        setup.finish_connect(&compute, "sess_1", &options).unwrap(),
+        FinishConnect::Ended(ConnectEnd::Expired)
     ));
     assert!(matches!(
-        setup.finish_connect(&chat, "sess_1", &options).unwrap(),
-        FinishConnect::Ended(ConnectEnd::Expired)
+        setup.finish_connect(&compute, "sess_1", &options).unwrap(),
+        FinishConnect::Ended(ConnectEnd::Failed)
     ));
     assert!(project.instances.list().unwrap().is_empty());
 }
 
 #[test]
-fn a_hosted_grant_binds_once_the_account_holder_authorizes() {
-    let chat = fixture_scope().connector("fixture/chat").unwrap();
-    let connect = Connect::new(awaiting_authorization(), &[pending()]);
-    let created = connect.issue("grant_chat_1", &chat);
+fn a_hosted_grant_binds_once_its_key_is_verified() {
+    let compute = fixture_scope().connector("fixture/compute").unwrap();
+    let connect = Connect::new(credential_required(), &[pending_verification()]);
+    let created = connect.issue("grant_compute_1", &compute);
     connect.statuses.lock().unwrap().push_back(created);
     let project = Project::new();
 
     let outcome = project
         .setup(&connect)
+        .reading_secrets(&compute_key)
         .use_connector(
-            &chat,
+            &compute,
             UseRequest::Hosted {
                 target: None,
                 secret: None,
@@ -261,10 +273,10 @@ fn a_hosted_grant_binds_once_the_account_holder_authorizes() {
         )
         .unwrap();
 
-    assert_eq!(grant_of(outcome).unwrap(), "grant_chat_1");
+    assert_eq!(grant_of(outcome).unwrap(), "grant_compute_1");
     // A new grant asks for every scope the connector's operations declare.
     let started = connect.sent("/v1/connect/sessions");
-    let mut declared = chat
+    let mut declared = compute
         .manifest
         .operations
         .values()
@@ -279,26 +291,27 @@ fn a_hosted_grant_binds_once_the_account_holder_authorizes() {
     declared.dedup();
     assert_eq!(
         started[0]["connector_binding"],
-        serde_json::to_value(chat.binding()).unwrap(),
+        serde_json::to_value(compute.binding()).unwrap(),
         "Connect is asked for the exact connector the kernel loaded"
     );
     assert!(started[0].get("provider").is_none());
     assert_eq!(started[0]["scopes"], json!(declared));
-    assert_eq!(connect.sent("/v1/connect/sessions/sess_1").len(), 2);
+    assert_eq!(connect.sent("/v1/connect/sessions/sess_1").len(), 1);
 }
 
 #[test]
-fn an_unauthorized_grant_names_the_command_that_finishes_it() -> Result<(), String> {
-    let chat = fixture_scope().connector("fixture/chat").unwrap();
-    let connect = Connect::new(awaiting_authorization(), &[]);
+fn an_unverified_grant_names_the_command_that_finishes_it() -> Result<(), String> {
+    let compute = fixture_scope().connector("fixture/compute").unwrap();
+    let connect = Connect::new(credential_required(), &[pending_verification()]);
     let project = Project::new();
 
     let outcome = project
         .setup(&connect)
+        .reading_secrets(&compute_key)
         .use_connector(
-            &chat,
+            &compute,
             UseRequest::Hosted {
-                target: Some("C0123"),
+                target: Some("objects://media"),
                 secret: None,
             },
             &options(Duration::ZERO),
@@ -311,68 +324,29 @@ fn an_unauthorized_grant_names_the_command_that_finishes_it() -> Result<(), Stri
         ..
     } = outcome
     else {
-        return Err("a grant not yet authorized must be pending".to_owned());
+        return Err("a grant not yet verified must be pending".to_owned());
     };
     assert_eq!(session_id, "sess_1");
-    assert_eq!(
-        authorization_url.as_deref(),
-        Some("https://connect.runx.invalid/authorize/sess_1")
-    );
-    assert_eq!(finish, "runx connector use fixture/chat sess_1");
+    assert_eq!(authorization_url, None);
+    assert_eq!(finish, "runx connector use fixture/compute sess_1");
     // The target goes as one locator; Connect reads it per provider.
     let started = connect.sent("/v1/connect/sessions");
-    assert_eq!(started[0]["target_locator"], "C0123");
+    assert_eq!(started[0]["target_locator"], "objects://media");
     assert!(started[0].get("target_repo").is_none());
 
-    // Once authorized, the printed command binds the grant the session made.
-    let created = connect.issue("grant_chat_1", &chat);
+    // Once verified, the printed command binds the grant the session made.
+    let created = connect.issue("grant_compute_1", &compute);
     connect.statuses.lock().unwrap().push_back(created);
     let finished = project
         .setup(&connect)
         .use_connector(
-            &chat,
+            &compute,
             UseRequest::Existing("sess_1"),
             &options(Duration::ZERO),
         )
         .unwrap();
-    assert_eq!(grant_of(finished)?, "grant_chat_1");
+    assert_eq!(grant_of(finished)?, "grant_compute_1");
     Ok(())
-}
-
-#[test]
-fn a_new_grant_shows_its_link_once_before_it_waits() {
-    let chat = fixture_scope().connector("fixture/chat").unwrap();
-    let connect = Connect::new(awaiting_authorization(), &[pending(), pending()]);
-    let created = connect.issue("grant_chat_1", &chat);
-    connect.statuses.lock().unwrap().push_back(created);
-    let project = Project::new();
-    let shown = std::cell::RefCell::new(Vec::new());
-    let show = |connector: &str, url: &str| {
-        // The person is shown the link before anything waits on them: no
-        // status has been asked for, and nothing is bound.
-        assert!(connect.sent("/v1/connect/sessions/sess_1").is_empty());
-        assert!(project.instances.list().unwrap().is_empty());
-        shown.borrow_mut().push(format!("{connector} {url}"));
-    };
-
-    let outcome = project
-        .setup(&connect)
-        .showing_links(&show)
-        .use_connector(
-            &chat,
-            UseRequest::Hosted {
-                target: None,
-                secret: None,
-            },
-            &options(super::HOSTED_GRANT_WAIT),
-        )
-        .unwrap();
-
-    assert_eq!(grant_of(outcome).unwrap(), "grant_chat_1");
-    assert_eq!(
-        *shown.borrow(),
-        vec!["fixture/chat https://connect.runx.invalid/authorize/sess_1".to_owned()]
-    );
 }
 
 #[test]
@@ -545,10 +519,7 @@ fn a_connector_whose_credential_only_connect_leases_takes_its_hosted_placement()
 #[test]
 fn a_connect_session_waiting_for_a_credential_names_the_form_that_sends_one() {
     let compute = fixture_scope().connector("fixture/compute").unwrap();
-    let connect = Connect::new(
-        awaiting_authorization(),
-        &[json!({"status": "credential_required", "session_id": "sess_1"})],
-    );
+    let connect = Connect::new(pending(), &[credential_required()]);
     let project = Project::new();
 
     let refused = project
@@ -576,17 +547,20 @@ fn a_connect_session_waiting_for_a_credential_names_the_form_that_sends_one() {
 
 #[test]
 fn a_failed_connect_session_is_refused_with_its_reason() {
-    let chat = fixture_scope().connector("fixture/chat").unwrap();
+    let compute = fixture_scope().connector("fixture/compute").unwrap();
     let connect = Connect::new(
-        awaiting_authorization(),
-        &[json!({"status": "failed", "session_id": "sess_1", "error": "access denied"})],
+        credential_required(),
+        &[
+            json!({"status": "failed", "session_id": "sess_1", "error": "the provider refused the key"}),
+        ],
     );
     let project = Project::new();
 
     let refused = project
         .setup(&connect)
+        .reading_secrets(&compute_key)
         .use_connector(
-            &chat,
+            &compute,
             UseRequest::Hosted {
                 target: None,
                 secret: None,
@@ -598,7 +572,7 @@ fn a_failed_connect_session_is_refused_with_its_reason() {
 
     assert_eq!(
         refused,
-        "runx Connect could not grant fixture/chat: access denied"
+        "runx Connect could not grant fixture/compute: the provider refused the key"
     );
     assert!(project.instances.list().unwrap().is_empty());
 }
@@ -876,11 +850,11 @@ fn a_hosted_credential_is_seeded_from_one_secret_holding_every_field() {
 }
 
 #[test]
-fn a_secret_cannot_seed_a_delegated_sign_in() {
+fn a_delegated_hosted_placement_sends_nothing_and_names_its_connection() {
+    // A published revision may still declare one; runx.ai holds no connected account.
     let forge = fixture_scope().connector("fixture/forge").unwrap();
-    let connect = Connect::new(awaiting_authorization(), &[]);
+    let connect = Connect::new(credential_required(), &[]);
     let project = Project::new();
-    let name = SecretName::new("forge").unwrap();
 
     let refused = project
         .setup(&connect)
@@ -888,7 +862,7 @@ fn a_secret_cannot_seed_a_delegated_sign_in() {
             &forge,
             UseRequest::Hosted {
                 target: None,
-                secret: Some(&name),
+                secret: None,
             },
             &options(Duration::ZERO),
         )
@@ -896,7 +870,7 @@ fn a_secret_cannot_seed_a_delegated_sign_in() {
         .unwrap();
 
     assert!(
-        refused.contains("--secret seeds only a hosted credential"),
+        refused.contains("runx connector use fixture/forge --connect"),
         "{refused}"
     );
     assert!(connect.sent("/v1/connect/sessions").is_empty());

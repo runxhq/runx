@@ -186,11 +186,10 @@ runx connector use github --session --scope repo.read
 # command that finishes it. See Connections.
 runx connector use google/gmail --connect
 
-# A new runx Connect grant: prints the authorization link, waits up to two
-# minutes, and binds the grant. If it is not authorized yet, use prints the
-# command that finishes it. With --json it returns at once with the link and
-# that command, for a program to hand on.
-runx connector use github --hosted --scope repo.read --target acme/app
+# A new runx Connect grant on a stored key: the key goes to runx.ai's custody,
+# use waits up to two minutes for the provider to verify it, and binds the
+# grant. If it isn't verified yet, use prints the command that finishes it.
+runx connector use apollo --hosted
 ```
 
 With nothing named, `runx connector use <connector>` takes the one available

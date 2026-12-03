@@ -338,8 +338,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
         if (mounted.current) {
           setPending(undefined);
           setWaitingForProvider(false);
-          setFailure({ cancelled: "Authorization was cancelled. Connect again when you’re ready.",
-            expired: "The authorization link expired. Connect again for a new link.",
+          setFailure({ expired: "The authorization link expired. Connect again for a new link.",
             failed: "runx couldn’t verify the connection. Review the permissions and connect again." }[done.connection.reason]);
         }
       } else if (done.connection?.status === "entry_opened") {

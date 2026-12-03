@@ -3,24 +3,27 @@ name: fixture/records
 title: Fixture Records
 description: A hosted fixture connector the CLI journeys reach through a loopback Connect.
 auth:
-  delegated: {principal: {url: "https://records.fixture.invalid/userinfo", id: sub, login: sub}}
+  credentials:
+    api_key:
+      kind: api_key
+      fields:
+        - {name: api_key, label: Records API key}
+      delivery: {env: RECORDS_API_KEY}
+      audience: [records.fixture.invalid]
 placements:
-  hosted:
-    auth: delegated
+  hosted: {auth: credential, credential: api_key}
 operations:
   records.list:
-    description: List the records the connected account can read.
+    description: List the records the key can read.
     verb: read
     scopes: [records.read]
     target:
       template: "fixture-records://records"
     result_fields: [records]
-    provider_scopes: ["records.readonly"]
   records.summary:
-    description: Summarize the records the connected account can read.
+    description: Summarize the records the key can read.
     verb: read
     scopes: [records.summary.read]
     target:
       template: "fixture-records://summary"
     result_fields: [summary]
-    provider_scopes: ["records.readonly"]

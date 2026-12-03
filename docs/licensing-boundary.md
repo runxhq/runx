@@ -48,9 +48,10 @@ generated schemas.
 
 ## Private Home
 
-Hosted OAuth, provider gateway routing, credential custody, authoritative grant
-resolution, issuance, and revocation live in `../cloud/packages/auth` and the
-cloud/API wiring that depends on it. Public OSS documentation may describe the
+runx.ai's OAuth apps for a runx's connections, credential custody,
+authoritative grant resolution, issuance, and revocation live in Cloud
+(`../cloud/packages/auth`, `../cloud/packages/api/src/connections`) and the API
+wiring that depends on them. Public OSS documentation may describe the
 provider-neutral client contract but not private provider implementation
 details.
 

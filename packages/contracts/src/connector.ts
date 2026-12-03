@@ -100,8 +100,8 @@ export function isRuntimeCapabilityConnector(name: string): boolean {
  * `ConnectorManifest::implements` decides it, against the same shared cases
  * (`fixtures/contracts/connector-placement.json`). The local placement runs
  * any implementation, and an operation with none is unavailable there. The
- * hosted placement runs an `http` implementation through the provider
- * gateway, and one the connector leaves to the host through a private
+ * hosted placement sends an `http` implementation's declared requests
+ * itself, and runs one the connector leaves to the host through a private
  * driver, never a process, an MCP tool or the runtime's own capabilities;
  * under delegated auth only an operation naming the provider's scopes it
  * needs can run, since the grant asks for them.
@@ -120,8 +120,8 @@ export function connectorImplements(
 }
 
 /**
- * The declared requests the hosted placement sends through the provider
- * gateway, when it runs the operation and the implementation is `http`.
+ * The declared requests the hosted placement sends, when it runs the
+ * operation and the implementation is `http`.
  */
 export function hostedHttp(
   connector: Pick<ConnectorManifestContract, "placements">,

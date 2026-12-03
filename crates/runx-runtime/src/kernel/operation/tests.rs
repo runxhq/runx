@@ -1551,19 +1551,24 @@ fn a_grant_bound_to_another_revision_or_none_is_never_confirmed() {
 #[test]
 fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call()
 -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::new(&["channel.post"]);
+    // A stored key's grant: only its material can become unusable.
+    let fixture = Fixture::for_connector("fixture/compute", &["jobs.execute"]);
     for grant in fixture.provider.grants.lock().unwrap().iter_mut() {
         grant["credential_material_bound"] = serde_json::json!(false);
     }
     let authority = crate::RunAuthority {
         grants: BTreeMap::from([(
-            runx_contracts::connector::ConnectorName::new("fixture/chat").unwrap(),
+            runx_contracts::connector::ConnectorName::new("fixture/compute").unwrap(),
             "grant_chat".into(),
         )]),
         ..Default::default()
     };
+    let call: JsonObject = serde_json::from_value(serde_json::json!({
+        "inputs": {"target": "objects://media/interview.mp3"},
+        "idempotency_key": "job-1",
+    }))?;
     let error = fixture
-        .admit_as("post", &post("hi"), Some(&authority))
+        .admit_as("job", &call, Some(&authority))
         .expect_err("unusable material");
     let RuntimeEffectError::Setup { readiness } = error else {
         return Err(format!("expected a setup wait, got {error:?}").into());

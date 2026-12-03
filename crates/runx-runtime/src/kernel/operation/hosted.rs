@@ -1,5 +1,5 @@
 //! The hosted placement: runx Connect holds the grant. It sends a declared
-//! operation's requests through the provider gateway, and runs any other
+//! operation's requests under the grant's credential, and runs any other
 //! operation through a private driver. The kernel authenticates once per
 //! process and environment, reads grant evidence from the principal's grant
 //! listing, and sends every call with the digests it admitted.
@@ -286,7 +286,7 @@ impl HostedClient {
 
 /// A hosted operation's declared requests, sent through runx Connect. The
 /// route renders each from its own copy of the declaration and presents the
-/// grant's credential through the provider gateway, so the kernel drives the
+/// grant's credential itself, so the kernel drives the
 /// same exchange, checks and custody on both placements.
 pub(crate) struct Gateway<'a> {
     pub connector_binding: &'a ConnectorBinding,

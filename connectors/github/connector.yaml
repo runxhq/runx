@@ -25,8 +25,6 @@ references:
   - {kind: comment, locator: "github://[^/]+/[^/]+/issues/comments/[1-9][0-9]*"}
   - {kind: repository, locator: "github://[^/]+/[^/]+"}
 placements:
-  hosted:
-    auth: delegated
   local:
     auth: [session, credentials, delegated]
 operations:

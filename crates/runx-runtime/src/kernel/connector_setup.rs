@@ -117,11 +117,10 @@ pub enum UseOutcome {
     },
 }
 
-/// The provider consent session for a scoped setup action has ended.
+/// The Connect session for a scoped setup action has ended.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectEnd {
-    Cancelled,
     Expired,
     Failed,
 }
@@ -293,7 +292,14 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
             }
         }
     }
-    if let Some(hosted) = &manifest.placements.hosted {
+    // A delegated hosted placement, which a published revision may still
+    // declare, opens nothing: a connected account is made with `--connect`.
+    if let Some(hosted) = manifest
+        .placements
+        .hosted
+        .as_ref()
+        .filter(|hosted| hosted.auth == HostedAuth::Credential)
+    {
         forms.push(SetupForm {
             command: format!("{use_} --hosted"),
             choice: ConnectorSetupChoice::BeginConnect {
@@ -980,7 +986,6 @@ impl<'a> ConnectorSetup<'a> {
             ConnectSession::Failed { failure_code, .. } => {
                 let reason = match failure_code.as_deref() {
                     Some("expired") => ConnectEnd::Expired,
-                    Some("cancelled") => ConnectEnd::Cancelled,
                     _ => ConnectEnd::Failed,
                 };
                 Ok(FinishConnect::Ended(reason))
@@ -1009,17 +1014,15 @@ impl<'a> ConnectorSetup<'a> {
             .hosted
             .as_ref()
             .ok_or_else(|| format!("{} has no hosted placement", connector.name))?;
-        let credentials = match (hosted.auth, &hosted.credential) {
-            (HostedAuth::Delegated, _) if secret.is_some() => {
+        let credential = match (hosted.auth, &hosted.credential) {
+            // runx.ai holds no connected account: the person's runx does.
+            (HostedAuth::Delegated, _) => {
                 return Err(format!(
-                    "{} signs in to its provider through Connect; --secret seeds only a hosted credential",
-                    connector.name
+                    "runx.ai holds no connected account; connect {} in your runx with `runx connector use {} --connect`",
+                    connector.name, connector.name
                 ));
             }
-            (HostedAuth::Delegated, _) => None,
-            (HostedAuth::Credential, Some(name)) => {
-                Some(self.credential_fields(connector, name, secret)?)
-            }
+            (HostedAuth::Credential, Some(name)) => name,
             (HostedAuth::Credential, None) => {
                 return Err(format!(
                     "{}'s hosted placement names no credential",
@@ -1027,6 +1030,7 @@ impl<'a> ConnectorSetup<'a> {
                 ));
             }
         };
+        let credentials = self.credential_fields(connector, credential, secret)?;
         let scopes = if options.scopes.is_empty() {
             let mut declared = manifest
                 .operations
@@ -1055,14 +1059,12 @@ impl<'a> ConnectorSetup<'a> {
                 }))
                 .map_err(|error| error.to_string())?,
         )?;
-        if let (ConnectSession::CredentialRequired { session_id }, Some(credentials)) =
-            (&opened, &credentials)
-        {
+        if let ConnectSession::CredentialRequired { session_id } = &opened {
             opened = ConnectSession::from_response(
                 session
                     .connect(HostedConnectAction::SubmitCredentials {
                         session_id,
-                        credentials,
+                        credentials: &credentials,
                     })
                     .map_err(|error| error.to_string())?,
             )?;
@@ -1079,7 +1081,6 @@ impl<'a> ConnectorSetup<'a> {
         options: &UseOptions,
     ) -> Result<UseOutcome, String> {
         let deadline = Instant::now() + options.wait;
-        let mut authorization_url = None;
         let mut expires_at = None;
         loop {
             let (session_id, poll_after_ms) = match current {
@@ -1110,18 +1111,9 @@ impl<'a> ConnectorSetup<'a> {
                 }
                 ConnectSession::Pending {
                     session_id,
-                    authorization_url: url,
                     poll_after_ms,
                     expires_at: expiry,
                 } => {
-                    // Shown once, the moment it is known, so the wait is
-                    // spent with the person holding the link.
-                    if authorization_url.is_none()
-                        && let (Some(url), Some(show)) = (url.as_deref(), self.links)
-                    {
-                        show(connector.name.as_str(), url);
-                    }
-                    authorization_url = url.or(authorization_url);
                     expires_at = expiry.or(expires_at);
                     (session_id, poll_after_ms)
                 }
@@ -1147,7 +1139,7 @@ impl<'a> ConnectorSetup<'a> {
                 return Ok(UseOutcome::Pending {
                     finish: format!("runx connector use {} {session_id}", connector.name),
                     session_id,
-                    authorization_url,
+                    authorization_url: None,
                     poll_after_ms,
                     expires_at,
                 });

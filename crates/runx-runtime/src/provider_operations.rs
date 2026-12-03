@@ -207,7 +207,7 @@ pub(crate) fn invoke_provider_operation<T: Transport + ?Sized>(
 
 /// One declared request of a hosted operation. runx Connect renders it from
 /// its own copy of the declaration, refuses one whose digests differ from
-/// what the caller admitted, and sends it through the provider gateway.
+/// what the caller admitted, and sends it under the grant's credential.
 pub(crate) struct ProviderRequest<'a> {
     pub connector_binding: &'a ConnectorBinding,
     pub authority: ProviderAuthority<'a>,

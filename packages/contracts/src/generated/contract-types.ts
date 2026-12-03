@@ -756,7 +756,7 @@ export type ConnectorOperationContract = {
     readonly readback?: "unavailable";
   };
   readonly idempotency_key_format?: "uuid";
-  /** How the local placement runs it. The hosted placement runs an `http` implementation through the provider gateway, and an operation with no implementation through a private driver. */
+  /** How the local placement runs it. The hosted placement sends an `http` implementation's declared requests itself, and runs an operation with no implementation through a private driver. */
   readonly implementation?: ImplementationContract;
   readonly input_schema?: JsonObject;
   /** What the call does to a lease: takes it from the provider's answer, renews it, or releases it. */

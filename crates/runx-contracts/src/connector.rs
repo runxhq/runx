@@ -144,9 +144,9 @@ pub struct ConnectorManifest {
 impl ConnectorManifest {
     /// Whether a placement implements an operation. The local placement runs
     /// any implementation, and an operation with none is unavailable there.
-    /// The hosted placement runs an `http` implementation through the
-    /// provider gateway, and one the connector leaves to the host through a
-    /// private driver, never a process, an MCP tool or the runtime's own
+    /// The hosted placement sends an `http` implementation's declared
+    /// requests itself, and runs one the connector leaves to the host through
+    /// a private driver, never a process, an MCP tool or the runtime's own
     /// capabilities; under delegated auth only an operation naming the
     /// provider's scopes it needs can run, since the grant asks for them.
     #[must_use]
@@ -162,8 +162,8 @@ impl ConnectorManifest {
         }
     }
 
-    /// The declared requests the hosted placement sends through the provider
-    /// gateway, when it runs the operation and the implementation is `http`.
+    /// The declared requests the hosted placement sends, when it runs the
+    /// operation and the implementation is `http`.
     #[must_use]
     pub fn hosted_http<'a>(
         &self,
@@ -709,9 +709,9 @@ pub struct ConnectorOperation {
     /// The provider's own permissions, needed under delegated auth.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_scopes: Vec<NonEmptyString>,
-    /// How the local placement runs it. The hosted placement runs an `http`
-    /// implementation through the provider gateway, and an operation with no
-    /// implementation through a private driver.
+    /// How the local placement runs it. The hosted placement sends an `http`
+    /// implementation's declared requests itself, and runs an operation with
+    /// no implementation through a private driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<Implementation>,
     /// How its input reads to the person asked to approve it: a kind of

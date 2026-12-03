@@ -3118,7 +3118,7 @@ export const runxSchemaArtifacts = {
           },
           "implementation": {
             "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/Implementation",
-            "description": "How the local placement runs it. The hosted placement runs an `http` implementation through the provider gateway, and an operation with no implementation through a private driver."
+            "description": "How the local placement runs it. The hosted placement sends an `http` implementation's declared requests itself, and runs an operation with no implementation through a private driver."
           },
           "input_schema": {
             "additionalProperties": {},

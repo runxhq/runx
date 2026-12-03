@@ -129,7 +129,7 @@ export type SetupAction =
 export type ConnectionResult =
   | { readonly status: "entry_opened" }
   | { readonly status: "selected"; readonly instance: string }
-  | { readonly status: "ended"; readonly reason: "cancelled" | "expired" | "failed" }
+  | { readonly status: "ended"; readonly reason: "expired" | "failed" }
   | { readonly status: "pending"; readonly session_id: string; readonly authorization_url?: string | null;
       readonly poll_after_ms?: number | null; readonly expires_at?: string | null };
 
