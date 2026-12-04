@@ -350,6 +350,65 @@ function convertOperation(doc, step, scope, where, notes) {
   }
 }
 
+// ---- The store
+
+// 0.11's store kept a stream at a data source, under a resource and an
+// aggregate. 0.12's keeps a package's own streams, a key in each (store.md),
+// so a call names no source. An event was any object, its type read from its
+// `type`; one is now a type and its data, and the data is the whole object,
+// so nothing the event held is lost.
+const STORE_PORTS = {
+  "store/projection.read": { operation: "store/key.inspect", inputs: [] },
+  "store/events.read": { operation: "store/events.read", inputs: ["after_version", "limit"] },
+  "store/events.append": { operation: "store/events.append", inputs: ["expected_version", "event", "observed_at"] },
+};
+// What a 0.11 store result held, read where 0.12's result holds it: the
+// projection's version is the key's, the projection is the result itself,
+// and the version after an append, or after a page, is named for what it is.
+const STORE_RESULT = { "projection.version": "version", projection: "", after_version: "version", next_after_version: "last_version" };
+
+// Ports a method's 0.11 store calls, and every reference in the method to
+// what they answered. Whether anything changed.
+function portStore(method, where, notes) {
+  const ported = [];
+  for (const step of node(method, "steps")?.items ?? []) {
+    if (!isMap(step)) continue;
+    const operation = read(step, "operation");
+    const port = typeof operation === "string" ? STORE_PORTS[operation] : undefined;
+    const inputs = node(step, "inputs");
+    // A 0.12 call names no data source.
+    if (!port || !isMap(inputs) || !has(inputs, "data_source_uri")) continue;
+    const id = read(step, "id");
+    const at = `${where}.steps.${id}`;
+    only(inputs, ["data_source_uri", "resource", "aggregate_id", ...port.inputs], `${at}.inputs`);
+    take(inputs, "data_source_uri");
+    rename(inputs, "resource", "stream");
+    rename(inputs, "aggregate_id", "key");
+    pairOf(step, "operation").value = new Scalar(port.operation);
+    if (take(inputs, "observed_at") !== undefined) notes.push(`${at}.inputs.observed_at removed: the store stamps when it appends`);
+    const event = take(inputs, "event");
+    if (event !== undefined) {
+      const value = plain(event);
+      const type = typeof value === "string" && value.startsWith("$") ? `${value}.type` : value?.type;
+      if (typeof type !== "string") refuse(`${at}.inputs.event declares no type`);
+      inputs.items.push(new Pair(new Scalar("type"), new Scalar(type)), new Pair(new Scalar("data"), event));
+    }
+    notes.push(`${at} is ${port.operation} on the package's own stream ${read(inputs, "stream")}${event === undefined ? "" : ", its event the data under the event's type"}`);
+    ported.push(id);
+  }
+  if (ported.length === 0) return false;
+  const escaped = ported.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const paths = Object.keys(STORE_RESULT).map((key) => key.replace(".", "\\.")).join("|");
+  const answered = new RegExp(`(\\$steps\\.(?:${escaped})\\.provider_operation\\.result)\\.(${paths})(?![A-Za-z0-9_])`, "g");
+  YAML.visit(method, {
+    Scalar(_, scalar) {
+      if (typeof scalar.value !== "string") return;
+      scalar.value = scalar.value.replace(answered, (_, result, held) => (STORE_RESULT[held] ? `${result}.${STORE_RESULT[held]}` : result));
+    },
+  });
+  return true;
+}
+
 // An output with a packet is an artifact. A named emit with no packet becomes
 // a plain output, and `wrap_as` becomes `result_as` with its packet on that output.
 function convertOutputs(doc, step, where) {
@@ -661,6 +720,7 @@ function convertMethod(doc, name, method, context, notes) {
     if (isMap(step) && has(step, "agent")) agents += 1;
     convertStep(doc, step, scope, notes);
   }
+  portStore(method, where, notes);
   if (agents === 0 && (allowance.tools?.length || allowance.operations.length || allowance.skills?.length || allowance.asks === true)) {
     notes.push(`${where} declared what a turn may call but has no agent step, so the allowance governed nothing and is dropped`);
   }
@@ -710,15 +770,23 @@ function settleTestEnv(test, dir, where, notes) {
   if (env === undefined) return false;
   if (!isMap(env)) refuse(`${where}.env is not a map`);
   if (has(env, "RUNX_RECEIPT_DIR")) refuse(`${where}.env.RUNX_RECEIPT_DIR is the runtime's: a test's receipts go where the runtime puts them`);
+  let changed = false;
+  // 0.11's store read its data sources here; a package's streams are its own.
+  if (take(env, "RUNX_DATA_SOURCES") !== undefined) {
+    notes.push(`${where}.env.RUNX_DATA_SOURCES removed: a package's streams are its own, at no data source`);
+    changed = true;
+  }
   const cwd = node(env, "RUNX_CWD");
-  if (cwd === undefined) return false;
-  if (![".", "./"].includes(plain(cwd))) refuse(`${where}.env.RUNX_CWD is ${JSON.stringify(plain(cwd))}: a test runs in the workspace the runtime makes, so where else it runs is written by hand`);
-  const outside = [...new Set(packagePaths(read(test, "inputs"), dir))].filter((file) => file !== "fixtures" && !file.startsWith("fixtures/"));
-  if (outside.length) refuse(`${where} ran in its package's directory and its inputs read ${outside.join(", ")}, which a test's workspace doesn't hold: only fixtures/ is staged`);
-  take(env, "RUNX_CWD");
-  if (env.items.length === 0) take(test, "env");
-  notes.push(`${where}.env.RUNX_CWD removed: the test's workspace holds the fixtures/ it read from its package's directory`);
-  return true;
+  if (cwd !== undefined) {
+    if (![".", "./"].includes(plain(cwd))) refuse(`${where}.env.RUNX_CWD is ${JSON.stringify(plain(cwd))}: a test runs in the workspace the runtime makes, so where else it runs is written by hand`);
+    const outside = [...new Set(packagePaths(read(test, "inputs"), dir))].filter((file) => file !== "fixtures" && !file.startsWith("fixtures/"));
+    if (outside.length) refuse(`${where} ran in its package's directory and its inputs read ${outside.join(", ")}, which a test's workspace doesn't hold: only fixtures/ is staged`);
+    take(env, "RUNX_CWD");
+    notes.push(`${where}.env.RUNX_CWD removed: the test's workspace holds the fixtures/ it read from its package's directory`);
+    changed = true;
+  }
+  if (changed && env.items.length === 0) take(test, "env");
+  return changed;
 }
 
 // A test's expectations read what a step's record held as it was held: in
@@ -1230,6 +1298,7 @@ function settlePackage(dir, doc, runPath, style) {
   // by_size price's pointer.
   let changed = liftCatalog(doc.contents, CATALOG_KEPT);
   for (const method of node(doc.contents, "methods")?.items ?? []) {
+    if (isMap(method.value)) changed = portStore(method.value, `methods.${keyOf(method)}`, notes) || changed;
     for (const step of node(method.value, "steps")?.items ?? []) {
       const calls = isMap(step) ? node(step, "calls") : undefined;
       for (const rule of (isMap(calls) ? node(calls, "load")?.items : undefined) ?? []) changed = loadRuleRegistry(rule) || changed;

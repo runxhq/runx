@@ -832,3 +832,45 @@ methods:
   assert.equal(convert("--write", settled).status, 0);
   assert.deepEqual(snapshot(settled), again);
 });
+
+test("a 0.11 store call is a call on the package's own stream, its event the data under the event's type, and what it answered is read where 0.12 holds it", (t) => {
+  const dir = tree(t, {
+    "SKILL.md": manual("ledger"),
+    "run.yaml": [
+      "version: 0.1.0",
+      "minimum_runx: 0.12.0",
+      "methods:",
+      "  record:",
+      "    steps:",
+      "      - id: read",
+      "        operation: store/projection.read",
+      "        inputs: { data_source_uri: $input.source, resource: accounts, aggregate_id: $input.account }",
+      "      - id: judge",
+      "        agent: judge",
+      "        inputs: { prior: $steps.read.provider_operation.result.projection }",
+      "      - id: append",
+      "        operation: store/events.append",
+      "        inputs:",
+      "          data_source_uri: $input.source",
+      "          resource: accounts",
+      "          aggregate_id: $input.account",
+      "          expected_version: $steps.read.provider_operation.result.projection.version",
+      "          event: $steps.judge.verdict.event",
+      "      - id: settle",
+      "        tool: data.digest",
+      "        inputs: { value: $steps.append.provider_operation.result.after_version }",
+      "",
+    ].join("\n"),
+    "tests/records.yaml": "name: records\nenv:\n  RUNX_DATA_SOURCES: '{}'\nexpect:\n  status: sealed\n",
+  });
+  const { status, out } = convert("--write", dir);
+  assert.equal(status, 0, out);
+  const run = read(dir, "run.yaml");
+  assert.match(run, /operation: store\/key\.inspect\n        inputs: \{stream: accounts, key: \$input\.account\}/);
+  assert.match(run, /prior: \$steps\.read\.provider_operation\.result\}/);
+  assert.match(run, /expected_version: \$steps\.read\.provider_operation\.result\.version\n          type: \$steps\.judge\.verdict\.event\.type\n          data: \$steps\.judge\.verdict\.event\n/);
+  assert.match(run, /value: \$steps\.append\.provider_operation\.result\.version\}/);
+  assert.doesNotMatch(run, /data_source_uri/);
+  assert.equal(read(dir, "tests/records.yaml"), "name: records\nexpect:\n  status: sealed\n");
+  assert.equal(convert("--write", dir).out.includes("0 files changed"), true);
+});
