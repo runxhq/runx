@@ -26,7 +26,8 @@ queries, fetches full pages or writes a research conclusion.
 Choose one concrete information need per query. Include the relevant entity,
 decision and discriminating terms. Prefer direct evidence: official documentation,
 first-party announcements, original reports or research. Use domain restrictions
-when the task requires authoritative sources. Use publication-date bounds for a
+when the task requires authoritative sources. Pass caller-approved hostnames as
+`exclude_domains` when the search must omit those sites. Use publication-date bounds for a
 time-sensitive question, remembering that a publication date is not necessarily
 the event date. Do not add filters that exclude the contrary evidence you need.
 

@@ -1,4 +1,4 @@
-version: "0.1.5"
+version: "0.1.7"
 minimum_runx: 0.12.0
 visibility: public
 category: research
@@ -30,6 +30,18 @@ methods:
         description: Optional exact domain filters for authoritative source discovery.
         minItems: 1
         maxItems: 20
+        uniqueItems: true
+        items:
+          type: string
+          minLength: 1
+          maxLength: 253
+          pattern: ^[a-zA-Z0-9.-]+$
+        optional: true
+      exclude_domains:
+        type: array
+        description: Exact hostnames approved for exclusion from the search.
+        minItems: 1
+        maxItems: 1200
         uniqueItems: true
         items:
           type: string
@@ -69,6 +81,7 @@ methods:
           query: $input.query
           limit: $input.limit
           include_domains: $input.include_domains
+          exclude_domains: $input.exclude_domains
           start_published_at: $input.start_published_at
           end_published_at: $input.end_published_at
       - id: normalize
