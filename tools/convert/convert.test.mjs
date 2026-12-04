@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -145,9 +145,12 @@ runners:
     default: true
     skills: [other, { catalog: { trust: verified } }]
 `,
+    "references/catalog.md": "---\nschema: runx.catalog-presentation.v1\ntitle: Demo\n---\n",
   });
   const { status, out } = convert("--write", dir);
   assert.equal(status, 0, out);
+  assert.equal(read(dir, "references/presentation.md"), "---\nschema: runx.registry-presentation.v1\ntitle: Demo\n---\n");
+  assert.equal(existsSync(path.join(dir, "references/catalog.md")), false);
   const run = read(dir, "run.yaml");
   assert.match(run, /^minimum_runx: 0\.12\.0\nvisibility: public\ncategory: growth\ntags: \[crm\]\nmethods:\n/m);
   assert.match(run, /          load: \[\{registry: \{trust: verified\}\}\]\n/);
@@ -169,8 +172,10 @@ methods:
         calls:
           load: [{ catalog: { trust: verified } }]
 `,
+    "references/catalog.md": "---\nschema: runx.catalog-presentation.v1\ntitle: Demo\n---\n",
   });
   const again = convert("--write", earlier);
+  assert.equal(read(earlier, "references/presentation.md"), "---\nschema: runx.registry-presentation.v1\ntitle: Demo\n---\n");
   assert.equal(again.status, 0, again.out);
   assert.equal(read(earlier, "run.yaml"), `version: "0.1.0"
 minimum_runx: 0.12.0

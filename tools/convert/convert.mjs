@@ -1206,6 +1206,7 @@ function convertPackage(dir) {
   const manual = readFileSync(manualPath, "utf8");
   const sectioned = agentTaskSections(manual, tasks, roles, notes);
   if (sectioned !== manual) files.set(manualPath, sectioned);
+  movePresentation(dir, files, notes);
   convertToolManifests(dir, files, notes);
   return { files, notes, tests: tests.size, graphs: graphPackages.size };
 }
@@ -1214,7 +1215,8 @@ function convertPackage(dir) {
 // it again writes nothing but what a rule above also says in that shape: a
 // test's RUNX_CWD, a worker's limit, a by_size price that still names its
 // input, which the format replaced with a pointer, and run.yaml's catalog
-// block and a load rule's catalog key, which an earlier converter left. Shared inputs are settled
+// block, a load rule's catalog key and references/catalog.md, which an
+// earlier converter left. Shared inputs are settled
 // only from the old shape (settleSharedInputs).
 // A package an earlier converter wrote may still hold run.yaml's `catalog:`
 // block, which is lifted as the old shape's is.
@@ -1251,6 +1253,7 @@ function settlePackage(dir, doc, runPath, style) {
     if (!isMap(testDoc.contents)) refuse(`tests/${entry} is not a map`);
     if (settleTestEnv(testDoc.contents, dir, `tests/${entry}`, notes)) files.set(file, testDoc.toString(styleOf(text)));
   }
+  movePresentation(dir, files, notes);
   convertToolManifests(dir, files, notes);
   return { files, notes, tests, graphs: 0, settled: true };
 }
@@ -1262,6 +1265,21 @@ function workerLimit(tool) {
   if (!has(tool, "module") || !has(tool, "timeout_seconds")) return false;
   rename(tool, "timeout_seconds", "cpu_seconds");
   return true;
+}
+
+// ---- How the registry presents a package
+
+// The file a package presents itself in is references/presentation.md, under
+// runx.registry-presentation.v1; it was references/catalog.md, under
+// runx.catalog-presentation.v1 (surface.md, "The words").
+function movePresentation(dir, files, notes) {
+  const from = path.join(dir, "references", "catalog.md");
+  const to = path.join(dir, "references", "presentation.md");
+  if (!existsSync(from)) return;
+  if (existsSync(to)) refuse("references holds both catalog.md and presentation.md");
+  files.set(to, readFileSync(from, "utf8").replace(/^schema:[ \t]*runx\.catalog-presentation\.v1[ \t]*$/m, "schema: runx.registry-presentation.v1"));
+  files.set(from, null);
+  notes.push("references/catalog.md is references/presentation.md, under runx.registry-presentation.v1");
 }
 
 // ---- Tool manifests a package or connector owns
