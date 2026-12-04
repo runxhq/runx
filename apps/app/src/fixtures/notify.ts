@@ -6,7 +6,7 @@ import type { Source } from "../runx/source.js";
 import { uri, type SettingsView } from "../runx/views.js";
 
 /** A real P-256 public key, so a browser in development can subscribe with it; nothing pushes to it. */
-const PUSH_KEY = "BLs-Tg3T3hV9AWK2t7dcDcY6umtBYSR6Eu31m94AnA7XGci04kQNNvOAosuRPV0-4uIegBjITjjbQStl0J2U4dg";
+const PUSH_KEY = "BLs-Tg3T3hV9AWK2t7dcDcY6umtBYSR6Eu31m94AnA7XGci04kQNNvOAosuRPV0-4uIegBjITjjbQStl0J2U4dg"; // gitleaks:allow: a public key
 
 export function fixtureTeller(source: Source, here: string): Teller {
   let on: Choices = { waits: true, failing: true }, browsers: NotifyView["browsers"] = [];
