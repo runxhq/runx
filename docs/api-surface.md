@@ -27,7 +27,7 @@ Version: `0.12.1`
 
 Typed Node client for the native runx runtime
 
-Version: `0.1.5`
+Version: `0.2.0`
 
 | Import | Types | Runtime |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Version: `0.1.5`
 
 runx machine-facing JSON contracts: doctor, dev, list, receipt, fixture, tool manifest, packet index.
 
-Version: `0.4.6`
+Version: `0.5.0`
 
 | Import | Types | Runtime |
 | --- | --- | --- |
