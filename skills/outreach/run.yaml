@@ -1,10 +1,9 @@
 version: "0.1.0"
 minimum_runx: 0.12.0
 default_method: plan
-catalog:
-  visibility: internal
-  category: growth
-  tags: [outreach, prospecting, research]
+visibility: internal
+category: growth
+tags: [outreach, prospecting, research]
 methods:
   plan:
     description: Propose the next reviewed Outreach stage from a Brand brief, exact current provider state and recipient history.
