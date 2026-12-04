@@ -8,13 +8,13 @@ expect:
       message: hello from test
   receipt:
     schema: runx.receipt.v1
-    body_digest: sha256:dadd04ae6193eccfe277ee68bc8dbc9d36d403fd741cc172c09f0665be933d04
-    receipt_digest: sha256:b0566281cea3e59f7d153fbc872f34a524c2ad1c174dc2e16b89e33627b1928b
+    body_digest: sha256:db9d9fd9edffddd3817f943b444514a155dbe7ea2021d1f67c03d0a1339cb534
+    receipt_digest: sha256:8fd1e7ba732cc53b5dae35a90bf60a6a36a214c6cde7dc60aeccac841f458565
     subject_uri: runx:run:test-echo-skill
     state: sealed
     outcome: completed
     child_receipt_uris:
-      - runx:receipt:sha256:7ee81aefb6caa0d2d329afb1ce8f8dd81fa383d9c90cfaef037730076dda78fd
+      - runx:receipt:sha256:797428c7720fd4416bbc05ffd9dbe2c35fafcceadaf53773fe2df4199e346045
     child_receipt_count: 1
   steps:
     - default

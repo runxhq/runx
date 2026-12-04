@@ -3,16 +3,16 @@ expect:
   status: sealed
   receipt:
     schema: runx.receipt.v1
-    body_digest: sha256:7f13b300b8a786f1e72cb027c7df43ff8378b59379d4c5c11e2a21aa9676a5a3
-    receipt_digest: sha256:8637435eddd1c97ef9b2cdb1c8f720ade08226996cb3f86389be555a02ca6607
+    body_digest: sha256:78b42c1b2e2ffb4d863180f6f91cf7be6f53e1e24339075c2d3ea81cf5e4e69e
+    receipt_digest: sha256:9dba05aef7a8568a8f4bb1809309460a9b2f492a558b2e56a1e1f86fc86b2dfa
     subject_uri: runx:run:test-sequential-workflow
     state: sealed
     outcome: completed
     act_ids: []
     decision_ids: []
     child_receipt_uris:
-      - runx:receipt:sha256:f0424e11250ed41dbc2febec127c12453ee80f1e6224555dde313604447c8e99
-      - runx:receipt:sha256:be24798f52935c7c89b27a2b9a26429ce09baac449af7db7d12402c67e41467c
+      - runx:receipt:sha256:effddbac2fd60d0625ddc4dc2ce3407a067f97a91e6af5fe17f96c78feeefb58
+      - runx:receipt:sha256:7b4742b22f474a869cc52e75e7cd8a8a48cc400b3a9d5a649644bb0c25d17332
     child_receipt_count: 2
   steps:
     - first

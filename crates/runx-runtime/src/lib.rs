@@ -287,7 +287,7 @@ pub const PACKAGE_NAME: &str = env!("CARGO_PKG_NAME");
 /// closure binds it, so a queued or resumed run cannot silently
 /// cross a runtime upgrade while retaining the same closure digest, and every
 /// receipt's issuer states it.
-pub const RUNX_VERSION: &str = "0.12.0";
+pub const RUNX_VERSION: &str = "0.12.1";
 
 pub use services::{persist_canonical_json_artifact, persist_json_artifact, read_json_artifact};
 
