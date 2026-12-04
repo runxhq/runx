@@ -12,8 +12,11 @@ const SLACK: &str = r#"{
   "name": "slack",
   "title": "Slack",
   "description": "Search, read and post messages in Slack workspaces.",
-  "auth": {"delegated": {"principal": {"url": "https://slack.com/api/auth.test", "id": "user_id", "login": "user"}}},
-  "placements": {"hosted": {"auth": "delegated"}},
+  "auth": {
+    "delegated": {"principal": {"url": "https://slack.com/api/auth.test", "id": "user_id", "login": "user"}, "credential": "bot_token"},
+    "credentials": {"bot_token": {"kind": "api_key", "fields": [{"name": "token", "label": "Slack bot token"}], "audience": ["slack.com"]}}
+  },
+  "placements": {"hosted": {"credential": "bot_token"}, "local": {"auth": ["delegated"]}},
   "operations": {
     "channel.post": {
       "description": "Post a message to a channel.",

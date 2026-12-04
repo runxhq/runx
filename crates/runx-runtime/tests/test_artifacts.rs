@@ -23,7 +23,7 @@ auth:
       delivery: {env: ACME_SERVICE_TOKEN}
       audience: [api.example.com]
 placements:
-  hosted: {auth: credential, credential: service_token}
+  hosted: {credential: service_token}
 operations:
   entry.read:
     description: Read one ledger entry.

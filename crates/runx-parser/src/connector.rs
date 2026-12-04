@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use runx_contracts::connector::{
     AmountRule, ApprovalFloor, ConnectorAuth, ConnectorManifest, ConnectorOperation,
-    ControlImplementation, CredentialDeclaration, CredentialName, DelegatedAuth, Digest,
-    HostedAuth, HttpAuth, HttpBodyEncoding, HttpImplementation, HttpMethod, HttpPageCursorLocation,
-    HttpReadback, HttpRequest, Implementation, LocalAuth, McpServer, OperationAccess,
-    OperationLease, OperationName, OperationVerb, Placement, PrincipalRequest, ProviderIdempotency,
+    ControlImplementation, CredentialDeclaration, CredentialName, DelegatedAuth, Digest, HttpAuth,
+    HttpBodyEncoding, HttpImplementation, HttpMethod, HttpPageCursorLocation, HttpReadback,
+    HttpRequest, Implementation, LocalAuth, McpServer, OperationAccess, OperationLease,
+    OperationName, OperationVerb, Placement, PrincipalRequest, ProviderIdempotency,
     ReadbackExpected, ReadbackGuarantee, ReadbackMatch, ReferenceDeclaration, SessionAuth,
     Template, json_pointer_segments, manifest_digest, operation_digest,
 };
@@ -257,34 +257,16 @@ fn validate_auth_and_placements(manifest: &ConnectorManifest, errors: &mut Error
             }
         }
     }
-    if let Some(hosted) = &manifest.placements.hosted {
-        match hosted.auth {
-            HostedAuth::Delegated => {
-                if auth.delegated.is_none() {
-                    errors.push(
-                        "placements.hosted.auth",
-                        "delegated is not declared under auth",
-                    );
-                }
-                if hosted.credential.is_some() {
-                    errors.push(
-                        "placements.hosted.credential",
-                        "delegated placement does not name a stored credential",
-                    );
-                }
-            }
-            HostedAuth::Credential => match &hosted.credential {
-                Some(name) if auth.credentials.contains_key(name) => {}
-                Some(name) => errors.push(
-                    "placements.hosted.credential",
-                    format!("credential {name} is not declared under auth.credentials"),
-                ),
-                None => errors.push(
-                    "placements.hosted.credential",
-                    "credential placement must name the stored credential",
-                ),
-            },
-        }
+    if let Some(hosted) = &manifest.placements.hosted
+        && !auth.credentials.contains_key(&hosted.credential)
+    {
+        errors.push(
+            "placements.hosted.credential",
+            format!(
+                "credential {} is not declared under auth.credentials",
+                hosted.credential
+            ),
+        );
     }
     if let Some(local) = &manifest.placements.local {
         for (index, method) in local.auth.iter().enumerate() {
@@ -434,17 +416,10 @@ fn validate_auth_and_placements(manifest: &ConnectorManifest, errors: &mut Error
             }
         }
     }
-    if auth.delegated.is_some()
-        && manifest
-            .placements
-            .hosted
-            .as_ref()
-            .is_none_or(|hosted| hosted.auth != HostedAuth::Delegated)
-        && !takes_connection(manifest)
-    {
+    if auth.delegated.is_some() && !takes_connection(manifest) {
         errors.push(
             "auth.delegated",
-            "delegated auth needs a delegated hosted placement, or a local one that takes a connection",
+            "delegated auth needs a local placement that takes a connection",
         );
     }
     if let Some(delegated) = &auth.delegated {
@@ -554,7 +529,7 @@ fn credential_recipient(
         .placements
         .hosted
         .as_ref()
-        .is_some_and(|hosted| hosted.credential.as_ref() == Some(credential))
+        .is_some_and(|hosted| hosted.credential == *credential)
     {
         return CredentialRecipient::Network;
     }
@@ -679,10 +654,9 @@ fn validate_token_credential(
     }
 }
 
-/// A delegated grant's principal request goes where its hosted operations
-/// go: over https, to a host one of them declares. Operations a hosted driver
-/// implements declare no hosts here; Connect holds every request under a
-/// delegated grant, this one included, to its provider's host allowlist.
+/// A connection's principal request goes where the operations it serves go:
+/// over https, to a host one of them declares. A connection is the person's
+/// runx's, so those are the local placement's operations.
 fn validate_delegated_principal(
     manifest: &ConnectorManifest,
     principal: &PrincipalRequest,
@@ -691,7 +665,7 @@ fn validate_delegated_principal(
     let declared: BTreeSet<&str> = manifest
         .operations
         .values()
-        .filter(|operation| manifest.implements(operation, Placement::Hosted))
+        .filter(|operation| manifest.implements(operation, Placement::Local))
         .filter_map(|operation| match &operation.implementation {
             Some(Implementation::Http(http)) => Some(http),
             _ => None,
@@ -702,7 +676,7 @@ fn validate_delegated_principal(
         Some(host) if declared.is_empty() || declared.contains(host.as_str()) => {}
         Some(host) => errors.push(
             "auth.delegated.principal.url",
-            format!("host {host} is not one the connector's hosted operations reach"),
+            format!("host {host} is not one the connection's operations reach"),
         ),
         None => errors.push(
             "auth.delegated.principal.url",
@@ -865,25 +839,13 @@ fn validate_operation(
     }
 
     // Under delegated auth an operation names the provider's scopes its
-    // grant asks for: one a connection serves locally, or one the hosted
-    // placement runs, and only such an operation names them; a credential
-    // placement has none.
+    // grant asks for: one a connection serves, in the person's runx. A stored
+    // credential has none.
     if !operation.provider_scopes.is_empty() && !takes_connection(manifest) {
-        match &manifest.placements.hosted {
-            None => errors.push(
-                &format!("{field}.provider_scopes"),
-                "the connector has no hosted placement",
-            ),
-            Some(placement) if placement.auth == HostedAuth::Credential => errors.push(
-                &format!("{field}.provider_scopes"),
-                "credential placement has no provider scopes",
-            ),
-            Some(_) if !manifest.implements(operation, Placement::Hosted) => errors.push(
-                &format!("{field}.provider_scopes"),
-                "the hosted placement runs only an http implementation or a private driver",
-            ),
-            Some(_) => {}
-        }
+        errors.push(
+            &format!("{field}.provider_scopes"),
+            "provider scopes are a connection's, and no local placement of this connector takes one",
+        );
     }
 
     if let Some(cost) = &operation.cost {
@@ -956,39 +918,29 @@ fn validate_operation(
         && manifest.implements(operation, Placement::Hosted)
         && let Implementation::Http(http) = implementation
     {
-        let supported = match placement.auth {
-            HostedAuth::Delegated => {
-                !http.auth.is_empty()
-                    && http
-                        .auth
-                        .values()
-                        .all(|auth| matches!(auth, HttpAuth::Bearer { .. }))
-            }
-            // An operation on a held resource presents the credential the
-            // purchase holds; any other, the placement's own.
-            HostedAuth::Credential => operation
-                .credentials
-                .iter()
-                .find(|name| {
-                    manifest
-                        .auth
-                        .credentials
-                        .get(*name)
-                        .is_some_and(CredentialDeclaration::is_lease)
-                })
-                .or(placement.credential.as_ref())
-                .and_then(|name| http.auth.get(name))
-                .is_some_and(|auth| {
-                    !matches!(
-                        auth,
-                        HttpAuth::Oauth1 | HttpAuth::Url { .. } | HttpAuth::Body { .. }
-                    )
-                }),
-        };
+        // An operation on a held resource presents the credential the
+        // purchase holds; any other, the placement's own.
+        let presented = operation
+            .credentials
+            .iter()
+            .find(|name| {
+                manifest
+                    .auth
+                    .credentials
+                    .get(*name)
+                    .is_some_and(CredentialDeclaration::is_lease)
+            })
+            .unwrap_or(&placement.credential);
+        let supported = http.auth.get(presented).is_some_and(|auth| {
+            !matches!(
+                auth,
+                HttpAuth::Oauth1 | HttpAuth::Url { .. } | HttpAuth::Body { .. }
+            )
+        });
         if !supported {
             errors.push(
                 &format!("{field}.implementation.http.auth"),
-                "hosted delegated requests use bearer auth; stored credentials use bearer, declared header or OAuth2 client credentials auth",
+                "a hosted request presents its stored credential as bearer, a declared header or OAuth2 client credentials",
             );
         }
         if http
@@ -1293,8 +1245,7 @@ fn validate_leases(manifest: &ConnectorManifest, errors: &mut Errors) {
             .placements
             .hosted
             .as_ref()
-            .and_then(|hosted| hosted.credential.as_ref())
-            == Some(name)
+            .is_some_and(|hosted| hosted.credential == *name)
         {
             errors.push(
                 "placements.hosted.credential",

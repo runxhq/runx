@@ -1710,15 +1710,12 @@ export type HoldingContract = {
   readonly since: string;
 };
 
-export type HostedAuthContract = "delegated" | "credential";
-
 export type HostedCallersContract = "public" | "runtime";
 
 export type HostedPlacementContract = {
-  readonly auth: HostedAuthContract;
   readonly callers?: "runtime";
-  /** The stored credential used under credential custody. */
-  readonly credential?: string;
+  /** The stored credential runx.ai holds in custody and presents for each hosted operation. A connected account is never hosted: the person's runx holds it. */
+  readonly credential: string;
 };
 
 /** What one host's turns measured. */

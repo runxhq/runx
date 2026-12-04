@@ -11,7 +11,7 @@ auth:
       delivery: {env: RECORDS_API_KEY}
       audience: [records.fixture.invalid]
 placements:
-  hosted: {auth: credential, credential: api_key}
+  hosted: {credential: api_key}
 operations:
   records.list:
     description: List the records the key can read.

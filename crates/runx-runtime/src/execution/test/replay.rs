@@ -1271,7 +1271,7 @@ auth:
       delivery: {env: ACME_SERVICE_TOKEN}
       audience: [api.example.com]
 placements:
-  hosted: {auth: credential, credential: service_token}
+  hosted: {credential: service_token}
   local: {auth: [credentials]}
 operations:
   entry.read:

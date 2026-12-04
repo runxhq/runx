@@ -473,21 +473,12 @@ pub(crate) fn check_supported(
     };
     let accepted = match instance.placement {
         Placement::Hosted => {
-            let hosted = manifest
+            manifest
                 .placements
                 .hosted
                 .as_ref()
                 .ok_or_else(unsupported_placement)?;
-            matches!(
-                (&instance.authority, hosted.auth),
-                (
-                    InstanceAuthority::HostedGrant { .. },
-                    runx_contracts::connector::HostedAuth::Delegated
-                ) | (
-                    InstanceAuthority::HostedGrant { .. },
-                    runx_contracts::connector::HostedAuth::Credential
-                )
-            )
+            matches!(&instance.authority, InstanceAuthority::HostedGrant { .. })
         }
         Placement::Local => {
             let local = manifest

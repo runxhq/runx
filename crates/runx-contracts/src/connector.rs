@@ -152,18 +152,18 @@ impl ConnectorManifest {
     /// The hosted placement sends an `http` implementation's declared
     /// requests itself, and runs one the connector leaves to the host through
     /// a private driver, never a process, an MCP tool or the runtime's own
-    /// capabilities; under delegated auth only an operation naming the
-    /// provider's scopes it needs can run, since the grant asks for them.
+    /// capabilities.
     #[must_use]
     pub fn implements(&self, operation: &ConnectorOperation, placement: Placement) -> bool {
         match placement {
             Placement::Local => operation.implementation.is_some(),
-            Placement::Hosted => self.placements.hosted.as_ref().is_some_and(|hosted| {
-                matches!(
-                    operation.implementation,
-                    None | Some(Implementation::Http(_))
-                ) && (hosted.auth != HostedAuth::Delegated || !operation.provider_scopes.is_empty())
-            }),
+            Placement::Hosted => {
+                self.placements.hosted.is_some()
+                    && matches!(
+                        operation.implementation,
+                        None | Some(Implementation::Http(_))
+                    )
+            }
         }
     }
 
@@ -532,19 +532,12 @@ impl Placement {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostedPlacement {
-    pub auth: HostedAuth,
-    /// The stored credential used under credential custody.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential: Option<CredentialName>,
+    /// The stored credential runx.ai holds in custody and presents for each
+    /// hosted operation. A connected account is never hosted: the person's
+    /// runx holds it.
+    pub credential: CredentialName,
     #[serde(default, skip_serializing_if = "crate::schema::is_default")]
     pub callers: HostedCallers,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum HostedAuth {
-    Delegated,
-    Credential,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]

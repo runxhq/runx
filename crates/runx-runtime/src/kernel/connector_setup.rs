@@ -17,7 +17,7 @@ use runx_contracts::admission::{
     ConnectorSetupChoice, ConnectorSetupReason, ConnectorSetupRequirement,
 };
 use runx_contracts::connector::{
-    ConnectorOperation, CredentialName, EnvName, HostedAuth, LocalAuth, Placement, SecretName,
+    ConnectorOperation, CredentialName, EnvName, LocalAuth, Placement, SecretName,
 };
 use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject};
 use runx_core::policy::{ConnectorBoundsComparator, FamilySubsetComparator};
@@ -292,23 +292,16 @@ pub fn setup_forms(connector: &LoadedConnector) -> Vec<SetupForm> {
             }
         }
     }
-    // A delegated hosted placement, which a published revision may still
-    // declare, opens nothing: a connected account is made with `--connect`.
-    if let Some(hosted) = manifest
-        .placements
-        .hosted
-        .as_ref()
-        .filter(|hosted| hosted.auth == HostedAuth::Credential)
-    {
+    if let Some(hosted) = manifest.placements.hosted.as_ref() {
         forms.push(SetupForm {
             command: format!("{use_} --hosted"),
             choice: ConnectorSetupChoice::BeginConnect {
-                credential: hosted.credential.clone(),
+                credential: Some(hosted.credential.clone()),
             },
-            variable: hosted
-                .credential
-                .as_ref()
-                .and_then(|name| manifest.auth.credentials.get(name))
+            variable: manifest
+                .auth
+                .credentials
+                .get(&hosted.credential)
                 .and_then(|declaration| declaration.env().cloned()),
             runs: None,
         });
@@ -700,17 +693,10 @@ impl<'a> ConnectorSetup<'a> {
                 }
             }
         }
-        // A delegated grant is the account holder's to authorize; the
-        // operator's own credential goes to Connect only when it has no local
-        // home.
-        let hosted = manifest
-            .placements
-            .hosted
-            .as_ref()
-            .is_some_and(|hosted| match hosted.auth {
-                HostedAuth::Delegated => true,
-                HostedAuth::Credential => !local.contains(&LocalAuth::Credentials),
-            });
+        // The operator's own credential goes to Connect only when it has no
+        // local home.
+        let hosted =
+            manifest.placements.hosted.is_some() && !local.contains(&LocalAuth::Credentials);
         if hosted && self.signed_in()? {
             paths.push(Path::Hosted);
         }
@@ -1014,22 +1000,7 @@ impl<'a> ConnectorSetup<'a> {
             .hosted
             .as_ref()
             .ok_or_else(|| format!("{} has no hosted placement", connector.name))?;
-        let credential = match (hosted.auth, &hosted.credential) {
-            // runx.ai holds no connected account: the person's runx does.
-            (HostedAuth::Delegated, _) => {
-                return Err(format!(
-                    "runx.ai holds no connected account; connect {} in your runx with `runx connector use {} --connect`",
-                    connector.name, connector.name
-                ));
-            }
-            (HostedAuth::Credential, Some(name)) => name,
-            (HostedAuth::Credential, None) => {
-                return Err(format!(
-                    "{}'s hosted placement names no credential",
-                    connector.name
-                ));
-            }
-        };
+        let credential = &hosted.credential;
         let credentials = self.credential_fields(connector, credential, secret)?;
         let scopes = if options.scopes.is_empty() {
             let mut declared = manifest

@@ -975,7 +975,8 @@ fn assert_projected_acknowledgement_recovers(oauth: bool) {
             .as_object_mut()
             .unwrap()
             .shift_remove("delegated");
-        manifest["placements"] = serde_json::json!({"local":{"auth":["credentials"]},"hosted":{"auth":"credential","credential":"token"}});
+        manifest["placements"] =
+            serde_json::json!({"local":{"auth":["credentials"]},"hosted":{"credential":"token"}});
         // A credential placement carries no provider scopes.
         manifest["operations"]["issues.update"]
             .as_object_mut()
@@ -3847,9 +3848,9 @@ fn a_read_or_a_deduplicated_write_resends_and_any_other_write_does_not() {
             "name": "notes",
             "title": "Notes",
             "description": "Write and read notes.",
-            "auth": {"delegated": {"principal": {"url": "https://notes.example/api/me", "id": "id", "login": "login"}}},
+            "auth": {"credentials": {"token": {"kind": "api_key", "fields": [{"name": "token"}], "audience": ["notes.example"]}}},
             "placements": {
-                "hosted": {"auth": "delegated"},
+                "hosted": {"credential": "token"},
                 "local": {"auth": ["none"]}
             },
             "operations": {
@@ -3957,9 +3958,9 @@ fn only_a_free_read_runx_carries_out_is_a_safe_read() {
             "name": "notes",
             "title": "Notes",
             "description": "Read and write notes.",
-            "auth": {"delegated": {"principal": {"url": "https://notes.example/api/me", "id": "id", "login": "login"}}},
+            "auth": {"credentials": {"token": {"kind": "api_key", "fields": [{"name": "token"}], "audience": ["notes.example"]}}},
             "placements": {
-                "hosted": {"auth": "delegated"},
+                "hosted": {"credential": "token"},
                 "local": {"auth": ["none"], "mcp_server": mcp_server}
             },
             "operations": {
@@ -4185,10 +4186,14 @@ name: fixture/credits
 title: Fixture Credits
 description: Spend provider credits on a hosted fixture.
 auth:
-  delegated: {principal: {url: "https://credits.fixture.invalid/me", id: id, login: login}}
+  credentials:
+    token:
+      kind: api_key
+      fields: [{name: token}]
+      audience: [credits.fixture.invalid]
+      delivery: {env: CREDITS_TOKEN}
 placements:
-  hosted:
-    auth: delegated
+  hosted: {credential: token}
 operations:
   credits.spend:
     description: Spend credits on one job.
@@ -4198,7 +4203,6 @@ operations:
       template: {"$argument": "/job"}
     cost: {per: request, source: docs}
     result_fields: [job]
-    provider_scopes: ["credits:write"]
   credits.note:
     description: Note one job.
     verb: write
@@ -4206,7 +4210,6 @@ operations:
     target:
       template: {"$argument": "/job"}
     result_fields: [job]
-    provider_scopes: ["credits:write"]
 "#;
 
 impl Fixture {

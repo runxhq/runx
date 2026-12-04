@@ -19,7 +19,6 @@ auth:
         - mainnet.base.org
 placements:
   hosted:
-    auth: credential
     credential: wallet
 payment:
   x402:

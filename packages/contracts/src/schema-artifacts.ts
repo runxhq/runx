@@ -5957,20 +5957,9 @@ export const runxSchemaArtifacts = {
         "title": "HostStatus",
         "type": "object"
       },
-      "HostedAuth": {
-        "enum": [
-          "delegated",
-          "credential"
-        ],
-        "title": "HostedAuth",
-        "type": "string"
-      },
       "HostedPlacement": {
         "additionalProperties": false,
         "properties": {
-          "auth": {
-            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HostedAuth"
-          },
           "callers": {
             "enum": [
               "runtime"
@@ -5978,14 +5967,14 @@ export const runxSchemaArtifacts = {
             "type": "string"
           },
           "credential": {
-            "description": "The stored credential used under credential custody.",
+            "description": "The stored credential runx.ai holds in custody and presents for each hosted operation. A connected account is never hosted: the person's runx holds it.",
             "maxLength": 64,
             "pattern": "^[a-z][a-z0-9_]{0,63}$",
             "type": "string"
           }
         },
         "required": [
-          "auth"
+          "credential"
         ],
         "title": "HostedPlacement",
         "type": "object"

@@ -3,10 +3,15 @@ name: fixture/chat
 title: Fixture Chat
 description: Post, read and reply in channels of a hosted chat fixture.
 auth:
-  delegated: {principal: {url: "https://chat.fixture.invalid/api/auth.test", id: user_id, login: user}}
+  credentials:
+    token:
+      kind: api_key
+      fields:
+        - {name: token, label: Chat bot token}
+      delivery: {env: CHAT_TOKEN}
+      audience: [chat.fixture.invalid]
 placements:
-  hosted:
-    auth: delegated
+  hosted: {credential: token}
 references:
   - {kind: thread, locator: "chat://[^/]+/[^/]+/[0-9]+\\.[0-9]+"}
 operations:
@@ -23,7 +28,6 @@ operations:
     effect:
       kind: thread
       locator: {"$result": "/message_locator"}
-    provider_scopes: ["chat:write"]
 
   channel.post.read:
     description: Read back one message posted to a channel.
@@ -32,7 +36,6 @@ operations:
     target:
       template: {"$argument": "/conversation_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, message_locator, occurred_at, content_digest]
-    provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
 
   thread.read:
     description: Read one page of messages in a thread.
@@ -41,7 +44,6 @@ operations:
     target:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, thread_locator, messages, next_cursor]
-    provider_scopes: ["channels:history", "groups:history", "im:history", "mpim:history"]
 
   thread.reply:
     description: Reply in a thread.
@@ -50,4 +52,3 @@ operations:
     target:
       template: {"$argument": "/thread_locator"}
     result_fields: [provider, external_tenant_ref, connected_subject_ref, conversation_locator, thread_locator, message_locator, occurred_at, content_digest, idempotency_key]
-    provider_scopes: ["chat:write"]

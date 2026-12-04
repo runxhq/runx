@@ -21,7 +21,7 @@ auth:
 placements:
   local:
     auth: [credentials]
-  hosted: {auth: credential, credential: api_key}
+  hosted: {credential: api_key}
 operations:
   issues.list:
     description: Read one bounded page of issues from the exact selected team; preserves provider continuation metadata.

@@ -17,7 +17,6 @@ auth:
       audience: ["*.compute.fixture.invalid"]
 placements:
   hosted:
-    auth: credential
     credential: access_key
 operations:
   jobs.start:

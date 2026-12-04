@@ -24,8 +24,7 @@ references:
   - {kind: comment, locator: "forge://[^/]+/[^/]+/issues/comments/[1-9][0-9]*"}
   - {kind: repository, locator: "forge://[^/]+/[^/]+"}
 placements:
-  hosted:
-    auth: delegated
+  hosted: {credential: token}
   local:
     auth: [session, credentials, delegated]
 operations:

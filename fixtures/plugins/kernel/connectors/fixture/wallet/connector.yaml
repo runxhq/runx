@@ -14,7 +14,6 @@ auth:
       audience: [wallet.fixture.invalid]
 placements:
   hosted:
-    auth: credential
     credential: wallet
 payment:
   x402:

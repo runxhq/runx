@@ -102,9 +102,7 @@ export function isRuntimeCapabilityConnector(name: string): boolean {
  * any implementation, and an operation with none is unavailable there. The
  * hosted placement sends an `http` implementation's declared requests
  * itself, and runs one the connector leaves to the host through a private
- * driver, never a process, an MCP tool or the runtime's own capabilities;
- * under delegated auth only an operation naming the provider's scopes it
- * needs can run, since the grant asks for them.
+ * driver, never a process, an MCP tool or the runtime's own capabilities.
  */
 export function connectorImplements(
   connector: Pick<ConnectorManifestContract, "placements">,
@@ -113,10 +111,8 @@ export function connectorImplements(
 ): boolean {
   const implementation = operation.implementation;
   if (placement === "local") return implementation !== undefined;
-  const hosted = connector.placements.hosted;
-  if (!hosted) return false;
-  const gatewayOrDriver = implementation === undefined || "http" in implementation;
-  return gatewayOrDriver && (hosted.auth !== "delegated" || (operation.provider_scopes?.length ?? 0) > 0);
+  if (!connector.placements.hosted) return false;
+  return implementation === undefined || "http" in implementation;
 }
 
 /**

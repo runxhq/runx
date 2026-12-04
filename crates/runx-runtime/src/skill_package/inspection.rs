@@ -1395,7 +1395,7 @@ auth:
       delivery: {{env: ACME_SERVICE_TOKEN}}
       audience: [notes.acme.test]
 placements:
-  hosted: {{auth: credential, credential: service_token}}
+  hosted: {{credential: service_token}}
 operations:
   notes.write:
     description: Write one note.
@@ -1505,7 +1505,7 @@ operations:
         fs::write(
             root.join("connectors/acme/notes/connector.yaml"),
             hosted_connector("acme/notes").replace(
-                "  hosted: {auth: credential, credential: service_token}",
+                "  hosted: {credential: service_token}",
                 "  local: {auth: [credentials]}",
             ),
         )?;
@@ -1581,7 +1581,7 @@ operations:
         fs::write(
             root.join("connectors/acme/notes/connector.yaml"),
             hosted_connector("acme/notes").replace(
-                "  hosted: {auth: credential, credential: service_token}",
+                "  hosted: {credential: service_token}",
                 "  local: {auth: [credentials]}",
             ),
         )
@@ -1654,7 +1654,7 @@ operations:
         fs::write(
             root.join("connectors/acme/notes/connector.yaml"),
             hosted_connector("acme/notes").replace(
-                "  hosted: {auth: credential, credential: service_token}",
+                "  hosted: {credential: service_token}",
                 "  local: {auth: [credentials]}",
             ),
         )?;
@@ -1748,7 +1748,7 @@ operations:
         fs::write(
             root.join("connectors/acme/notes/connector.yaml"),
             hosted_connector("acme/notes").replace(
-                "  hosted: {auth: credential, credential: service_token}",
+                "  hosted: {credential: service_token}",
                 "  local: {auth: [credentials]}",
             ),
         )?;

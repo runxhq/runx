@@ -13,7 +13,7 @@ auth:
 placements:
   local:
     auth: [credentials]
-  hosted: {auth: credential, credential: api_key}
+  hosted: {credential: api_key}
 operations:
   auth.inspect:
     description: Inspect API health and whether the exact selected key authenticates; this does not prove account identity, enrichment permissions or credits.

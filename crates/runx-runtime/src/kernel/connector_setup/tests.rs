@@ -850,33 +850,6 @@ fn a_hosted_credential_is_seeded_from_one_secret_holding_every_field() {
 }
 
 #[test]
-fn a_delegated_hosted_placement_sends_nothing_and_names_its_connection() {
-    // A published revision may still declare one; runx.ai holds no connected account.
-    let forge = fixture_scope().connector("fixture/forge").unwrap();
-    let connect = Connect::new(credential_required(), &[]);
-    let project = Project::new();
-
-    let refused = project
-        .setup(&connect)
-        .use_connector(
-            &forge,
-            UseRequest::Hosted {
-                target: None,
-                secret: None,
-            },
-            &options(Duration::ZERO),
-        )
-        .err()
-        .unwrap();
-
-    assert!(
-        refused.contains("runx connector use fixture/forge --connect"),
-        "{refused}"
-    );
-    assert!(connect.sent("/v1/connect/sessions").is_empty());
-}
-
-#[test]
 fn a_secret_that_cannot_be_read_sends_nothing_to_connect() {
     let compute = fixture_scope().connector("fixture/compute").unwrap();
     let connect = Connect::new(

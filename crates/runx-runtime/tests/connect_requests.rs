@@ -26,7 +26,7 @@ auth:
       delivery: {env: ACME_SERVICE_TOKEN}
       audience: [api.example.com]
 placements:
-  hosted: {auth: credential, credential: service_token}
+  hosted: {credential: service_token}
 operations:
   sale.create:
     description: Record one sale for the purchase this run fulfills.
@@ -211,7 +211,7 @@ auth:
       delivery: {env: ACME_SERVICE_TOKEN}
       audience: [api.example.com]
 placements:
-  hosted: {auth: credential, credential: service_token}
+  hosted: {credential: service_token}
 operations:
   sale.create:
     description: Record one sale.

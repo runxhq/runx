@@ -18,7 +18,6 @@ auth:
       audience: ["*.amazonaws.com"]
 placements:
   hosted:
-    auth: credential
     credential: access_key
 operations:
   aws.s3.put:

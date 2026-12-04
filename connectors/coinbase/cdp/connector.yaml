@@ -41,7 +41,6 @@ auth:
       audience: [api.cdp.coinbase.com]
 placements:
   hosted:
-    auth: credential
     credential: api_key
 operations:
   payment.x402.merchant.quote:

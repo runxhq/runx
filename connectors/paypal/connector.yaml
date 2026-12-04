@@ -21,7 +21,6 @@ auth:
         - api-m.sandbox.paypal.com
 placements:
   hosted:
-    auth: credential
     credential: app
   local:
     auth:

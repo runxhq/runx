@@ -22,7 +22,6 @@ auth:
       - api.stripe.com
 placements:
   hosted:
-    auth: credential
     credential: key
   local:
     auth:

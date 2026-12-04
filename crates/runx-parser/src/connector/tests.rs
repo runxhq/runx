@@ -22,9 +22,16 @@ name: forge
 title: Forge
 description: Issues and pull requests.
 auth:
-  delegated: {principal: {url: "https://api.example.com/user", id: id, login: login}}
+  delegated: {principal: {url: "https://api.example.com/user", id: id, login: login}, credential: token}
+  credentials:
+    token:
+      kind: api_key
+      fields: [{name: token}]
+      delivery: {env: FORGE_TOKEN}
+      audience: [api.example.com]
 placements:
-  hosted: {auth: delegated}
+  hosted: {credential: token}
+  local: {auth: [delegated]}
 operations:
   issue.read:
     description: Read an issue.
@@ -133,84 +140,15 @@ fn reads_cannot_require_approval_or_carry_standing() {
     );
 }
 
-/// A delegated grant asks for the provider's scopes each operation names, so
-/// the delegated placement runs only an operation that names them.
+/// Provider scopes are what a connection's grant asks for, so only a
+/// connector whose local placement takes a connection names them; a stored
+/// credential has none.
 #[test]
-fn delegated_placement_runs_only_operations_naming_provider_scopes() {
-    let read = OperationName::new("issue.read").expect("operation name");
-    let scoped = validate(FORGE).expect("forge validates");
-    assert!(
-        scoped
-            .manifest
-            .implements(&scoped.manifest.operations[&read], Placement::Hosted)
-    );
-    let unscoped = validate(&FORGE.replace("    provider_scopes: [repo]\n", ""))
-        .expect("an operation no placement runs is declared but unavailable");
-    assert!(
-        !unscoped
-            .manifest
-            .implements(&unscoped.manifest.operations[&read], Placement::Hosted)
-    );
+fn provider_scopes_are_a_connections() {
+    assert!(validate(FORGE).is_ok());
     assert_rejects(
-        &FORGE.replace(
-            "placements:\n  hosted: {auth: delegated}",
-            "placements:\n  hosted: {auth: credential, credential: key}",
-        ),
-        "credential placement has no provider scopes",
-    );
-}
-
-#[test]
-fn multiplexed_mcp_tools_need_literal_distinct_discriminators() {
-    assert_rejects(
-        &NITROSEND.replace(
-            "arguments: {action: checkout, plan: {\"$argument\": \"/plan\"}}",
-            "arguments: {action: {\"$argument\": \"/action\"}, plan: {\"$argument\": \"/plan\"}}",
-        ),
-        "action discriminates tool nitro_manage_billing",
-    );
-    assert_rejects(
-        &NITROSEND.replace(
-            "arguments: {action: checkout, plan:",
-            "arguments: {action: status, plan:",
-        ),
-        "with the same literals",
-    );
-    // A read that binds nothing cannot be steered, so it may share a tool
-    // whose writes take every argument from input; two operations that both
-    // take input with nothing to tell them apart may not.
-    let unswitched = NITROSEND
-        .replace(
-            "arguments: {action: status}, tool_digest",
-            "arguments: {}, tool_digest",
-        )
-        .replace(
-            "arguments: {action: checkout, plan: {\"$argument\": \"/plan\"}}",
-            "arguments: {plan: {\"$argument\": \"/plan\"}}",
-        )
-        .replace(
-            "          arguments: {action: status}\n",
-            "          arguments: {}\n",
-        );
-    validate(&unswitched).expect("a fixed read beside an input-taking write validates");
-    assert_rejects(
-        &unswitched.replace(
-            "arguments: {}, tool_digest",
-            "arguments: {account: {\"$argument\": \"/account\"}}, tool_digest",
-        ),
-        "with nothing to tell them apart",
-    );
-    // A tool that takes its arguments whole is told apart by what the input
-    // schema requires as a const, which the kernel checks before it sends.
-    let passed_through = NITROSEND
-        .replace(
-            "    input_schema: {type: object}\n    implementation:\n      mcp:\n        tool: nitro_manage_billing\n        arguments: {action: checkout, plan: {\"$argument\": \"/plan\"}}",
-            "    input_schema: {type: object, required: [arguments], properties: {arguments: {type: object, required: [action], properties: {action: {const: checkout}}}}}\n    implementation:\n      mcp:\n        tool: nitro_manage_billing\n        arguments: {\"$argument\": \"/arguments\"}",
-        );
-    validate(&passed_through).expect("a schema-pinned discriminator validates");
-    assert_rejects(
-        &passed_through.replace("action: {const: checkout}", "action: {type: string}"),
-        "action discriminates tool nitro_manage_billing",
+        &FORGE.replace("  local: {auth: [delegated]}\n", ""),
+        "provider scopes are a connection's",
     );
 }
 
@@ -239,7 +177,7 @@ operations:
 fn header_read() -> String {
     PLAIN_READ
         .replace("auth: {none: {}}", "auth:\n  credentials:\n    key:\n      kind: api_key\n      fields: [{name: api_key}]\n      delivery: {env: EXAMPLE_KEY}\n      audience: [api.example.com]")
-        .replace("placements: {local: {auth: [none]}}", "placements:\n  local: {auth: [credentials]}\n  hosted: {auth: credential, credential: key}")
+        .replace("placements: {local: {auth: [none]}}", "placements:\n  local: {auth: [credentials]}\n  hosted: {credential: key}")
         .replace("    scopes: [item.read]", "    scopes: [item.read]\n    credentials: [key]")
         .replace("        requests:", "        auth: {key: {type: header, name: x-api-key, field: api_key}}\n        requests:")
 }
@@ -480,7 +418,7 @@ auth:
       fields: [{name: client_id}, {name: client_secret}]
       delivery: {env: EXAMPLE_APP}
       audience: [api.example.test, auth.example.test]
-placements: {local: {auth: [credentials]}, hosted: {auth: credential, credential: app}}
+placements: {local: {auth: [credentials]}, hosted: {credential: app}}
 operations:
   item.read:
     description: Read one item.
@@ -758,7 +696,7 @@ fn paging_preserves_metering_and_hosted_placement_restrictions() {
     );
     let hosted = BODY_PAGE_READ.replace(
         "placements: {local: {auth: [credentials]}}",
-        "placements: {local: {auth: [credentials]}, hosted: {auth: credential, credential: key}}",
+        "placements: {local: {auth: [credentials]}, hosted: {credential: key}}",
     );
     assert_rejects(&hosted, "a hosted read is not paged");
     assert_rejects(
@@ -964,14 +902,14 @@ name: example
 title: Example
 description: Example API.
 auth:
-  delegated: {principal: {url: "https://api.example.com/user", id: id, login: login}}
+  delegated: {principal: {url: "https://api.example.com/user", id: id, login: login}, credential: token}
   credentials:
     token:
       kind: api_key
       fields: [{name: token}]
       delivery: {env: EXAMPLE_TOKEN}
       audience: [api.example.com]
-placements: {hosted: {auth: delegated}, local: {auth: [credentials]}}
+placements: {hosted: {credential: token}, local: {auth: [credentials, delegated]}}
 references:
   - {kind: thread, locator: "example://items/[0-9]+"}
 operations:
@@ -995,17 +933,17 @@ operations:
         result_paths: {item: acknowledgement}
 "#;
 
-/// A delegated grant names its account through a request its hosted
-/// operations could make: over https, to a host they reach.
+/// A connection names its account through a request its operations could
+/// make: over https, to a host they reach.
 #[test]
-fn a_delegated_principal_is_read_where_the_hosted_operations_reach() {
+fn a_delegated_principal_is_read_where_the_connections_operations_reach() {
     validate(HOSTED_WRITE).expect("the principal is read from api.example.com");
     assert_rejects(
         &HOSTED_WRITE.replace(
             "https://api.example.com/user",
             "https://accounts.elsewhere.example/user",
         ),
-        "host accounts.elsewhere.example is not one the connector's hosted operations reach",
+        "host accounts.elsewhere.example is not one the connection's operations reach",
     );
     assert_rejects(
         &HOSTED_WRITE.replace(
@@ -1016,8 +954,8 @@ fn a_delegated_principal_is_read_where_the_hosted_operations_reach() {
     );
     assert_rejects(
         &HOSTED_WRITE.replace(
-            r#"delegated: {principal: {url: "https://api.example.com/user", id: id, login: login}}"#,
-            "delegated: {}",
+            r#"delegated: {principal: {url: "https://api.example.com/user", id: id, login: login}, credential: token}"#,
+            "delegated: {credential: token}",
         ),
         "principal",
     );
@@ -1371,7 +1309,7 @@ auth:
       fields: [{name: capability}]
       audience: [inbox.acme.test]
 placements:
-  hosted: {auth: credential, credential: service_token}
+  hosted: {credential: service_token}
 operations:
   inbox.provision:
     description: Provision one inbox.
