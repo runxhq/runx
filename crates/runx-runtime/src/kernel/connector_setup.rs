@@ -17,7 +17,7 @@ use runx_contracts::admission::{
     ConnectorSetupChoice, ConnectorSetupReason, ConnectorSetupRequirement,
 };
 use runx_contracts::connector::{
-    ConnectorOperation, CredentialName, EnvName, LocalAuth, Placement, SecretName,
+    ConnectorOperation, CredentialName, EnvName, HostedCallers, LocalAuth, Placement, SecretName,
 };
 use runx_contracts::{ConnectorInstance, InstanceAuthority, JsonObject};
 use runx_core::policy::{ConnectorBoundsComparator, FamilySubsetComparator};
@@ -317,7 +317,16 @@ pub(crate) fn operation_setup(
     reason: ConnectorSetupReason,
 ) -> Option<ConnectorSetupRequirement> {
     let local = connector.manifest.implements(operation, Placement::Local);
-    let hosted = connector.manifest.implements(operation, Placement::Hosted);
+    // A hosted placement only the hosted runtime calls is served by what a
+    // purchase holds: nothing a run's person connects reaches it, so a run
+    // waits on no setup for it.
+    let hosted = connector.manifest.implements(operation, Placement::Hosted)
+        && connector
+            .manifest
+            .placements
+            .hosted
+            .as_ref()
+            .is_some_and(|hosted| hosted.callers == HostedCallers::Public);
     let choices = setup_forms(connector)
         .into_iter()
         .map(|form| form.choice)

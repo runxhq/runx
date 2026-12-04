@@ -1588,6 +1588,50 @@ fn unusable_hosted_material_waits_on_the_same_grant_before_a_provider_call()
 }
 
 #[test]
+fn a_run_with_no_grant_waits_on_a_hosted_setup_only_where_a_person_can_make_one()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Anyone connecting serves a hosted placement any caller reaches, so the
+    // run waits on that. One only the hosted runtime calls is served by what a
+    // purchase holds, so the run is refused rather than left waiting.
+    let call: JsonObject = serde_json::from_value(serde_json::json!({
+        "inputs": {"target": "objects://media/interview.mp3"},
+        "idempotency_key": "job-1",
+    }))?;
+    for runtime_only in [false, true] {
+        let fixture = Fixture::for_connector("fixture/compute", &["jobs.execute"]);
+        if runtime_only {
+            let path = fixture
+                .root
+                .path()
+                .join("connectors/fixture/compute/connector.yaml");
+            let yaml = std::fs::read_to_string(&path)?;
+            let placement = "  hosted:\n    credential: access_key\n";
+            assert!(yaml.contains(placement));
+            std::fs::write(
+                path,
+                yaml.replace(placement, &format!("{placement}    callers: runtime\n")),
+            )?;
+        }
+        // No grant and no instance: as a run whose person never connected it.
+        fixture.provider.grants.lock().unwrap().clear();
+        let instances = Instances::new(KernelStore::for_project(
+            &crate::paths::RunxPaths::resolve(&fixture.env, fixture.root.path()),
+        )?);
+        for record in instances.list()? {
+            instances.revoke(record.instance.instance_id.as_str())?;
+        }
+        let error = fixture.admit_as("job", &call, None).expect_err("no grant");
+        assert_eq!(
+            matches!(error, RuntimeEffectError::Setup { .. }),
+            !runtime_only,
+            "{error:?}"
+        );
+        assert!(sent(&fixture).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_grant_that_lacks_the_scope_refuses_before_anything_is_sent() {
     let fixture = Fixture::new(&["channel.post.read"]);
     let error = fixture
