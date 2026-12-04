@@ -63,7 +63,7 @@ pub use publish_package::{
     RegistryConnectorPackage, RegistryPublishPackage, RegistryPublishPackageError,
     RegistryPublishPackageParts, RegistryPublishPackageRequest, distribution_digest,
     prepare_registry_connector_package, prepare_registry_publish_package,
-    unheld_publish_registry_refs,
+    unheld_publish_registry_refs, unheld_publish_slot_connectors,
 };
 pub(crate) use refs::split_skill_id;
 pub use refs::{ParsedRegistryRef, parse_registry_ref, safe_skill_package_parts};

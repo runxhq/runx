@@ -5236,6 +5236,122 @@ fn a_publish_binds_another_publishers_skill_from_the_registry_it_targets()
     Ok(())
 }
 
+/// A slot names its connectors bare, so one the package's project reaches
+/// nowhere is bound from the registry the package is published to: its
+/// current version, installed, verified, into the publish's own project, and
+/// carried at that exact revision.
+#[test]
+fn a_publish_binds_a_slots_outside_connector_from_the_registry_it_targets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let notes = |name: &str| {
+        format!(
+            r#"schema: runx.connector.v1
+name: {name}
+title: Acme
+description: Write one note to Acme.
+auth:
+  credentials:
+    service_token:
+      kind: api_key
+      fields:
+        - {{name: token, label: Acme service token}}
+      delivery: {{env: ACME_SERVICE_TOKEN}}
+      audience: [notes.acme.test]
+placements:
+  hosted: {{credential: service_token}}
+operations:
+  notes.write:
+    description: Write one note.
+    verb: write
+    scopes: [notes.write]
+    credentials: [service_token]
+    target:
+      template: "acme:notes"
+    guarantees:
+      provider_idempotency: inherent
+      readback: unavailable
+    input_schema:
+      type: object
+      required: [value]
+      additionalProperties: false
+      properties:
+        value: {{type: string}}
+    result_fields: [note]
+    implementation:
+      http:
+        allowed_hosts: [notes.acme.test]
+        auth: {{service_token: {{type: bearer, field: token}}}}
+        requests:
+          - http_method: POST
+            url: https://notes.acme.test/v1/notes
+            headers: {{accept: application/json}}
+            body:
+              value: {{"$argument": "/value"}}
+        result_paths: {{note: acknowledgement.note}}
+"#
+        )
+    };
+    let temp = tempdir()?;
+    let registry = LoopbackRegistry::serve()?;
+    let drafts = temp.path().join("acme/connectors/acme/drafts");
+    fs::create_dir_all(&drafts)?;
+    fs::write(drafts.join("connector.yaml"), notes("acme/drafts"))?;
+    let published = registry.publish_connector(
+        &drafts,
+        "1.0.0",
+        runx_runtime::registry::TrustTier::Community,
+    )?;
+    let root = temp.path().join("chooser");
+    fs::create_dir_all(root.join("connectors/acme/notes"))?;
+    fs::write(
+        root.join("connectors/acme/notes/connector.yaml"),
+        notes("acme/notes"),
+    )?;
+    fs::write(
+        root.join("SKILL.md"),
+        "---\nname: chooser\ndescription: Writes a note where a run chooses.\n---\n# Chooser\n",
+    )?;
+    fs::write(
+        root.join("run.yaml"),
+        "version: \"0.1.0\"\nminimum_runx: 0.12.0\nconnectors:\n  target:\n    choose: $input.target\n    from: [acme/notes, acme/drafts]\nmethods:\n  write:\n    inputs:\n      target:\n        type: string\n    steps:\n      - id: write\n        operation: target/notes.write\n        result:\n          required: [note]\n        idempotency_key: $run.id\n        inputs:\n          value: written\n",
+    )?;
+    let env = registry_env(&registry, temp.path())?;
+    let subject = root.to_string_lossy().into_owned();
+    let request = runx_runtime::registry::RegistryPublishPackageRequest {
+        subject: &subject,
+        env: &env,
+        cwd: temp.path(),
+    };
+    let unheld = runx_runtime::registry::unheld_publish_slot_connectors(request)?;
+    assert_eq!(
+        unheld.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+        ["acme/drafts"]
+    );
+
+    let client = runx_runtime::registry::resolve::registry_client(&registry.url, &env)?;
+    let closure =
+        runx_runtime::registry::materialize_publish_closure(&client, &registry.url, request)?;
+
+    let bound = runx_runtime::registry::RegistryPublishPackageRequest {
+        env: &closure.env,
+        ..request
+    };
+    assert!(runx_runtime::registry::unheld_publish_slot_connectors(bound)?.is_empty());
+    let package = runx_runtime::registry::prepare_registry_publish_package(bound)?.into_parts();
+    let carried = package
+        .metadata
+        .connectors
+        .iter()
+        .find(|connector| connector.connector.as_str() == "acme/drafts")
+        .ok_or("the package carries the slot's outside connector")?;
+    assert_eq!(
+        Some(carried.connector_digest.as_str()),
+        published["connector_digest"].as_str()
+    );
+    assert!(!temp.path().join(".runx/added-connectors").exists());
+    Ok(())
+}
+
 /// What a publish binds is what the registry signed: a record whose files
 /// do not match its envelope is refused before anything is installed.
 #[test]

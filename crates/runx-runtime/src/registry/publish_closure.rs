@@ -3,7 +3,9 @@
 //! is read, as the registry signed it, from the registry the publish
 //! targets, and installed, verified, into a project of this publish's own,
 //! as `runx skill` installs the refs a run names; the package is inspected
-//! again, a level at a time, until every ref it names is held. A version is
+//! again, a level at a time, until every ref it names is held. A connector a
+//! slot lists, which the project reaches nowhere, is the registry's current
+//! version, installed the same way. A version is
 //! read by its record, never acquired, so a publish counts as no install.
 //! A skill-lab candidate's test binds its closure the same way, into
 //! the candidate's own project, from the registry its operator selects.
@@ -11,6 +13,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use runx_contracts::connector::ConnectorName;
+
+use super::connector_install::{
+    ConnectorInstallError, InstallRegistryConnectorOptions, install_registry_connector,
+};
 use super::http::{RegistryClient, RegistryClientError};
 use super::install::{
     InstallCandidate, InstallError, InstallLocalSkillOptions, InstallLocalSkillResult,
@@ -19,6 +26,7 @@ use super::install::{
 use super::keys::{RegistryKeysError, registry_keys};
 use super::publish_package::{
     RegistryPublishPackageError, RegistryPublishPackageRequest, unheld_publish_registry_refs,
+    unheld_publish_slot_connectors,
 };
 use super::refs::parse_registry_ref;
 use super::source_authority::{
@@ -42,6 +50,11 @@ pub enum PublishClosureError {
     Install {
         reference: String,
         source: InstallError,
+    },
+    #[error("installing connector {connector}: {source}")]
+    ConnectorInstall {
+        connector: ConnectorName,
+        source: ConnectorInstallError,
     },
     #[error("{0}")]
     Unresolved(String),
@@ -115,7 +128,7 @@ pub fn install_registry_closure<T: RuntimeHttpTransport>(
     for _ in 0..=MAX_CLOSURE_DEPTH {
         let unheld = unheld_publish_registry_refs(request)?;
         if unheld.is_empty() {
-            return Ok(());
+            return install_slot_connectors(client, registry_url, request);
         }
         for reference in unheld {
             // A package binds an exact closure, so its refs name the canonical
@@ -153,6 +166,46 @@ pub fn install_registry_closure<T: RuntimeHttpTransport>(
     Err(PublishClosureError::Unresolved(format!(
         "the package's registry closure exceeds {MAX_CLOSURE_DEPTH} levels"
     )))
+}
+
+/// Install, verified, the current version `client`'s registry publishes of
+/// each connector a slot of the package lists that its project reaches
+/// nowhere, so the package binds the revision the registry it is published
+/// to serves.
+fn install_slot_connectors<T: RuntimeHttpTransport>(
+    client: &RegistryClient<T>,
+    registry_url: &str,
+    request: RegistryPublishPackageRequest<'_>,
+) -> Result<(), PublishClosureError> {
+    let unheld = unheld_publish_slot_connectors(request)?;
+    if unheld.is_empty() {
+        return Ok(());
+    }
+    let paths = crate::RunxPaths::resolve(request.env, request.cwd);
+    let options = InstallRegistryConnectorOptions {
+        connectors_root: paths.added_connectors(),
+        expected_content_digest: None,
+        registry_keys: registry_keys(request.env, &paths)?,
+        tier_statements: super::tiers::tier_cache(&paths),
+        manifest_source_authority: registry_manifest_source_authority_from_registry_url(
+            registry_url,
+        ),
+    };
+    for connector in unheld {
+        let published = match client.read_connector(&connector, None)? {
+            Some(current) => client.connector_package(&connector, &current.version)?,
+            None => None,
+        }
+        .filter(|published| published.connector == connector)
+        .ok_or_else(|| {
+            PublishClosureError::Unresolved(format!(
+                "a slot lists connector {connector}, which neither the package's project nor the registry it is published to holds"
+            ))
+        })?;
+        install_registry_connector(&published, &options)
+            .map_err(|source| PublishClosureError::ConnectorInstall { connector, source })?;
+    }
+    Ok(())
 }
 
 /// How a signed version record from one registry becomes an installed skill

@@ -8,9 +8,10 @@ mod test;
 pub(crate) use connectors::connector_package;
 pub use connectors::{RegistryConnectorPackage, prepare_registry_connector_package};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use runx_contracts::connector::ConnectorName;
 use thiserror::Error;
 
 use super::{
@@ -146,6 +147,47 @@ pub fn unheld_publish_registry_refs(
     let loaded = load_publish_package(&request)?;
     crate::skill_package::unheld_loaded_registry_refs(&loaded, request.env)
         .map_err(|error| RegistryPublishPackageError::invalid(error.to_string()))
+}
+
+/// The connectors a slot of the package to publish lists that its project
+/// reaches nowhere: no runtime capability, none of its plugin's and no
+/// version added to the project. A slot names its connectors bare, so a
+/// publish installs each of these from the registry it targets, and the
+/// package carries the revision that registry publishes.
+pub fn unheld_publish_slot_connectors(
+    request: RegistryPublishPackageRequest<'_>,
+) -> Result<Vec<ConnectorName>, RegistryPublishPackageError> {
+    use crate::kernel::connectors::{ConnectorRegistryError as Miss, ConnectorScope};
+    let loaded = load_publish_package(&request)?;
+    let closure = crate::skill_package::inspect_loaded_local_closure(&loaded, request.env)
+        .map_err(|error| RegistryPublishPackageError::invalid(error.to_string()))?;
+    let paths = crate::RunxPaths::resolve(request.env, request.cwd);
+    let mut unheld = BTreeSet::new();
+    for root in closure.packages.keys() {
+        let package = crate::load_validated_skill_package(root)?;
+        let scope = ConnectorScope::in_project(&package.package_root, &paths)
+            .map_err(|error| RegistryPublishPackageError::invalid(error.to_string()))?;
+        let listed = package
+            .manifest()
+            .into_iter()
+            .flat_map(|manifest| manifest.connectors.values())
+            .filter(|requirement| requirement.slot())
+            .flat_map(|requirement| &requirement.from);
+        for reference in listed {
+            match scope.connector(reference) {
+                Ok(_) => {}
+                Err(Miss::NotInPlugin { .. } | Miss::NoPlugin { .. }) => {
+                    unheld.insert(ConnectorName::new(reference).ok_or_else(|| {
+                        RegistryPublishPackageError::invalid(format!(
+                            "a slot lists {reference}, which names no connector"
+                        ))
+                    })?);
+                }
+                Err(error) => return Err(RegistryPublishPackageError::invalid(error.to_string())),
+            }
+        }
+    }
+    Ok(unheld.into_iter().collect())
 }
 
 fn load_publish_package(
