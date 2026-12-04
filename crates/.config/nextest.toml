@@ -1,0 +1,6 @@
+# The suite's long poles start first, so none begins as the run ends and
+# carries it past CI's limit (4 Dec 2026: memory_horizon started last and
+# ran 645s past the deadline).
+[[profile.default.overrides]]
+filter = 'test(=memory_horizon::memory_reports_horizon_results) | test(=corpus::acts::every_act_stored_in_flight_reaches_its_provider_as_it_should_and_settles_once)'
+priority = 100

@@ -14,9 +14,10 @@
 //!
 //! The model is a scripted reader unless `RUNX_MEMORY_HORIZON_MODEL` names a
 //! local one: it searches for the question, reads the best match and answers
-//! with its words, so the bar is a deterministic gate on retrieval, at every
-//! size but the largest, which runs on a real model, where the evaluation's
-//! threshold is set. Named
+//! with its words, so the bar is a deterministic gate on retrieval at the
+//! smallest size, and with `RUNX_MEMORY_HORIZON_FULL=1` at every size but the
+//! largest, which runs on a real model, where the evaluation's threshold is
+//! set. Named
 //! `qwen3-8b-32k`, the turns go to a local server through a loopback relay
 //! that counts the replies that only wrote prose. Nothing here reaches a paid
 //! model.
@@ -86,12 +87,16 @@ fn memory_reports_horizon_results() -> TestResult {
     };
     let mut sizes = serde_json::Map::new();
     // The largest size runs on a real model, where the evaluation's threshold
-    // is set; the scripted gate runs the rest on every bar.
+    // is set. The scripted gate runs the smallest on every bar, and the rest
+    // but the largest in a full run: laying down a larger history is the
+    // evaluation's cost, and scale has its own gates.
     let every_size = horizon["sizes"]
         .as_array()
         .ok_or("horizon.json has sizes")?;
-    let run_sizes = if model_name == SCRIPTED {
+    let run_sizes = if model_name == SCRIPTED && full {
         &every_size[..every_size.len().saturating_sub(1)]
+    } else if model_name == SCRIPTED {
+        &every_size[..every_size.len().min(1)]
     } else if full {
         &every_size[..]
     } else {
