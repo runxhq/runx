@@ -62,7 +62,7 @@ export function indexedCache(build: string): ViewCache {
       // An older app can hold this upgrade open. Read from runx while it does.
       blocked = true;
       db = null;
-      reject(new Error("Another Runx tab is using the view cache."));
+      reject(new Error("Another runx tab is using the view cache."));
     };
     request.onsuccess = () => {
       const connection = request.result;
