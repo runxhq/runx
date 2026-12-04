@@ -2,8 +2,8 @@ version: "0.1.0"
 minimum_runx: 0.12.0
 default_method: connect
 connectors:
-  cloudflare/dns: {manifest_digest: 'sha256:9aabd99cc98ff11420a1cfa83939f8609315770b0573ce67556c86daaa82ab90'}
-  public-dns: {manifest_digest: 'sha256:982385fa7e10ea9b1114acced2539179983618c161aa334176fa0ad2c4b5cc1b'}
+  cloudflare/dns: {manifest_digest: 'sha256:ad90b7eef0305a5948a73a3b3c80cf7d118fe98dcf2c75f8392ae828cd5ad64d'}
+  public-dns: {manifest_digest: 'sha256:58ae9f87fae834b5a7c013b2aa2f55f4d4471e2a33d3ca2131283f94081df7f0'}
 visibility: public
 category: ops
 shared_inputs:
