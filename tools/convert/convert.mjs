@@ -1353,7 +1353,8 @@ function convertToolManifests(dir, files, notes) {
 // ---- A connector (plans/0.12/contracts/connector-yaml.md)
 
 const CONNECTOR_ROOT_KEYS = ["schema", "id", "name", "description", "category", "auth", "parameters", "placements", "operations", "references", "pays", "runtime_capability"];
-const CONNECTOR_ROOT_KEYS_012 = ["schema", "name", "title", "description", "category", "auth", "parameters", "placements", "operations", "references", "payment"];
+// `service` names the provider service a connector speaks for (connector.rs).
+const CONNECTOR_ROOT_KEYS_012 = ["schema", "name", "title", "service", "description", "category", "auth", "parameters", "placements", "operations", "references", "payment"];
 const OPERATION_KEYS = ["description", "verb", "scopes", "credentials", "target", "approval", "idempotency_key_format", "guarantees", "amount", "cost", "input_schema", "result_fields", "effect", "implementation", "holds", "hosted"];
 // The authority's own verbs. `delete` stays one, because a grant serving a
 // delete or a revoke is a destructive one; the other kinds of write fold into
