@@ -167,7 +167,11 @@ impl WorkerSession {
             starting.child_mut()?.stderr.take().ok_or_else(|| {
                 worker_error("deterministic JavaScript worker stderr was not piped")
             })?;
-        let (request_tx, request_rx) = mpsc::sync_channel(1);
+        // A worker greets as it starts, not in answer to the hello, so its
+        // first invocation can be queued before the writer has taken the
+        // hello: two requests are ever outstanding at most, since every
+        // later one follows a response to the one before it.
+        let (request_tx, request_rx) = mpsc::sync_channel(2);
         let (response_tx, response_rx) = mpsc::sync_channel(1);
         let stderr = Arc::new(Mutex::new(BoundedStderr::default()));
         let child = starting.take()?;
