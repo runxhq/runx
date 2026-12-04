@@ -36,7 +36,7 @@ approval flow would still apply. This worktree implements Cloudflare.
 Build `runx-cli` and `runx-js-worker` together from this worktree. Run
 `runx test ./skills/domain-connect --json` in an isolated project and runx
 home. The fixture suite uses the real run, approval, connector and receipt
-paths. Its hosted provider responses simulate Connect and Cloudflare.
+paths. Its recorded HTTP exchanges simulate Cloudflare.
 
 ## Qualify on a disposable zone
 
