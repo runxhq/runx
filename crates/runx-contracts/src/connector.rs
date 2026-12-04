@@ -1160,6 +1160,10 @@ pub struct HttpImplementation {
     /// How an answer is decoded; JSON unless declared.
     #[serde(default = "default_decode")]
     pub decode: Vec<DecodeStep>,
+    /// A documented negative result from a single read. An exact status and
+    /// JSON field match returns only the matched fields as evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_on: Option<HttpResultMatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id_path: Option<NonEmptyString>,
     /// Where each result field comes from. An operation with one result
@@ -1170,6 +1174,14 @@ pub struct HttpImplementation {
     /// How the provider says when a rate limit lifts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimit>,
+}
+
+/// The status and literal top-level fields that identify a negative result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HttpResultMatch {
+    pub status: u16,
+    pub fields: JsonObject,
 }
 
 /// How one credential authenticates a request.

@@ -1777,6 +1777,8 @@ export type HttpImplementationContract = {
   readonly rate_limit?: RateLimitContract;
   readonly readbacks?: readonly HttpReadbackContract[];
   readonly requests: readonly HttpRequestContract[];
+  /** A documented negative result from a single read. An exact status and JSON field match returns only the matched fields as evidence. */
+  readonly result_on?: HttpResultMatchContract;
   /** Where each result field comes from. An operation with one result field takes the whole decoded answer unless this says otherwise; validation writes that default in. */
   readonly result_paths?: {
     readonly [key: string]: string;
@@ -1832,6 +1834,12 @@ export type HttpRequestContract = {
   readonly pages?: HttpPagesContract;
   readonly query?: JsonObject;
   readonly url: JsonValue;
+};
+
+/** The status and literal top-level fields that identify a negative result. */
+export type HttpResultMatchContract = {
+  readonly fields: JsonObject;
+  readonly status: number;
 };
 
 export type IdempotencyKeyFormatContract = "runx" | "uuid";

@@ -6179,6 +6179,10 @@ export const runxSchemaArtifacts = {
             "minItems": 1,
             "type": "array"
           },
+          "result_on": {
+            "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/HttpResultMatch",
+            "description": "A documented negative result from a single read. An exact status and JSON field match returns only the matched fields as evidence."
+          },
           "result_paths": {
             "additionalProperties": {
               "minLength": 1,
@@ -6340,6 +6344,26 @@ export const runxSchemaArtifacts = {
           "url"
         ],
         "title": "HttpRequest",
+        "type": "object"
+      },
+      "HttpResultMatch": {
+        "additionalProperties": false,
+        "description": "The status and literal top-level fields that identify a negative result.",
+        "properties": {
+          "fields": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "status": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "fields"
+        ],
+        "title": "HttpResultMatch",
         "type": "object"
       },
       "Implementation": {
