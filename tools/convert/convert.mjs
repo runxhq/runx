@@ -184,7 +184,11 @@ function convertStep(doc, step, scope, notes) {
     const agent = node(step, "agent");
     if (isMap(agent)) {
       only(agent, ["role", "task"], `${where}.agent`);
-      pairOf(step, "agent").value = new Scalar(read(agent, "task"));
+      const task = read(agent, "task");
+      const role = read(agent, "role");
+      if (role !== undefined && scope.roles.has(task) && scope.roles.get(task) !== role) notes.push(`${where}'s task ${task} is given as ${role} here and as ${scope.roles.get(task)} elsewhere: its section names the first`);
+      else if (role !== undefined) scope.roles.set(task, role);
+      pairOf(step, "agent").value = new Scalar(task);
     }
     scope.tasks.add(read(step, "agent"));
     const contextSkills = take(step, "context_skills");
@@ -444,6 +448,27 @@ function convertOffer(doc, offer, where) {
   return offer;
 }
 
+// run.yaml's `catalog:` block is gone in 0.12 (surface.md, "The words"): the
+// fields the registry lists a package by, `visibility`, `category` and `tags`,
+// sit at the top of run.yaml where the block was, and the rest go. Whether
+// the block was there.
+function liftCatalog(root, allowed) {
+  const at = indexOf(root, "catalog");
+  if (at < 0) return false;
+  const catalog = root.items[at].value;
+  only(catalog, allowed, "catalog");
+  const kept = catalog.items.filter((pair) => CATALOG_KEPT.includes(keyOf(pair)));
+  for (const pair of kept) if (has(root, keyOf(pair))) refuse(`both catalog.${keyOf(pair)} and ${keyOf(pair)} are set`);
+  root.items.splice(at, 1, ...kept);
+  return true;
+}
+
+// A load rule's `catalog:` admitted the registry's packages, and says
+// `registry:` in 0.12 (run-yaml.md). Whether the rule changed.
+function loadRuleRegistry(rule) {
+  return isMap(rule) && rename(rule, "catalog", "registry");
+}
+
 // ---- Methods
 
 function allowanceCalls(allowance) {
@@ -459,6 +484,7 @@ function allowanceCalls(allowance) {
     if (Object.keys(calls).length === 0) return undefined;
     const map = doc.createNode(calls);
     for (const pair of map.items) if (isSeq(pair.value)) pair.value.flow = true;
+    for (const rule of node(map, "load")?.items ?? []) loadRuleRegistry(rule);
     return map;
   };
 }
@@ -628,7 +654,7 @@ function convertMethod(doc, name, method, context, notes) {
   }
   convertFields(doc, node(method, "outputs"), "output", `${where}.outputs`);
   if (!isSeq(steps)) refuse(`${where}.steps is not a list`);
-  const scope = { where, calls: allowanceCalls(allowance), requirementOperations: context.requirementOperations, tasks: context.tasks, emits: new Map(), dir: context.dir };
+  const scope = { where, calls: allowanceCalls(allowance), requirementOperations: context.requirementOperations, tasks: context.tasks, roles: context.roles, emits: new Map(), dir: context.dir };
   context.emits?.set(name, scope.emits);
   let agents = 0;
   for (const step of steps.items) {
@@ -825,7 +851,7 @@ function convertGraph(file, into, skillName, notes) {
   out.contents = out.createNode({ minimum_runx: MINIMUM_RUNX, catalog: { visibility: "internal" }, methods: { run: {} } });
   const method = node(node(out.contents, "methods"), "run");
   method.items.push(new Pair(new Scalar("steps"), steps));
-  const scope = { where: `${path.basename(file)}`, calls: () => undefined, requirementOperations: new Map(), tasks: new Set(), emits: new Map(), dir: into };
+  const scope = { where: `${path.basename(file)}`, calls: () => undefined, requirementOperations: new Map(), tasks: new Set(), roles: new Map(), emits: new Map(), dir: into };
   for (const step of steps.items) convertStep(out, step, scope, notes);
   if (scope.tasks.size) refuse(`${path.basename(file)} has agent steps, whose fixture package needs their task sections written by hand`);
   // A process runs in its package's directory, which is now `into`, so a
@@ -887,9 +913,11 @@ const unquote = (text) => text.trim().replace(/^`(.*)`$/, "$1").trim();
 // name in backticks. A `### <task>` heading elsewhere is promoted the same
 // way. Each promoted task's own subheadings rise one level, and text a plural
 // heading holds before its first task stays under `## Agent tasks`. A heading
-// that matches no single task, or a task with no section, is a note for its
-// owner.
-function agentTaskSections(markdown, tasks, notes) {
+// that matches no single task is a note for its owner. A task with no section
+// was given the whole manual, under its step's role, so its section is added
+// at the end naming that role, and says nothing of what it uses: a manual
+// whose tasks say nothing is given whole, as it always was.
+function agentTaskSections(markdown, tasks, roles, notes) {
   const lines = markdown.split("\n");
   let fence = null;
   const headings = [];
@@ -944,7 +972,10 @@ function agentTaskSections(markdown, tasks, notes) {
     const task = unquote(heading.text);
     if (tasks.has(task) && !sectioned.has(task)) promote(heading, task);
   }
-  for (const task of tasks) if (!sectioned.has(task)) notes.push(`agent task ${task} has no "## Agent task: ${task}" section in SKILL.md`);
+  const added = [...tasks].filter((task) => !sectioned.has(task)).map((task) => {
+    notes.push(`agent task ${task} had no section of SKILL.md: its section is added at the end, and its turn is still given the whole manual`);
+    return ["", `## Agent task: ${task}`, "", roles.has(task) ? `Role: ${roles.get(task)}.` : `The task this manual describes.`];
+  });
   const out = [];
   lines.forEach((line, index) => {
     if (drop.has(index)) {
@@ -956,6 +987,10 @@ function agentTaskSections(markdown, tasks, notes) {
     else if (raise.has(index)) out.push(line.slice(1));
     else out.push(line);
   });
+  if (added.length) {
+    while (out.length && out.at(-1) === "") out.pop();
+    out.push(...added.flat(), "");
+  }
   return out.join("\n");
 }
 
@@ -988,12 +1023,7 @@ function convertPackage(dir) {
   take(root, "skill");
   insertAt(root, has(root, "version") ? indexOf(root, "version") + 1 : 0, "minimum_runx", new Scalar(MINIMUM_RUNX));
 
-  const catalog = node(root, "catalog");
-  if (catalog !== undefined) {
-    only(catalog, [...CATALOG_KEPT, ...CATALOG_GONE], "catalog");
-    for (const key of CATALOG_GONE) take(catalog, key);
-    if (catalog.items.length === 0) take(root, "catalog");
-  }
+  liftCatalog(root, [...CATALOG_KEPT, ...CATALOG_GONE]);
 
   const requirementOperations = new Map();
   const connectors = node(root, "connectors");
@@ -1050,9 +1080,10 @@ function convertPackage(dir) {
     insertAt(root, indexOf(root, "minimum_runx") + 1, "default_method", new Scalar(defaults[0]));
   }
   const tasks = new Set();
+  const roles = new Map();
   const methodEmits = new Map();
   for (const pair of node(root, "methods").items) {
-    convertMethod(doc, keyOf(pair), pair.value, { root: rootAllowance, shared, requirementOperations, tasks, emits: methodEmits, dir }, notes);
+    convertMethod(doc, keyOf(pair), pair.value, { root: rootAllowance, shared, requirementOperations, tasks, roles, emits: methodEmits, dir }, notes);
   }
   for (const [method, offer] of offers) {
     const target = node(node(root, "methods"), method);
@@ -1173,7 +1204,7 @@ function convertPackage(dir) {
   files.set(runPath, doc.toString(style));
   const manualPath = path.join(dir, "SKILL.md");
   const manual = readFileSync(manualPath, "utf8");
-  const sectioned = agentTaskSections(manual, tasks, notes);
+  const sectioned = agentTaskSections(manual, tasks, roles, notes);
   if (sectioned !== manual) files.set(manualPath, sectioned);
   convertToolManifests(dir, files, notes);
   return { files, notes, tests: tests.size, graphs: graphPackages.size };
@@ -1181,10 +1212,13 @@ function convertPackage(dir) {
 
 // A package already in the 0.12 shape: the conversion has run, so converting
 // it again writes nothing but what a rule above also says in that shape: a
-// test's RUNX_CWD, a worker's limit, and a by_size price that still names its
-// input, which the format replaced with a pointer. Shared inputs are settled
+// test's RUNX_CWD, a worker's limit, a by_size price that still names its
+// input, which the format replaced with a pointer, and run.yaml's catalog
+// block and a load rule's catalog key, which an earlier converter left. Shared inputs are settled
 // only from the old shape (settleSharedInputs).
-const ROOT_KEYS_012 = ["version", "minimum_runx", "default_method", "catalog", "shared_inputs", "connectors", "methods"];
+// A package an earlier converter wrote may still hold run.yaml's `catalog:`
+// block, which is lifted as the old shape's is.
+const ROOT_KEYS_012 = ["version", "minimum_runx", "default_method", "visibility", "category", "tags", "catalog", "shared_inputs", "connectors", "methods"];
 
 function settlePackage(dir, doc, runPath, style) {
   const notes = [];
@@ -1192,9 +1226,11 @@ function settlePackage(dir, doc, runPath, style) {
   only(doc.contents, ROOT_KEYS_012, "run.yaml, which says minimum_runx,");
   // The rules that also hold in the 0.12 shape: a worker's limit, and a
   // by_size price's pointer.
-  let changed = false;
+  let changed = liftCatalog(doc.contents, CATALOG_KEPT);
   for (const method of node(doc.contents, "methods")?.items ?? []) {
     for (const step of node(method.value, "steps")?.items ?? []) {
+      const calls = isMap(step) ? node(step, "calls") : undefined;
+      for (const rule of (isMap(calls) ? node(calls, "load")?.items : undefined) ?? []) changed = loadRuleRegistry(rule) || changed;
       const tool = isMap(step) ? node(step, "tool") : undefined;
       if (isMap(tool)) changed = workerLimit(tool) || changed;
     }
@@ -1441,9 +1477,24 @@ function convertConnector(dir) {
 
 // ---- Command line
 
+// A package may hold others beneath it, a workflow's stages or packages it
+// incorporates, each a SKILL.md beside a run.yaml, and each converts as a
+// package of its own after the one holding it. Fixture packages convert with
+// the tests that run them.
+function nestedPackages(dir) {
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory() || !existsSync(path.join(dir, "run.yaml"))) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name === "run.yaml")
+    .map((entry) => path.relative(dir, entry.parentPath))
+    .filter((relative) => relative !== "" && !/(^|[\\/])(fixtures|node_modules)([\\/]|$)/.test(relative))
+    .filter((relative) => existsSync(path.join(dir, relative, "SKILL.md")))
+    .sort()
+    .map((relative) => path.join(dir, relative));
+}
+
 function main(argv) {
   const write = argv.includes("--write");
-  const dirs = argv.filter((arg) => arg !== "--write");
+  const dirs = argv.filter((arg) => arg !== "--write").flatMap((dir) => [dir, ...nestedPackages(dir)]);
   if (dirs.length === 0) {
     process.stderr.write("usage: convert.mjs [--write] <package-or-connector-dir | tool manifest.json>...\n");
     return 2;

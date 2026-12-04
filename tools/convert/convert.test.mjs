@@ -130,6 +130,109 @@ ${digestStep}`,
   assert.match(out, /shared input repository is taken by no method, so it leaves shared_inputs/);
 });
 
+test("run.yaml's catalog block lifts its listing fields to the top, and a load rule says registry, from either shape", (t) => {
+  const dir = tree(t, {
+    "SKILL.md": manual("demo"),
+    "run.yaml": `skill: demo
+version: "0.1.0"
+catalog:
+  visibility: public
+  category: growth
+  tags: [crm]
+  audience: operators
+runners:
+  run:
+    default: true
+    skills: [other, { catalog: { trust: verified } }]
+`,
+  });
+  const { status, out } = convert("--write", dir);
+  assert.equal(status, 0, out);
+  const run = read(dir, "run.yaml");
+  assert.match(run, /^minimum_runx: 0\.12\.0\nvisibility: public\ncategory: growth\ntags: \[crm\]\nmethods:\n/m);
+  assert.match(run, /          load: \[\{registry: \{trust: verified\}\}\]\n/);
+  assert.doesNotMatch(run, /catalog/);
+
+  // What the converter wrote before it lifted the block settles the same way.
+  const earlier = tree(t, {
+    "SKILL.md": manual("demo"),
+    "run.yaml": `version: "0.1.0"
+minimum_runx: 0.12.0
+default_method: run
+catalog:
+  visibility: public
+methods:
+  run:
+    steps:
+      - id: run
+        agent: run
+        calls:
+          load: [{ catalog: { trust: verified } }]
+`,
+  });
+  const again = convert("--write", earlier);
+  assert.equal(again.status, 0, again.out);
+  assert.equal(read(earlier, "run.yaml"), `version: "0.1.0"
+minimum_runx: 0.12.0
+default_method: run
+visibility: public
+methods:
+  run:
+    steps:
+      - id: run
+        agent: run
+        calls:
+          load: [{registry: {trust: verified}}]
+`);
+});
+
+test("an agent task with no section of its manual gets one naming its role, and its turn is still given the whole manual", (t) => {
+  const dir = tree(t, {
+    "SKILL.md": manual("demo"),
+    "run.yaml": `skill: demo
+version: "0.1.0"
+runners:
+  run:
+    steps:
+      - id: assess
+        agent: { role: analyst, task: assess }
+`,
+  });
+  const { status, out } = convert("--write", dir);
+  assert.equal(status, 0, out);
+  assert.equal(read(dir, "SKILL.md"), `${manual("demo")}\n## Agent task: assess\n\nRole: analyst.\n`);
+  assert.match(out, /agent task assess had no section of SKILL\.md: its section is added at the end, and its turn is still given the whole manual/);
+});
+
+test("a package's nested packages convert with it", (t) => {
+  const dir = tree(t, {
+    "SKILL.md": manual("demo"),
+    "run.yaml": `skill: demo
+version: "0.1.0"
+runners:
+  run:
+    steps:
+      - id: stage
+        skill: ./graph/stage
+`,
+    "graph/stage/SKILL.md": manual("demo-stage"),
+    "graph/stage/run.yaml": `skill: demo-stage
+version: "0.1.0"
+catalog:
+  visibility: internal
+runners:
+  run:
+    steps:
+      - id: assess
+        agent: { role: analyst, task: assess }
+`,
+  });
+  const { status, out } = convert("--write", dir);
+  assert.equal(status, 0, out);
+  assert.match(out, /converted .*graph\/stage: /);
+  assert.match(read(dir, "graph/stage/run.yaml"), /^version: "0\.1\.0"\nminimum_runx: 0\.12\.0\nvisibility: internal\nmethods:\n/);
+});
+
 test("a step's act loses decision, which the 0.12 format removes, and keeps its other fields", (t) => {
   const dir = tree(t, {
     "SKILL.md": manual("demo"),
