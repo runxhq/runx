@@ -118,11 +118,13 @@ test("an unavailable diff runs every lane", () => {
 
 test("the core skills include the bundled memory owner", () => {
   const names = bundledCoreSkills();
-  assert.equal(names.length, 14);
+  assert.equal(names.length, 16);
   assert.ok(names.includes("memory"));
   assert.ok(names.includes("skill-lab"));
   assert.ok(names.includes("agent"));
   assert.ok(names.includes("revert"));
   assert.ok(names.includes("reflect"));
+  assert.ok(names.includes("web-search"));
+  assert.ok(names.includes("web-fetch"));
   assert.ok(!names.includes("reddit"));
 });
