@@ -1,0 +1,36 @@
+name: Read a current role when the search has no title requirement
+method: research-company
+inputs:
+  domain: fixture.runx.invalid
+  roles: []
+  known_pages: ['https://fixture.runx.invalid/team']
+  public_goal: Find a current decision-maker at this company.
+providers:
+  http:
+    - request: {method: GET, url: 'https://fixture.runx.invalid/team', body: none}
+      response:
+        status: 200
+        headers: {content-type: text/plain}
+        body: Kai Patel is our Managing Partner.
+host:
+  answers:
+    extract:
+      agency_services: []
+      candidates:
+        - name: Kai Patel
+          role: Managing Partner
+          quote: Kai Patel is our Managing Partner.
+          page_number: 1
+expect:
+  status: sealed
+  http_request_counts: [1]
+  output:
+    subset:
+      search_cost_usd: null
+      research:
+        outcome: supported_people
+        people:
+          - name: Kai Patel
+            role: Managing Partner
+            quote: Kai Patel is our Managing Partner.
+            source: 'https://fixture.runx.invalid/team'

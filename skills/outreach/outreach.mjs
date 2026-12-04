@@ -5,7 +5,8 @@ const rolePhrases = new Map([
   ["founder", /\bfounded by\b/i],
   ["co-founder", /\bco[- ]founded by\b/i]
 ]);
-const roleEvidence = /\b(?:owned(?: and operated)? by|(?:co[- ])?founded by|founders?|owners?|directors?|leadership)\b/gi;
+const leadershipTitles = [...rolePhrases.keys(), "director", "chief executive", "ceo", "partner", "president"];
+const roleEvidence = /\b(?:owned(?: and operated)? by|(?:co[- ])?founded by|founders?|owners?|directors?|leadership|chief executive|ceo|partners?|presidents?)\b/gi;
 const agencyIdentity = /\bagency\b/gi;
 const clientWork = /\b(?:for (?:our )?clients|our (?:services|clients|work)|(?:we|our team(?: of [^.!?]{1,120}?)?) (?:can |have |also )?(?:create[sd]?|ran|runs?|manage[sd]?|produce[sd]?|deliver(?:s|ed)?|design(?:s|ed)?|builds?|built|develop(?:s|ed)?|provide[sd]?|offer(?:s|ed)?|shape[sd]?)|crafting|creating|designing|developing|building|delivering)\b/gi;
 const companyLink = /\b(about|team|leadership|founders?|terms|legal|services|work|case-stud(?:y|ies)|portfolio)\b/i;
@@ -101,7 +102,7 @@ function companyUrls(urls, domain) {
 
 function hasResearchClues(pages, roles, companyType) {
   const excerpts = pages.flatMap(page => page.excerpts);
-  const hasRole = roles.some(role => {
+  const hasRole = (roles.length ? roles : leadershipTitles).some(role => {
     const label = `\\b${role.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`;
     const phrase = rolePhrases.get(role.toLowerCase())?.source;
     const beforeName = phrase ? `(?:${label}[, :]+|${phrase}\\s+)` : `${label}[, :]+`;
@@ -133,7 +134,8 @@ export async function acquire(ctx, { domain, roles, known_pages, company_type, p
 
   async function searchPages() {
     const services = agency ? " agency client services portfolio case studies" : "";
-    const query = `site:${domain} full names of current ${roles.join(" OR ")} team leadership about author biographies ownership terms${services}`;
+    const titles = roles.length ? roles.join(" OR ") : "company leaders";
+    const query = `site:${domain} full names of current ${titles} team leadership about author biographies ownership terms${services}`;
     try {
       const { search_result } = await ctx.skill("../web-search#search", { query, limit: 10, include_domains: [domain] });
       search_cost_usd = search_result.reported_cost_usd ?? null;
@@ -197,7 +199,7 @@ export function check(_ctx, { domain, roles, pages, failures, candidates, compan
     const observed = quote.toLowerCase();
     const statedRole = role.toLowerCase();
     if (!page?.excerpts.some(excerpt => excerpt.includes(quote)) || historicalRole.test(quote)
-        || !observed.includes(name.toLowerCase()) || !requested.has(statedRole)) continue;
+        || !observed.includes(name.toLowerCase()) || (requested.size > 0 && !requested.has(statedRole))) continue;
     if (!observed.includes(statedRole) && !rolePhrases.get(statedRole)?.test(quote)) continue;
     if (name.trim().split(/\s+/).length < 2) {
       partialIdentity = true;

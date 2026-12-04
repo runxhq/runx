@@ -76,9 +76,27 @@ test("a linked work page can complete first-party research before a paid search"
     read: async operation => operation,
   };
 
-  const report = await acquire(ctx, { domain, roles: ["owner"], company_type: "agency", page_strategy: "site_first" });
+  for (const roles of [["owner"], []]) {
+    const report = await acquire(ctx, { domain, roles, company_type: "agency", page_strategy: "site_first" });
 
-  assert.deepEqual(searches, []);
-  assert.deepEqual(report.pages.map(({ url }) => url), [site, about, work]);
-  assert.equal(report.search_cost_usd, null);
+    assert.deepEqual(searches, []);
+    assert.deepEqual(report.pages.map(({ url }) => url), [site, about, work]);
+    assert.equal(report.search_cost_usd, null);
+  }
+});
+
+test("an open role search only retains named people with an exact current title passage", () => {
+  const domain = "example.com";
+  const excerpts = ["Kai Patel is our Managing Partner.", "Nora Reed is a former owner."];
+  const { research } = check(null, {
+    domain, roles: [], pages: [{ url: `https://${domain}/about`, digest: "digest", excerpts }], failures: 0,
+    candidates: [
+      { name: "Kai Patel", role: "Managing Partner", quote: excerpts[0], page_number: 1 },
+      { name: "Kai Patel", role: "Chief Executive", quote: excerpts[0], page_number: 1 },
+      { name: "Nora Reed", role: "owner", quote: excerpts[1], page_number: 1 },
+    ],
+  });
+
+  assert.deepEqual(research.people.map(({ name, role }) => [name, role]), [["Kai Patel", "Managing Partner"]]);
+  assert.equal(research.candidates_rejected, 2);
 });
