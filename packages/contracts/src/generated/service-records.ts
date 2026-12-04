@@ -8,6 +8,10 @@ export const serviceRecords: Readonly<Record<string, ServiceRecordContract>> = {
     "name": "apollo",
     "title": "Apollo",
     "sources": {
+      "people-search": {
+        "url": "https://docs.apollo.io/reference/people-api-search",
+        "checked": "2026-12-04"
+      },
       "people-enrichment": {
         "url": "https://docs.apollo.io/reference/people-enrichment",
         "checked": "2026-12-03"
@@ -40,6 +44,14 @@ export const serviceRecords: Readonly<Record<string, ServiceRecordContract>> = {
         "path": "/api/v1/auth/health",
         "sources": [
           "auth-health"
+        ]
+      },
+      "people.search": {
+        "api": "rest",
+        "method": "POST",
+        "path": "/api/v1/mixed_people/api_search",
+        "sources": [
+          "people-search"
         ]
       },
       "people.match": {

@@ -12,7 +12,7 @@ const clientWork = /\b(?:for (?:our )?clients|our (?:services|clients|work)|(?:w
 const companyLink = /\b(about|team|leadership|founders?|terms|legal|services|work|case-stud(?:y|ies)|portfolio)\b/i;
 const rolePage = /\/(?:team|leadership|about|people)(?:[/-]|$)/i;
 const workPage = /(?:^|[/-])(?:services|work|case-stud(?:y|ies)|portfolio)(?:[/-]|$)/i;
-const catalogPage = /\/(?:products|collections|cart)(?:\/|$)/i;
+const shopPage = /\/(?:products|collections|cart)(?:\/|$)/i;
 const personName = "\\p{Lu}[\\p{L}'’-]+(?:[ \\t]+\\p{Lu}[\\p{L}'’-]+){1,3}";
 const nameCase = new RegExp(personName, "u");
 const maxEvidenceChars = 1500;
@@ -97,7 +97,7 @@ function path(url) {
 function companyUrls(urls, domain) {
   return [...new Set(urls.filter(url => sameDomain(url, domain))
     .map(url => url.split("#", 1)[0])
-    .filter(url => !catalogPage.test(path(url))))];
+    .filter(url => !shopPage.test(path(url))))];
 }
 
 function hasResearchClues(pages, roles, companyType) {
