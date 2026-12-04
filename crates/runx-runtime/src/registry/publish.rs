@@ -116,8 +116,12 @@ pub fn publish_hosted_skill(
 
 /// A connector package for the hosted registry, which re-reads the files
 /// natively and publishes them under the authenticated publisher's namespace.
+/// An operator holding the registry's publish credential names the publisher
+/// it publishes for instead, as it does a skill's.
 #[derive(Serialize)]
 pub struct HostedConnectorPublishRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<&'a str>,
     pub files: &'a [RegistryPackageFile],
@@ -143,13 +147,20 @@ pub fn publish_hosted_connector(
     token: &str,
     request: &HostedConnectorPublishRequest<'_>,
 ) -> Result<HostedConnectorPublishResult, RegistryPublishError> {
+    let route = match request.publisher {
+        Some(publisher) => {
+            publishable(Some(publisher))?;
+            "/v1/admin/registry/connectors"
+        }
+        None => "/v1/connectors",
+    };
     let body = serde_json::to_string(request).map_err(invalid_request_json)?;
     let envelope: HostedConnectorPublishEnvelope = send_json(
         transport,
         registry_url,
         "registry connector publish",
         HttpMethod::Post,
-        "/v1/connectors",
+        route,
         Some(token),
         Some(body),
     )?;

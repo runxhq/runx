@@ -69,7 +69,7 @@ pub(super) fn publish_remote_skill_package(
     .map_err(|error| internal_error(error.to_string()))
 }
 
-fn admin_publish_token(env: &BTreeMap<String, String>) -> Option<String> {
+pub(super) fn admin_publish_token(env: &BTreeMap<String, String>) -> Option<String> {
     [
         "RUNX_HOSTED_REGISTRY_PUBLISH_TOKEN",
         "RUNX_HOSTED_API_ADMIN_TOKEN",

@@ -112,10 +112,11 @@ fn run_registry(
     if let RegistryAction::Package | RegistryAction::Publish = plan.action
         && let PackageKind::Connector(directory) = package_kind(&plan.subject, env, cwd)?
     {
-        // A connector names itself; a skill's publisher names nothing here.
-        if plan.publisher.is_some() {
+        // A connector names itself; only an operator's publish names the
+        // publisher it publishes for.
+        if plan.action == RegistryAction::Package && plan.publisher.is_some() {
             return Err(usage_error(
-                "a connector names itself: package accepts only --json, publish only --registry and --json",
+                "a connector names itself: package accepts only --json",
             ));
         }
         return match plan.action {

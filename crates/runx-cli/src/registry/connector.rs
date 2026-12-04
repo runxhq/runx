@@ -47,25 +47,49 @@ pub(super) fn publish(
     let package = prepare_registry_connector_package(directory)
         .map_err(|error| internal_error(error.to_string()))?;
     let registry_url = plan.target(env)?.registry_url;
-    let environment =
-        runx_runtime::HostedApiEnvironment::resolve_publish(Some(&registry_url), env, cwd)
-            .map_err(|error| usage_error(error.to_string()))?;
     let transport = runx_runtime::hosted_api_transport(
         runx_runtime::hosted_private_network_allowed(false, env),
     )
     .map_err(|error| internal_error(error.to_string()))?;
-    let authenticated = environment
-        .authenticate(&transport)
-        .map_err(|error| usage_error(error.to_string()))?;
-    let published = publish_hosted_connector(
-        &transport,
-        authenticated.base_url(),
-        authenticated.token(),
-        &HostedConnectorPublishRequest {
-            version: None,
-            files: &package.files,
-        },
-    )
+    // An operator holding the registry's publish credential publishes for the
+    // publisher it names; everyone else publishes as their login.
+    let published = if let Some(token) = super::remote_publish::admin_publish_token(env) {
+        let publisher = plan.publisher.as_deref().ok_or_else(|| {
+            usage_error("an operator publish names the publisher it publishes for with --publisher")
+        })?;
+        publish_hosted_connector(
+            &transport,
+            &registry_url,
+            &token,
+            &HostedConnectorPublishRequest {
+                publisher: Some(publisher),
+                version: None,
+                files: &package.files,
+            },
+        )
+    } else {
+        if plan.publisher.is_some() {
+            return Err(usage_error(
+                "a connector is published for the publisher that holds its name; only an operator names one, with --publisher",
+            ));
+        }
+        let environment =
+            runx_runtime::HostedApiEnvironment::resolve_publish(Some(&registry_url), env, cwd)
+                .map_err(|error| usage_error(error.to_string()))?;
+        let authenticated = environment
+            .authenticate(&transport)
+            .map_err(|error| usage_error(error.to_string()))?;
+        publish_hosted_connector(
+            &transport,
+            authenticated.base_url(),
+            authenticated.token(),
+            &HostedConnectorPublishRequest {
+                publisher: None,
+                version: None,
+                files: &package.files,
+            },
+        )
+    }
     .map_err(|error| internal_error(error.to_string()))?;
     // The registry reads the files natively; it must have recorded these.
     if published.connector != package.connector
