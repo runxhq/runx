@@ -459,6 +459,16 @@ impl Http<'_> {
         if let Some(halted) = halted(response, self.spec.rate_limit.as_ref()) {
             return Err(halted);
         }
+        if let Some(result) = &self.spec.result_on
+            && response.status == result.status
+            && let Ok(JsonValue::Object(answer)) = serde_json::from_str(&response.body)
+            && result
+                .fields
+                .iter()
+                .all(|(name, value)| answer.get(name) == Some(value))
+        {
+            return Ok(JsonValue::Object(result.fields.clone()));
+        }
         decode(response, &self.spec.decode).map_err(|reason| match response.status {
             400..=499 if response.status != 408 => Unperformed::Refused {
                 code: "provider_rejected",
@@ -1036,6 +1046,59 @@ mod tests {
 
     fn response(status: u16, body: &str) -> RuntimeHttpResponse {
         RuntimeHttpResponse::new(status, body)
+    }
+
+    #[test]
+    fn an_exact_negative_result_keeps_only_the_declared_fields() -> Result<(), String> {
+        let spec: HttpImplementation = serde_json::from_value(serde_json::json!({
+            "allowed_hosts": ["api.example.test"],
+            "requests": [{"http_method": "POST", "url": "https://api.example.test/match"}],
+            "result_on": {"status": 400, "fields": {"error": true, "error_code": "NO_MATCH"}},
+            "decode": [{"op": "auto_json"}, {"op": "reject_true", "path": "error"}]
+        }))
+        .map_err(|error| error.to_string())?;
+        let arguments = JsonValue::Object(JsonObject::new());
+        let parameters = JsonObject::new();
+        let env = BTreeMap::new();
+        let call = AdmittedCall::for_tests(
+            &arguments,
+            &parameters,
+            &env,
+            runx_contracts::connector::OperationAccess::Read,
+        );
+        let driver = Http::new(Egress::Direct(&Pages), &call, &spec);
+        let matching = r#"{"error":true,"error_code":"NO_MATCH","extra":"discarded"}"#;
+        assert_eq!(
+            driver
+                .answered(&response(400, matching))
+                .map_err(Unperformed::reason)?,
+            JsonValue::Object(
+                spec.result_on
+                    .as_ref()
+                    .ok_or("missing result rule")?
+                    .fields
+                    .clone()
+            )
+        );
+        assert!(matches!(
+            driver.answered(&response(
+                400,
+                r#"{"error":true,"error_code":"INVALID_API_KEY"}"#
+            )),
+            Err(Unperformed::Refused { .. })
+        ));
+        assert!(matches!(
+            driver.answered(&response(500, matching)),
+            Err(Unperformed::MaybeSent { .. })
+        ));
+        assert!(matches!(
+            driver.answered(&response(429, matching)),
+            Err(Unperformed::Halted {
+                code: "rate_limited",
+                ..
+            })
+        ));
+        Ok(())
     }
 
     #[test]

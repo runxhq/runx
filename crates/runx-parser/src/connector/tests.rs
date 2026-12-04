@@ -174,6 +174,23 @@ operations:
             url: "https://api.example.com/item"
 "#;
 
+#[test]
+fn a_negative_result_names_an_explicit_status_and_fields() {
+    let manifest = PLAIN_READ.replace(
+        "        requests:\n",
+        "        result_on: {status: 400, fields: {error: true, error_code: NO_MATCH}}\n        requests:\n",
+    );
+    assert!(validate(&manifest).is_ok());
+    assert_rejects(
+        &manifest.replace("status: 400", "status: 429"),
+        "use an application status",
+    );
+    assert_rejects(
+        &manifest.replace("{error: true, error_code: NO_MATCH}", "{}"),
+        "match one or more named scalar fields",
+    );
+}
+
 fn header_read() -> String {
     PLAIN_READ
         .replace("auth: {none: {}}", "auth:\n  credentials:\n    key:\n      kind: api_key\n      fields: [{name: api_key}]\n      delivery: {env: EXAMPLE_KEY}\n      audience: [api.example.com]")

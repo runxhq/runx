@@ -1813,6 +1813,44 @@ fn validate_http(
 ) {
     let field = format!("{field}.implementation.http");
     let read = operation.access() == OperationAccess::Read;
+    if let Some(result) = &http.result_on {
+        let result_field = format!("{field}.result_on");
+        if !read
+            || http.requests.len() != 1
+            || http
+                .requests
+                .iter()
+                .any(|request| request.each.is_some() || request.pages.is_some())
+            || !http.preconditions.is_empty()
+            || !http.readbacks.is_empty()
+        {
+            errors.push(
+                &result_field,
+                "a matched result requires one plain HTTP read",
+            );
+        }
+        if !matches!(result.status, 400 | 404 | 409 | 410 | 422) {
+            errors.push(
+                &result_field,
+                "use an application status of 400, 404, 409, 410 or 422",
+            );
+        }
+        if result.fields.is_empty()
+            || result.fields.len() > MAX_HTTP_RESULT_PATHS
+            || result.fields.iter().any(|(name, value)| {
+                name.is_empty()
+                    || !matches!(
+                        value,
+                        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_)
+                    )
+            })
+        {
+            errors.push(
+                &result_field,
+                "match one or more named scalar fields explicitly",
+            );
+        }
+    }
     for request in http
         .requests
         .iter()
