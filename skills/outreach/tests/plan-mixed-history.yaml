@@ -1,0 +1,41 @@
+name: Mixed history keeps active, unknown and opt-out rows outside preparation
+method: plan
+inputs:
+  brand: {reference: brand-a-voice-v1, name: Harbour Workshop, voice: ["Use concrete evidence and plain language."]}
+  brief:
+    goal: Find partners for post-purchase automation
+    audience: Australian Shopify founders
+    offer: A short post-purchase workflow review
+    desired_reply: Permission to send two concrete improvements
+    proof: [{id: offer-fact, text: We review post-purchase workflows.}]
+  route: existing
+  state:
+    stage: prepare
+    history_coverage: complete
+    people:
+      - {reference: one, eligibility: eligible, history: new}
+      - {reference: two, eligibility: eligible, history: replied}
+      - {reference: three, eligibility: eligible, history: active}
+      - {reference: four, eligibility: eligible, history: opted_out}
+      - {reference: five, eligibility: eligible, history: unknown}
+host:
+  answers:
+    propose:
+      proposal:
+        angle: Offer a short review with two suggestions
+        reason: The approved offer is scoped to post-purchase workflows.
+        proof_ids: [offer-fact]
+        open_questions: []
+expect:
+  status: sealed
+  output:
+    subset:
+      plan:
+        brand_ref: brand-a-voice-v1
+        next: prepare_candidates
+        people:
+          - {reference: one, disposition: eligible}
+          - {reference: two, disposition: history_warning}
+          - {reference: three, disposition: held}
+          - {reference: four, disposition: held}
+          - {reference: five, disposition: check_history}

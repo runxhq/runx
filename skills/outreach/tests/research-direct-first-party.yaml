@@ -1,0 +1,69 @@
+{
+  "name": "Read a supplied company page without setting up a search provider",
+  "method": "research-company",
+  "inputs": {
+    "domain": "fixture.runx.invalid",
+    "roles": [
+      "owner"
+    ],
+    "known_pages": [
+      "https://fixture.runx.invalid/about"
+    ],
+    "public_goal": "Identify the current owner of this company."
+  },
+  "providers": {
+    "http": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://fixture.runx.invalid/about",
+          "body": "none"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "content-type": "text/plain"
+          },
+          "body": "This website is owned and operated by Nora Reed."
+        }
+      }
+    ]
+  },
+  "host": {
+    "answers": {
+      "extract": {
+        "candidates": [
+          {
+            "name": "Nora Reed",
+            "role": "owner",
+            "quote": "This website is owned and operated by Nora Reed.",
+            "page_number": 1
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": "sealed",
+    "http_request_counts": [
+      1
+    ],
+    "output": {
+      "subset": {
+        "research": {
+          "domain": "fixture.runx.invalid",
+          "outcome": "supported_people",
+          "pages_read": 1,
+          "people": [
+            {
+              "name": "Nora Reed",
+              "role": "owner",
+              "quote": "This website is owned and operated by Nora Reed.",
+              "source": "https://fixture.runx.invalid/about"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

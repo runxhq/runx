@@ -1,0 +1,169 @@
+version: "0.1.0"
+minimum_runx: 0.12.0
+default_method: plan
+catalog:
+  visibility: internal
+  category: growth
+  tags: [outreach, prospecting, research]
+methods:
+  plan:
+    description: Propose the next reviewed Outreach stage from a Brand brief, exact current provider state and recipient history.
+    effects: none
+    inputs:
+      brand:
+        type: object
+        description: Provider-selected Brand identity, canonical voice reference and its scoped content.
+        required: [reference, name, voice]
+        properties:
+          reference: {type: string, minLength: 1, maxLength: 250}
+          name: {type: string, minLength: 1, maxLength: 200}
+          voice: {type: array, maxItems: 40, items: {type: string, maxLength: 1200}}
+          avoids: {type: array, maxItems: 24, items: {type: string, maxLength: 400}}
+        additionalProperties: false
+      brief:
+        type: object
+        required: [goal, audience, offer, desired_reply, proof]
+        properties:
+          goal: {type: string, minLength: 1, maxLength: 2000}
+          audience: {type: string, minLength: 1, maxLength: 1200}
+          offer: {type: string, minLength: 1, maxLength: 2000}
+          desired_reply: {type: string, minLength: 1, maxLength: 500}
+          proof:
+            type: array
+            maxItems: 20
+            items:
+              type: object
+              required: [id, text]
+              properties:
+                id: {type: string, minLength: 1, maxLength: 200}
+                text: {type: string, minLength: 1, maxLength: 1200}
+              additionalProperties: false
+        additionalProperties: false
+      route:
+        enum: [discover, import, existing]
+        description: The operator-selected way of obtaining this audience.
+      state:
+        type: object
+        required: [stage, history_coverage, people]
+        properties:
+          stage: {enum: [identify, prepare, review, approve, monitor]}
+          history_coverage: {enum: [complete, partial, unavailable]}
+          people:
+            type: array
+            maxItems: 100
+            items:
+              type: object
+              required: [reference, eligibility, history]
+              properties:
+                reference: {type: string, minLength: 1, maxLength: 500}
+                eligibility: {enum: [eligible, held, unknown]}
+                history: {enum: [new, previous, replied, active, opted_out, suppressed, unknown]}
+                evidence: {type: string, maxLength: 1000}
+              additionalProperties: false
+        additionalProperties: false
+    result_from: [decide]
+    steps:
+      - id: review-history
+        script: {module: outreach.mjs, export: reviewHistory}
+        max_calls: 1
+        effects: none
+        inputs: {state: $input.state, route: $input.route}
+        outputs:
+          assessed: {type: object}
+      - id: propose
+        agent: plan-outreach
+        inputs:
+          goal: $input.brief
+          brand: $input.brand
+          route: $input.route
+          history: $steps.review-history.assessed
+        outputs:
+          proposal:
+            type: object
+            required: [angle, reason, proof_ids, open_questions]
+            properties:
+              angle: {type: string, maxLength: 1000}
+              reason: {type: string, maxLength: 1500}
+              proof_ids: {type: array, maxItems: 10, items: {type: string, maxLength: 200}}
+              open_questions: {type: array, maxItems: 5, items: {type: string, maxLength: 300}}
+            additionalProperties: false
+      - id: decide
+        script: {module: outreach.mjs, export: assemble}
+        max_calls: 1
+        effects: none
+        inputs:
+          brand_ref: $input.brand.reference
+          approved_proof: $input.brief.proof
+          assessed: $steps.review-history.assessed
+          proposal: $steps.propose.proposal
+        outputs:
+          plan: {type: object}
+  research-company:
+    description: Find named people supporting the required role at one exact company, with verifiable captured evidence.
+    effects: none
+    inputs:
+      domain:
+        type: string
+        description: Verified company domain, with no scheme or path.
+        maxLength: 253
+        pattern: '^[a-z0-9]+([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]+([a-z0-9-]*[a-z0-9])?)+$'
+      roles:
+        type: array
+        minItems: 1
+        maxItems: 6
+        items: {type: string, minLength: 1, maxLength: 80, pattern: '^[\p{L}\p{N} .,&()/\-]+$'}
+      known_pages:
+        type: array
+        default: []
+        optional: true
+        maxItems: 4
+        items: {type: string, format: uri, maxLength: 1000}
+      public_goal:
+        type: string
+        description: The business relevance to check from public information.
+        minLength: 1
+        maxLength: 1200
+    result_from: [check]
+    steps:
+      - id: read
+        script: {module: outreach.mjs, export: acquire}
+        calls:
+          skills: [../web-fetch#web-fetch]
+        max_calls: 5
+        effects: none
+        inputs: {domain: $input.domain, known_pages: $input.known_pages}
+        outputs:
+          pages: {type: array, items: {type: object}}
+          failures: {type: integer}
+      - id: extract
+        agent: extract-people
+        inputs:
+          company: $input.domain
+          required_roles: $input.roles
+          relevance: $input.public_goal
+          pages: $steps.read.pages
+        outputs:
+          candidates:
+            type: array
+            maxItems: 3
+            items:
+              type: object
+              required: [name, role, quote, page_number]
+              additionalProperties: false
+              properties:
+                name: {type: string, minLength: 1, maxLength: 200}
+                role: {type: string, minLength: 1, maxLength: 150}
+                quote: {type: string, minLength: 1, maxLength: 1000}
+                page_number: {type: integer, minimum: 1, maximum: 4}
+      - id: check
+        script: {module: outreach.mjs, export: check}
+        max_calls: 1
+        effects: none
+        inputs:
+          domain: $input.domain
+          roles: $input.roles
+          pages: $steps.read.pages
+          failures: $steps.read.failures
+          candidates: $steps.extract.candidates
+        outputs:
+          research: {type: object}
