@@ -71,6 +71,7 @@ operations:
         auth: {api_key: {type: header, name: x-api-key, field: api_key}}
         requests:
           - id: search
+            calls: people.search
             http_method: POST
             url: https://api.apollo.io/api/v1/mixed_people/api_search
             headers: {accept: application/json}
