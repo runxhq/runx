@@ -475,7 +475,7 @@ jobs:
           path: dist/archives
       - name: Generate SBOM (CycloneDX)
         if: github.event_name == 'workflow_dispatch'
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: crates
           format: cyclonedx-json
