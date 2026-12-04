@@ -3080,7 +3080,8 @@ where
 
     /// What the person did on completed call `made`'s way: its own requests'
     /// answers, then those its child run took, which only a skill call
-    /// starts. The child's record is read once a call.
+    /// starts. The child's record is read through the run's log of it, so
+    /// what a resume already read of it isn't read again.
     fn person_did(&self, made: &Made) -> Result<Vec<String>, RuntimeError> {
         let mut did = made.answered.clone();
         if matches!(made.target, CallTarget::Skill { .. }) {
@@ -3089,10 +3090,9 @@ where
                 Some(child) => child.clone(),
                 None => {
                     let run = &self.scope.runtime.options.run;
-                    let child = crate::execution::run_record::person_did(
-                        run.store(),
-                        &run.child_id(&call_step_id(self.scope.step_id, made.index)),
-                    )?;
+                    let child = run
+                        .log_of(&run.child_id(&call_step_id(self.scope.step_id, made.index)))?
+                        .person_did()?;
                     read.insert(made.index, child.clone());
                     child
                 }

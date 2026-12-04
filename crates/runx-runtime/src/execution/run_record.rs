@@ -1158,6 +1158,10 @@ pub(crate) struct RunRecord {
     pub connections: runx_contracts::admission::ConnectionSelections,
     /// Every answer the run's steps and calls consumed, in order.
     pub answers: Vec<Answer>,
+    /// What a step or a claim's consumption left of what the person did, in
+    /// the record's order: the child run a step ran, then the answers it
+    /// consumed, by their place in `answers` (`RunLog::person_did`).
+    pub did: Vec<Did>,
     /// The answers a resume admitted that no step, call or claim has used
     /// yet, in the order they were admitted.
     pub admitted: Vec<Answer>,
@@ -1214,57 +1218,27 @@ fn answer_events(answers: &[Answer]) -> Result<(Vec<AnswerEvent>, Vec<Blob>), Ru
     Ok((events, values))
 }
 
+/// One place in a run's record where what the person did can lie: the child
+/// run a step ran, or an answer the run consumed, by its place in `answers`.
+#[derive(Clone, Debug)]
+pub(crate) enum Did {
+    Child(String),
+    Answer(usize),
+}
+
 /// What the person answered within run `run_id`, oldest first, each said
-/// as its caller is told it: what its steps and its calls consumed of theirs,
-/// and what the runs it started in turn did, at any depth, each once. A run
-/// with no record answered nothing.
+/// as its caller is told it (`RunLog::person_did`). A run with no record
+/// answered nothing.
 ///
 /// # Errors
 ///
 /// Returns why a run's record couldn't be read.
-pub(crate) fn person_did(store: &impl Source, run_id: &str) -> Result<Vec<String>, RunRecordError> {
-    let mut said = Vec::new();
-    answered_within(store, run_id, &mut BTreeSet::new(), &mut said)?;
-    Ok(said)
-}
-
-/// What the person answered within `run_id` and the runs below it, added to
-/// `said` in the order its record holds them. A step that ran a skill, and a
-/// call of one, each ran a child run named after it, whose own waits come
-/// before the step or call that waited on it settled.
-fn answered_within(
-    store: &impl Source,
+#[cfg(test)]
+pub(crate) fn person_did(
+    store: &Arc<KernelStore>,
     run_id: &str,
-    seen: &mut BTreeSet<(String, String)>,
-    said: &mut Vec<String>,
-) -> Result<(), RunRecordError> {
-    for event in store.read_all_after::<RunEvent>(run_id, 0)? {
-        let (child, answers) = match event.event {
-            RunEvent::Step(step) => (Some(step.step_id), step.answers),
-            RunEvent::Call(call) => (Some(call_step_id(&call.step_id, call.index)), Vec::new()),
-            RunEvent::Consumed(consumed) => (None, consumed.answers),
-            _ => continue,
-        };
-        if let Some(child) = child.map(|step| format!("{run_id}/{step}")) {
-            // Each child is read once, however many events name its step.
-            if seen.insert((child.clone(), String::new())) && store.version::<RunEvent>(&child)? > 0
-            {
-                answered_within(store, &child, seen, said)?;
-            }
-        }
-        for answer in answers {
-            if matches!(answer.by, runx_contracts::Actor::Person { .. })
-                && seen.insert((answer.request_id.clone(), answer.request_digest.clone()))
-            {
-                said.push(
-                    glance::said(&store.blob_json(&answer.value)?)
-                        .sentence()
-                        .to_owned(),
-                );
-            }
-        }
-    }
-    Ok(())
+) -> Result<Vec<String>, RunRecordError> {
+    RunLog::open(Arc::clone(store), run_id)?.person_did()
 }
 
 /// What the person did with `answers`, oldest first, each said as a call's
@@ -1677,6 +1651,71 @@ impl RunLog {
     /// Whether a child has acquired a durable run record.
     pub(crate) fn child_started(&self, step_id: &str) -> Result<bool, RunRecordError> {
         Ok(self.0.store.version::<RunEvent>(&self.child_id(step_id))? > 0)
+    }
+
+    /// What the person answered within this run and the runs below it,
+    /// oldest first, each said as its caller is told it: what its steps and
+    /// claims consumed of theirs, and what the runs its steps started did
+    /// before the step settled, at any depth, each once. Each run is read
+    /// through its log, so a driver that read it reads only what is newer.
+    ///
+    /// # Errors
+    ///
+    /// Returns why a run's record couldn't be read.
+    pub(crate) fn person_did(&self) -> Result<Vec<String>, RunRecordError> {
+        let mut said = Vec::new();
+        self.person_did_into(&mut BTreeSet::new(), &mut said)?;
+        Ok(said)
+    }
+
+    fn person_did_into(
+        &self,
+        seen: &mut BTreeSet<(String, String)>,
+        said: &mut Vec<String>,
+    ) -> Result<(), RunRecordError> {
+        if *self.version() == 0 {
+            return Ok(());
+        }
+        enum Place {
+            Child(String),
+            Said(String, String, String),
+        }
+        let places = self
+            .with_record(|record| {
+                record
+                    .did
+                    .iter()
+                    .filter_map(|did| match did {
+                        Did::Child(step_id) => Some(Place::Child(step_id.clone())),
+                        Did::Answer(index) => record.answers.get(*index).and_then(|answer| {
+                            matches!(answer.by, runx_contracts::Actor::Person { .. }).then(|| {
+                                Place::Said(
+                                    answer.request_id.clone(),
+                                    answer.request_digest.clone(),
+                                    glance::said(&answer.value).sentence().to_owned(),
+                                )
+                            })
+                        }),
+                    })
+                    .collect::<Vec<_>>()
+            })?
+            .unwrap_or_default();
+        for place in places {
+            match place {
+                Place::Child(step_id) => {
+                    // Each child is read once, however many events name its step.
+                    if seen.insert((self.child_id(&step_id), String::new())) {
+                        self.child(&step_id)?.person_did_into(seen, said)?;
+                    }
+                }
+                Place::Said(request_id, digest, sentence) => {
+                    if seen.insert((request_id, digest)) {
+                        said.push(sentence);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The log of the child run that a nested skill step runs as: the one
@@ -3635,6 +3674,7 @@ impl RunRecord {
             setup,
             connections,
             answers: Vec::new(),
+            did: Vec::new(),
             admitted: Vec::new(),
             answered: Vec::new(),
             standing: None,
@@ -3695,7 +3735,12 @@ impl RunRecord {
             }
             RunEvent::Step(step) => {
                 record.suspension = None;
+                record.did.push(Did::Child(step.step_id.clone()));
+                let from = record.answers.len();
                 record.consume(store, &step.answers)?;
+                record
+                    .did
+                    .extend((from..record.answers.len()).map(Did::Answer));
                 record.facts.push(Replayed::Step(Box::new(step_run(
                     store,
                     *step,
@@ -3762,7 +3807,13 @@ impl RunRecord {
                     links,
                 });
             }
-            RunEvent::Consumed(consumed) => record.consume(store, &consumed.answers)?,
+            RunEvent::Consumed(consumed) => {
+                let from = record.answers.len();
+                record.consume(store, &consumed.answers)?;
+                record
+                    .did
+                    .extend((from..record.answers.len()).map(Did::Answer));
+            }
             RunEvent::Call(_) | RunEvent::ModelCall(_) | RunEvent::Clock(_) => {
                 return Err(invalid("a call is recorded on its step's calls stream"));
             }
