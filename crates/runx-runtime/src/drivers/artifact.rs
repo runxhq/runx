@@ -1,16 +1,18 @@
 //! The artifact connector's native implementation: one bounded value stored
 //! in the artifact space of the runx account the runtime is signed in as.
 //!
-//! The bytes are the call's `value` as JSON, or its canonical `data_base64`,
-//! stored under the media type the call names and the idempotency key the
-//! kernel derives from the call's intent, so the same call lands once in any
-//! run. runx answers, for the principal the session authenticated, with the
-//! artifact as its hosted store holds it: `ref`, `digest`, `size_bytes`,
-//! `media_type` and `created_at`. The call's result is `artifact`, that
-//! artifact as a `runx.artifact.v1` labelled `configured_model`, since its
-//! bytes are in runx's hosted store, off this machine, so a model that runs
-//! elsewhere is no further for them to go; and beside it `principal_uri`, the
-//! account it's held for, which may differ from the actor the run declared.
+//! The bytes are the call's `value` as canonical JSON, so one value stores
+//! the same bytes whatever order its fields were written in, or its canonical
+//! `data_base64`, stored under the media type the call names and the
+//! idempotency key the kernel derives from the call's intent, so the same call
+//! lands once in any run. runx answers, for the principal the session
+//! authenticated, with the artifact as its hosted store holds it: `ref`,
+//! `digest`, `size_bytes`, `media_type` and `created_at`. The call's result is
+//! `artifact`, that artifact as a `runx.artifact.v1` labelled
+//! `configured_model`, since its bytes are in runx's hosted store, off this
+//! machine, so a model that runs elsewhere is no further for them to go; and
+//! beside it `principal_uri`, the account it's held for, which may differ from
+//! the actor the run declared.
 //! The kernel confirms the write by reading the reference back.
 //!
 //! A hosted worker runs its runtime against a gateway bound to one durable
@@ -289,7 +291,7 @@ fn stored(
 /// base64, never empty.
 fn bytes(input: &AllocateInput) -> Result<Vec<u8>, Unperformed> {
     let bytes = match (&input.value, &input.data_base64) {
-        (Some(value), None) => serde_json::to_vec(value)
+        (Some(value), None) => runx_contracts::to_canonical_bytes(value)
             .map_err(|error| not_sent(format!("the value cannot be encoded: {error}")))?,
         (None, Some(encoded)) => {
             let decoded = base64::engine::general_purpose::STANDARD
@@ -421,5 +423,29 @@ fn malformed(reason: &str) -> Unperformed {
     Unperformed::MaybeSent {
         code: "malformed_answer",
         reason: reason.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn one_value_stores_the_same_bytes_whatever_order_its_fields_were_written_in() {
+        let input = |value: &str| -> AllocateInput {
+            serde_json::from_str(&format!(
+                r#"{{"purpose": "fixture", "media_type": "application/json", "value": {value}}}"#
+            ))
+            .expect("an allocate input")
+        };
+        let written = bytes(&input(r#"{"text": "hi", "lines": [{"b": 1, "a": 2}]}"#));
+        let reordered = bytes(&input(r#"{"lines": [{"a": 2, "b": 1}], "text": "hi"}"#));
+        let (Ok(written), Ok(reordered)) = (written, reordered) else {
+            panic!("both values encode");
+        };
+        assert_eq!(written, reordered);
+        assert_eq!(written, br#"{"lines":[{"a":2,"b":1}],"text":"hi"}"#);
     }
 }
