@@ -440,12 +440,12 @@ mod tests {
             ))
             .expect("an allocate input")
         };
-        let written = bytes(&input(r#"{"text": "hi", "lines": [{"b": 1, "a": 2}]}"#));
-        let reordered = bytes(&input(r#"{"lines": [{"a": 2, "b": 1}], "text": "hi"}"#));
-        let (Ok(written), Ok(reordered)) = (written, reordered) else {
-            panic!("both values encode");
-        };
+        let written = bytes(&input(r#"{"text": "hi", "lines": [{"b": 1, "a": 2}]}"#)).ok();
+        let reordered = bytes(&input(r#"{"lines": [{"a": 2, "b": 1}], "text": "hi"}"#)).ok();
+        assert_eq!(
+            written.as_deref(),
+            Some(&br#"{"lines":[{"a":2,"b":1}],"text":"hi"}"#[..])
+        );
         assert_eq!(written, reordered);
-        assert_eq!(written, br#"{"lines":[{"a":2,"b":1}],"text":"hi"}"#);
     }
 }
