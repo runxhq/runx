@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +7,8 @@ import { fileURLToPath } from "node:url";
 // channel. A cli-vX.Y.Z tag is the CLI distribution version only. It stamps the
 // npm selector/native packages, the `runx-cli` crate, and the runtime's
 // closure release identity so both displayed and bound versions stay
-// truthful. Internal library crate versions remain independent and unpublished.
+// truthful, and regenerates the API surface, which names each package's
+// version. Internal library crate versions remain independent and unpublished.
 
 const workspaceRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
@@ -26,6 +28,7 @@ const cargoLockPath = path.join(workspaceRoot, "crates", "Cargo.lock");
 const cargoCliPackagePath = path.join(workspaceRoot, "crates", "runx-cli", "Cargo.toml");
 const runtimeSourcePath = path.join(workspaceRoot, "crates", "runx-runtime", "src", "lib.rs");
 const topologyPath = path.join(workspaceRoot, "packages", "cli", "native", "supported-platforms.json");
+const apiSurfacePath = path.join(workspaceRoot, "docs", "api-surface.md");
 const options = parseArgs(process.argv.slice(2));
 const findings: Finding[] = [];
 
@@ -33,6 +36,9 @@ stampPackageJson(packageJsonPath, options, findings);
 stampCargoPackage(cargoCliPackagePath, options, findings);
 stampRustConstant(runtimeSourcePath, "RUNX_VERSION", options, findings);
 stampCargoLock(cargoLockPath, ["runx-cli"], options, findings);
+if (findings.length === 0) {
+  stampApiSurface(options, findings);
+}
 
 if (findings.length > 0) {
   emit({ status: options.check ? "drift" : "failed", version: options.version, findings });
@@ -46,8 +52,19 @@ emit({
     relative(cargoCliPackagePath),
     relative(runtimeSourcePath),
     relative(cargoLockPath),
+    relative(apiSurfacePath),
   ],
 });
+
+function stampApiSurface(opts: Options, output: Finding[]): void {
+  const generator = path.join(workspaceRoot, "scripts", "gen-api-index.ts");
+  try {
+    execFileSync(process.execPath, opts.check ? [generator, "--check"] : [generator], { stdio: "pipe" });
+  } catch (error) {
+    const said = (error as { stderr?: Buffer }).stderr?.toString().trim();
+    output.push({ file: relative(apiSurfacePath), message: said || "the API surface could not be generated" });
+  }
+}
 
 function stampPackageJson(filePath: string, opts: Options, output: Finding[]): void {
   const raw = readFileSync(filePath, "utf8");

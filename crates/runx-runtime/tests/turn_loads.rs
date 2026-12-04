@@ -1241,7 +1241,10 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
     let echo = found("digested")?;
     let hit = echo["hits"]
         .as_array()
-        .and_then(|hits| hits.iter().find(|hit| hit["package"] == "registry:acme/echo@1.0.0"))
+        .and_then(|hits| {
+            hits.iter()
+                .find(|hit| hit["package"] == "registry:acme/echo@1.0.0")
+        })
         .ok_or_else(|| format!("the registry's skill is found: {echo}"))?;
     assert_eq!(hit["source"], "registry");
     assert_eq!(hit["trust_tier"], "verified");
