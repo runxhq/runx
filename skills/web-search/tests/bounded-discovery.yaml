@@ -8,6 +8,7 @@ setup:
 inputs:
   query: Example API documentation
   limit: 3
+  exclude_domains: [archive.example, other.example]
 env:
   EXA_API_KEY: test-exa-key
 providers:
@@ -20,6 +21,7 @@ providers:
           query: Example API documentation
           numResults: 3
           type: auto
+          excludeDomains: [archive.example, other.example]
     response:
       status: 200
       headers:
