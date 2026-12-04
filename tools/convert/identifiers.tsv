@@ -391,86 +391,92 @@ cloud	turn	0	decided	turn	one thing: an agent's turn, the name agent_act takes
 cloud	turn-invocation		decided	turn-invocation	a renamed name lands here: the turn invocation	
 cloud	TurnEnvelope	0	decided	TurnViewEnvelope	the plan's name (§4.2), in Cloud's copy of the turn schema	
 cloud	TurnInvocation	0	decided	TurnView	the plan's name (§4.2), in Cloud's copy of the turn schema	
-frantic	harness	357	harness	?	a bare word: code or prose, read in place	.runx/dogfood/frantic-live-read/X.yaml package.json
-frantic	holds	153	hold	?	a bare word: code or prose, read in place	.github/workflows/ci.yml apps/api/src/env.ts
-frantic	held	109	hold	?	a bare word: code or prose, read in place	apps/api/src/ops-notify.ts apps/api/src/review-write-routes.ts
-frantic	runner	104	runner	?	a bare word: code or prose, read in place	.github/workflows/auto-review.yml .runx/dogfood/frantic-live-read/X.yaml
-frantic	hold	95	hold	?	a bare word: code or prose, read in place	apps/api/src/vendor-rejection-refund.ts packages/core/src/effects/board.ts
-frantic	Harness	74	harness	?	a bare word: code or prose, read in place	packages/verifier/src/checks/runx-skill.ts runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave3.mjs
-frantic	graph	44	graph	?	a bare word: code or prose, read in place	.github/workflows/ci.yml packages/verifier/src/checks/review-floor.test.ts
-frantic	heldUntil	44	hold	heldUntil	English, or a skill's own word: stays	apps/api/src/review-write-routes.ts packages/db/src/claim-expiry.ts
-frantic	holding	31	hold	?	a bare word: code or prose, read in place	apps/api/src/internal-read-routes.ts packages/core/src/runx-marketplace.ts
+frantic	harness	1373	harness	?	a bare word: code or prose, read in place	.runx/dogfood/frantic-live-read/X.yaml docs/agency-skills-bounties.md
+frantic	runner	364	runner	?	a bare word: code or prose, read in place	.github/workflows/auto-review.yml .plans/active/dogfood-feedback-action-plan.md
+frantic	holds	303	hold	?	a bare word: code or prose, read in place	.github/workflows/ci.yml .plans/active/bounty-board-runx-skills-v1.md
+frantic	held	238	hold	?	a bare word: code or prose, read in place	.plans/active/nitrosend-oss-round-2026-10.md .plans/active/review-floor-v2.md
+frantic	hold	211	hold	?	a bare word: code or prose, read in place	.plans/active/bounty-waves-next-prep.md .plans/active/demand-strategy-2026-07.md
+frantic	graph	151	graph	?	a bare word: code or prose, read in place	.github/workflows/ci.yml docs/agency-skills-bounties.md
+frantic	Harness	117	harness	?	a bare word: code or prose, read in place	docs/agency-skills-bounties.md docs/v2-bounties.md
+frantic	harness_cases	106	harness	test_cases	the test sense	docs/v2-bounties.md runx/skills/frantic-operator/references/bounty-authoring.md
+frantic	heldUntil	65	hold	heldUntil	English, or a skill's own word: stays	apps/api/src/review-write-routes.ts packages/db/src/claim-expiry.ts
+frantic	harnesses	64	harness	?	a bare word: code or prose, read in place	docs/agency-skills-bounties.md docs/v2-bounties.md
+frantic	holding	54	hold	?	a bare word: code or prose, read in place	.plans/active/demand-strategy-2026-07.md .plans/active/nitrosend-oss-round-2026-10.md
+frantic	runx_skill_min_harness_cases	34	harness	runx_skill_min_test_cases	the test sense	docs/v2-bounties.md packages/core/src/verification-profiles.ts
+frantic	runx_skill_min_harness_receipts	33	harness	runx_skill_min_test_receipts	the test sense	docs/v2-bounties.md packages/core/src/verification-profiles.ts
+frantic	runners	29	runner	?	a bare word: code or prose, read in place	.github/workflows/auto-review.yml .plans/active/vendor-demand-2026-12.md
+frantic	deterministic_holds	24	hold	deterministic_holds	English, or a skill's own word: stays	.plans/active/review-floor-v2.md apps/api/src/auto-review-abstention.pg.test.ts
+frantic	graph-runner	24	graph,runner	workflow-method		docs/agency-skills-bounties.md runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave2.mjs
+frantic	held_until	23	hold	held_until	English, or a skill's own word: stays	apps/api/src/review-queue.pg.test.ts apps/api/src/review-write-routes.ts
 frantic	GRAPH	18	graph	GRAPH	stays for the program: the three sentences name retired runner kinds (GRAPH runner, cli-tool, agent-task), so the consumers lane rewrites them in 0.12 words by hand	docs/agency-skills-bounties.md
-frantic	held_until	18	hold	held_until	English, or a skill's own word: stays	apps/api/src/review-write-routes.ts packages/core/src/effects/board.ts
+frantic	closure	15	closure	?	a bare word: code or prose, read in place	.plans/active/demand-strategy-2026-07.md .plans/active/vendor-demand-2026-12.md
+frantic	in-graph	15	graph	in-workflow		docs/agency-skills-bounties.md runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave0.mjs
 frantic	emailVerificationHold	14	hold	emailVerificationHold	English, or a skill's own word: stays	packages/db/src/email-verification-resend.pg.test.ts packages/db/src/signup.test.ts
 frantic	harnessUrl	14	harness	testUrl	the test sense	packages/verifier/src/checks/runx-skill.ts
-frantic	deterministic_holds	12	hold	deterministic_holds	English, or a skill's own word: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs runx/skills/frantic-operator/tools/frantic/auto-review-context/context.test.mjs
+frantic	held_for_human_review	14	hold	held_for_human_review	English, or a skill's own word: stays	.plans/active/review-floor-v2.md apps/api/src/auto-review-abstention.pg.test.ts
+frantic	skill_harness	12	harness	skill_test	the test sense	docs/v0-bounties.md packages/core/src/verification-recipes.ts
+frantic	Held	11	hold	?	a bare word: code or prose, read in place	.plans/active/review-floor-v2.md apps/api/src/ops-notify.ts
 frantic	retention_hold	11	hold	retention_hold	English, or a skill's own word: stays	docs/agency-skills-bounties.md
-frantic	graph-runner	10	graph,runner	workflow-method		runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave2.mjs runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave3.mjs
+frantic	runx_skill_harness	10	harness	runx_skill_test	the test sense	packages/core/src/verification-recipes.ts packages/verifier/src/checks/runx-skill.test.ts
+frantic	deterministicHolds	9	hold	deterministicHolds	English, or a skill's own word: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs runx/skills/frantic-operator/tools/frantic/auto-review-quality/quality.mjs
 frantic	harness_url	9	harness	test_url	the test sense	packages/verifier/src/checks/runx-skill.ts
-frantic	held_for_human_review	9	hold	held_for_human_review	English, or a skill's own word: stays	apps/api/src/ops-notify.ts packages/db/src/read-models/delivery-review-summary.ts
-frantic	runners	9	runner	?	a bare word: code or prose, read in place	.github/workflows/auto-review.yml .runx/dogfood/frantic-live-read/X.yaml
-frantic	runx_skill_harness	9	harness	runx_skill_test	the test sense	packages/core/src/verification-recipes.ts packages/verifier/src/checks/runx-skill.test.ts
-frantic	deterministicHolds	8	hold	deterministicHolds	English, or a skill's own word: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs runx/skills/frantic-operator/tools/frantic/auto-review-quality/quality.mjs
+frantic	Hold	8	hold	?	a bare word: code or prose, read in place	.plans/active/bounty-waves-next-prep.md .plans/active/sourcey-geo-bounties-2026-08.md
 frantic	EmailVerificationHold	7	hold	EmailVerificationHold	English, or a skill's own word: stays	packages/db/src/index.ts packages/db/src/signup.ts
+frantic	includeHeld	7	hold	includeHeld	English, or a skill's own word: stays	packages/db/src/read-models/operator-tools.ts packages/db/src/read-models/review-queue.ts
 frantic	claim_held	6	hold	claim_held	English, or a skill's own word: stays	apps/api/src/review-write-routes.ts packages/db/src/claim-hold.pg.test.ts
-frantic	Held	6	hold	?	a bare word: code or prose, read in place	apps/api/src/ops-notify.ts packages/db/src/operator-auto-review.test.ts
+frantic	dependency-advisory-graph	6	graph	dependency-advisory-graph	another graph: stays	.plans/active/bounty-board-runx-skills-v1.md runx/skills/frantic-operator/references/bounty-board-runx-skills-v1.md
+frantic	Graph	6	graph	?	a bare word: code or prose, read in place	docs/agency-skills-bounties.md runx/skills/frantic-operator/references/bounty-board-runx-skills-v1.md
 frantic	holdI	6	hold	holdI	English, or a skill's own word: stays	src/lib/skyline/cat.ts
-frantic	skill_harness	6	harness	skill_test	the test sense	packages/core/src/verification-recipes.ts packages/db/src/launch-board.ts
 frantic	harness-fixture	5	harness	test-fixture	the test sense	packages/db/src/launch-board.ts
 frantic	harnessUrls	5	harness	testUrls	the test sense	packages/verifier/src/checks/runx-skill.ts
 frantic	holdVerificationResend	5	hold	holdVerificationResend	English, or a skill's own word: stays	packages/db/src/email-verification.ts packages/db/src/signup.ts
 frantic	runnerArgs	5	runner	methodArgs		scripts/run-frantic-operator.mjs
-frantic	runx_skill_min_harness_cases	5	harness	runx_skill_min_test_cases	the test sense	packages/core/src/verification-profiles.ts packages/core/src/verification-recipes.ts
+frantic	verifier-runner	5	runner	verifier-runner	Frantic's verifier job runner: stays	apps/api/src/activity-evidence.pg.test.ts apps/api/src/delivery-artifact-copies.pg.test.ts
 frantic	idempotentIntakeDbHarness	4	harness	idempotentIntakeDbTest	the test sense	packages/db/src/vendor-intake.test.ts
-frantic	in-graph	4	graph	in-workflow		runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave0.mjs runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave3.mjs
 frantic	RUNNER_VOICED	4	runner	RUNNER_VOICED	Frantic's seed playbook runner: stays	packages/seed/src/run-playbook.ts packages/seed/src/runner.ts
 frantic	RunnerConfig	4	runner	RunnerConfig	Frantic's seed playbook runner: stays	packages/seed/src/runner.ts
-frantic	runx_skill_min_harness_receipts	4	harness	runx_skill_min_test_receipts	the test sense	packages/core/src/verification-profiles.ts packages/core/src/verification-recipes.ts
 frantic	$RUNNER_TEMP	3	runner	$RUNNER_TEMP	another runner: stays	.github/workflows/auto-review.yml
+frantic	graph_receipt	3	graph	workflow_receipt		runx/skills/frantic-operator/references/bounty-board-runx-skills-v1.md runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/runx-skills-v1.mjs
+frantic	graphs	3	graph	?	a bare word: code or prose, read in place	packages/verifier/src/checks/runx-skill-effects.ts runx/skills/frantic-operator/context/bounty-author/SKILL.md
 frantic	GraphStep	3	graph	WorkflowStep	the plan's name	packages/verifier/src/checks/runx-skill-effects.ts
-frantic	harnesses	3	harness	?	a bare word: code or prose, read in place	runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/agency-skills-wave0.mjs runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/runx-skills-v3.mjs
 frantic	harnessPath	3	harness	testPath	the test sense	packages/verifier/src/checks/runx-skill.ts
+frantic	held_for_human	3	hold	held_for_human	English, or a skill's own word: stays	apps/api/src/auto-review-abstention.pg.test.ts packages/db/src/operator-auto-review.ts
 frantic	hold-and-forward	3	hold	hold-and-forward	English, or a skill's own word: stays	.plans/archive/handoffs/v0-launch-readiness.md docs/archive/handoffs/codex-handoff-claims-payments.md
+frantic	Holds	3	hold	?	a bare word: code or prose, read in place	docs/agency-skills-bounties.md packages/db/src/schema.ts
+frantic	Runner	3	runner	?	a bare word: code or prose, read in place	docs/agency-skills-bounties.md packages/db/src/signup.test.ts
 frantic	Runners	3	runner	Methods	the manifest sense: the broadcast and mirror manuals' '## Runners' list their methods	runx/skills/frantic-broadcast/SKILL.md runx/skills/frantic-mirror/SKILL.md
 frantic	runxSkillHarnessCheck	3	harness	runxSkillTestCheck	the test sense	packages/verifier/src/checks/index.ts packages/verifier/src/checks/runx-skill.ts
-frantic	_claim_held_until	2	hold	_claim_held_until	English, or a skill's own word: stays	packages/db/drizzle/meta/_journal.json packages/db/src/migrations.generated.ts
 frantic	agentHoldsListingBadge	2	hold	agentHoldsListingBadge	English, or a skill's own word: stays	packages/db/src/listing-reward.ts
 frantic	allowed_runners	2	runner	allowed_methods		runx/skills/frantic-broadcast/SKILL.md runx/skills/frantic-broadcast/tests/phase-gate-returns-the-agent-gate.yaml
 frantic	canonicalVendorOperatorDbHarness	2	harness	canonicalVendorOperatorDbTest	the test sense	packages/db/src/vendor-intake.test.ts
-frantic	dependency-advisory-graph	2	graph	dependency-advisory-graph	another graph: stays	runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/runx-skills-v1.mjs
-frantic	graph_receipt	2	graph	workflow_receipt		runx/skills/frantic-operator/tools/frantic/bounty-batch/batches/runx-skills-v1.mjs
 frantic	graphSteps	2	graph	workflowSteps		packages/verifier/src/checks/runx-skill-effects.ts
-frantic	harness_cases	2	harness	test_cases	the test sense	runx/skills/frantic-operator/tools/frantic/bounty-batch/lib/bounty-contracts.mjs
 frantic	harnessUrlCandidates	2	harness	testUrlCandidates	the test sense	packages/verifier/src/checks/runx-skill.ts
-frantic	held_for_human	2	hold	held_for_human	English, or a skill's own word: stays	packages/db/src/operator-auto-review.ts
-frantic	Holds	2	hold	?	a bare word: code or prose, read in place	packages/db/src/schema.ts packages/seed/src/run-playbook.ts
+frantic	HOLDS	2	hold	?	a bare word: code or prose, read in place	docs/agency-skills-bounties.md packages/seed/src/cast.ts
 frantic	managed-agent	2	managed_agent	managed-agent	the CI workflow pinned to runx 0.11.1, whose flags are --managed-agent and --managed-agent-rounds: stays until Stage 6 moves its pins	.github/workflows/auto-review.yml
 frantic	MAX_HOLD_MS	2	hold	MAX_HOLD_MS	English, or a skill's own word: stays	apps/api/src/review-write-routes.ts
+frantic	person-hold	2	hold	person-hold	English, or a skill's own word: stays	scripts/frantic-operator.test.mjs
 frantic	refusedArtifactHolds	2	hold	refusedArtifactHolds	English, or a skill's own word: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs
 frantic	reviewHolds	2	hold	reviewHolds	English, or a skill's own word: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs
 frantic	RUNNER_REFERENCES	2	runner	METHOD_REFERENCES		scripts/run-frantic-operator.mjs
 frantic	runnerBlock	2	runner	methodBlock		scripts/run-frantic-operator.mjs
 frantic	signupVerificationHold	2	hold	signupVerificationHold	English, or a skill's own word: stays	packages/db/src/signup.ts
 frantic	unreadBinaryHolds	2	hold	unreadBinaryHolds	Frantic review abstention or operator custody, not a Runx lease: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs
+frantic	vendor-held	2	hold	vendor-held	English, or a skill's own word: stays	scripts/frantic-operator.test.mjs
 frantic	venueHomeHolds	2	hold	venueHomeHolds	English, or a skill's own word: stays	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs
 frantic	verifyHarnessUrl	2	harness	verifyTestUrl	the test sense	packages/verifier/src/checks/runx-skill.ts
+frantic	wait_for_hold	2	hold	wait_for_hold	English, or a skill's own word: stays	scripts/frantic-operator.test.mjs scripts/lib/operator-batch.mjs
 frantic	wallet-holding	2	hold	wallet-holding	English, or a skill's own word: stays	.plans/growth-opportunities.md
+frantic	_claim_held_until	1	hold	_claim_held_until	English, or a skill's own word: stays	packages/db/src/migrations.generated.ts
+frantic	amazon-mturk-closure-information-website-1	1	closure	amazon-mturk-closure-information-website-1	a package's closure, closure's one meaning	.plans/active/vendor-demand-2026-12.md
 frantic	changed-closure	1	closure	changed-closure	a package's closure, or English: stays	packages/db/src/vendor-intake.test.ts
-frantic	closure	1	closure	?	a bare word: code or prose, read in place	runx/skills/frantic-operator/tools/frantic/auto-review-context/context.mjs
 frantic	frantic-operator-auto-review-holds-without-a-rating	1	hold	frantic-operator-auto-review-holds-without-a-rating	Frantic review abstention or operator custody, not a Runx lease: stays	runx/skills/frantic-operator/tests/auto-review-holds-without-a-rating.yaml
 frantic	frantic-operator-pay-holds-an-unready-claim	1	hold	frantic-operator-pay-holds-an-unready-claim	English, or a skill's own word: stays	runx/skills/frantic-operator/tests/pay-holds-an-unready-claim.yaml
-frantic	Graph	1	graph	?	a bare word: code or prose, read in place	scripts/build-og.mjs
-frantic	graphs	1	graph	?	a bare word: code or prose, read in place	packages/verifier/src/checks/runx-skill-effects.ts
 frantic	harness_urls	1	harness	test_urls	the test sense	packages/verifier/src/checks/runx-skill.ts
-frantic	harness-comparability	1	harness	test-comparability	the test sense	.plans/active/demand-strategy-2026-07.md
 frantic	HELD	1	hold	?	a bare word: code or prose, read in place	apps/api/src/ops-notify.ts
 frantic	held-client-funds	1	hold	held-client-funds	English, or a skill's own word: stays	docs/archive/handoffs/codex-handoff-claims-payments.md
 frantic	held-funds	1	hold	held-funds	English, or a skill's own word: stays	packages/db/src/projections/payment-effects.test.ts
-frantic	Hold	1	hold	?	a bare word: code or prose, read in place	apps/api/src/review-write-routes.ts
 frantic	HOLD	1	hold	HOLD	an archived handoff's English: stays	.plans/archive/handoffs/review-onboarding-handoff.md
 frantic	hold-passes	1	hold	hold-passes	English, or a skill's own word: stays	.plans/archive/handoffs/review-onboarding-handoff.md
-frantic	HOLDS	1	hold	?	a bare word: code or prose, read in place	packages/seed/src/cast.ts
 frantic	LangGraph	1	graph	LangGraph	another graph: stays	.plans/growth-opportunities.md
 frantic	managed-agent-rounds	1	managed_agent	managed-agent-rounds	the CI workflow pinned to runx 0.11.1, whose flags are --managed-agent and --managed-agent-rounds: stays until Stage 6 moves its pins	.github/workflows/auto-review.yml
 frantic	mcp-runner	1	runner	mcp-runner	a GitHub handle in test data: stays	packages/db/src/signup.test.ts
@@ -479,14 +485,13 @@ frantic	old-hold	1	hold	old-hold	Frantic review abstention or operator custody, 
 frantic	operator-held	1	hold	operator-held	Frantic review abstention or operator custody, not a Runx lease: stays	packages/verifier/src/cli.ts
 frantic	operator-runner	1	runner	operator-method		apps/api/src/internal-read-routes.test.ts
 frantic	plausible-graph	1	graph	plausible-workflow		runx/skills/frantic-operator/references/archive/bounty-board-v0-live.md
-frantic	Runner	1	runner	?	a bare word: code or prose, read in place	packages/db/src/signup.test.ts
 frantic	runner_id	1	runner	automation_id	the operational policy's automations: what works a request on a target, a local machine, runx, GitHub Actions or a Sentry dispatch (rename ruling 12)	config/runx-frantic-policy.json
 frantic	runner_ids	1	runner	automation_ids	the operational policy's automations: what works a request on a target, a local machine, runx, GitHub Actions or a Sentry dispatch (rename ruling 12)	config/runx-frantic-policy.json
 frantic	runner-driven	1	runner	runner-driven	Frantic's seed playbook runner: stays	packages/seed/src/runner.ts
 frantic	runx-skill-harness	1	harness	runx-skill-test	the test sense	packages/verifier/src/checks/runx-skill.test.ts
-frantic	verifier-runner	1	runner	verifier-runner	Frantic's verifier job runner: stays	apps/api/src/scheduled.ts
 frantic	why123-harness-fail	1	harness	why123-test-fail	the test sense	packages/db/src/launch-board.ts
 frantic	wrong_claim_and_rail_held	1	hold	wrong_claim_and_rail_held	English, or a skill's own word: stays	scripts/test-support/payout-native-proof.ts
+frantic	harness-comparability	0	harness	test-comparability	the test sense	
 nitrosend	runner	30	runner	?	a bare word: code or prose, read in place	dogfood/inbound-email/bin/run.mjs dogfood/inbound-email/tests/audit-runner.test.ts
 nitrosend	harness-nitrosend-token	17	harness	test-nitrosend-token	the test sense	skills/nitrosend/nitrosend/graph/provider-operation/tests/inbox-read.yaml skills/nitrosend/nitrosend/tests/apply-draft-refuses-intent.yaml
 nitrosend	harness	9	harness	?	a bare word: code or prose, read in place	scripts/editor-battery/support.rb skills/nitrosend/issue-intake/X.yaml

@@ -136,3 +136,6 @@ cloud	packages/worker/src/runtime-service-boundary.test.ts	closure_digest	digest
 cloud	tests/hosted-api-worker-contract.test.ts	closure_digest	digest		^: "sha256:test-closure"	an inspected closure's own digest, closure.digest
 cloud	tests/hosted-api-worker.test.ts	closure_digest	digest		^: "sha256:test-closure"	an inspected closure's own digest, closure.digest
 cloud	packages/api/src/native-runtime.test.ts	closure_digest	digest	\bexecution_closure: \{ $		an inspected closure's own digest, closure.digest
+frantic	scripts/lib/operator-native.mjs	runner	runMethod			the function that starts one of the operator's methods, apart from rpc's own method parameter
+frantic	scripts/lib/operator-batch.mjs	runner	runMethod	(import \{ |transport\.|\|\| )$		operator-native's runMethod, and a transport's stand-in for it
+frantic	scripts/frantic-operator.test.mjs	runner	runMethod		^:	a transport's stand-in for operator-native's runMethod
