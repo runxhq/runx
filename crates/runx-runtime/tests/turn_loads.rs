@@ -359,9 +359,9 @@ fn a_registry_skill_loads_under_its_rule_and_runs_as_it_was_bound() -> TestResul
         "the load records the method's inputs: {tool:?}"
     );
     assert_eq!(method.as_str(), "say");
-    // The call names the package as the load reports it, and resolves it
+    // The call names the package by its registry reference, and resolves it
     // again wherever runx holds it.
-    assert_eq!(skill.as_str(), "acme/echo@1.0.0");
+    assert_eq!(skill.as_str(), "registry:acme/echo@1.0.0");
     // A skill of one method binds it without naming it, and its manual comes
     // with it at the digest of its exact bytes.
     let [say] = bound.methods.as_slice() else {
@@ -1241,7 +1241,7 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
     let echo = found("digested")?;
     let hit = echo["hits"]
         .as_array()
-        .and_then(|hits| hits.iter().find(|hit| hit["package"] == "acme/echo@1.0.0"))
+        .and_then(|hits| hits.iter().find(|hit| hit["package"] == "registry:acme/echo@1.0.0"))
         .ok_or_else(|| format!("the registry's skill is found: {echo}"))?;
     assert_eq!(hit["source"], "registry");
     assert_eq!(hit["trust_tier"], "verified");
@@ -1283,7 +1283,8 @@ fn a_registry_skill_is_searched_and_inspected_without_adding_to_the_project() ->
         TURN,
         "skill_inspect",
         None,
-        input(serde_json::json!({"package": "acme/echo@1.0.0"}))?,
+        // As the hit named it.
+        input(serde_json::json!({"package": "registry:acme/echo@1.0.0"}))?,
     )?;
     let TurnCallOutcome::Completed { output, .. } = &inspected.outcome else {
         return Err(format!("the inspection completed: {inspected:?}").into());

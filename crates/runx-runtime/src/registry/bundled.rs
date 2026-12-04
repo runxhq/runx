@@ -388,6 +388,17 @@ mod tests {
         assert!(back.destination.is_file(), "{}", back.destination.display());
     }
 
+    /// `runx/<name>` names only what this runx bundles; the skill runx
+    /// publishes under that name says `registry:`, and is never taken for it
+    /// (D30).
+    #[test]
+    fn only_a_reference_without_registry_names_a_bundled_skill() {
+        assert!(super::is_bundled_reference("runx/weather"));
+        assert!(super::is_bundled_reference("runx/weather@0.2.0"));
+        assert!(!super::is_bundled_reference("registry:runx/weather@0.2.0"));
+        assert!(!super::is_bundled_reference("acme/weather@0.2.0"));
+    }
+
     /// A load of a bundled skill's home copy is the binary's own package,
     /// whatever the copy holds: a new run binds the CLI's bytes (D30), and
     /// nothing reads the copy back to find that out.

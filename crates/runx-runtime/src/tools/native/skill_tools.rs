@@ -238,6 +238,8 @@ fn held_skills(
             score,
             SkillHit {
                 publisher: package
+                    .strip_prefix("registry:")
+                    .unwrap_or(&package)
                     .split_once('/')
                     .filter(|_| source != SkillSource::Project)
                     .map(|(publisher, _)| publisher.to_owned()),
@@ -265,10 +267,13 @@ fn held_skills(
 
 /// The package a skill that loops call as `calls` is loaded, inspected and
 /// called by, and where it's from: a project's own by its path in the
-/// workspace, a registry's by its name and version, runx's by its name.
+/// workspace, a registry's as `registry:<name>@<version>`, runx's by its
+/// name. A reference's form says which it is (D30): `runx/<name>` is only
+/// ever the skill this runx bundles, so a skill runx publishes keeps its
+/// `registry:`.
 fn package(calls: &str) -> (String, SkillSource) {
-    if let Some(registry) = calls.strip_prefix("registry:") {
-        (registry.to_owned(), SkillSource::Registry)
+    if calls.starts_with("registry:") {
+        (calls.to_owned(), SkillSource::Registry)
     } else if let Some(path) = calls.strip_prefix("./") {
         (path.to_owned(), SkillSource::Project)
     } else {
@@ -354,12 +359,12 @@ pub(crate) fn holds(env: &BTreeMap<String, String>, cwd: &Path) -> Option<String
     }
 }
 
-/// A registry's hit, by the package a load takes.
+/// A registry's hit, by the package a load takes: its `registry:` reference.
 fn registry_hit(result: crate::registry::RegistrySearchResult) -> SkillHit {
     SkillHit {
         package: match &result.version {
-            Some(version) => format!("{}@{version}", result.skill_id),
-            None => result.skill_id.clone(),
+            Some(version) => format!("registry:{}@{version}", result.skill_id),
+            None => format!("registry:{}", result.skill_id),
         },
         source: SkillSource::Registry,
         publisher: result

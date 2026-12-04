@@ -35,8 +35,8 @@ use crate::kernel::connectors::{ConnectorScope, LoadedConnector};
 use crate::paths::RunxPaths;
 use crate::receipts::StepSeal;
 use crate::registry::resolve::{
-    AbsentPins, Holder, ResolvedSkillRef, SkillResolverOptions, find_skill_ref, install_connector,
-    resolve_registry_target, unfound,
+    AbsentPins, Holder, ResolvedSkillRef, SkillRefKind, SkillResolverOptions, find_skill_ref,
+    install_connector, resolve_registry_target, unfound,
 };
 
 /// What the rules make of a package.
@@ -289,13 +289,25 @@ fn bind_skill(
     };
     let package_digest = loaded.package.package_digest.clone();
     let description = loaded.package.skill.description.clone();
-    // The package's name, which a bound method's call names it by and
-    // resolves again.
-    let package_name = match (&resolved.skill_id, &resolved.version) {
-        (Some(skill_id), Some(version)) => format!("{skill_id}@{version}"),
-        _ => directory_name(&directory, paths)?,
+    // The package's name, which its tools are named by, and the reference a
+    // bound method's call names it by and resolves again: a registry's
+    // keeps its `registry:`, since `runx/<name>` resolves only to the skill
+    // this runx bundles (D30).
+    let (package_name, skill) = match (&resolved.skill_id, &resolved.version) {
+        (Some(skill_id), Some(version)) => {
+            let name = format!("{skill_id}@{version}");
+            let call = match resolved.kind {
+                SkillRefKind::Bundled => name.clone(),
+                _ => format!("registry:{name}"),
+            };
+            (name, call)
+        }
+        _ => {
+            let name = directory_name(&directory, paths)?;
+            (name.clone(), name)
+        }
     };
-    let skill: NonEmptyString = package_name.clone().into();
+    let skill: NonEmptyString = skill.into();
     let mut tools = Vec::new();
     let mut closures = Vec::new();
     let mut connectors = Vec::new();
