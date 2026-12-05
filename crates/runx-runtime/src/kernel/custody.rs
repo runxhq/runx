@@ -624,6 +624,7 @@ impl EffectCustody {
             receipt_id,
             bounded: bounded.to_vec(),
             spend,
+            free_read: false,
             with: Vec::new(),
         }
     }
@@ -767,11 +768,17 @@ pub struct Settlement {
     receipt_id: String,
     bounded: Vec<UseCover>,
     spend: Option<(String, String)>,
+    free_read: bool,
     /// The acts settled with this one, in the same batch: a write's claim.
     with: Vec<Settlement>,
 }
 
 impl Settlement {
+    pub(crate) fn with_free_read(mut self, free_read: bool) -> Self {
+        self.free_read = free_read;
+        self
+    }
+
     /// This settlement and `other`'s together, committed as one.
     pub(crate) fn with(mut self, other: Settlement) -> Self {
         self.with.push(other);
@@ -800,7 +807,12 @@ impl Settlement {
             batch.push(cover.consume(store)?);
         }
         if let Some((run_id, spend_key)) = &self.spend {
-            batch.extend(super::spend::settle(store, run_id, spend_key)?);
+            let spend = if self.free_read {
+                super::spend::settle_at(store, run_id, spend_key, 0)?
+            } else {
+                super::spend::settle(store, run_id, spend_key)?
+            };
+            batch.extend(spend);
         }
         batch.push(self.custody.append(&EffectEvent::Finalized {
             receipt_id: self.receipt_id.clone(),

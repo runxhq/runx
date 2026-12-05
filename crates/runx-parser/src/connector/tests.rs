@@ -191,6 +191,23 @@ fn a_negative_result_names_an_explicit_status_and_fields() {
     );
 }
 
+#[test]
+fn free_read_results_require_a_value_match_at_a_json_pointer() {
+    let manifest = PLAIN_READ.replace(
+        "    verb: read\n",
+        "    verb: read\n    cost: {usd_micro: 10000, per: request, source: docs, free_when: [{/item/free: true}]}\n",
+    );
+    assert!(validate(&manifest).is_ok());
+    assert_rejects(
+        &manifest.replace("/item/free", "free"),
+        "must match one or more JSON pointers",
+    );
+    assert_rejects(
+        &manifest.replace("{/item/free: true}", "{}"),
+        "must match one or more JSON pointers",
+    );
+}
+
 fn header_read() -> String {
     PLAIN_READ
         .replace("auth: {none: {}}", "auth:\n  credentials:\n    key:\n      kind: api_key\n      fields: [{name: api_key}]\n      delivery: {env: EXAMPLE_KEY}\n      audience: [api.example.com]")

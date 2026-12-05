@@ -849,6 +849,17 @@ fn validate_operation(
     }
 
     if let Some(cost) = &operation.cost {
+        if !cost.free_when.is_empty()
+            && (!read
+                || cost.free_when.iter().any(|condition| {
+                    condition.is_empty() || condition.keys().any(|path| !path.starts_with('/'))
+                }))
+        {
+            errors.push(
+                &format!("{field}.cost.free_when"),
+                "a free result condition applies only to reads and must match one or more JSON pointers",
+            );
+        }
         if cost
             .source_url
             .as_ref()
