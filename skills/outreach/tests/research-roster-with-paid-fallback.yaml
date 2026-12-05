@@ -50,7 +50,7 @@ host:
     extract:
       agency_services:
         - identity: {quote: Example Studio | Independent Digital Agency., page_number: 1}
-          client_work: {quote: We design campaigns for our clients., page_number: 1}
+          client_work: {quote: We design campaigns for our clients., page_number: 1, actor: We}
       candidates:
         - name: Nora Reed
           role: owner

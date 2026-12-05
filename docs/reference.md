@@ -765,11 +765,12 @@ the operator's settings (above), read from `RUNX_AGENT_<KEY>` over
   bytes could be isn't counted. A turn the window can't hold waits on a model
   setup request that says what it needs and what to set, and once it's set,
   continuing the run takes the turn on from where it stood;
-- `agent.thinking` (`on` or `off`, default `on`): `off` asks a
-  chat-completions model whose chat template takes it, such as Qwen and other
-  local models, not to reason before it answers
-  (`chat_template_kwargs.enable_thinking`). It's sent only when off, since
-  some providers refuse a field they don't know.
+- `agent.thinking` accepts `on`, `low`, or `off`. The default `on` leaves the
+  provider's reasoning settings in effect. `low` sends `reasoning_effort: low`
+  to a Chat Completions endpoint that supports it, such as Gemini. `off` asks
+  compatible chat templates such as Qwen to disable thinking through
+  `chat_template_kwargs.enable_thinking`, or sends `reasoning_effort: none`
+  with the `chat_completions_schema` dialect.
 
 What the model costs is the operator's to say, since runx names no model's
 price: `agent.input_price`, `agent.output_price` and, optionally,

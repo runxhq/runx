@@ -3755,14 +3755,12 @@ fn a_driven_run_works_the_turns_its_script_opens_at_once_in_one_drive()
     Ok(())
 }
 
-/// With thinking off the request asks the model's chat template not to
-/// reason; by default it says nothing of it, since some providers refuse a
-/// field they don't know.
 #[test]
-fn thinking_off_asks_a_chat_template_not_to_reason() -> Result<(), Box<dyn std::error::Error>> {
+fn chat_completions_sends_the_selected_thinking_mode() -> Result<(), Box<dyn std::error::Error>> {
     use runx_runtime::adapters::agent_loop::{ModelAsk, ModelCaller as _};
     for thinking in [
         runx_runtime::DriveThinking::Off,
+        runx_runtime::DriveThinking::Low,
         runx_runtime::DriveThinking::Default,
     ] {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -3791,13 +3789,16 @@ fn thinking_off_asks_a_chat_template_not_to_reason() -> Result<(), Box<dyn std::
             },
         );
         let request = server.join().map_err(|_| "server thread failed")??;
-        let asked = request.get("chat_template_kwargs").cloned();
-        match thinking {
-            runx_runtime::DriveThinking::Off => {
-                assert_eq!(asked, Some(json!({"enable_thinking": false})))
-            }
-            runx_runtime::DriveThinking::Default => assert_eq!(asked, None),
-        }
+        let (chat_template_kwargs, reasoning_effort) = match thinking {
+            runx_runtime::DriveThinking::Off => (Some(json!({"enable_thinking": false})), None),
+            runx_runtime::DriveThinking::Low => (None, Some(json!("low"))),
+            runx_runtime::DriveThinking::Default => (None, None),
+        };
+        assert_eq!(
+            request.get("chat_template_kwargs"),
+            chat_template_kwargs.as_ref()
+        );
+        assert_eq!(request.get("reasoning_effort"), reasoning_effort.as_ref());
     }
     Ok(())
 }

@@ -834,15 +834,14 @@ pub struct DriveConfig {
     pub pricing: Option<Pricing>,
 }
 
-/// Whether a driven turn's model reasons before it answers: as the model
-/// does by default, or `off`, which a chat-completions request asks of a
-/// model whose chat template takes it (Qwen's and other local models'), as
-/// `chat_template_kwargs.enable_thinking`. Sent only when off, since some
-/// providers refuse a field they don't know.
+/// The operator's requested reasoning mode for a driven turn. The default
+/// leaves reasoning to the provider. Chat Completions can request low effort
+/// or ask a compatible model to disable thinking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DriveThinking {
     #[default]
     Default,
+    Low,
     Off,
 }
 
@@ -851,12 +850,13 @@ impl DriveThinking {
     ///
     /// # Errors
     ///
-    /// Returns why it's neither `on` nor `off`, naming the model's key.
+    /// Returns an error identifying the model's key for an unsupported value.
     pub fn parse(name: &ModelName, value: &str) -> Result<Self, ConfigError> {
         match value.trim() {
             "on" => Ok(Self::Default),
+            "low" => Ok(Self::Low),
             "off" => Ok(Self::Off),
-            _ => Err(name.invalid(ModelField::Thinking, "expected on or off")),
+            _ => Err(name.invalid(ModelField::Thinking, "expected on, low, or off")),
         }
     }
 }

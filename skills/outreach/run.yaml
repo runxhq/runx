@@ -176,13 +176,15 @@ methods:
                   properties:
                     quote: {type: string, minLength: 1, maxLength: 1000}
                     page_number: {type: integer, minimum: 1, maximum: 4}
+                    organization: {type: string, minLength: 1, maxLength: 200}
                 client_work:
                   type: object
-                  required: [quote, page_number]
+                  required: [quote, page_number, actor]
                   additionalProperties: false
                   properties:
                     quote: {type: string, minLength: 1, maxLength: 1000}
                     page_number: {type: integer, minimum: 1, maximum: 4}
+                    actor: {type: string, minLength: 1, maxLength: 200}
       - id: check
         script: {module: outreach.mjs, export: check}
         max_calls: 1

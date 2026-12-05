@@ -337,6 +337,12 @@ pub fn load_drive_config(
     let thinking = read(ModelField::Thinking).map_or(Ok(DriveThinking::Default), |value| {
         DriveThinking::parse(name, &value)
     })?;
+    if thinking == DriveThinking::Low && !dialect.is_chat_completions() {
+        return Err(name.invalid(
+            ModelField::Thinking,
+            "low requires a Chat Completions dialect that supports reasoning_effort",
+        ));
+    }
     let mut drive = DriveConfig {
         provider,
         dialect,
