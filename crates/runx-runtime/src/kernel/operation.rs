@@ -1432,15 +1432,25 @@ impl RuntimeEffect for OperationEffect {
             return Ok(None);
         }
         let receipt_id = request.receipt.id.as_str().to_owned();
-        let settlement = custody.settlement(
-            receipt_id.clone(),
-            &context.admitted.usage_covers,
-            context
-                .admitted
-                .spend
-                .as_ref()
-                .map(|spending| (spending.run_id.clone(), spending.spend_key.clone())),
-        );
+        let is_free = !context.mutation()
+            && context.call.amount.is_none()
+            && request
+                .output
+                .value
+                .pointer("/provider_operation/cost/settled_usd_micro")
+                .and_then(JsonValue::as_u64)
+                == Some(0);
+        let settlement = custody
+            .settlement(
+                receipt_id.clone(),
+                &context.admitted.usage_covers,
+                context
+                    .admitted
+                    .spend
+                    .as_ref()
+                    .map(|spending| (spending.run_id.clone(), spending.spend_key.clone())),
+            )
+            .with_free_read(is_free);
         // A write's claim settles with it, under the write's receipt, its
         // uses consumed as any store append's are.
         Ok(Some(match context.claim.as_deref() {
@@ -3153,6 +3163,22 @@ fn finish(
     let instance = &admitted.instance;
     let operation = admitted.operation();
     let (transport, _) = placement(context);
+    let cost = operation.cost.as_ref().map(|cost| {
+        let free = done.is_some()
+            || (!context.mutation()
+                && context.call.amount.is_none()
+                && cost.free_when.iter().any(|condition| {
+                    !condition.is_empty()
+                        && condition
+                            .iter()
+                            .all(|(path, value)| readback.result.pointer(path) == Some(value))
+                }));
+        CallCost {
+            quoted_usd_micro: cost.usd_micro,
+            settled_usd_micro: if free { Some(0) } else { cost.usd_micro },
+            payer: CostPayer::ProviderAccount,
+        }
+    });
     let mut packet = readback
         .into_packet(
             &context.shape,
@@ -3167,17 +3193,7 @@ fn finish(
                 intent_digest: admitted.intent_digest().as_str(),
                 operation_digest: admitted.intent().operation_digest.as_str(),
                 implementation_digest,
-                // The original execution owns its charge. Returning its
-                // finalized result makes no provider call and costs zero.
-                cost: operation.cost.as_ref().map(|cost| CallCost {
-                    quoted_usd_micro: cost.usd_micro,
-                    settled_usd_micro: if done.is_some() {
-                        Some(0)
-                    } else {
-                        cost.usd_micro
-                    },
-                    payer: CostPayer::ProviderAccount,
-                }),
+                cost,
             },
         )
         .map_err(|reason| failed(context, reason))?;

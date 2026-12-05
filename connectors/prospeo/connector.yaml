@@ -20,7 +20,7 @@ operations:
     verb: read
     scopes: [person.search]
     credentials: [api_key]
-    cost: {per: request, source: docs, source_url: 'https://prospeo.io/api-docs/search-person'}
+    cost: {per: request, source: docs, source_url: 'https://prospeo.io/api-docs/search-person', free_when: [{/search/error: true, /search/error_code: NO_RESULTS}, {/search/free: true}]}
     target: {template: 'https://api.prospeo.io/search-person'}
     input_schema:
       type: object
@@ -48,6 +48,9 @@ operations:
     result_fields: [search]
     implementation:
       http:
+        result_on:
+          status: 400
+          fields: {error: true, error_code: NO_RESULTS}
         result_paths: {search: acknowledgement}
         allowed_hosts: [api.prospeo.io]
         auth: {api_key: {type: header, name: X-KEY, field: api_key}}
@@ -64,7 +67,7 @@ operations:
     verb: read
     scopes: [person.enrich]
     credentials: [api_key]
-    cost: {per: request, source: docs, source_url: 'https://prospeo.io/api-docs/enrich-person'}
+    cost: {per: request, source: docs, source_url: 'https://prospeo.io/api-docs/enrich-person', free_when: [{/person/error: true, /person/error_code: NO_MATCH}]}
     target: {template: 'https://api.prospeo.io/enrich-person'}
     input_schema:
       type: object

@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::JsonObject;
 use crate::schema::{NonEmptyString, RunxSchema};
 
 /// A provider's charge for one call. A missing USD quote is metered usage
@@ -11,7 +12,7 @@ use crate::schema::{NonEmptyString, RunxSchema};
 /// No declaration at all means no charge is known, which is not a quote of
 /// zero: a money limit admits only a known quote. The quote and basis are
 /// authority-bound.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, RunxSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, RunxSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OperationCost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22,6 +23,10 @@ pub struct OperationCost {
     /// The page that states it, `https` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<NonEmptyString>,
+    /// A confirmed read is free if every JSON pointer in any one condition
+    /// equals its declared value. Admission still reserves the full quote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub free_when: Vec<JsonObject>,
 }
 
 /// When a call becomes billable.
