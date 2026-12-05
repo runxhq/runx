@@ -991,6 +991,55 @@ fn a_connection_serves_only_what_its_provider_granted() -> Result<(), String> {
     Ok(())
 }
 
+/// A grant that serves none of the connector's operations keeps nothing: its
+/// tokens are forgotten, and revoked at the provider unless the provider keeps
+/// one grant per account, whose revoking would end the account's other
+/// connections. Finishing it again is told it was refused, never that its
+/// time passed.
+#[test]
+fn a_connection_whose_grant_serves_nothing_is_not_kept() -> Result<(), String> {
+    let connector = fixture_scope().connector("fixture/forge").unwrap();
+    for combined in [false, true] {
+        let mut granted = consented();
+        granted["tokens"]["scope"] = json!("read:user");
+        granted["facts"]["combined_grant"] = json!(combined);
+        let connect = Connect::new(connection_started(), &[granted]);
+        let project = Project::new();
+        let setup = project.setup(&connect);
+        let refused = setup
+            .use_connector(
+                &connector,
+                UseRequest::Connect,
+                &options(Duration::from_secs(5)),
+            )
+            .err()
+            .unwrap_or_default();
+        assert!(
+            refused.contains("serves none of its operations"),
+            "{refused}"
+        );
+        assert!(
+            crate::connections::read(project.workspace.paths(), "connection_1")
+                .map_err(|fault| fault.to_string())?
+                .is_none()
+        );
+        assert_eq!(
+            connect.sent("/v1/connections/revoke").len(),
+            usize::from(!combined)
+        );
+        let again = setup
+            .use_connector(
+                &connector,
+                UseRequest::Existing("connection_1"),
+                &options(Duration::ZERO),
+            )
+            .err()
+            .unwrap_or_default();
+        assert!(!again.contains("time passed"), "{again}");
+    }
+    Ok(())
+}
+
 /// Asked not to wait, connecting names what finishes it; finishing by the
 /// connection's id collects it.
 #[test]

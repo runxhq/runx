@@ -1279,10 +1279,12 @@ impl<'a> ConnectorSetup<'a> {
                         app,
                         ticket,
                     };
-                    let instance =
-                        self.keep_connection(connector, pending, tokens, issuer, facts, options)?;
+                    // runx.ai answered once and holds the connection no more,
+                    // so this home's pending one goes whether it's kept or not.
+                    let kept =
+                        self.keep_connection(connector, pending, tokens, issuer, facts, options);
                     crate::connections::connect::forget_pending(paths, &pending.id);
-                    return Ok(UseOutcome::Selected(Box::new(instance)));
+                    return Ok(UseOutcome::Selected(Box::new(kept?)));
                 }
                 Collected::Ended(why) => {
                     return Err(format!(
@@ -1356,6 +1358,42 @@ impl<'a> ConnectorSetup<'a> {
             options.parameters.clone(),
             self.workspace,
         )
+        .map_err(|why| self.drop_connection(&connection, why))
+    }
+
+    /// A connection no instance takes isn't kept: its grant is revoked at its
+    /// provider and its tokens forgotten here, as a revoked connection's are.
+    /// A provider that keeps one grant per account for the app holds the
+    /// account's other connections in that grant too, so there only this
+    /// home's copy goes. Answers `why`, with whatever couldn't be done.
+    fn drop_connection(&self, connection: &crate::connections::Connection, why: String) -> String {
+        let paths = self.workspace.paths();
+        let dropped = if connection.facts.combined_grant == Some(true) {
+            crate::connections::forget(paths, &connection.id)
+                .map(|_| None)
+                .map_err(|fault| fault.to_string())
+        } else {
+            match &connection.issuer {
+                crate::connections::Issuer::RunxAi { api, .. } => self.api_transport(api),
+                crate::connections::Issuer::Direct { .. } => self.provider_transport(),
+            }
+            .and_then(|transport| {
+                crate::connections::revoke(paths, &connection.id, transport.as_ref(), &|| {
+                    crate::connections::ConnectKey::of(paths)
+                })
+                .map(|revocation| revocation.untold)
+                .map_err(|fault| fault.to_string())
+            })
+        };
+        match dropped {
+            Ok(None) => why,
+            Ok(Some(untold)) => {
+                format!(
+                    "{why}; its tokens are forgotten here, but its provider wasn't told: {untold}"
+                )
+            }
+            Err(fault) => format!("{why}; its tokens couldn't be forgotten here: {fault}"),
+        }
     }
 
     /// The wire to runx.ai's `api`: the embedder's, else one that reaches it,
