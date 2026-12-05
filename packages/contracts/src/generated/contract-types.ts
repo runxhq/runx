@@ -2806,6 +2806,8 @@ export type OperationAmountContract = {
 
 /** A provider's charge for one call. A missing USD quote is metered usage whose monetary price is unknown; `usd_micro: 0` explicitly declares free. No declaration at all means no charge is known, which is not a quote of zero: a money limit admits only a known quote. The quote and basis are authority-bound. */
 export type OperationCostContract = {
+  /** A confirmed read is free if every JSON pointer in any one condition equals its declared value. Admission still reserves the full quote. */
+  readonly free_when?: readonly JsonObject[];
   readonly per: CostBasisContract;
   /** Where the price was read. */
   readonly source: CostSourceContract;

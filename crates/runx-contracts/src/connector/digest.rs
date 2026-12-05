@@ -63,14 +63,16 @@ struct OperationAuthority<'a> {
     /// confirmed again; where it was read is not. Absent, it leaves every
     /// unpriced digest as it was.
     #[serde(skip_serializing_if = "Option::is_none")]
-    cost: Option<Price>,
+    cost: Option<Price<'a>>,
 }
 
 #[derive(Serialize)]
-struct Price {
+struct Price<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     usd_micro: Option<u64>,
     per: CostBasis,
+    #[serde(skip_serializing_if = "<[JsonObject]>::is_empty")]
+    free_when: &'a [JsonObject],
 }
 
 pub fn operation_digest(
@@ -93,6 +95,7 @@ pub fn operation_digest(
         cost: operation.cost.as_ref().map(|cost: &OperationCost| Price {
             usd_micro: cost.usd_micro,
             per: cost.per,
+            free_when: &cost.free_when,
         }),
     })
 }
