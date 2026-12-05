@@ -50,7 +50,11 @@ export function createPush(worker: Promise<ServiceWorkerRegistration | null>): P
       let subscription = await manager.getSubscription();
       // A subscription made with another key can't carry this one's pushes.
       if (subscription && !sameKey(subscription, key)) { await subscription.unsubscribe(); subscription = null; }
-      subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) });
+      try {
+        subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) });
+      } catch (error) {
+        throw new Error(pushRefused(error, "brave" in navigator));
+      }
       const json = subscription.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
       await give({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } });
       await look();
@@ -62,6 +66,16 @@ export function createPush(worker: Promise<ServiceWorkerRegistration | null>): P
       await look();
     },
   };
+}
+
+/**
+ * Why the browser's push service refused a subscription, in words the person
+ * can act on. Brave keeps Google's push service off until its privacy settings
+ * turn it on, and its refusal says only "push service error".
+ */
+export function pushRefused(error: unknown, brave: boolean): string {
+  if (brave) return "Brave keeps web push off: turn on \"Use Google services for push messaging\" in Brave's privacy settings, relaunch Brave, then try again";
+  return `this browser's push service refused: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 /** Push where there's none: tests, and pages rendered without a browser. */
