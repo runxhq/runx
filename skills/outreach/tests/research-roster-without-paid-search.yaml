@@ -29,7 +29,7 @@ host:
     extract:
       agency_services:
         - identity: {quote: Example Studio | Independent Digital Agency., page_number: 1}
-          client_work: {quote: We design campaigns for our clients., page_number: 3}
+          client_work: {quote: We design campaigns for our clients., page_number: 3, actor: We}
       candidates:
         - name: Nora Reed
           role: owner
@@ -46,4 +46,4 @@ expect:
         pages_read: 3
         agency_services:
           identity: {quote: Example Studio | Independent Digital Agency., source: 'https://fixture.runx.invalid/'}
-          client_work: {quote: We design campaigns for our clients., source: 'https://fixture.runx.invalid/case-studies/bright'}
+          client_work: {quote: We design campaigns for our clients., source: 'https://fixture.runx.invalid/case-studies/bright', actor: We}
