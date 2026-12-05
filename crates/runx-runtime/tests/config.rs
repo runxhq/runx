@@ -366,6 +366,7 @@ fn providers_are_profiles_and_any_other_names_its_dialect_and_endpoint()
             ("RUNX_HOME", home),
             ("RUNX_AGENT_PROVIDER", "gemini"),
             ("RUNX_AGENT_MODEL", "gemini-test"),
+            ("RUNX_AGENT_THINKING", "low"),
             ("GEMINI_API_KEY", "gemini-secret"),
             ("OPENAI_API_KEY", "unrelated-secret"),
         ]),
@@ -374,6 +375,7 @@ fn providers_are_profiles_and_any_other_names_its_dialect_and_endpoint()
     )?
     .ok_or("gemini is a built-in profile")?;
     assert_eq!(gemini.dialect, ModelDialect::ChatCompletions);
+    assert_eq!(gemini.thinking, runx_runtime::DriveThinking::Low);
     assert_eq!(gemini.api_key, Some(SecretString::new("gemini-secret")));
     assert!(
         gemini
@@ -399,6 +401,14 @@ fn providers_are_profiles_and_any_other_names_its_dialect_and_endpoint()
     assert!(matches!(
         custom(&[]),
         Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.dialect"
+    ));
+    assert!(matches!(
+        custom(&[
+            ("RUNX_AGENT_DIALECT", "anthropic_messages"),
+            ("RUNX_AGENT_ENDPOINT_URL", "https://gateway.example/v1/messages"),
+            ("RUNX_AGENT_THINKING", "low"),
+        ]),
+        Err(ConfigError::InvalidModelSetting { key, .. }) if key == "agent.thinking"
     ));
     let gateway = custom(&[
         ("RUNX_AGENT_DIALECT", "anthropic_messages"),

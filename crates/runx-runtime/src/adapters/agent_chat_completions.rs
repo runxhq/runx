@@ -357,10 +357,15 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
         body["model"] = json!(self.model);
         body["messages"] = json!(messages);
         body["max_completion_tokens"] = json!(ask.output_tokens);
-        if self.thinking == crate::config::DriveThinking::Off {
-            if self.structured_final {
+        match self.thinking {
+            crate::config::DriveThinking::Default => {}
+            crate::config::DriveThinking::Low => {
+                body["reasoning_effort"] = json!("low");
+            }
+            crate::config::DriveThinking::Off if self.structured_final => {
                 body["reasoning_effort"] = json!("none");
-            } else {
+            }
+            crate::config::DriveThinking::Off => {
                 body["chat_template_kwargs"] = json!({"enable_thinking": false});
             }
         }
