@@ -212,9 +212,16 @@ export function check(_ctx, { domain, roles, pages, failures, candidates, compan
   }
   const evidence = company_type === "agency" && agency_services[0];
   const agency = evidence && Object.fromEntries(["identity", "client_work"].map(type => {
-    const { quote, page_number } = evidence[type];
+    const { quote, page_number, organization, actor } = evidence[type];
     const page = pages[page_number - 1];
-    return [type, quote.trim() && page?.excerpts.some(excerpt => excerpt.includes(quote)) ? { quote, source: page.url } : null];
+    const supported = quote.trim() && page?.excerpts.some(excerpt => excerpt.includes(quote));
+    const attribution = type === "identity" ? organization : actor;
+    if (!supported || (attribution && !quote.includes(attribution))) return [type, null];
+
+    const claim = { quote, source: page.url };
+    if (organization) claim.organization = organization;
+    if (actor) claim.actor = actor;
+    return [type, claim];
   }));
   return { search_cost_usd, research: {
     domain,
