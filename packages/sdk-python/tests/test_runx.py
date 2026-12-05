@@ -130,6 +130,9 @@ class RunxClientTests(unittest.TestCase):
                     if sys.argv[2] == "skills/waits":
                         print(json.dumps({"status": "needs_agent", "run_id": "run-123"}))
                         sys.exit(2)
+                    if sys.argv[2] == "skills/refused":
+                        print(json.dumps({"status": "failure", "error": {"code": "run_error", "message": "the input is not a string"}}))
+                        sys.exit(1)
                     print("runx: the skill failed", file=sys.stderr)
                     sys.exit(1)
                     """
@@ -140,10 +143,18 @@ class RunxClientTests(unittest.TestCase):
             waiting = client.run_skill("skills/waits")
             with self.assertRaises(RunxCommandError) as failed:
                 client.run_skill("skills/fails")
+            # With --json the CLI reports a failure on stdout, and the error
+            # carries its code and message.
+            with self.assertRaises(RunxCommandError) as refused:
+                client.run_skill("skills/refused")
 
             self.assertEqual(waiting, {"status": "needs_agent", "run_id": "run-123"})
             self.assertEqual(failed.exception.returncode, 1)
             self.assertIn("the skill failed", failed.exception.stderr)
+            self.assertIsNone(failed.exception.code)
+            self.assertEqual(refused.exception.code, "run_error")
+            self.assertEqual(refused.exception.message, "the input is not a string")
+            self.assertIn("the input is not a string", str(refused.exception))
 
     def test_resume_invokes_resume_with_run_id_and_answers_file(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -61,11 +61,24 @@ class SkillSearchResult:
 
 
 class RunxCommandError(RuntimeError):
-    def __init__(self, args: Sequence[str], returncode: int, stderr: str) -> None:
-        super().__init__(f"runx command failed with exit code {returncode}: {' '.join(args)}\n{stderr}")
+    """A runx command that failed. With --json the CLI reports its failure on
+    stdout, as an error's code and message; stderr holds anything else."""
+
+    def __init__(
+        self,
+        args: Sequence[str],
+        returncode: int,
+        stderr: str,
+        code: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        detail = "\n".join(part for part in (message, stderr) if part)
+        super().__init__(f"runx command failed with exit code {returncode}: {' '.join(args)}\n{detail}")
         self.args_list = tuple(args)
         self.returncode = returncode
         self.stderr = stderr
+        self.code = code
+        self.message = message
 
 
 # A run that waits on a person or an agent exits 2 and still reports itself,
@@ -101,7 +114,8 @@ class RunxClient:
             env={**os.environ, **self.env} if self.env is not None else None,
         )
         if completed.returncode not in (0, RUN_WAITS):
-            raise RunxCommandError(json_args, completed.returncode, completed.stderr)
+            code, message = _reported_error(completed.stdout)
+            raise RunxCommandError(json_args, completed.returncode, completed.stderr, code, message)
         parsed = json.loads(completed.stdout)
         if not isinstance(parsed, dict):
             raise ValueError("runx JSON output must be an object")
@@ -135,6 +149,18 @@ class RunxClient:
         run reported for the request it answers; a close comes alone.
         """
         return self.run_json(["resume", run_id, answers_file])
+
+def _reported_error(stdout: str) -> tuple[str | None, str | None]:
+    """The code and message of the failure runx reported on stdout, if it did."""
+    try:
+        parsed = json.loads(stdout)
+    except ValueError:
+        return None, None
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if not isinstance(error, dict):
+        return None, None
+    return _optional_str(error.get("code")), _optional_str(error.get("message"))
+
 
 def _optional_str(value: Any) -> str | None:
     return None if value is None else str(value)
