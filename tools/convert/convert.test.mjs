@@ -874,3 +874,14 @@ test("a 0.11 store call is a call on the package's own stream, its event the dat
   assert.equal(read(dir, "tests/records.yaml"), "name: records\nexpect:\n  status: sealed\n");
   assert.equal(convert("--write", dir).out.includes("0 files changed"), true);
 });
+
+test("an answer's closure is its ending at the answer's top level, its reason the ending_reason", (t) => {
+  const dir = tree(t, {
+    "SKILL.md": manual("review"),
+    "run.yaml": "version: 0.1.0\nminimum_runx: 0.12.0\nmethods:\n  review:\n    steps:\n      - id: review\n        agent: review\n",
+    "tests/defers.yaml": "name: defers\nhost:\n  answers:\n    review:\n      schema: demo.v1\n      closure:\n        outcome: deferred\n        reason: a person decides\n      verdict: hold\nexpect:\n  status: needs_agent\n",
+  });
+  const { status, out } = convert("--write", dir);
+  assert.equal(status, 0, out);
+  assert.equal(read(dir, "tests/defers.yaml"), "name: defers\nhost:\n  answers:\n    review:\n      schema: demo.v1\n      ending: deferred\n      ending_reason: a person decides\n      verdict: hold\nexpect:\n  status: needs_agent\n");
+});

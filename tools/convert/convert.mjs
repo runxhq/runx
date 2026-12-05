@@ -789,6 +789,34 @@ function settleTestEnv(test, dir, where, notes) {
   return changed;
 }
 
+// An answer said how its turn ended in a closure; it says so at its top level
+// now, the closure's outcome its ending and its reason its ending_reason, with
+// the model, requirements and unsupported_requirement beside them under their
+// own names. Whether any answer changed.
+const CLOSURE_FIELDS = { outcome: "ending", reason: "ending_reason", model: "model", requirements: "requirements", unsupported_requirement: "unsupported_requirement" };
+
+function settleAnswers(test, where, notes) {
+  const answers = node(node(test, "host") ?? new YAMLMap(), "answers");
+  if (!isMap(answers)) return false;
+  let changed = false;
+  for (const pair of answers.items) {
+    if (!isMap(pair.value)) continue;
+    const at = `${where}.host.answers.${keyOf(pair)}`;
+    const index = indexOf(pair.value, "closure");
+    if (index < 0) continue;
+    const closure = take(pair.value, "closure");
+    only(closure, Object.keys(CLOSURE_FIELDS), `${at}.closure`);
+    for (const field of [...closure.items].reverse()) {
+      const name = CLOSURE_FIELDS[keyOf(field)];
+      if (has(pair.value, name)) refuse(`${at} sets ${name} beside its closure`);
+      insertAt(pair.value, index, name, field.value);
+    }
+    notes.push(`${at}.closure: its turn's ending is at the answer's top level`);
+    changed = true;
+  }
+  return changed;
+}
+
 // A test's expectations read what a step's record held as it was held: in
 // its `{ data }` envelope. In 0.12 every reader is given the data, so the
 // envelope's level goes from `step_outputs` and `output`. An expectation
@@ -856,6 +884,7 @@ function convertCase(doc, testCase, where, packageOf, evals, notes, dir, emitsOf
   if (hosted !== undefined && isMap(hosted)) rename(hosted, "holds", "leases");
   if (host.items.length) testCase.items.push(new Pair(new Scalar("host"), host));
   if (providers.items.length) testCase.items.push(new Pair(new Scalar("providers"), providers));
+  settleAnswers(testCase, where, notes);
 
   settleExpectedEmits(testCase, emitsOf(testCase), where, notes, emitsOf.ofStep);
   const journeys = plain(take(testCase, "operator_journeys")) ?? [];
@@ -1320,7 +1349,8 @@ function settlePackage(dir, doc, runPath, style) {
     const testDoc = YAML.parseDocument(text);
     if (testDoc.errors.length) refuse(`tests/${entry} doesn't parse: ${testDoc.errors[0].message}`);
     if (!isMap(testDoc.contents)) refuse(`tests/${entry} is not a map`);
-    if (settleTestEnv(testDoc.contents, dir, `tests/${entry}`, notes)) files.set(file, testDoc.toString(styleOf(text)));
+    const env = settleTestEnv(testDoc.contents, dir, `tests/${entry}`, notes);
+    if (settleAnswers(testDoc.contents, `tests/${entry}`, notes) || env) files.set(file, testDoc.toString(styleOf(text)));
   }
   movePresentation(dir, files, notes);
   convertToolManifests(dir, files, notes);
