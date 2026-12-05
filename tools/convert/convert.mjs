@@ -368,7 +368,7 @@ const STORE_PORTS = {
 const STORE_RESULT = { "projection.version": "version", projection: "", after_version: "version", next_after_version: "last_version" };
 
 // Ports a method's 0.11 store calls, and every reference in the method to
-// what they answered. Whether anything changed.
+// what they answered. The ids of the steps it ported.
 function portStore(method, where, notes) {
   const ported = [];
   for (const step of node(method, "steps")?.items ?? []) {
@@ -396,7 +396,7 @@ function portStore(method, where, notes) {
     notes.push(`${at} is ${port.operation} on the package's own stream ${read(inputs, "stream")}${event === undefined ? "" : ", its event the data under the event's type"}`);
     ported.push(id);
   }
-  if (ported.length === 0) return false;
+  if (ported.length === 0) return ported;
   const escaped = ported.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   const paths = Object.keys(STORE_RESULT).map((key) => key.replace(".", "\\.")).join("|");
   const answered = new RegExp(`(\\$steps\\.(?:${escaped})\\.provider_operation\\.result)\\.(${paths})(?![A-Za-z0-9_])`, "g");
@@ -406,7 +406,35 @@ function portStore(method, where, notes) {
       scalar.value = scalar.value.replace(answered, (_, result, held) => (STORE_RESULT[held] ? `${result}.${STORE_RESULT[held]}` : result));
     },
   });
-  return true;
+  return ported;
+}
+
+// A test's expectation of what a ported store step answered, read where 0.12's
+// result holds it, its stream and key named as the call now names them; the
+// data source it named is gone. Whether anything changed.
+function settleStoreExpectations(test, storeSteps, where, notes) {
+  const outputs = node(node(test, "expect") ?? new YAMLMap(), "step_outputs");
+  if (!isMap(outputs) || storeSteps.size === 0) return false;
+  let changed = false;
+  for (const pair of outputs.items) {
+    if (!storeSteps.has(keyOf(pair)) || !isMap(pair.value)) continue;
+    const at = `${where}.expect.step_outputs.${keyOf(pair)}`;
+    for (const form of ["subset", "exact"]) {
+      const operation = node(node(pair.value, form) ?? new YAMLMap(), "provider_operation");
+      const result = isMap(operation) ? node(operation, "result") : undefined;
+      if (!isMap(result)) continue;
+      const projection = take(result, "projection");
+      if (projection !== undefined) {
+        only(projection, ["version"], `${at}.${form}.provider_operation.result.projection`);
+        result.items.push(new Pair(new Scalar("version"), node(projection, "version")));
+      }
+      for (const [from, to] of [["after_version", "version"], ["next_after_version", "last_version"], ["resource", "stream"], ["aggregate_id", "key"]]) rename(result, from, to);
+      take(result, "data_source_uri");
+      notes.push(`${at}.${form}: the store's answer is read where 0.12's result holds it`);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 // An output with a packet is an artifact. A named emit with no packet becomes
@@ -720,7 +748,7 @@ function convertMethod(doc, name, method, context, notes) {
     if (isMap(step) && has(step, "agent")) agents += 1;
     convertStep(doc, step, scope, notes);
   }
-  portStore(method, where, notes);
+  for (const id of portStore(method, where, notes)) context.storeSteps.add(id);
   if (agents === 0 && (allowance.tools?.length || allowance.operations.length || allowance.skills?.length || allowance.asks === true)) {
     notes.push(`${where} declared what a turn may call but has no agent step, so the allowance governed nothing and is dropped`);
   }
@@ -1179,8 +1207,9 @@ function convertPackage(dir) {
   const tasks = new Set();
   const roles = new Map();
   const methodEmits = new Map();
+  const storeSteps = new Set();
   for (const pair of node(root, "methods").items) {
-    convertMethod(doc, keyOf(pair), pair.value, { root: rootAllowance, shared, requirementOperations, tasks, roles, emits: methodEmits, dir }, notes);
+    convertMethod(doc, keyOf(pair), pair.value, { root: rootAllowance, shared, requirementOperations, tasks, roles, emits: methodEmits, dir, storeSteps }, notes);
   }
   for (const [method, offer] of offers) {
     const target = node(node(root, "methods"), method);
@@ -1254,6 +1283,7 @@ function convertPackage(dir) {
   };
   const addTest = (testDoc, where, base) => {
     const caseName = convertCase(testDoc, testDoc.contents, where, packageOf, evals, notes, dir, emitsOf);
+    settleStoreExpectations(testDoc.contents, storeSteps, where, notes);
     const fixture = read(testDoc.contents, "package");
     if (fixture !== undefined) fixtureInputs.set(fixture, [...(fixtureInputs.get(fixture) ?? []), ...(node(testDoc.contents, "inputs")?.items ?? []).map(keyOf)]);
     const file = path.join(dir, "tests", `${base ?? slug(caseName)}.yaml`);
@@ -1323,11 +1353,15 @@ function settlePackage(dir, doc, runPath, style) {
   const notes = [];
   const files = new Map();
   only(doc.contents, ROOT_KEYS_012, "run.yaml, which says minimum_runx,");
+  const storeSteps = new Set();
   // The rules that also hold in the 0.12 shape: a worker's limit, and a
   // by_size price's pointer.
   let changed = liftCatalog(doc.contents, CATALOG_KEPT);
   for (const method of node(doc.contents, "methods")?.items ?? []) {
-    if (isMap(method.value)) changed = portStore(method.value, `methods.${keyOf(method)}`, notes) || changed;
+    for (const id of isMap(method.value) ? portStore(method.value, `methods.${keyOf(method)}`, notes) : []) {
+      storeSteps.add(id);
+      changed = true;
+    }
     for (const step of node(method.value, "steps")?.items ?? []) {
       const calls = isMap(step) ? node(step, "calls") : undefined;
       for (const rule of (isMap(calls) ? node(calls, "load")?.items : undefined) ?? []) changed = loadRuleRegistry(rule) || changed;
@@ -1350,7 +1384,8 @@ function settlePackage(dir, doc, runPath, style) {
     if (testDoc.errors.length) refuse(`tests/${entry} doesn't parse: ${testDoc.errors[0].message}`);
     if (!isMap(testDoc.contents)) refuse(`tests/${entry} is not a map`);
     const env = settleTestEnv(testDoc.contents, dir, `tests/${entry}`, notes);
-    if (settleAnswers(testDoc.contents, `tests/${entry}`, notes) || env) files.set(file, testDoc.toString(styleOf(text)));
+    const answers = settleAnswers(testDoc.contents, `tests/${entry}`, notes);
+    if (settleStoreExpectations(testDoc.contents, storeSteps, `tests/${entry}`, notes) || answers || env) files.set(file, testDoc.toString(styleOf(text)));
   }
   movePresentation(dir, files, notes);
   convertToolManifests(dir, files, notes);

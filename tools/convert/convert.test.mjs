@@ -861,7 +861,7 @@ test("a 0.11 store call is a call on the package's own stream, its event the dat
       "        inputs: { value: $steps.append.provider_operation.result.after_version }",
       "",
     ].join("\n"),
-    "tests/records.yaml": "name: records\nenv:\n  RUNX_DATA_SOURCES: '{}'\nexpect:\n  status: sealed\n",
+    "tests/records.yaml": "name: records\nenv:\n  RUNX_DATA_SOURCES: '{}'\nexpect:\n  status: sealed\n  step_outputs:\n    append:\n      subset:\n        provider_operation:\n          result:\n            data_source_uri: local://ledger\n            aggregate_id: acct-1\n            after_version: 1\n",
   });
   const { status, out } = convert("--write", dir);
   assert.equal(status, 0, out);
@@ -871,7 +871,7 @@ test("a 0.11 store call is a call on the package's own stream, its event the dat
   assert.match(run, /expected_version: \$steps\.read\.provider_operation\.result\.version\n          type: \$steps\.judge\.verdict\.event\.type\n          data: \$steps\.judge\.verdict\.event\n/);
   assert.match(run, /value: \$steps\.append\.provider_operation\.result\.version\}/);
   assert.doesNotMatch(run, /data_source_uri/);
-  assert.equal(read(dir, "tests/records.yaml"), "name: records\nexpect:\n  status: sealed\n");
+  assert.equal(read(dir, "tests/records.yaml"), "name: records\nexpect:\n  status: sealed\n  step_outputs:\n    append:\n      subset:\n        provider_operation:\n          result:\n            key: acct-1\n            version: 1\n");
   assert.equal(convert("--write", dir).out.includes("0 files changed"), true);
 });
 
