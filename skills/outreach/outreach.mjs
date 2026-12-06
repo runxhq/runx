@@ -103,13 +103,30 @@ function companyUrls(urls, domain) {
 function hasResearchClues(pages, roles, companyType) {
   const excerpts = pages.flatMap(page => page.excerpts);
   const hasRole = (roles.length ? roles : leadershipTitles).some(role => {
-    const label = `\\b${role.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`;
-    const phrase = rolePhrases.get(role.toLowerCase())?.source;
-    const beforeName = phrase ? `(?:${label}[, :]+|${phrase}\\s+)` : `${label}[, :]+`;
-    const clues = new RegExp(`${beforeName}${personName}|${personName}(?:[, :–—-]+|\\s+is\\s+(?:our\\s+|the\\s+)?)${label}`, "giu");
-    return excerpts.some(text => [...text.matchAll(clues)].some(match =>
-      nameCase.test(match[0]) &&
-      !historicalRole.test(text.slice(Math.max(0, match.index - 22), match.index + match[0].length))));
+    const title = role.toLowerCase();
+    const label = `\\b${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`;
+    const phrase = rolePhrases.get(title)?.source;
+    const roleMarker = new RegExp(phrase ? `${label}|${phrase}` : label, "giu");
+    const nameBefore = new RegExp(`(${personName})(?:[, :–—-]+|\\s+is\\s+(?:our\\s+|the\\s+)?)$`, "iu");
+    const nameAfter = new RegExp(`^(?:[, :]+)(${personName})`, "iu");
+    const nameAfterPhrase = new RegExp(`^\\s+(${personName})`, "iu");
+    return excerpts.some(text => {
+      for (const marker of text.matchAll(roleMarker)) {
+        // Looking for names across prose first makes the worker backtrack over
+        // unrelated text. Examine the immediate context of each title instead.
+        const start = marker.index;
+        const end = start + marker[0].length;
+        const before = text.slice(Math.max(0, start - 180), start);
+        const after = text.slice(end, end + 180);
+        const explicitTitle = marker[0].toLowerCase() === title;
+        const leading = explicitTitle && before.match(nameBefore);
+        if (leading && nameCase.test(leading[1]) && !historicalRole.test(before.slice(Math.max(0, leading.index - 22)))) return true;
+
+        const trailing = after.match(explicitTitle ? nameAfter : nameAfterPhrase);
+        if (trailing && nameCase.test(trailing[1]) && !historicalRole.test(text.slice(Math.max(0, start - 22), end + trailing[0].length))) return true;
+      }
+      return false;
+    });
   });
   return hasRole && (companyType !== "agency" ||
     (excerpts.some(text => text.search(agencyIdentity) >= 0) && excerpts.some(text => text.search(clientWork) >= 0)));
