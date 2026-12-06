@@ -1992,6 +1992,7 @@ export const serviceRecords: Readonly<Record<string, ServiceRecordContract>> = {
         "rotates": true,
         "access_seconds": 43200
       },
+      "combined_grant": true,
       "sources": [
         "installing",
         "oauth-v2-access",
