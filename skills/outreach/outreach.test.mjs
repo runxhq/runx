@@ -85,6 +85,41 @@ test("a linked work page can complete first-party research before a paid search"
   }
 });
 
+test("only current named role clues suppress a fallback search", async () => {
+  const domain = "example.com";
+  const site = `https://${domain}/`;
+  const about = `${site}about`;
+  const filler = "Independent teams develop campaigns across strategy, design and production. ".repeat(100);
+  const titles = [
+    ["This agency was founded by Nora Reed.", 0],
+    ["Nora Reed is our founder.", 0],
+    ["Founder: Nora Reed.", 0],
+    ["Nora Reed is our former founder.", 1],
+    ["Our founder works with independent companies.", 1],
+  ];
+
+  for (const [aboutText, expectedSearches] of titles) {
+    let searches = 0;
+    const ctx = {
+      async skill(ref, input) {
+        if (ref === "../web-search#search") {
+          searches += 1;
+          return { search_result: { sources: [], reported_cost_usd: 0.007 } };
+        }
+        const { url, extract } = input;
+        const extracted = extract === "links" ? [{ url: about, text: "About" }]
+          : url === about ? `${filler}${aboutText}`
+            : `Independent Digital Agency. We design campaigns for our clients. ${filler}`;
+        return { provider_operation: await capturedPage(url, extracted).read() };
+      },
+      read: async operation => operation,
+    };
+
+    await acquire(ctx, { domain, roles: ["Founder", "Owner"], company_type: "agency", page_strategy: "site_first" });
+    assert.equal(searches, expectedSearches, aboutText);
+  }
+});
+
 test("an open role search only retains named people with an exact current title passage", () => {
   const domain = "example.com";
   const excerpts = ["Kai Patel is our Managing Partner.", "Nora Reed is a former owner."];
