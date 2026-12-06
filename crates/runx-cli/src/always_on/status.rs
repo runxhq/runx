@@ -326,6 +326,15 @@ mod tests {
         );
         assert_eq!(here.status.status.matches("is gone").count(), 1);
         assert!(!moved.exists(), "nothing is made where it was");
+        // Forgotten, it's off the list, and the next pass lets its trouble go.
+        assert!(super::super::forget_gone(&served, &moved)?);
+        loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;
+        let here = super::host(&served);
+        assert!(
+            !here.status.status.contains("is gone"),
+            "{}",
+            here.status.status
+        );
         Ok(())
     }
 }

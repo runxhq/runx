@@ -436,12 +436,14 @@ A step receives exactly what it binds. Its `inputs`, and an operation step's
   `pnpm-workspace.yaml`, `skills/`, `loops/` or `connectors/`), and a run whose runx home
   fell back to the workspace refuses to read it. `runx workspace list` shows
   the ids, and `runx workspace rebind <old path>` gives a moved workspace back
-  the one it had. A workspace whose runs have no term for the person's data
+  the one it had, and has runx serve it where it is now if runx served it at
+  the old path. A workspace whose runs have no term for the person's data
   is told so, and where this home knows a path that no longer exists, the
   refusal names it: if the workspace was moved from there, which only the
   person can say, rebinding gives it back its memory and standing authority,
   and if it wasn't, `runx workspace forget <old path>`, which the person runs,
-  removes that path and everything kept under its id.
+  removes that path and everything kept under its id, and runx stops
+  serving it.
 - `$run.memory`: where the run works in the person's memory, the levels a
   read of memory takes when its call names none, as `runx/memory` takes them:
   `[{level: personal}, {level: workspace}, {level: brand, brand: shipwright}]`.

@@ -402,7 +402,11 @@ fn main_checkout(dot_git: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
-fn old_path(paths: &RunxPaths, old: &Path) -> String {
+/// The path a workspace was at, as runx holds it, from `old` as a person
+/// typed it here: absolute, its deepest ancestor that still exists made
+/// canonical and the rest as written.
+#[must_use]
+pub fn old_path(paths: &RunxPaths, old: &Path) -> String {
     let absolute = if old.is_absolute() {
         old.to_path_buf()
     } else {

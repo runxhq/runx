@@ -426,7 +426,9 @@ fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads(
     assert_eq!(removed["what"], "workspace", "{today}");
     assert_eq!(
         removed["why"],
-        format!("{gone_at} is gone, so runx runs nothing there"),
+        format!(
+            "{gone_at} is gone, so runx runs nothing there: run `runx workspace rebind {gone_at}` where it is now, or `runx workspace forget {gone_at}`"
+        ),
         "{today}"
     );
     assert!(

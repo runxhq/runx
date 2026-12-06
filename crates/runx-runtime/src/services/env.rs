@@ -295,7 +295,9 @@ pub enum WorkspaceEnvError {
     #[error("workspace cwd must be absolute, got {path}")]
     RelativeCwd { path: PathBuf },
     /// A served workspace's folder that isn't there any more.
-    #[error("{path} is gone, so runx runs nothing there")]
+    #[error(
+        "{path} is gone, so runx runs nothing there: run `runx workspace rebind {path}` where it is now, or `runx workspace forget {path}`"
+    )]
     Gone { path: PathBuf },
     /// A served workspace's folder that holds no marker of its own any more.
     #[error(
@@ -567,7 +569,9 @@ mod tests {
         let gone = moved_at.workspace.display();
         assert_eq!(
             refused(&moved_at),
-            format!("{gone} is gone, so runx runs nothing there")
+            format!(
+                "{gone} is gone, so runx runs nothing there: run `runx workspace rebind {gone}` where it is now, or `runx workspace forget {gone}`"
+            )
         );
         assert!(!moved_at.workspace.exists(), "nothing is made where it was");
         for location in [&emptied_at, &inside_at] {

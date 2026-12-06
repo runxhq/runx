@@ -249,12 +249,55 @@ pub(crate) fn serves(workspace: &WorkspaceEnv) -> Result<bool, String> {
 /// Returns why it can't be: among them, the project runx is pinned to is
 /// another served workspace's.
 pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
+    register(workspace, None).map(drop)
+}
+
+/// Serve `workspace` where it is now in place of `from`, the path it was
+/// served at before it moved, once its folder there is gone: what a rebind
+/// says. Whether it was served at `from`; when it wasn't, nothing changes. A
+/// folder still at `from` is another workspace, one it was copied from, and
+/// stays served.
+///
+/// # Errors
+///
+/// Returns why it can't be served here, as [`serve_workspace`] does, and the
+/// list stays as it was.
+pub(crate) fn serve_moved(workspace: &WorkspaceEnv, from: &Path) -> Result<bool, String> {
+    if from.exists() {
+        return Ok(false);
+    }
+    register(workspace, Some(from))
+}
+
+/// Stop serving `gone`, a path whose folder is gone: what a forget says.
+/// Whether it was served. A folder still there stays served.
+///
+/// # Errors
+///
+/// Returns why the list can't be read or written.
+pub(crate) fn forget_gone(workspace: &WorkspaceEnv, gone: &Path) -> Result<bool, String> {
     let dir = dir(workspace);
-    std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
-    let location = served_location(workspace)?;
-    // Registration is one change at a time: two starts at once never lose
-    // one. The home's workspace ids key a repository, every worktree one,
-    // while a loop lives where it was started, so the host keeps its own.
+    if gone.exists() || !workspaces(&dir)?.iter().any(|held| held.workspace == gone) {
+        return Ok(false);
+    }
+    let lock = lock_list(&dir)?;
+    let mut served = workspaces(&dir)?;
+    let before = served.len();
+    served.retain(|held| held.workspace != gone);
+    let forgotten = served.len() != before;
+    if forgotten {
+        write_list(&dir, &served)?;
+    }
+    drop(lock);
+    ring(workspace);
+    Ok(forgotten)
+}
+
+/// The list's lock, held while it changes. Registration is one change at a
+/// time: two starts at once never lose one. The home's workspace ids key a
+/// repository, every worktree one, while a loop lives where it was started,
+/// so the host keeps its own.
+fn lock_list(dir: &Path) -> Result<std::fs::File, String> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -263,7 +306,29 @@ pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
         .map_err(|error| format!("opening the workspaces' lock: {error}"))?;
     lock.lock_exclusive()
         .map_err(|error| format!("taking the workspaces' lock: {error}"))?;
+    Ok(lock)
+}
+
+fn write_list(dir: &Path, served: &[WorkspaceLocation]) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(served).map_err(|error| error.to_string())?;
+    write_atomic(&dir.join("workspaces.json"), &bytes)
+}
+
+/// Serve `workspace`, in place of `from` when it moved from there: whether
+/// `from` was served, which, when it wasn't, leaves the list as it was.
+fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, String> {
+    let dir = dir(workspace);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
+    let location = served_location(workspace)?;
+    let lock = lock_list(&dir)?;
     let mut served = workspaces(&dir)?;
+    if let Some(from) = from {
+        let before = served.len();
+        served.retain(|held| held.workspace != from);
+        if served.len() == before {
+            return Ok(false);
+        }
+    }
     // A project is one workspace's state: another workspace pinned to it
     // would list and run that workspace's loops as its own.
     if let Some((owner, project)) = served.iter().find_map(|held| match &held.project {
@@ -289,19 +354,18 @@ pub(crate) fn serve_workspace(workspace: &WorkspaceEnv) -> Result<(), String> {
             paths.workspace().display()
         )
     })? {
-        return Ok(());
+        return Ok(false);
     }
-    if !served.contains(&location) {
+    if from.is_some() || !served.contains(&location) {
         // A workspace is served once, as it's set up now: its project or
         // receipts named anew replace what it was served with.
         served.retain(|held| held.workspace != location.workspace);
         served.push(location);
-        let bytes = serde_json::to_vec_pretty(&served).map_err(|error| error.to_string())?;
-        write_atomic(&dir.join("workspaces.json"), &bytes)?;
+        write_list(&dir, &served)?;
     }
     drop(lock);
     ring(workspace);
-    Ok(())
+    Ok(from.is_some())
 }
 
 /// Tell the always-on runx something changed, when it's on.

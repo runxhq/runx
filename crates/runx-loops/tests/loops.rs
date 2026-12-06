@@ -3082,7 +3082,9 @@ fn a_served_workspace_runx_cant_read_is_not_ready_and_the_rest_of_the_day_reads(
     assert!(!today.unready[0].why.is_empty());
     assert_eq!(
         today.unready[1].why.as_str(),
-        format!("{moved_at} is gone, so runx runs nothing there")
+        format!(
+            "{moved_at} is gone, so runx runs nothing there: run `runx workspace rebind {moved_at}` where it is now, or `runx workspace forget {moved_at}`"
+        )
     );
     assert!(!moved.exists(), "nothing is made where it was");
     assert_eq!(today.tally.unready, 3);

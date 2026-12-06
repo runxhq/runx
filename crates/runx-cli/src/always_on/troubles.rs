@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use runx_loops::{Feed, LoopName, Trouble};
-use runx_runtime::WorkspaceEnv;
+use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 
-use super::{Ringer, dir, running, write_atomic};
+use super::{Bell, Ringer, dir, running, write_atomic};
 
 /// A trouble as a line of `runx status`.
 pub(super) fn trouble_line(trouble: &Trouble) -> String {
@@ -124,10 +124,35 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>) {
         None => state.troubles.remove(&key).is_some(),
     };
     if changed {
-        let troubles = state.troubles.values().collect::<Vec<_>>();
-        if let Ok(bytes) = serde_json::to_vec_pretty(&troubles) {
-            let _ = write_atomic(&state.home.join(TROUBLES), &bytes);
-        }
+        keep(&state);
+    }
+}
+
+/// Let go of every trouble of a workspace the host no longer serves, as its
+/// list (at `list`) holds `listed`: one taken off it, by a move's rebind or a
+/// forget, is no one's trouble any more.
+pub(super) fn unlisted(bell: &Ringer, list: &Path, listed: &[WorkspaceLocation]) {
+    let Ok(mut state) = bell.0.lock() else {
+        return;
+    };
+    let before = state.troubles.len();
+    state.troubles.retain(|_, trouble| {
+        trouble.workspace == list
+            || listed
+                .iter()
+                .any(|location| location.workspace == trouble.workspace)
+    });
+    if state.troubles.len() != before {
+        keep(&state);
+    }
+}
+
+/// Keep the troubles held in the host's directory, for `runx status` and
+/// the views.
+fn keep(state: &Bell) {
+    let troubles = state.troubles.values().collect::<Vec<_>>();
+    if let Ok(bytes) = serde_json::to_vec_pretty(&troubles) {
+        let _ = write_atomic(&state.home.join(TROUBLES), &bytes);
     }
 }
 

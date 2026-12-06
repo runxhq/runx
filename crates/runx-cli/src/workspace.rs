@@ -6,11 +6,13 @@
 //! under its id: the person runs it, so it asks nothing, and a run can't.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use runx_runtime::WorkspaceEnv;
-use runx_runtime::workspace_ids::{self, Forgotten, Rebound, WorkspaceIdEntry};
+use runx_runtime::workspace_ids::{
+    self, ForgetError, Forgotten, WorkspaceIdEntry, WorkspaceIdError,
+};
 use serde::Serialize;
 
 use crate::cli_args::{os_arg, split_flag};
@@ -100,40 +102,109 @@ fn execute(plan: &WorkspacePlan, workspace: &WorkspaceEnv) -> Result<String, Str
                 .collect())
         }
         WorkspaceAction::Rebind { old } => {
-            let rebound = workspace_ids::rebind(paths, old).map_err(|error| error.to_string())?;
-            if plan.json {
-                return render_json(&Output::Rebind {
-                    rebound: &RebindOutput::from(&rebound),
-                });
+            let from = workspace_ids::old_path(paths, old);
+            // A served path that never read its id still moves its serving.
+            let rebound = match workspace_ids::rebind(paths, old) {
+                Ok(rebound) => Some(rebound),
+                Err(WorkspaceIdError::NotKnown { .. }) => None,
+                Err(error) => return Err(error.to_string()),
+            };
+            let served = crate::always_on::serve_moved(workspace, Path::new(&from))?;
+            if rebound.is_none() && !served {
+                return Err(WorkspaceIdError::NotKnown { path: from }.to_string());
             }
-            Ok(match &rebound.replaced {
-                Some(replaced) => format!(
-                    "{} is {} again; the id minted for it here, {replaced}, is gone, and what was kept under it stays under it\n",
-                    rebound.path, rebound.id
+            let output = RebindOutput {
+                path: rebound.as_ref().map_or_else(
+                    || {
+                        let here = paths.workspace();
+                        std::fs::canonicalize(here)
+                            .unwrap_or_else(|_| here.to_path_buf())
+                            .display()
+                            .to_string()
+                    },
+                    |rebound| rebound.path.clone(),
                 ),
-                None => format!("{} is {} again\n", rebound.path, rebound.id),
-            })
+                id: rebound.as_ref().map(|rebound| rebound.id.clone()),
+                replaced: rebound.and_then(|rebound| rebound.replaced),
+                served_from: served.then_some(from),
+            };
+            if plan.json {
+                return render_json(&Output::Rebind { rebound: &output });
+            }
+            Ok(render_rebound(&output))
         }
         WorkspaceAction::Forget { old } => {
-            let forgotten = workspace_ids::forget(paths, workspace.env(), old)
-                .map_err(|error| error.to_string())?;
+            // A served path that never read its id is still taken off the
+            // list.
+            let forgotten = match workspace_ids::forget(paths, workspace.env(), old) {
+                Ok(forgotten) => Some(forgotten),
+                Err(ForgetError::Ids(WorkspaceIdError::NotKnown { .. })) => None,
+                Err(error) => return Err(error.to_string()),
+            };
+            let gone = workspace_ids::old_path(paths, old);
+            let unserved = crate::always_on::forget_gone(workspace, Path::new(&gone))?;
+            let output = match forgotten {
+                Some(forgotten) => ForgetOutput {
+                    unserved,
+                    ..ForgetOutput::from(&forgotten)
+                },
+                None if unserved => ForgetOutput {
+                    path: gone,
+                    id: None,
+                    streams: Vec::new(),
+                    authorities: Vec::new(),
+                    unserved,
+                },
+                None => return Err(WorkspaceIdError::NotKnown { path: gone }.to_string()),
+            };
             if plan.json {
-                return render_json(&Output::Forget {
-                    forgotten: &ForgetOutput::from(&forgotten),
-                });
+                return render_json(&Output::Forget { forgotten: &output });
             }
-            Ok(render_forgotten(&forgotten))
+            Ok(render_forgotten(&output))
         }
     }
 }
 
+/// A rebind as a person reads it: the id it has again, the one it replaced,
+/// and where runx serves it now.
+fn render_rebound(rebound: &RebindOutput) -> String {
+    let path = &rebound.path;
+    let mut text = match (&rebound.id, &rebound.replaced) {
+        (Some(id), Some(replaced)) => format!(
+            "{path} is {id} again; the id minted for it here, {replaced}, is gone, and what was kept under it stays under it"
+        ),
+        (Some(id), None) => format!("{path} is {id} again"),
+        (None, _) => String::new(),
+    };
+    if let Some(from) = &rebound.served_from {
+        if text.is_empty() {
+            text = format!("runx serves {path} here now, and no longer at {from}");
+        } else {
+            text.push_str(&format!(
+                "; runx serves it here now, and no longer at {from}"
+            ));
+        }
+    }
+    text.push('\n');
+    text
+}
+
 /// A forget as a person reads it: the workspace, and each thing of it that's
 /// gone.
-fn render_forgotten(forgotten: &Forgotten) -> String {
+fn render_forgotten(forgotten: &ForgetOutput) -> String {
+    let Some(id) = &forgotten.id else {
+        return format!(
+            "{} is forgotten: runx no longer serves it\n",
+            forgotten.path
+        );
+    };
     let mut text = format!(
-        "{} ({}) is forgotten: runx no longer offers it as a move\n",
-        forgotten.path, forgotten.id
+        "{} ({id}) is forgotten: runx no longer offers it as a move\n",
+        forgotten.path
     );
+    if forgotten.unserved {
+        text.push_str("  runx no longer serves it\n");
+    }
     if forgotten.streams.is_empty() {
         text.push_str("  no memory was kept under it\n");
     }
@@ -173,13 +244,17 @@ enum Output<'a> {
 }
 
 /// A forget as JSON: the workspace and its id, the streams removed, and each
-/// saved authority it was taken out of, `removed` when it was for it alone.
+/// saved authority it was taken out of, `removed` when it was for it alone,
+/// and whether runx no longer serves it. A served path that never read its
+/// id has no id.
 #[derive(Serialize)]
 struct ForgetOutput {
     path: String,
-    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     streams: Vec<String>,
     authorities: Vec<ForgottenAuthority>,
+    unserved: bool,
 }
 
 #[derive(Serialize)]
@@ -192,7 +267,7 @@ impl From<&Forgotten> for ForgetOutput {
     fn from(forgotten: &Forgotten) -> Self {
         Self {
             path: forgotten.path.clone(),
-            id: forgotten.id.clone(),
+            id: Some(forgotten.id.clone()),
             streams: forgotten.streams.clone(),
             authorities: forgotten
                 .authorities
@@ -202,27 +277,23 @@ impl From<&Forgotten> for ForgetOutput {
                     removed: authority.removed,
                 })
                 .collect(),
+            unserved: false,
         }
     }
 }
 
-/// A rebind as JSON: the workspace, the id it has again, and the id it
-/// replaced, if one was minted for it where it is now.
+/// A rebind as JSON: the workspace, the id it has again, the id it
+/// replaced, if one was minted for it where it is now, and the path runx
+/// served it at before, when runx serves it here in that one's place. A
+/// served path that never read its id gives none back.
 #[derive(Serialize)]
 struct RebindOutput {
     path: String,
-    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     replaced: Option<String>,
-}
-
-impl From<&Rebound> for RebindOutput {
-    fn from(rebound: &Rebound) -> Self {
-        Self {
-            path: rebound.path.clone(),
-            id: rebound.id.clone(),
-            replaced: rebound.replaced.clone(),
-        }
-    }
+    #[serde(skip_serializing_if = "Option::is_none")]
+    served_from: Option<String>,
 }
 
 fn render_json(output: &Output<'_>) -> Result<String, String> {

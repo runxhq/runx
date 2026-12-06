@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use runx_loops::{Feed, LoopName};
 use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 
-use super::troubles::troubled;
+use super::troubles::{troubled, unlisted};
 use super::{Key, Ringer, log, workspaces};
 
 /// A workspace's loops and the feeds each takes, as listed at its store's
@@ -116,6 +116,7 @@ pub(super) fn loops_listed(
     let locations = match workspaces(dir) {
         Ok(locations) => {
             troubled(bell, &list, None, None, None);
+            unlisted(bell, &list, &locations);
             locations
         }
         Err(error) => {

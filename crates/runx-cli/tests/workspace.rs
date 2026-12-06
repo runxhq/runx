@@ -49,6 +49,28 @@ fn runx(
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// The always-on of `home` serves exactly `paths`, as its list holds them.
+fn serve(home: &Path, paths: &[&str]) -> TestResult {
+    let list = home.join("always-on");
+    fs::create_dir_all(&list)?;
+    let served = paths
+        .iter()
+        .map(|path| json!({"workspace": path}))
+        .collect::<Vec<_>>();
+    fs::write(list.join("workspaces.json"), serde_json::to_vec(&served)?)?;
+    Ok(())
+}
+
+/// The paths the always-on of `home` serves.
+fn served(home: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let list: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(home.join("always-on/workspaces.json"))?)?;
+    Ok(list
+        .iter()
+        .filter_map(|held| held["workspace"].as_str().map(str::to_owned))
+        .collect())
+}
+
 fn workspace_id(cwd: &Path, home: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let run = runx(cwd, home, &["skill", "skills/echo"])?;
     run["result"]["workspace"]
@@ -67,6 +89,7 @@ fn a_moved_workspace_is_rebound_to_the_id_it_had() -> TestResult {
 
     let had = workspace_id(&before, &home)?;
     let old = fs::canonicalize(&before)?.display().to_string();
+    serve(&home, &[&old])?;
     let after = root.join("after");
     fs::rename(&before, &after)?;
     // runx can't tell a move from a copy, so the moved workspace is minted anew.
@@ -91,6 +114,12 @@ fn a_moved_workspace_is_rebound_to_the_id_it_had() -> TestResult {
     assert_eq!(rebound["id"], had.as_str(), "{rebound}");
     assert_eq!(rebound["replaced"], fresh.as_str(), "{rebound}");
     assert_eq!(workspace_id(&after, &home)?, had);
+    // runx served it where it was, so it serves it here now, and not there.
+    assert_eq!(rebound["served_from"], old.as_str(), "{rebound}");
+    assert_eq!(
+        served(&home)?,
+        [fs::canonicalize(&after)?.display().to_string()]
+    );
     // A copy, its original still where it was, is named nothing to rebind.
     let copy = root.join("copy");
     write_workspace(&copy)?;
@@ -121,6 +150,7 @@ fn a_gone_workspace_is_forgotten_with_what_was_kept_under_it() -> TestResult {
     fs::create_dir_all(before.join(".git"))?;
     let had = workspace_id(&before, &home)?;
     let old = fs::canonicalize(&before)?.display().to_string();
+    serve(&home, &[&old])?;
 
     // The person's memory there, and their standing authority for it.
     let term = json!({"delegations": [{"connector": "private", "terms": [{
@@ -204,6 +234,8 @@ fn a_gone_workspace_is_forgotten_with_what_was_kept_under_it() -> TestResult {
         json!([{"name": "mine", "removed": true}]),
         "{forgotten}"
     );
+    assert_eq!(forgotten["unserved"], true, "{forgotten}");
+    assert!(served(&home)?.is_empty());
     let store = rusqlite::Connection::open(home.join("private.sqlite"))?;
     let naming: i64 = store.query_row(
         "SELECT count(*) FROM store_events WHERE instr(stream, ?1) > 0",
