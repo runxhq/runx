@@ -368,8 +368,51 @@ fn a_throw_ends_the_pass_with_its_message() -> Result<(), String> {
         passed.ending,
         ScriptEnding::Threw {
             message: "no draft passed".to_owned(),
+            call: None,
         }
     );
+    Ok(())
+}
+
+/// A script that throws a call's own rejection passes that call's failure
+/// on, said at its position even when another call failed in the same words.
+/// One that throws its own error in those words throws its own.
+#[test]
+fn a_thrown_rejection_is_its_own_call_s_whatever_another_says() -> Result<(), String> {
+    let missing = || ScriptCallOutcome::Rejected {
+        reason: ScriptRejection::Failed,
+        code: "failed".to_owned(),
+        message: "fs.read: no such file".to_owned(),
+    };
+    let settled = [
+        ScriptSettlement {
+            position: 0,
+            outcome: missing(),
+        },
+        ScriptSettlement {
+            position: 1,
+            outcome: missing(),
+        },
+    ];
+    let ending = |rethrow: &str| -> Result<ScriptEnding, String> {
+        let source = format!(
+            r#"export default async function (ctx) {{
+                const failed = [];
+                for (const path of ["a", "a"]) {{
+                    try {{ await ctx.tool("fs.read", {{ path }}); }} catch (rejected) {{ failed.push(rejected); }}
+                }}
+                {rethrow}
+            }}"#
+        );
+        Ok(run(&source, &settled)?.ending)
+    };
+    let threw = |call| ScriptEnding::Threw {
+        message: "fs.read: no such file".to_owned(),
+        call,
+    };
+    assert_eq!(ending("throw failed[1];")?, threw(Some(1)));
+    assert_eq!(ending("throw failed[0];")?, threw(Some(0)));
+    assert_eq!(ending("throw new Error(failed[1].message);")?, threw(None));
     Ok(())
 }
 

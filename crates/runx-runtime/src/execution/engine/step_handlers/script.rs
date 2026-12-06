@@ -161,7 +161,8 @@ where
         Ok(Ok(output)) => Ok(output),
         // A script that ends on a call's failure passes that failure on,
         // said where its call made it; any other end is the script's own.
-        Ok(Err(message)) => Err(passed_on(recorded, ledger.step_id(), &message)
+        Ok(Err(Thrown { message, call })) => Err(call
+            .and_then(|position| passed_on(recorded, ledger.step_id(), position))
             .unwrap_or_else(|| crate::Failure::new("the script", message))),
         Err(failure) => Err(failure),
     };
@@ -249,7 +250,7 @@ fn drive<'run, A>(
     prepared: &PreparedScript,
     inputs: &JsonObject,
     (max_calls, concurrency): (u32, usize),
-) -> Result<Result<serde_json::Value, String>, RuntimeError>
+) -> Result<Result<serde_json::Value, Thrown>, RuntimeError>
 where
     A: SkillAdapter,
 {
@@ -342,7 +343,7 @@ where
             .filter(|call| !matches!(call.target, ScriptCallTarget::Now { .. }))
             .count();
         if calls > max {
-            break Err(format!("the script reached its max_calls of {max_calls}"));
+            break Err(format!("the script reached its max_calls of {max_calls}").into());
         }
         // The clock reads this report adds to the record, by position.
         let read = {
@@ -439,7 +440,7 @@ where
                     "the record settles a call the script didn't make",
                 ));
             }
-            ScriptEnding::Threw { message } => break Err(message),
+            ScriptEnding::Threw { message, call } => break Err(Thrown { message, call }),
             // The adapter reads an output past what an answer carries in its
             // parts, and gives it whole.
             ScriptEnding::ReturnedInParts { .. } => {
@@ -456,11 +457,12 @@ where
                 if let Some(position) = outstanding(&made, ledger.recorded()?) {
                     break Err(format!(
                         "the script returned with call {position} outstanding; a script awaits every call it starts"
-                    ));
+                    )
+                    .into());
                 }
                 // A reference it returns is its field's value, which no copy
                 // through the script carries.
-                break referenced(ledger, output)?;
+                break referenced(ledger, output)?.map_err(Thrown::from);
             }
             ScriptEnding::Waiting => {
                 if new.is_empty() && waits.is_empty() && reads.is_empty() {
@@ -479,9 +481,9 @@ where
                     if let Some((position, requests)) = waiting.into_iter().next() {
                         return Err(waiting_on(step_id, position, requests));
                     }
-                    break Err(
-                        "the script waits on something that is not one of its calls".to_owned()
-                    );
+                    break Err("the script waits on something that is not one of its calls"
+                        .to_owned()
+                        .into());
                 }
                 let positions = reads
                     .iter()
@@ -490,7 +492,7 @@ where
                     .chain(std::mem::take(&mut advanced))
                     .collect::<Vec<_>>();
                 match make_calls(ledger, host, new, concurrency)? {
-                    Err(refusal) => break Err(refusal),
+                    Err(refusal) => break Err(refusal.into()),
                     Ok(still) => waiting.extend(still),
                 }
                 let fresh = {
@@ -507,7 +509,7 @@ where
                     if let Some((position, requests)) = waiting.into_iter().next() {
                         return Err(waiting_on(step_id, position, requests));
                     }
-                    break Err("the script's calls settled to nothing".to_owned());
+                    break Err("the script's calls settled to nothing".to_owned().into());
                 }
                 passed = continue_script(ledger, &mut live, fresh, next_position)?;
             }
@@ -1307,28 +1309,41 @@ where
     }))
 }
 
-/// The failure of the call a script ended on, when its message is that
-/// call's and no other's: placed at the call, below the script's own step.
-/// Two calls that failed alike leave it the script's own, never guessed.
+/// How a script ended without its output: what it said, and the position
+/// of the call whose own rejection it threw, when it threw one.
+struct Thrown {
+    message: String,
+    call: Option<u32>,
+}
+
+/// An end that is the script's own.
+impl From<String> for Thrown {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            call: None,
+        }
+    }
+}
+
+/// The failure of the call at `position`, whose own rejection the script
+/// threw: placed at the call, below the script's own step. None when that
+/// call didn't fail but was refused, declined or cancelled, which the
+/// script's own step says.
 fn passed_on(
     recorded: &[crate::execution::run_record::RecordedCall],
     step_id: &str,
-    message: &str,
+    position: u32,
 ) -> Option<crate::Failure> {
-    let mut matching = recorded.iter().filter_map(|call| {
-        let failure = match &call.outcome {
-            CallOutcome::Failed(failure) => failure.as_ref().clone(),
-            CallOutcome::Completed(run) if !run.outcome.succeeded() => super::run_failure(run),
-            _ => return None,
-        };
-        (failure.to_string() == message).then(|| {
-            failure.at_step(&crate::execution::run_record::call_step_id(
-                step_id, call.index,
-            ))
-        })
-    });
-    let only = matching.next()?;
-    matching.next().is_none().then_some(only)
+    let call = at(recorded, position)?;
+    let failure = match &call.outcome {
+        CallOutcome::Failed(failure) => failure.as_ref().clone(),
+        CallOutcome::Completed(run) if !run.outcome.succeeded() => super::run_failure(run),
+        _ => return None,
+    };
+    Some(failure.at_step(&crate::execution::run_record::call_step_id(
+        step_id, call.index,
+    )))
 }
 
 #[cfg(test)]

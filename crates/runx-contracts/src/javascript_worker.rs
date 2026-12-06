@@ -10,9 +10,10 @@ use thiserror::Error;
 /// its handshake, before any step runs. 5 added `Runx.sha256`, 6 gives a
 /// replay its recorded clock reads as ranges, 7 sets a CPU limit only where
 /// a tool or step asked for one, 8 gives each invocation the heap its tool
-/// or step asked for, and 9 gives the worker its frames' size at its
-/// handshake and each invocation the stack it asked for.
-pub const PROTOCOL_VERSION: u16 = 9;
+/// or step asked for, 9 gives the worker its frames' size at its handshake
+/// and each invocation the stack it asked for, and 10 says which call's
+/// rejection a script threw.
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// The host's absolute path to the matching worker executable.
 pub const WORKER_PATH_ENV: &str = "RUNX_JS_WORKER_PATH";
@@ -409,8 +410,14 @@ pub enum ScriptEnding {
     /// The function returned an output of `size_bytes` of JSON, past what an
     /// answer carries: the host reads it in parts, with `OutputPart`.
     ReturnedInParts { size_bytes: u64 },
-    /// The function threw, or its promise rejected.
-    Threw { message: String },
+    /// The function threw, or its promise rejected. When what it threw is a
+    /// call's own rejection, the very object the script was given, `call`
+    /// is that call's position: its failure passed on.
+    Threw {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<u32>,
+    },
     /// The function waits on calls that haven't settled.
     Waiting,
     /// A recorded settlement names a position the script didn't call: replay

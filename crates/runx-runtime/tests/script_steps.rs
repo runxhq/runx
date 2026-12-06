@@ -2574,6 +2574,41 @@ fn a_script_that_throws_drops_what_it_started_and_fails_with_its_own_reason() ->
     Ok(())
 }
 
+/// A script that throws a call's own rejection fails its step with that
+/// call's failure, said at that call, though an earlier call failed in the
+/// same words. An error the script makes in those words is its own.
+#[test]
+fn a_thrown_rejection_fails_the_step_at_its_own_call() -> TestResult {
+    for (rethrow, at) in [
+        ("throw failed[1];", "fs.read, at prepare/1"),
+        (
+            "throw new Error(failed[1].message);",
+            "the script, at prepare",
+        ),
+    ] {
+        let temp = tempdir()?;
+        let skill_dir = write_one_step(
+            temp.path(),
+            "        calls:\n          tools: [fs.read]\n        max_calls: 2\n        outputs:\n          read: {type: string}\n",
+            &format!(
+                r#"export default async function (ctx) {{
+  const failed = [];
+  for (const path of ["missing.txt", "missing.txt"]) {{
+    try {{ await ctx.tool("fs.read", {{ path }}); }} catch (rejected) {{ failed.push(rejected); }}
+  }}
+  {rethrow}
+}}
+"#
+            ),
+        )?;
+        let ended = run(temp.path(), skill_dir)?;
+        let (outcome, message) = ending(&ended)?;
+        assert_eq!(outcome, "failed", "{:?}", ended.output);
+        assert!(message.contains(at), "{rethrow}: {message}");
+    }
+    Ok(())
+}
+
 /// A script that returns with a call outstanding fails its step, tested at
 /// the kernel: its output never counts, and the call it left is dropped.
 #[test]

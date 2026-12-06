@@ -76,6 +76,18 @@ struct Ledger {
     /// Each reference the kernel gave the script, which only `ctx.read`
     /// reads: the object is its brand, which a script can't make.
     references: Vec<Issued>,
+    /// Each call's rejection the script was given. The object is the call's,
+    /// which a script can't make, so the same object thrown is that call's
+    /// failure passed on, whatever another call's failure says.
+    rejected: Vec<Rejected>,
+}
+
+/// A call's rejection, and the call's position.
+#[derive(Trace, Finalize)]
+struct Rejected {
+    object: JsObject,
+    #[unsafe_ignore_trace]
+    position: u32,
 }
 
 /// A reference the kernel gave the script in place of a large value.
@@ -198,6 +210,7 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
         pending: BTreeMap::new(),
         receipts: BTreeSet::new(),
         references: Vec::new(),
+        rejected: Vec::new(),
     }));
     let ctx = script_context(&ledger, (request.max_calls, request.context), &mut context)?;
     let input = given(&request.inputs, request.references, &ledger, &mut context)?;
@@ -211,7 +224,11 @@ pub(crate) fn start(request: ScriptPass<'_>) -> Result<(Option<LiveScript>, Pass
                 None,
                 Passed {
                     calls: take_calls(&ledger),
-                    ending: ScriptEnding::Threw { message },
+                    // No call has settled before the function returns.
+                    ending: ScriptEnding::Threw {
+                        message,
+                        call: None,
+                    },
                 },
             ));
         }
@@ -258,7 +275,7 @@ impl LiveScript {
             }
             collect_when_full(self.allocated);
         }
-        let ending = ending(self.returned.clone(), &mut self.context);
+        let ending = ending(self.returned.clone(), &self.ledger, &mut self.context);
         Ok(Passed {
             calls: take_calls(&self.ledger),
             ending: ending?,
@@ -317,7 +334,15 @@ impl LiveScript {
         };
         let (function, value) = match value {
             Ok(value) => (resolvers.resolve, value),
-            Err(reason) => (resolvers.reject, reason),
+            Err(reason) => {
+                if let Some(object) = reason.as_object() {
+                    self.ledger.borrow_mut().rejected.push(Rejected {
+                        object: object.clone(),
+                        position: settled.position,
+                    });
+                }
+                (resolvers.reject, reason)
+            }
         };
         // Each delivery drains under the job budget afresh: the budget
         // bounds what one settlement sets running, not a script's length.
@@ -340,7 +365,11 @@ fn drain(jobs: &BoundedJobExecutor, context: &mut Context) -> Result<(), EngineE
 /// the server decides, once the script's thread has ended and its heap with
 /// it, so the worker never holds an output's JavaScript, its value and its
 /// JSON at once.
-fn ending(returned: JsValue, context: &mut Context) -> Result<ScriptEnding, EngineError> {
+fn ending(
+    returned: JsValue,
+    ledger: &Shared,
+    context: &mut Context,
+) -> Result<ScriptEnding, EngineError> {
     let value = match returned
         .as_object()
         .and_then(|object| JsPromise::from_object(object.clone()).ok())
@@ -349,8 +378,17 @@ fn ending(returned: JsValue, context: &mut Context) -> Result<ScriptEnding, Engi
         Some(promise) => match promise.state() {
             PromiseState::Pending => return Ok(ScriptEnding::Waiting),
             PromiseState::Rejected(error) => {
+                let call = error.as_object().and_then(|thrown| {
+                    let ledger = ledger.borrow();
+                    ledger
+                        .rejected
+                        .iter()
+                        .find(|rejected| JsObject::equals(&rejected.object, &thrown))
+                        .map(|rejected| rejected.position)
+                });
                 return Ok(ScriptEnding::Threw {
                     message: thrown_message(&error, context),
+                    call,
                 });
             }
             PromiseState::Fulfilled(value) => value,
