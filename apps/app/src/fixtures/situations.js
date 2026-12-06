@@ -190,9 +190,9 @@ const LOOPS = [
     // each with its diff, before what it found of each check and the window it read.
     returns: {
       recommendations: [
-        { change: "Have `outreach` read the lead's latest news before it drafts, and open with what it finds.", reason: "The six drafts you approved each opened with a fact from the company's own site. The three you declined didn't.",
+        { change: "Have `outreach` read the lead's latest news before it drafts, and open with what it finds.", judgment: "The six drafts you approved each opened with a fact from the company's own site. The three you declined didn't.",
           measure: "Compare how many of a week's drafts you decline, against 3 of 9 this week.", evidence: ["runx://loops/outreach", "runx://loops/reflect"] },
-        { change: "Run `deps-audit` once a week instead of each night.", reason: "Its last six runs found nothing new and each read the same lockfile.",
+        { change: "Run `deps-audit` once a week instead of each night.", judgment: "Its last six runs found nothing new and each read the same lockfile.",
           measure: "Compare the advisories it reports in a month against the month before.", evidence: ["runx://loops/deps-audit"] },
       ],
       proposals: [

@@ -833,19 +833,36 @@ export async function reviewContext(ctx) {
   } } };
 }
 
+/** What runx records of a loop that a recommendation can rest on, by how a
+ * sentence names it. */
+const RECORDED = { state: "state", last_outcome: "last run's outcome" };
+
 /** The system review's recommendations that rest on what reflect didn't
- * write: each cites only what the review was given, and at least one loop
+ * write, each as the review's model judged it beside what the record says.
+ * Each cites only what the review was given, and at least one loop
  * definition or run event among it. Memory holds reflect's own earlier
  * observations, so an entry of it supports a recommendation and never
- * grounds one alone. */
+ * grounds one alone. What it states of a loop's record, its state or how
+ * its last run ended, is checked against that record. Its reason is the
+ * model's judgment, and is returned as that. One that fails is said as
+ * dropped, with why. */
 export function groundedRecommendations({ context, findings, recommendations }) {
-  const grounds = new Set([
-    ...context.loops.map(({ ref }) => ref),
-    ...findings.flatMap(({ finding }) => finding?.evidence ?? []),
-  ]);
+  const loops = new Map(context.loops.map((loop) => [loop.ref, loop]));
+  const grounds = new Set([...loops.keys(), ...findings.flatMap(({ finding }) => finding?.evidence ?? [])]);
   const given = new Set([...grounds, ...context.memory.map(({ ref }) => ref)]);
-  return { recommendations: recommendations.filter(({ evidence }) =>
-    evidence.length > 0 && evidence.every((ref) => given.has(ref)) && evidence.some((ref) => grounds.has(ref))) };
+  return { recommendations: recommendations.map(({ premises = [], change, reason, measure, evidence }) => {
+    const dropped = (why) => ({ change, dropped: why });
+    const unknown = evidence.find((ref) => !given.has(ref));
+    if (unknown) return dropped(`it cites ${unknown}, which the review wasn't given`);
+    if (!evidence.some((ref) => grounds.has(ref))) return dropped("it cites no loop definition or run event, and memory alone grounds nothing");
+    for (const { ref, field, value } of premises) {
+      const loop = loops.get(ref);
+      if (!loop || !Object.hasOwn(RECORDED, field)) return dropped(`it rests on ${ref}'s ${field}, which the review wasn't given`);
+      const recorded = loop[field] ?? null;
+      if (recorded !== value) return dropped(`it rests on ${loop.name}'s ${RECORDED[field]} being ${value}, and the record says ${recorded ?? "it has none"}`);
+    }
+    return { change, judgment: reason, measure, evidence, ...(premises.length ? { checked: premises } : {}) };
+  }) };
 }
 
 /** Judge recorded failures, linked decisions and sampled successes.

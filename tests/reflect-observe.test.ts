@@ -97,15 +97,15 @@ describe("reflection's observations", () => {
   });
 });
 
-it("reads each loop's shape and memory, never an input's value, and grounds no recommendation on memory alone", async () => {
-  const loop = { name: "support", state: "running", calls: "./skills/support#triage" };
+it("reads each loop's shape and memory, never an input's value, grounds no recommendation on memory alone, and checks what one says of the record", async () => {
+  const loop = { name: "support", state: "running", calls: "./skills/support#triage", last: { run: "run_a", ending: { outcome: "completed" } } };
   const memory = { handle: "memory:observed:workspace:ws#support@1", subject: "support/queue", text: "The queue grew." };
   const rule = { change: "Measure the oldest open request.", reason: "The queue grew.", measure: "Compare the weekly median age." };
   const asked: Array<{ name: string; input: unknown }> = [];
   const ctx = {
     async operation(name: string, input: unknown) {
       asked.push({ name, input });
-      const result = name === "runx/loop.list" ? { loops: { loops: [loop] } } : {
+      const result = name === "runx/loop.list" ? { loops: { workspace: "ws", loops: [loop] } } : {
         loop: {
           file: { brief: "Triage support", inputs: { queue: "private input" }, wakes_on: [{ every: "5m" }] },
           written: { revision: "r1" },
@@ -121,18 +121,32 @@ it("reads each loop's shape and memory, never an input's value, and grounds no r
   };
   const { context } = await reviewContext(ctx);
   expect(context.coverage).toEqual({ loops_seen: 1, loop_definitions_read: 1, memory_entries_read: 1 });
-  expect(context.loops[0]).toMatchObject({ ref: "runx://loops/support", input_names: ["queue"], triggers: [{ every: "5m" }] });
+  expect(context.loops[0]).toMatchObject({ ref: "runx://loops/ws/support", input_names: ["queue"], triggers: [{ every: "5m" }] });
   expect(JSON.stringify(context)).not.toContain("private input");
   // Memory is asked for as it stands, chosen by no words of reflect's own.
   expect(asked.find(({ name }) => name === "runx/memory#index")?.input).toEqual({ levels: [{ level: "workspace" }] });
   const findings = [{ finding: { evidence: ["run_a#events/3"] } }];
+  const support = "runx://loops/ws/support";
+  const retry = { change: "Retry the last run.", reason: "The last run failed.", measure: "Compare the next run's outcome.", evidence: [support] };
+  const { change, reason, measure } = rule;
+  const judged = { change, judgment: reason, measure };
   expect(groundedRecommendations({ context, findings, recommendations: [
-    { ...rule, evidence: [memory.handle] },
-    { ...rule, evidence: [memory.handle, "runx://loops/support"] },
-    { ...rule, evidence: ["run_a#events/3"] },
-    { ...rule, evidence: ["another workspace", "runx://loops/support"] },
+    { ...rule, premises: [], evidence: [memory.handle] },
+    { ...rule, premises: [], evidence: [memory.handle, support] },
+    { ...rule, premises: [], evidence: ["run_a#events/3"] },
+    { ...rule, premises: [], evidence: ["another workspace", support] },
+    // Its reason is the model's to judge, and isn't read: what it states of the record is checked.
+    { ...retry, premises: [{ ref: support, field: "last_outcome", value: "failed" }] },
+    { ...retry, premises: [{ ref: support, field: "last_outcome", value: "completed" }, { ref: support, field: "state", value: "running" }] },
+    { ...retry, premises: [{ ref: "runx://loops/billing", field: "state", value: "running" }] },
   ] }).recommendations).toEqual([
-    { ...rule, evidence: [memory.handle, "runx://loops/support"] },
-    { ...rule, evidence: ["run_a#events/3"] },
+    { change, dropped: "it cites no loop definition or run event, and memory alone grounds nothing" },
+    { ...judged, evidence: [memory.handle, support] },
+    { ...judged, evidence: ["run_a#events/3"] },
+    { change, dropped: "it cites another workspace, which the review wasn't given" },
+    { change: retry.change, dropped: "it rests on support's last run's outcome being failed, and the record says completed" },
+    { change: retry.change, judgment: retry.reason, measure: retry.measure, evidence: [support],
+      checked: [{ ref: support, field: "last_outcome", value: "completed" }, { ref: support, field: "state", value: "running" }] },
+    { change: retry.change, dropped: "it rests on runx://loops/billing's state, which the review wasn't given" },
   ]);
 });
