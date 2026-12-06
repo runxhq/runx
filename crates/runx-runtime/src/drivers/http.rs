@@ -22,7 +22,7 @@ use crate::http::{
 };
 use crate::kernel::operation::AdmittedCall;
 use crate::kernel::operation::confirm::{
-    Check, Driver, Observed, Unconfirmed, Unperformed, at_path,
+    Check, Driver, Observed, Unconfirmed, Unperformed, at_path, verify,
 };
 use crate::kernel::operation::hosted::Gateway;
 
@@ -62,6 +62,7 @@ pub(crate) struct Http<'a> {
     spec: &'a HttpImplementation,
     /// A repeated write's items, rendered once.
     items: OnceCell<Option<Vec<JsonValue>>>,
+    recovered: RefCell<Option<Observed>>,
     /// An app token is held only for this admitted operation's checks and
     /// submission. A different call/account never inherits it.
     oauth_token: RefCell<Option<oauth2::Token>>,
@@ -78,6 +79,7 @@ impl<'a> Http<'a> {
             call,
             spec,
             items: OnceCell::new(),
+            recovered: RefCell::new(None),
             oauth_token: RefCell::new(None),
         }
     }
@@ -224,6 +226,16 @@ impl Driver for Http<'_> {
     }
 
     fn check(&self, check: Check, write: &JsonValue) -> Result<Observed, Unconfirmed> {
+        if matches!(
+            check,
+            Check::Readback {
+                readback: 0,
+                item: None
+            }
+        ) && let Some(observed) = self.recovered.borrow_mut().take()
+        {
+            return Ok(observed);
+        }
         let (readback, responses, item) = match check {
             Check::Precondition(index) => (self.spec.preconditions.get(index), None, None),
             Check::Readback { readback, item } => (
@@ -281,6 +293,48 @@ impl Driver for Http<'_> {
             value,
             evidence: vec![response.body_digest],
         })
+    }
+
+    fn lookup(&self) -> Result<Option<Observed>, Unconfirmed> {
+        let check = self
+            .spec
+            .readbacks
+            .first()
+            .filter(|check| check.by_key)
+            .ok_or("the HTTP implementation can't find a write by its key")?;
+        for binding in &check.matches {
+            let runx_contracts::connector::ReadbackExpected::Argument { path } = &binding.expected
+            else {
+                return Err("a lookup must be bound to the original arguments".into());
+            };
+            if at_path(self.call.arguments, path).is_none_or(|value| value == &JsonValue::Null) {
+                return Err("an original argument that identifies the write is missing".into());
+            }
+        }
+        let response = self.send(&check.request, None, None, None)?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        let value = decode(
+            &response,
+            check.decode.as_deref().unwrap_or(&self.spec.decode),
+        )?;
+        verify(
+            &check.matches,
+            self.call.arguments,
+            self.call.withheld,
+            None,
+            &JsonValue::Null,
+            &value,
+        )?;
+        self.recovered.replace(Some(Observed {
+            value: value.clone(),
+            evidence: vec![response.body_digest],
+        }));
+        Ok(Some(Observed {
+            value,
+            evidence: Vec::new(),
+        }))
     }
 
     fn result(
@@ -1222,6 +1276,102 @@ mod tests {
     }
 
     struct Items;
+
+    struct LostReply {
+        answer: RuntimeHttpResponse,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RuntimeHttpTransport for LostReply {
+        fn send(
+            &self,
+            request: RuntimeHttpRequest,
+        ) -> Result<RuntimeHttpResponse, crate::http::RuntimeHttpError> {
+            match request.method {
+                HttpMethod::Post => Err(crate::http::RuntimeHttpError::TimedOut),
+                HttpMethod::Get => {
+                    self.reads
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    assert_eq!(request.url, "https://api.example.test/receipts/receipt-1");
+                    Ok(self.answer.clone())
+                }
+                _ => panic!("unexpected request"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_http_reply_can_be_read_back_by_its_original_key() -> Result<(), String> {
+        let spec: HttpImplementation = serde_json::from_value(serde_json::json!({
+            "allowed_hosts": ["api.example.test"],
+            "requests": [{
+                "id": "submit", "http_method": "POST", "url": "https://api.example.test/receipts"
+            }],
+            "readbacks": [{
+                "by_key": true,
+                "request": {
+                    "id": "read", "http_method": "GET",
+                    "url": {"$concat": ["https://api.example.test/receipts/", {"$argument": "/receipt"}]}
+                },
+                "matches": [
+                    {"expected": {"source": "argument", "path": "run"}, "observed": "run"},
+                    {"expected": {"source": "argument", "path": "receipt"}, "observed": "receipt"}
+                ]
+            }]
+        })).map_err(|error| error.to_string())?;
+        let arguments =
+            serde_json::from_value(serde_json::json!({"run": "run-1", "receipt": "receipt-1"}))
+                .map_err(|error| error.to_string())?;
+        let (parameters, env) = (JsonObject::new(), BTreeMap::new());
+        let call = AdmittedCall::for_tests(
+            &arguments,
+            &parameters,
+            &env,
+            runx_contracts::connector::OperationAccess::Mutate,
+        );
+        let transport = LostReply {
+            answer: response(200, r#"{"run":"run-1","receipt":"receipt-1"}"#),
+            reads: 0.into(),
+        };
+        let driver = Http::new(Egress::Direct(&transport), &call, &spec);
+        assert!(matches!(
+            driver.perform(None),
+            Err(Unperformed::MaybeSent { .. })
+        ));
+        let recovered = driver
+            .lookup()
+            .map_err(Unconfirmed::reason)?
+            .ok_or("missing receipt")?;
+        let confirmed = driver
+            .check(
+                Check::Readback {
+                    readback: 0,
+                    item: None,
+                },
+                &recovered.value,
+            )
+            .map_err(Unconfirmed::reason)?;
+        assert_eq!(confirmed.value, recovered.value);
+        assert_eq!(confirmed.evidence.len(), 1);
+        assert_eq!(
+            transport.reads.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        let wrong = LostReply {
+            answer: response(200, r#"{"run":"other-run","receipt":"receipt-1"}"#),
+            reads: 0.into(),
+        };
+        let driver = Http::new(Egress::Direct(&wrong), &call, &spec);
+        assert!(matches!(driver.lookup(), Err(Unconfirmed::Contradicted(_))));
+        let missing = LostReply {
+            answer: response(404, "{}"),
+            reads: 0.into(),
+        };
+        let driver = Http::new(Egress::Direct(&missing), &call, &spec);
+        assert!(driver.lookup().map_err(Unconfirmed::reason)?.is_none());
+        Ok(())
+    }
 
     impl RuntimeHttpTransport for Items {
         fn send(
