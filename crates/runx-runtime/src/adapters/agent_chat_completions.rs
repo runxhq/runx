@@ -357,6 +357,12 @@ impl<T: RuntimeHttpTransport> ModelCaller for ChatCompletionsCaller<T> {
         body["model"] = json!(self.model);
         body["messages"] = json!(messages);
         body["max_completion_tokens"] = json!(ask.output_tokens);
+        // Some servers, Ollama's among them, take a cap only by its older
+        // name. A count reads nothing the model writes, so it names its cap
+        // both ways; a turn's own cap stays as each server takes it.
+        if ask.counts_only {
+            body["max_tokens"] = json!(ask.output_tokens);
+        }
         match self.thinking {
             crate::config::DriveThinking::Default => {}
             crate::config::DriveThinking::Low => {
@@ -426,6 +432,7 @@ mod tests {
         let ask = ModelAsk {
             output_tokens: 8192,
             required_tool: None,
+            counts_only: false,
         };
         let body = |finish: &str, usage: WireValue| {
             json!({
@@ -534,6 +541,7 @@ mod tests {
             &ModelAsk {
                 output_tokens: 1024,
                 required_tool: None,
+                counts_only: false,
             },
         )?;
         let input = serde_json::to_value(&reply.tool_uses[0].input)?;

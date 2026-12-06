@@ -984,6 +984,7 @@ fn opening_count(
     let ask = super::agent_loop::ModelAsk {
         output_tokens: 1,
         required_tool: None,
+        counts_only: true,
     };
     let tokens = match caller(config, None).ok()?.reply(tools, &turns, &ask) {
         Ok(reply) => reply.usage.map(|usage| usage.input_tokens),

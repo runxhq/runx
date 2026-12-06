@@ -321,6 +321,7 @@ mod tests {
     const ASK: crate::adapters::agent_loop::ModelAsk = crate::adapters::agent_loop::ModelAsk {
         output_tokens: 8192,
         required_tool: None,
+        counts_only: false,
     };
     use super::*;
     use crate::adapters::agent_loop::AgentTurn;
@@ -490,6 +491,7 @@ mod tests {
                 &[AgentTurn::User("go".to_owned())],
                 &ModelAsk {
                     required_tool: Some("acme.post".to_owned()),
+                    counts_only: false,
                     ..ASK
                 },
             )

@@ -214,6 +214,10 @@ pub struct ModelAsk {
     pub output_tokens: u32,
     /// When set, this is the only tool the reply may call.
     pub required_tool: Option<String>,
+    /// Set when the request is sent only for the server's count of what it
+    /// was given: nothing the model writes is read, so its cap must hold on
+    /// any server that speaks the dialect.
+    pub counts_only: bool,
 }
 
 /// Per-turn provider call. Given the tools offered now, the transcript so far
@@ -1093,6 +1097,7 @@ where
             output_tokens: config.limits.output_tokens,
             required_tool: (completion_required && executor.forward_tool().is_none())
                 .then(|| config.final_result_tool.clone()),
+            counts_only: false,
         };
         let meter = Meter {
             model: &config.model,

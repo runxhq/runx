@@ -3786,6 +3786,7 @@ fn chat_completions_sends_the_selected_thinking_mode() -> Result<(), Box<dyn std
             &ModelAsk {
                 output_tokens: 64,
                 required_tool: None,
+                counts_only: false,
             },
         );
         let request = server.join().map_err(|_| "server thread failed")??;
@@ -3799,6 +3800,49 @@ fn chat_completions_sends_the_selected_thinking_mode() -> Result<(), Box<dyn std
             chat_template_kwargs.as_ref()
         );
         assert_eq!(request.get("reasoning_effort"), reasoning_effort.as_ref());
+    }
+    Ok(())
+}
+
+/// A count of a turn's opening caps what the model may write by both of the
+/// cap's names, as a server that takes only the older one (Ollama's) would
+/// otherwise write a whole answer no one reads. A turn's own cap is sent by
+/// its current name alone.
+#[test]
+fn a_count_caps_the_model_by_both_names_and_a_turn_by_one() -> Result<(), Box<dyn std::error::Error>>
+{
+    use runx_runtime::adapters::agent_loop::{ModelAsk, ModelCaller as _};
+    for counts_only in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr()?);
+        let server = std::thread::spawn(move || -> io::Result<Value> {
+            let (mut stream, _) = listener.accept()?;
+            let request = runx_runtime::scripted_model::read_chat_request(&mut stream)?;
+            let body = json!({"choices":[{"finish_reason":"stop","message":{"content":"done"}}]});
+            runx_runtime::scripted_model::write_chat_response(&mut stream, &body)?;
+            Ok(request)
+        });
+        let model = ChatCompletionsCaller::new(
+            ReqwestHttpTransport::for_exact_loopback_agent(&endpoint)?,
+            endpoint,
+            None,
+            "fixture-model".to_owned(),
+        );
+        let _reply = model.reply(
+            &AgentToolNameMap::new(Vec::new())?,
+            &[AgentTurn::User("go".to_owned())],
+            &ModelAsk {
+                output_tokens: 1,
+                required_tool: None,
+                counts_only,
+            },
+        );
+        let request = server.join().map_err(|_| "server thread failed")??;
+        assert_eq!(request.get("max_completion_tokens"), Some(&json!(1)));
+        assert_eq!(
+            request.get("max_tokens"),
+            counts_only.then(|| json!(1)).as_ref()
+        );
     }
     Ok(())
 }
