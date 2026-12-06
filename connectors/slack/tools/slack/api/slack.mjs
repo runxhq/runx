@@ -35,10 +35,13 @@ let performed = false;
 const token = process.env.SLACK_ACCESS_TOKEN ?? "";
 const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+/** The longest Retry-After a call waits out once; Slack's tier 1 methods ask for up to a minute. */
+const MAX_RETRY_AFTER_SECONDS = 60;
+
 async function slack(method, name, query, body) {
   const url = new URL(`${API}/${name}`);
   for (const [key, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(key, String(value));
-  const response = await fetch(url, {
+  const send = () => fetch(url, {
     method,
     headers: {
       authorization: `Bearer ${token}`,
@@ -47,6 +50,20 @@ async function slack(method, name, query, body) {
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+  let response = await send();
+  // A rate-limited call did nothing. Slack holds a distributed app outside its
+  // Marketplace to one conversations.replies or .history call a minute, so a
+  // reply's readback can land in the minute a thread read used: wait out the
+  // Retry-After Slack names, once.
+  if (response.status === 429) {
+    const seconds = Number(response.headers.get("retry-after"));
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > MAX_RETRY_AFTER_SECONDS) {
+      throw new Error(`Slack ${name} is rate limited; retry after ${response.headers.get("retry-after") ?? "a while"} seconds.`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1_000));
+    response = await send();
+    if (response.status === 429) throw new Error(`Slack ${name} is still rate limited after its Retry-After.`);
+  }
   if (response.status === 401) throw new Unauthorized("Slack didn't take the connection's token");
   if (!response.ok) throw new Error(`Slack ${name} answered ${response.status}`);
   const answer = await response.json();
@@ -260,13 +277,6 @@ function normalizeFiles(value, team, field) {
   });
 }
 
-function conversationType(channelId, channelName) {
-  if (channelId.startsWith("D")) return "direct";
-  if (channelName?.startsWith("mpdm-")) return "multi_direct";
-  if (channelId.startsWith("C") || channelId.startsWith("G")) return "channel";
-  return "unknown";
-}
-
 function threadTimestamp(permalink) {
   if (!permalink) return undefined;
   try {
@@ -277,59 +287,63 @@ function threadTimestamp(permalink) {
   }
 }
 
-function contextMessages(value, team, channel, threadTs) {
-  if (!isRecord(value)) return [];
-  const context = [];
-  for (const relation of ["before", "after"]) {
-    for (const message of Array.isArray(value[relation]) ? value[relation].slice(0, 20) : []) {
-      if (!isRecord(message)) continue;
-      const timestamp = responsePatternText(message.ts, MESSAGE_TS);
-      const author = responsePatternText(message.user_id, USER_ID);
-      if (!timestamp || !author) continue;
-      const name = optionalResponseText(message.author_name, 300);
-      context.push({
-        relation,
-        message_locator: `slack://${team}/${channel}/${timestamp}`,
-        author: { external_id: author, ...(name ? { display_name: name } : {}) },
-        occurred_at: slackTimestampToIso(timestamp),
-        preview: boundedPreview(message.text),
-      });
-    }
-  }
-  return context.filter((message) => message.message_locator !== `slack://${team}/${channel}/${threadTs}`);
-}
+const TEAM_ID = /^[A-Z][A-Z0-9]{2,}$/;
+const BOT_ID = /^B[A-Z0-9]{2,}$/;
+/** search.messages serves pages 1 to 100. */
+const SEARCH_PAGE = /^(?:[1-9][0-9]?|100)$/;
 
-function searchItem(value, user, fallbackTeam) {
-  if (!isRecord(value)) throw new Error("Slack message search returned an invalid message.");
-  const team = requiredResponsePatternText(value.team_id, /^[A-Z][A-Z0-9]{2,}$/, "team_id") || fallbackTeam;
-  const channel = requiredResponsePatternText(value.channel_id, CHANNEL_ID, "channel_id");
-  const messageTs = requiredResponsePatternText(value.message_ts, MESSAGE_TS, "message_ts");
-  const author = requiredResponsePatternText(value.author_user_id, MESSAGE_AUTHOR_ID, "author_user_id");
+/** The UTC date `days` away from an instant, as Slack's after: and before: modifiers take a day. */
+const searchDay = (seconds, days) => new Date((seconds + days * 86_400) * 1_000).toISOString().slice(0, 10);
+
+/** One search.messages match: its kind of conversation, its time, and the message as runx gives it. */
+function searchMatch(value, user, fallbackTeam) {
+  if (!isRecord(value) || !isRecord(value.channel)) throw new Error("Slack message search returned an invalid message.");
+  const team = responsePatternText(value.team, TEAM_ID) ?? fallbackTeam;
+  const channel = requiredResponsePatternText(value.channel.id, CHANNEL_ID, "channel.id");
+  const messageTs = requiredResponsePatternText(value.ts, MESSAGE_TS, "ts");
+  const member = responsePatternText(value.user, USER_ID);
+  const bot = responsePatternText(value.bot_id, BOT_ID);
+  const authorName = optionalResponseText(value.username, 300);
   const permalink = optionalResponseUrl(value.permalink);
   const threadTs = threadTimestamp(permalink) ?? messageTs;
-  const channelName = optionalResponseText(value.channel_name, 300);
-  const authorName = optionalResponseText(value.author_name, 300);
-  const replies = optionalNonNegativeInteger(value.reply_count);
+  // A direct message's channel name is the other member's id, never a name.
+  const direct = value.channel.is_im === true || channel.startsWith("D");
+  const channelName = direct ? undefined : optionalResponseText(value.channel.name, 300);
+  const kind = direct ? "im" : value.channel.is_mpim === true ? "mpim" : value.channel.is_private === true ? "private_channel" : "public_channel";
+  // A message with no member behind it is an app's or an integration's.
+  const external = member ?? bot;
   return {
-    provider: "slack",
-    external_tenant_ref: team,
-    connected_subject_ref: user,
-    message_locator: `slack://${team}/${channel}/${messageTs}`,
-    thread_locator: `slack://${team}/${channel}/${threadTs}`,
-    author: {
-      external_id: author,
-      provider_actor_type: value.is_author_bot === true || author.startsWith("B") ? "app_or_bot" : "user_account",
-      ...(authorName ? { display_name: authorName } : {}),
+    kind,
+    seconds: Number(messageTs),
+    message: {
+      provider: "slack",
+      external_tenant_ref: team,
+      connected_subject_ref: user,
+      message_locator: `slack://${team}/${channel}/${messageTs}`,
+      thread_locator: `slack://${team}/${channel}/${threadTs}`,
+      author: {
+        ...(external ? { external_id: external } : {}),
+        provider_actor_type: member ? "user_account" : "app_or_bot",
+        ...(authorName ? { display_name: authorName } : {}),
+      },
+      conversation: {
+        external_id: channel,
+        ...(channelName ? { display_name: channelName } : {}),
+        type: kind === "im" ? "direct" : kind === "mpim" ? "multi_direct" : "channel",
+      },
+      occurred_at: slackTimestampToIso(messageTs),
+      preview: boundedPreview(value.text),
+      ...(permalink ? { permalink } : {}),
+      context: [],
     },
-    conversation: { external_id: channel, ...(channelName ? { display_name: channelName } : {}), type: conversationType(channel, channelName) },
-    occurred_at: slackTimestampToIso(messageTs),
-    preview: boundedPreview(value.content),
-    ...(permalink ? { permalink } : {}),
-    ...(replies !== undefined ? { reply_count: replies } : {}),
-    context: contextMessages(value.context_messages, team, channel, threadTs),
   };
 }
 
+// Search runs on search.messages, the method Slack gives a distributed app
+// outside its Marketplace. Its query takes days, not instants, and no
+// conversation type or bot switch, so the page is asked for a day wider each
+// side and held to the exact bounds, types and bot policy here; a page can come
+// back shorter than its limit with more to read.
 async function searchMessages(input) {
   const { team, user } = await connected();
   const author = optionalPatternText(input.author_external_id, USER_ID, "author_external_id");
@@ -346,38 +360,48 @@ async function searchMessages(input) {
   const after = optionalTimestampSeconds(input.after, "after");
   const before = optionalTimestampSeconds(input.before, "before");
   if (after !== undefined && before !== undefined && after >= before) throw new Refusal("messages.search after must be earlier than before.");
+  const types = optionalChannelTypes(input.channel_types);
+  const bots = optionalBoolean(input.include_bots, true, "include_bots");
   const limit = boundedInteger(input.limit, 1, 20, 20, "limit");
   const cursor = optionalText(input.cursor, 500, "cursor");
-  const query = expression ?? [
-    channel ? `in:<#${channel}>` : undefined,
-    author ? `from:<@${author}>` : undefined,
-    mentioned ? `<@${mentioned}>` : undefined,
-    mentionsMe ? `<@${user}>` : undefined,
-    keywords,
+  if (cursor && !SEARCH_PAGE.test(cursor)) throw new Refusal("cursor is invalid.");
+  const page = cursor ? Number(cursor) : 1;
+  const query = [
+    ...(expression ? [expression] : [
+      channel ? `in:<#${channel}>` : undefined,
+      author ? `from:<@${author}>` : undefined,
+      mentioned ? `<@${mentioned}>` : undefined,
+      mentionsMe ? `<@${user}>` : undefined,
+      keywords,
+    ]),
+    after !== undefined ? `after:${searchDay(after, -2)}` : undefined,
+    before !== undefined ? `before:${searchDay(before, 2)}` : undefined,
   ].filter(Boolean).join(" ");
-  const response = await slack("POST", "assistant.search.context", undefined, {
-    query,
-    content_types: ["messages"],
-    channel_types: optionalChannelTypes(input.channel_types),
-    include_context_messages: true,
-    include_bots: optionalBoolean(input.include_bots, true, "include_bots"),
-    disable_semantic_search: true,
-    sort: "timestamp",
-    sort_dir: "desc",
-    limit,
-    ...(after !== undefined ? { after } : {}),
-    ...(before !== undefined ? { before } : {}),
-    ...(cursor ? { cursor } : {}),
-  });
-  if (!isRecord(response.results) || (response.results.messages !== undefined && !Array.isArray(response.results.messages))) {
+  const response = await slack("GET", "search.messages", { query, count: limit, page, sort: "timestamp", sort_dir: "desc", highlight: false });
+  const found = response.messages;
+  if (!isRecord(found) || (found.matches !== undefined && !Array.isArray(found.matches)) || !isRecord(found.paging)) {
     throw new Error("Slack returned malformed search results.");
   }
-  const messages = (response.results.messages ?? []).map((message) => searchItem(message, user, team));
-  if (messages.length > limit) throw new Error("Slack exceeded the requested search page size.");
+  const matches = (found.matches ?? []).map((match) => searchMatch(match, user, team));
+  if (matches.length > limit) throw new Error("Slack exceeded the requested search page size.");
+  const pages = requiredResponseInteger(found.paging.pages, 0, Number.MAX_SAFE_INTEGER, "paging.pages");
+  if (requiredResponseInteger(found.paging.page, 1, 100, "paging.page") !== page) throw new Error("Slack returned a different search page.");
+  const messages = matches
+    .filter((match) => types.includes(match.kind)
+      && (bots || match.message.author.provider_actor_type === "user_account")
+      && (after === undefined || match.seconds >= after)
+      && (before === undefined || match.seconds < before))
+    .map((match) => match.message);
   if (messages.some((message) => (channel && message.conversation.external_id !== channel) || (author && message.author.external_id !== author))) {
     throw new Error("Slack returned a message outside the selected channel or author.");
   }
-  return { provider: "slack", external_tenant_ref: team, connected_subject_ref: user, messages, next_cursor: nextCursor(response) };
+  return {
+    provider: "slack",
+    external_tenant_ref: team,
+    connected_subject_ref: user,
+    messages,
+    next_cursor: page < Math.min(pages, 100) ? String(page + 1) : "",
+  };
 }
 
 async function readThread(input) {

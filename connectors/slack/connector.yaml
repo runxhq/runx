@@ -27,8 +27,10 @@ operations:
     target:
       template: "slack://messages"
     result_fields: [provider, external_tenant_ref, connected_subject_ref, messages, next_cursor]
-    provider_scopes: ["search:read.public", "search:read.private", "search:read.im", "search:read.mpim"]
-    calls: [assistant.search.context]
+    # search.messages until runx's Slack app is in Slack's Marketplace, which
+    # opens assistant.search.context to it and doesn't take search:read.
+    provider_scopes: ["search:read"]
+    calls: [search.messages]
     implementation:
       process:
         tool: slack.api

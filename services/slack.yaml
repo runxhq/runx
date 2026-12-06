@@ -8,6 +8,7 @@ sources:
   auth-revoke: {url: "https://docs.slack.dev/reference/methods/auth.revoke", checked: 2026-12-03}
   auth-test: {url: "https://docs.slack.dev/reference/methods/auth.test", checked: 2026-12-03}
   search-context: {url: "https://docs.slack.dev/reference/methods/assistant.search.context", checked: 2026-12-03}
+  search-messages: {url: "https://docs.slack.dev/reference/methods/search.messages", checked: 2026-12-06}
   conversations-replies: {url: "https://docs.slack.dev/reference/methods/conversations.replies", checked: 2026-12-03}
   conversations-history: {url: "https://docs.slack.dev/reference/methods/conversations.history", checked: 2026-12-03}
   chat-post-message: {url: "https://docs.slack.dev/reference/methods/chat.postMessage", checked: 2026-12-03}
@@ -48,6 +49,12 @@ operations:
     path: "/api/assistant.search.context"
     scopes: [["search:read.files"], ["search:read.im"], ["search:read.mpim"], ["search:read.private"], ["search:read.public"], ["search:read.users"]]
     sources: [search-context]
+  search.messages:
+    api: web
+    method: GET
+    path: "/api/search.messages"
+    scopes: [["search:read"]]
+    sources: [search-messages]
   conversations.replies:
     api: web
     method: GET

@@ -1921,6 +1921,10 @@ export const serviceRecords: Readonly<Record<string, ServiceRecordContract>> = {
         "url": "https://docs.slack.dev/reference/methods/assistant.search.context",
         "checked": "2026-12-03"
       },
+      "search-messages": {
+        "url": "https://docs.slack.dev/reference/methods/search.messages",
+        "checked": "2026-12-06"
+      },
       "conversations-replies": {
         "url": "https://docs.slack.dev/reference/methods/conversations.replies",
         "checked": "2026-12-03"
@@ -2022,6 +2026,19 @@ export const serviceRecords: Readonly<Record<string, ServiceRecordContract>> = {
         ],
         "sources": [
           "search-context"
+        ]
+      },
+      "search.messages": {
+        "api": "web",
+        "method": "GET",
+        "path": "/api/search.messages",
+        "scopes": [
+          [
+            "search:read"
+          ]
+        ],
+        "sources": [
+          "search-messages"
         ]
       },
       "conversations.replies": {
