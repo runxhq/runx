@@ -16,7 +16,7 @@ workspace = true
 boa_engine = { version = "=0.21.1", default-features = false }
 boa_gc = { version = "=0.21.1", default-features = false }
 cap = "=0.1.2"
-futures-lite = "=2.6.1"
+futures-lite = "=2.7.0"
 runx-parser.workspace = true
 runx-contracts.workspace = true
 serde.workspace = true
