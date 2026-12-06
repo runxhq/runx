@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::RunRecordError;
+use crate::kernel::store::StreamEvent as _;
 use crate::paths::RunxPaths;
 
 #[derive(Debug)]
@@ -44,11 +45,11 @@ fn held_here() -> MutexGuard<'static, BTreeSet<PathBuf>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Tell whoever hears this process's moves that the store whose driver's
-/// lock is at `path` moved.
-fn told(path: &Path) {
+/// Tell whoever hears this process's moves that the run `run_id` of the
+/// store whose driver's lock is at `path` moved.
+fn told(path: &Path, run_id: &str) {
     if let Some(project) = path.parent().and_then(Path::parent) {
-        crate::kernel::store::driver_moved(project);
+        crate::kernel::store::driver_moved(project, super::RunEvent::KIND, run_id);
     }
 }
 
@@ -76,7 +77,7 @@ impl DriverLock {
                     if let Some(held) = &held {
                         held_here().insert(held.clone());
                     }
-                    told(&path);
+                    told(&path, run_id);
                     return Ok(Self {
                         file,
                         path,
@@ -135,7 +136,7 @@ impl Drop for DriverLock {
         if let Some(held) = self.held.take() {
             held_here().remove(&held);
         }
-        told(&self.path);
+        told(&self.path, &self.run_id);
     }
 }
 

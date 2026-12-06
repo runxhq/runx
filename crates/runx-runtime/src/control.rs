@@ -4,6 +4,8 @@
 //! connector's `control` implementation. One surface, whichever channel
 //! carries it.
 
+use std::collections::BTreeMap;
+
 use runx_contracts::Answerers;
 use serde_json::{Map, Value};
 
@@ -41,12 +43,14 @@ pub trait ControlHost: Send + Sync + 'static {
 
 /// A view as it was read: one document for each workspace it spans, the
 /// first instant to come at which it shows something else with nothing else
-/// moving, and what moves it.
+/// moving, what moves it, and what its reads read of each kernel store, by
+/// the store's key, where that's known.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Viewed {
     pub documents: Vec<Value>,
     pub until: Option<std::time::SystemTime>,
     pub moves: ViewMoves,
+    pub reads: BTreeMap<String, crate::kernel::store::Reads>,
 }
 
 impl Viewed {
@@ -57,6 +61,7 @@ impl Viewed {
             documents,
             until,
             moves: ViewMoves::Stores,
+            reads: BTreeMap::new(),
         }
     }
 }
@@ -65,9 +70,10 @@ impl Viewed {
 /// else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMoves {
-    /// A commit to a store its documents name, a driver of its runs that
-    /// began or ended, a file a person edits in that store's workspace, and
-    /// the clock.
+    /// A commit to what it read of a store, or to a store its documents
+    /// name where what it read there isn't known; a driver of a run it read
+    /// that began or ended; a file a person edits in that store's
+    /// workspace; and the clock.
     Stores,
     /// Only a file a person edits: what connectors, the skills a registry
     /// added, or the home's config say. A registry's own listing has nothing

@@ -175,8 +175,9 @@ fn read_in<T>(
 }
 
 /// The view at `uri` as it reads now, one JSON document for each workspace
-/// it spans, read for `person` when a person reads it, and what moves it;
-/// none for an address these views don't hold.
+/// it spans, read for `person` when a person reads it, and what moves it:
+/// what it read of each store, so a commit tells it only when it wrote
+/// there; none for an address these views don't hold.
 ///
 /// # Errors
 ///
@@ -188,7 +189,8 @@ pub fn read(
     now: DateTime<Utc>,
 ) -> Result<Option<Viewed>, String> {
     let until = Until::default();
-    let documents = documents(home, person, uri, now, &until)?;
+    let (documents, read) = runx_runtime::noting(|| documents(home, person, uri, now, &until));
+    let documents = documents?;
     let moves = match uri
         .strip_prefix("runx://")
         .map(|rest| rest.split(['?', '/']).next().unwrap_or(rest))
@@ -204,6 +206,7 @@ pub fn read(
         documents,
         until: until.at(),
         moves,
+        reads: read.by_store(),
     }))
 }
 

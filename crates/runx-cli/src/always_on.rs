@@ -504,7 +504,7 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("log"))
+        .open(dir.join(LOG))
         .map_err(|error| format!("opening its log: {error}"))?;
     let program = std::env::current_exe().map_err(|error| format!("finding runx: {error}"))?;
     let mut command = std::process::Command::new(program);
@@ -557,9 +557,12 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
     }
     Err(format!(
         "runx didn't come on; its log is {}",
-        dir.join("log").display()
+        dir.join(LOG).display()
     ))
 }
+
+/// The file in its directory its output is written to, as it serves.
+pub(crate) const LOG: &str = "log";
 
 /// How long `runx on` waits for the runx it starts to come on.
 const ON_WITHIN: StdDuration = StdDuration::from_secs(5);

@@ -239,7 +239,7 @@ fn a_conflicting_stream_refuses_the_whole_batch() {
 }
 
 #[test]
-fn each_commit_and_each_driver_here_is_told_with_its_store_and_a_refused_batch_is_not() {
+fn each_commit_and_driver_here_is_told_with_what_it_wrote_and_a_refused_batch_is_not() {
     let root = tempfile::tempdir().expect("tempdir");
     let paths = crate::paths::RunxPaths::resolve(&Default::default(), root.path());
     let store = KernelStore::for_project(&paths).expect("open");
@@ -251,11 +251,16 @@ fn each_commit_and_each_driver_here_is_told_with_its_store_and_a_refused_batch_i
             store.path().to_path_buf(),
             Arc::clone(&store),
         );
-        KernelStore::on_moved(move |path| {
+        KernelStore::on_moved(move |path, wrote| {
             if path == mine {
                 // Told once the commit is made and its writer let go, so
                 // whatever it tells may write at once.
-                heard.lock().unwrap().push(store.writer.try_lock().is_ok());
+                let free = store.writer.try_lock().is_ok();
+                let wrote = wrote
+                    .iter()
+                    .map(|wrote| (wrote.kind.clone(), wrote.key.clone(), wrote.opened))
+                    .collect::<Vec<_>>();
+                heard.lock().unwrap().push((free, wrote));
             }
         });
     }
@@ -273,11 +278,60 @@ fn each_commit_and_each_driver_here_is_told_with_its_store_and_a_refused_batch_i
         .unwrap();
     let driver = crate::execution::run_record::DriverLock::acquire(&paths, "run_a").unwrap();
     drop(driver);
+    let wrote = |kind: &str, key: &str, opened| (kind.to_owned(), key.to_owned(), opened);
     assert_eq!(
         *heard.lock().unwrap(),
-        [true, true, true, true],
-        "one telling each commit and each driver's beginning and end, none for the refused batch"
+        [
+            (true, vec![wrote(Ledger::KIND, "a", true)]),
+            (
+                true,
+                vec![
+                    wrote(Ledger::KIND, "a", false),
+                    wrote(Ledger::KIND, "b", true)
+                ]
+            ),
+            (true, vec![wrote("run", "run_a", false)]),
+            (true, vec![wrote("run", "run_a", false)]),
+        ],
+        "one telling each commit and each driver's beginning and end, with what moved, none for the refused batch"
     );
+}
+
+#[test]
+fn a_read_notes_what_it_read_of_a_store_so_only_a_commit_there_moves_it() {
+    let (_root, store) = store();
+    let moved =
+        |key, expected, amount| Append::kernel(key, expected, &Ledger::Moved { amount }).unwrap();
+    store
+        .append(vec![moved("a/1", Expected::Absent, 1)])
+        .unwrap();
+    let wrote = |key: &str, opened| {
+        [Wrote {
+            kind: Ledger::KIND.to_owned(),
+            key: key.to_owned(),
+            opened,
+        }]
+    };
+    let read = |read: &dyn Fn(&Read<'_>) -> Result<(), KernelStoreError>| {
+        let (done, noted) = noting(|| store.read(|at| read(at)));
+        done.unwrap();
+        noted
+            .by_store()
+            .remove(&store.key())
+            .expect("the store was read")
+    };
+    let tree = read(&|at| at.version::<Ledger>("a/1").map(drop));
+    assert!(tree.moved_by(&wrote("a/2", true)), "its tree moved");
+    assert!(!tree.moved_by(&wrote("b", true)), "another tree moved");
+    let kind = read(&|at| at.heads::<Ledger>(None, 10).map(drop));
+    assert!(
+        kind.moved_by(&wrote("b", false)),
+        "a head of its kind moved"
+    );
+    let placed = read(&|_| Ok(()));
+    assert!(placed.is_empty() && !placed.moved_by(&wrote("a/1", false)));
+    // Nothing asks outside: a read notes nothing.
+    assert!(noting(|| ()).1.by_store().is_empty());
 }
 
 #[test]

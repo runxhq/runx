@@ -293,7 +293,9 @@ pub(crate) fn lane(
 /// the wake it ran, shown as `workspace`, none for a run outside every loop;
 /// and its line by the one rule of it: what the loop's run told the person,
 /// when it told them anything, else `otherwise`, the line its own record
-/// gives.
+/// gives. Once the run's loop has recorded it settled, what's read here
+/// can't move: a loop records nothing of a run after it settles, so what
+/// its loops record later, of other runs, tells no one watching this one.
 ///
 /// # Errors
 ///
@@ -306,20 +308,26 @@ pub fn run_wake(
     started: &str,
     otherwise: Option<String>,
 ) -> Result<(Option<RunWake>, Option<String>), LoopError> {
-    for name in loops.names(read)? {
-        let history = loops.history_since(read, &name, started)?;
-        if let Some(woke) = history.run(run) {
-            let wake = RunWake {
-                workspace: workspace.into(),
-                loop_name: name.as_str().into(),
-                woken_by: woke.woken_by.clone(),
-                late: woke.late.clone(),
-            };
-            let line = history.line_or_else(run, || Ok::<_, LoopError>(otherwise))?;
-            return Ok((Some(wake), line));
+    let (found, noted) = runx_runtime::noting(move || {
+        for name in loops.names(read)? {
+            let history = loops.history_since(read, &name, started)?;
+            if let Some(woke) = history.run(run) {
+                let wake = RunWake {
+                    workspace: workspace.into(),
+                    loop_name: name.as_str().into(),
+                    woken_by: woke.woken_by.clone(),
+                    late: woke.late.clone(),
+                };
+                let line = history.line_or_else(run, || Ok::<_, LoopError>(otherwise))?;
+                return Ok((Some(wake), line, woke.ended.is_some()));
+            }
         }
+        Ok((None, otherwise, false))
+    });
+    if !matches!(found, Ok((_, _, true))) {
+        noted.keep();
     }
-    Ok((None, otherwise))
+    found.map(|(wake, line, _)| (wake, line))
 }
 
 /// The first `most` occurrences of clock `trigger` after `after` and before

@@ -29,8 +29,11 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+mod reads;
 mod schema;
 
+pub(crate) use reads::Reading;
+pub use reads::{Noted, Reads, Wrote, noting};
 pub use schema::STORE_VERSION;
 
 /// The store's file name inside the project `.runx` directory.
@@ -489,33 +492,37 @@ impl std::fmt::Debug for KernelStore {
     }
 }
 
-/// What's told, with its store's path, each time what a kernel store's
-/// views show moves in this process.
-type Hearer = Arc<dyn Fn(&Path) + Send + Sync>;
+/// What's told, with its store's path and the streams it wrote, each time
+/// what a kernel store's views show moves in this process.
+type Hearer = Arc<dyn Fn(&Path, &[Wrote]) + Send + Sync>;
 
 fn hearer() -> &'static RwLock<Option<Hearer>> {
     static HEARER: OnceLock<RwLock<Option<Hearer>>> = OnceLock::new();
     HEARER.get_or_init(|| RwLock::new(None))
 }
 
-/// Tell whoever hears this process's moves that the store at `path` moved.
-fn tell(path: &Path) {
+/// Tell whoever hears this process's moves that `wrote` moved the store at
+/// `path`.
+fn tell(path: &Path, wrote: &[Wrote]) {
     let hearer = hearer()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     if let Some(hearer) = hearer {
-        hearer(path);
+        hearer(path, wrote);
     }
 }
 
 /// Tell whoever hears this process's moves that the store of the project
-/// directory `project` moved with nothing committed: a driver of one of its
-/// runs began or ended here, which every view showing whether a run is
-/// driven reads.
-pub(crate) fn driver_moved(project: &Path) {
+/// directory `project` moved with nothing committed: a driver of its run
+/// `run_id`, whose record is kept in the stream kind `kind`, began or ended
+/// here, which every view showing whether that run is driven reads with it.
+pub(crate) fn driver_moved(project: &Path, kind: &str, run_id: &str) {
     if let Ok(root) = project.canonicalize() {
-        tell(&root.join(KERNEL_STORE_FILE));
+        tell(
+            &root.join(KERNEL_STORE_FILE),
+            &[Wrote::driven(kind, run_id)],
+        );
     }
 }
 
@@ -532,12 +539,14 @@ impl KernelStore {
     }
 
     /// Tell `heard` each time what a kernel store's views show moves in this
-    /// process, with that store's path: a batch committed, once the commit is
-    /// made and its writer let go, or a driver of one of its runs began or
-    /// ended here. A host that serves views of these stores tells whoever
-    /// watches them that they moved as each run records what it does, not
-    /// only as the pass that drives it ends. The last one set is told.
-    pub fn on_moved(heard: impl Fn(&Path) + Send + Sync + 'static) {
+    /// process, with that store's path and the streams that moved: a batch
+    /// committed, once the commit is made and its writer let go, with each
+    /// stream it wrote; or a driver of one of its runs began or ended here,
+    /// with that run's. A host that serves views of these stores tells
+    /// whoever watches them that they moved as each run records what it
+    /// does, not only as the pass that drives it ends, and only those whose
+    /// reads it touched. The last one set is told.
+    pub fn on_moved(heard: impl Fn(&Path, &[Wrote]) + Send + Sync + 'static) {
         *hearer()
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(heard));
@@ -652,15 +661,17 @@ impl KernelStore {
         self.commit(batch, Durability::Durable, Some((E::KIND, root, sequence)))
     }
 
-    /// Write the batch, then tell whoever hears this process's commits.
+    /// Write the batch, then tell whoever hears this process's commits what
+    /// it wrote.
     fn commit(
         &self,
         batch: Vec<Append>,
         durability: Durability,
         standing: Option<(&str, &str, u64)>,
     ) -> Result<Vec<u64>, KernelStoreError> {
+        let wrote = batch.iter().map(Wrote::of).collect::<Vec<_>>();
         let versions = self.write(batch, durability, standing)?;
-        tell(&self.path);
+        tell(&self.path, &wrote);
         Ok(versions)
     }
 
@@ -918,6 +929,10 @@ SELECT key, version, event_type, updated_at, sequence
    AND (?4 = 0 OR instr(key, '/') = 0) AND (?5 IS NULL OR updated_at >= ?5)
  ORDER BY sequence DESC LIMIT ?6";
 
+/// The stream kind runs are recorded in, which the queries of open runs and
+/// their receipts read.
+const RUN_KIND: &str = "run";
+
 const OPEN_RUN_HEADS: &str = "
 SELECT head.key, head.version, head.event_type, head.updated_at, head.sequence
   FROM kernel_keys AS head INDEXED BY kernel_open_runs
@@ -941,6 +956,12 @@ pub(crate) trait Source {
     /// Returns why no reader could be had.
     fn connection(&self) -> Result<Reader<'_>, KernelStoreError>;
 
+    /// Note what one read here read, for whatever asks what this thread
+    /// reads ([`noting`]).
+    fn note(&self, reading: Reading<'_>) {
+        reads::note(&self.store().path, reading);
+    }
+
     /// Every event in a kernel stream, verified against its chain.
     fn read_stream<E: StreamEvent>(&self, key: &str) -> Result<Vec<Recorded<E>>, KernelStoreError> {
         self.read_kind(E::KIND, key)
@@ -954,6 +975,7 @@ pub(crate) trait Source {
 
     /// The event that opened a kernel stream, checked against its chain link.
     fn first<E: StreamEvent>(&self, key: &str) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.note(Reading::Tree(E::KIND, tree_of(key)));
         let row = self
             .connection()?
             .cached_row(
@@ -1016,6 +1038,7 @@ pub(crate) trait Source {
     /// `<root>/...`, in key order. A root key holds no `/`, so the range
     /// `[<root>/, <root>0)` holds exactly its descendants.
     fn tree_heads<E: StreamEvent>(&self, root: &str) -> Result<Vec<Head>, KernelStoreError> {
+        self.note(Reading::Tree(E::KIND, root));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1039,6 +1062,12 @@ pub(crate) trait Source {
     /// order: what one call's streams hold, read without the rest of its
     /// run's tree.
     fn heads_from<E: StreamEvent>(&self, prefix: &str) -> Result<Vec<Head>, KernelStoreError> {
+        // A prefix within a root names streams of its tree alone.
+        self.note(if prefix.contains('/') {
+            Reading::Tree(E::KIND, tree_of(prefix))
+        } else {
+            Reading::Kind(E::KIND)
+        });
         let connection = self.connection()?;
         // Every key that begins with `prefix` sorts before the first key
         // that doesn't, so the listing reads that range alone.
@@ -1062,6 +1091,7 @@ pub(crate) trait Source {
         root: &str,
         event_type: &str,
     ) -> Result<Vec<String>, KernelStoreError> {
+        self.note(Reading::Tree(E::KIND, root));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1111,6 +1141,7 @@ pub(crate) trait Source {
         after: u64,
         limit: usize,
     ) -> Result<Vec<TreeEvent<E>>, KernelStoreError> {
+        self.note(Reading::Tree(E::KIND, root));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1172,6 +1203,7 @@ pub(crate) trait Source {
 
     /// The last commit in `root`'s stream tree; zero when it holds none.
     fn tree_sequence<E: StreamEvent>(&self, root: &str) -> Result<u64, KernelStoreError> {
+        self.note(Reading::Tree(E::KIND, root));
         let sequence = self
             .connection()?
             .cached_row(
@@ -1203,6 +1235,7 @@ pub(crate) trait Source {
         &self,
         at: &'a str,
     ) -> Result<MovedSince<'a>, KernelStoreError> {
+        self.note(Reading::Kind(E::KIND));
         let from = self
             .connection()?
             .cached_row(
@@ -1236,6 +1269,7 @@ pub(crate) trait Source {
         since: Option<&MovedSince<'_>>,
         roots: bool,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        self.note(Reading::Kind(E::KIND));
         let from = match since {
             Some(MovedSince { from: None, .. }) => return Ok(Vec::new()),
             Some(MovedSince {
@@ -1277,6 +1311,7 @@ pub(crate) trait Source {
     /// The heads of root runs still open, oldest activity first, from the
     /// partial head index.
     fn open_run_heads(&self) -> Result<Vec<Head>, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(OPEN_RUN_HEADS)
@@ -1333,9 +1368,12 @@ pub(crate) trait Source {
             .optional()
             .map_err(|source| self.store().database("finding a receipt", source))?;
         crate::work_counts::count(crate::work_counts::Work::StoreRowRead);
+        // A receipt is indexed by the commit to its run's tree that seals it.
         let Some(tree) = tree else {
+            self.note(Reading::Kind(RUN_KIND));
             return Ok(Vec::new());
         };
+        self.note(Reading::Tree(RUN_KIND, &tree));
         let mut statement = connection
             .prepare_cached("SELECT receipt_id, digest FROM kernel_receipts WHERE tree = ?1 ORDER BY receipt_id")
             .map_err(|source| self.store().database("listing a run's receipts", source))?;
@@ -1357,6 +1395,7 @@ pub(crate) trait Source {
     /// Retained receipt ids from sealed root runs. Open runs still publish
     /// receipt projections through their normal completion path.
     fn sealed_receipt_ids(&self) -> Result<Vec<String>, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
         let connection = self.connection()?;
         let mut query = connection
             .prepare_cached(
@@ -1375,6 +1414,7 @@ pub(crate) trait Source {
     }
 
     fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
         self.connection()?
             .cached_row(
                 "SELECT digest FROM kernel_receipts AS receipt
@@ -1442,6 +1482,7 @@ pub(crate) trait Source {
         after: u64,
         limit: Option<usize>,
     ) -> Result<Vec<StoredRow>, KernelStoreError> {
+        self.note(Reading::Tree(kind, tree_of(key)));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1509,6 +1550,7 @@ pub(crate) trait Source {
         kind: &str,
         key: &str,
     ) -> Result<Option<Recorded<E>>, KernelStoreError> {
+        self.note(Reading::Tree(kind, tree_of(key)));
         let connection = self.connection()?;
         latest_kind_on(&connection, self.store().path(), kind, key)
     }
@@ -1547,6 +1589,7 @@ pub(crate) trait Source {
     }
 
     fn version_of(&self, kind: &str, key: &str) -> Result<u64, KernelStoreError> {
+        self.note(Reading::Tree(kind, tree_of(key)));
         self.connection()?
             .cached_row(
                 "SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2",
@@ -1571,6 +1614,7 @@ pub(crate) trait Source {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>, KernelStoreError> {
+        self.note(Reading::Keys(kind, last));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1597,6 +1641,7 @@ pub(crate) trait Source {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Head>, KernelStoreError> {
+        self.note(Reading::Kind(kind));
         let connection = self.connection()?;
         let mut statement = connection
             .prepare_cached(
@@ -1711,6 +1756,7 @@ impl<'a> Read<'a> {
         crate::work_counts::count(crate::work_counts::Work::StoreRead);
         let at = position_on(connection, store)?;
         read.at = Some(at);
+        reads::began(&store.path);
         if let Some(models) = models {
             models.begin_read(at, |after| read.moved_trees(after, at))?;
             read.models = Some(models);

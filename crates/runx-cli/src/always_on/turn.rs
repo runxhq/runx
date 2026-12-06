@@ -22,7 +22,9 @@ use super::recovery::{recover_runs, recover_sessions};
 use super::sim::{Sim, take_sim_feeds};
 use super::status::{LINK, status_line};
 use super::troubles::{TROUBLES, unheard};
-use super::{Bell, Key, Ringer, Serving, dir, listen, log, off, pause, workspaces, write_atomic};
+use super::{
+    Bell, Key, LOG, Ringer, Serving, dir, listen, log, off, pause, workspaces, write_atomic,
+};
 
 /// The longest it waits before reading the wall clock again.
 const MOST_WAIT: StdDuration = StdDuration::from_secs(60);
@@ -68,14 +70,18 @@ impl Told {
 
 /// What runx keeps of itself in `dir`, two levels deep, as its views read it:
 /// each entry's path, size and when it was written, its heartbeat aside,
-/// which moves as it turns and is read for its age.
+/// which moves as it turns and is read for its age, and its log, which no
+/// view reads and which moves as it says what it does.
 fn own_state(dir: &Path) -> Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)> {
     let mut state = Vec::new();
     let list = |at: &Path, state: &mut Vec<_>| -> Vec<std::path::PathBuf> {
         let mut dirs = Vec::new();
         for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.file_name().is_some_and(|name| name == ALIVE) {
+            if path
+                .file_name()
+                .is_some_and(|name| name == ALIVE || name == LOG)
+            {
                 continue;
             }
             let Ok(metadata) = entry.metadata() else {
@@ -290,16 +296,17 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     )?;
     // Whoever watches a view hears it moved as each run records what it does,
     // in any store this process writes, and as each driver here begins and
-    // ends, not only as the pass driving it ends: the views that read that
-    // store, and those that name none.
+    // ends, not only as the pass driving it ends: the views that read what
+    // moved, and those whose reads of that store aren't known.
     // What waits on the person is read again on the turn after.
     let stores_moved = Arc::new(AtomicBool::new(true));
     let moved_here = port.teller();
     let heard = Arc::clone(&stores_moved);
-    runx_runtime::KernelStore::on_moved(move |path| {
+    runx_runtime::KernelStore::on_moved(move |path, wrote| {
         heard.store(true, Ordering::Relaxed);
-        moved_here(runx_runtime::adapters::mcp::Moved::Store(
+        moved_here(runx_runtime::adapters::mcp::Moved::Streams(
             runx_runtime::KernelStore::key_of(path),
+            wrote.to_vec(),
         ));
     });
     // What the OS tells of, as a commit here does, and a turn after it.

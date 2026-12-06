@@ -85,7 +85,7 @@ fn quoted(text: &str) -> String {
 /// The unit that brings runx on at login for `runx_home`, with `binary`.
 pub(crate) fn unit(os: Os, user: &UserDirs, runx_home: &Path, binary: &Path) -> Unit {
     let name = label(runx_home);
-    let log = runx_home.join("always-on").join("log");
+    let log = runx_home.join("always-on").join(crate::always_on::LOG);
     match os {
         Os::Macos => Unit {
             path: user

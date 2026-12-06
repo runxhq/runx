@@ -70,7 +70,6 @@ export function createCommands(source: Source, views: ViewStore, ui: Ui) {
     async run<K extends Tool>(tool: K, args: Args[K]): Promise<boolean> {
       try {
         const done = await source.call(tool, args);
-        void views.moved(done.at);
         toast(answered(done));
         return true;
       } catch (error) {
@@ -78,12 +77,12 @@ export function createCommands(source: Source, views: ViewStore, ui: Ui) {
         return false;
       }
     },
-    /** Runs a command whose refusal the caller shows in place, as a form does. With `shown`, it's done only once the
-        views it moved are read again, or only the one `shown` names, so the screen already holds what the command did
-        when its caller says so. */
-    async attempt<K extends Tool>(tool: K, args: Args[K], shown: boolean | string = false): Promise<Executed> {
-      const done = await source.call(tool, args), read = views.moved(done.at, typeof shown === "string" ? shown : undefined);
-      if (shown) await read;
+    /** Runs a command whose refusal the caller shows in place, as a form does. With `shown`, the view that draws what
+        it did, it's done only once that view is read again, so the screen already holds what the command did when its
+        caller says so. */
+    async attempt<K extends Tool>(tool: K, args: Args[K], shown?: string): Promise<Executed> {
+      const done = await source.call(tool, args);
+      if (shown !== undefined) await views.moved(done.at, shown);
       return done;
     },
   };

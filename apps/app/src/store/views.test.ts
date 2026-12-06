@@ -115,14 +115,17 @@ describe("runx's views, as the app holds them", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("after a command, reads again only the views behind where it left a store", async () => {
+  // The audit's R15: every view behind a command's positions was read again, beside runx's notices of what it moved.
+  it("after a command, reads again only the view that draws it, and only when it's behind where the command left a store", async () => {
     const runx = fakeRunx(), store = createViewStore({ source: runx.source, cache: memoryCache(), scope: "s" });
     store.hold("runx://today");
     store.hold("runx://memory");
     runx.reads[0].answer([{ at: { w_1: 4 } }]);
     runx.reads[1].answer([{ at: { "memory.db": 9 } }]);
     await settle();
-    store.moved({ w_1: 5 });
+    void store.moved({ w_1: 5 }, "runx://memory");
+    expect(runx.reads.length).toBe(2);
+    void store.moved({ w_1: 5 }, "runx://today");
     expect(runx.reads.slice(2).map((read) => read.uri)).toEqual(["runx://today"]);
   });
 
@@ -136,7 +139,7 @@ describe("runx's views, as the app holds them", () => {
     await settle();
     let shown = false;
     void store.moved({ w_1: 5 }, "runx://schedule").then(() => { shown = true; });
-    expect(runx.reads.slice(2).map((read) => read.uri)).toEqual(["runx://schedule", "runx://settings"]);
+    expect(runx.reads.slice(2).map((read) => read.uri)).toEqual(["runx://schedule"]);
     runx.reads[2].answer([{ at: { w_1: 5 } }]);
     await settle();
     expect(shown).toBe(true);

@@ -41,7 +41,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use super::store::{KernelStore, KernelStoreError, Read};
+use super::store::{KernelStore, KernelStoreError, Read, Reading, Source as _};
 
 /// What one opening of a store keeps of its history: each model by its name
 /// and key, with the tree its history is in; and what rings as a model's
@@ -278,6 +278,10 @@ impl Read<'_> {
     where
         M: Clone + Default + Send + Sync + 'static,
     {
+        // What it shows is read from its tree, kept or not.
+        for kind in tree.0 {
+            self.note(Reading::Tree(kind, tree.1));
+        }
         let Some(models) = self.models() else {
             let mut model = M::default();
             work(self, &mut model)?;
@@ -472,8 +476,19 @@ mod tests {
         let worked = Cell::new(0);
         let read = |root: &str| store.read(|read| count(read, root, &worked));
         assert_eq!(*read("one")?, 1);
-        assert_eq!(*read("one")?, 1);
+        // Taken as it's kept, it's still noted as read from its tree.
+        let (kept, noted) = crate::kernel::store::noting(|| read("one"));
+        assert_eq!(*kept?, 1);
         assert_eq!(worked.get(), 1, "read again with nothing moved, it's kept");
+        let moved = |key: &str| {
+            [crate::kernel::store::Wrote {
+                kind: KIND.to_owned(),
+                key: key.to_owned(),
+                opened: true,
+            }]
+        };
+        let reads = noted.by_store().remove(&store.key()).ok_or("noted")?;
+        assert!(reads.moved_by(&moved("one/b")) && !reads.moved_by(&moved("two/a")));
         // Another root, and the same root in another kind, move nothing of it.
         append(&store, KIND, "two/a")?;
         append(&store, "host:other", "one/a")?;

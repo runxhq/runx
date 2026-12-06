@@ -71,6 +71,7 @@ impl Host {
                 documents: vec![view],
                 until: None,
                 moves,
+                reads: std::collections::BTreeMap::new(),
             })
             .map_err(|error| error.to_string())
         };

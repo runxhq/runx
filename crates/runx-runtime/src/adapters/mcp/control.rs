@@ -22,6 +22,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use runx_contracts::Answerers;
 
 use crate::control::{ControlHost, ViewMoves, Viewed};
+use crate::kernel::store::{Reads, Wrote};
 use serde_json::{Map, Value};
 
 use super::http_server::{PlainRoutes, PortServer, serve_port};
@@ -139,10 +140,18 @@ pub struct ControlPort {
 /// What moved, as whoever watches a view is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Moved {
-    /// A store, by its key ([`crate::KernelStore::key`]): a commit to it, in
-    /// this process or another, or a driver of its runs that began or ended.
-    /// The views the stores move whose documents name it, and those that
-    /// name none, are told, once until their client reads them.
+    /// A store, by its key ([`crate::KernelStore::key`]), and the streams that
+    /// moved in it: a commit to it in this process, or a driver of one of
+    /// its runs that began or ended here. The views the stores move that
+    /// read what those wrote are told; so is each that reads it where what
+    /// it read isn't known, as [`Moved::Store`] tells it. Each is told once
+    /// until its client reads it.
+    Streams(String, Vec<Wrote>),
+    /// A store, by its key, with what moved in it not known: a commit to it
+    /// or a driver of its runs in another process. The views the stores move
+    /// that read any of its streams are told; and where what a view read
+    /// isn't known, each whose documents name the store, and each that names
+    /// none. Each is told once until its client reads it.
     Store(String),
     /// A file a person edits in the workspace whose store has this key: a
     /// loop's file, a skill or connector package, what a registry added.
@@ -152,6 +161,11 @@ pub enum Moved {
     /// A turn: the clock moved. Each view the stores move whose deadline
     /// came is told, and each whose read isn't known is read again.
     Observed,
+    /// A command was given: it may have changed what no store holds, as a
+    /// setting, a connector or the browser does. Each view the stores don't
+    /// move is told, once until its client reads it; what the command
+    /// committed tells the rest, as every commit does.
+    Commanded,
     /// Anything at all, runx's own state and its clock with it, which no
     /// view's documents compare: every view is told, without reading it.
     Anything,
@@ -251,15 +265,17 @@ type Shown = Result<[u8; 32], String>;
 
 /// A view a session watches: what it last showed, as its client read it or
 /// as reading it again found it, none while that isn't known or for a live
-/// view; the stores its documents name; what moves it, none until it's
-/// read; its deadline; how many times its client read it; how many times
-/// something that moves it moved, so a read that a move overtook is told
-/// again; whether something moved it since it was last read again; and
-/// whether its client was told it moved and hasn't read it since.
+/// view; the stores its documents name; the streams it read of each kernel
+/// store, where that's known; what moves it, none until it's read; its deadline;
+/// how many times its client read it; how many times something that moves
+/// it moved, so a read that a move overtook is told again; whether
+/// something moved it since it was last read again; and whether its client
+/// was told it moved and hasn't read it since.
 #[derive(Clone, Default)]
 struct Watch {
     shown: Option<Shown>,
     stores: BTreeSet<String>,
+    streams: BTreeMap<String, Reads>,
     moves: Option<ViewMoves>,
     until: Option<std::time::SystemTime>,
     reads: u64,
@@ -289,11 +305,19 @@ impl Watch {
         let telling = match moved {
             // Told and not read since: its client reads what it shows when
             // it reads.
-            Moved::Store(_) | Moved::Files(_) if self.told => Telling::Nothing,
+            Moved::Streams(..) | Moved::Store(_) | Moved::Files(_) | Moved::Commanded
+                if self.told =>
+            {
+                Telling::Nothing
+            }
             // A commit or an edit says when what it read moved, as often as
             // a run commits: its client is told, and reads it as often as it
             // reads, never the port at the rate commits come.
-            Moved::Anything | Moved::Store(_) | Moved::Files(_) => {
+            Moved::Anything
+            | Moved::Streams(..)
+            | Moved::Store(_)
+            | Moved::Files(_)
+            | Moved::Commanded => {
                 self.told = true;
                 Telling::Tell
             }
@@ -313,19 +337,29 @@ impl Watch {
     }
 
     /// Whether `moved` may move this view: for one the stores move, a commit
-    /// to a store it names, or to any when it names none, a file of that
-    /// store's workspace, and a turn; for one only files move, a file of a
-    /// store it names, or of any when it names none; for a live one, only
-    /// anything at all; and for one not read yet, or whose last read failed,
-    /// whatever moved.
+    /// to what it read of a store, or where what it read there isn't known,
+    /// a commit to a store it names, or to any when it names none; a file of
+    /// such a store's workspace; and a turn. For one only files move, a file
+    /// of a store it names, or of any when it names none, and a command; for
+    /// a live one, a command and anything at all; and for one not read yet,
+    /// or whose last read failed, whatever moved.
     fn moved_by(&self, moved: &Moved) -> bool {
         let names = |key: &String| self.stores.is_empty() || self.stores.contains(key);
         match (moved, self.moves) {
             (Moved::Anything, _) | (_, None) => true,
-            (_, Some(ViewMoves::Live)) | (Moved::Store(_), Some(ViewMoves::Files)) => false,
+            (Moved::Commanded, Some(moves)) => moves != ViewMoves::Stores,
+            (_, Some(ViewMoves::Live))
+            | (Moved::Streams(..) | Moved::Store(_), Some(ViewMoves::Files)) => false,
             (Moved::Observed, Some(_)) => true,
-            (Moved::Store(key) | Moved::Files(key), Some(ViewMoves::Stores))
-            | (Moved::Files(key), Some(ViewMoves::Files)) => names(key),
+            (Moved::Streams(key, wrote), Some(ViewMoves::Stores)) => self
+                .streams
+                .get(key)
+                .map_or_else(|| names(key), |reads| reads.moved_by(wrote)),
+            (Moved::Store(key), Some(ViewMoves::Stores)) => self
+                .streams
+                .get(key)
+                .map_or_else(|| names(key), |reads| !reads.is_empty()),
+            (Moved::Files(key), Some(ViewMoves::Stores | ViewMoves::Files)) => names(key),
         }
     }
 
@@ -370,6 +404,7 @@ impl Watch {
         match viewed {
             Ok(viewed) => {
                 self.stores = stores(&viewed.documents);
+                self.streams.clone_from(&viewed.reads);
                 self.moves = Some(viewed.moves);
                 self.until = viewed.until;
                 self.shown =
@@ -377,6 +412,7 @@ impl Watch {
             }
             Err(why) => {
                 self.stores.clear();
+                self.streams.clear();
                 self.moves = None;
                 self.until = None;
                 self.shown = Some(Err(why.to_owned()));
@@ -821,10 +857,11 @@ impl ServerHandler for ControlSession {
         let tool = request.name.to_string();
         let called = apart(move || host.call(&by, &tool, arguments)).await?;
         // A command may change what a view shows without a store moving, as
-        // a setting or a connector does: every view is told it may have, on
-        // the port's runtime, which serves every session.
+        // a setting or a connector does: each view no store moves is told it
+        // may have, on the port's runtime, which serves every session. What
+        // it committed tells the views it moved, as every commit does.
         self.control
-            .moved(&Moved::Anything, &tokio::runtime::Handle::current());
+            .moved(&Moved::Commanded, &tokio::runtime::Handle::current());
         // A refusal is the tool's answer, said where the person looks, not a
         // protocol failure, with the field it's about.
         Ok(CallToolResponse::from(match called {
@@ -852,9 +889,8 @@ mod tests {
 
     fn viewed(n: u64, at: u64, moves: ViewMoves) -> Viewed {
         Viewed {
-            documents: vec![json!({"n": n, "at": {"store_a": at}})],
-            until: None,
             moves,
+            ..Viewed::of(vec![json!({"n": n, "at": {"store_a": at}})], None)
         }
     }
 
@@ -962,6 +998,66 @@ mod tests {
         assert_eq!(watch.moved(&Moved::Anything), Telling::Tell);
     }
 
+    /// What a view read of a store says which commits to it move it: one to
+    /// a tree it read, or opening a stream its listing lists; and, as what
+    /// another process wrote isn't known, any to a store it read anything of.
+    #[test]
+    fn a_commit_tells_a_view_only_when_it_wrote_to_what_the_view_read() {
+        use crate::kernel::store::{Reading, Reads, Wrote};
+        let mut reads = Reads::default();
+        reads.note(Reading::Tree("run", "run_a"));
+        reads.note(Reading::Keys("host:loops", Some("record")));
+        let read = Viewed {
+            reads: [("store_a".to_owned(), reads)].into(),
+            ..viewed(1, 3, ViewMoves::Stores)
+        };
+        let wrote = |kind: &str, key: &str, opened| {
+            Moved::Streams(
+                "store_a".to_owned(),
+                vec![Wrote {
+                    kind: kind.to_owned(),
+                    key: key.to_owned(),
+                    opened,
+                }],
+            )
+        };
+        let mut watch = Watch::default();
+        assert!(!watch.read(Ok(&read), 0));
+        // Another run's tree, a record it lists appended to, and a stream
+        // opened that it doesn't list move nothing it shows.
+        assert_eq!(watch.moved(&wrote("run", "run_b", true)), Telling::Nothing);
+        assert_eq!(
+            watch.moved(&wrote("host:loops", "runx/record", false)),
+            Telling::Nothing
+        );
+        assert_eq!(
+            watch.moved(&wrote("host:loops", "runx/seen/1", true)),
+            Telling::Nothing
+        );
+        assert_eq!(
+            watch.moved(&wrote("run", "run_a/converse@1", false)),
+            Telling::Tell
+        );
+        assert!(!watch.read(Ok(&read), watch.moved));
+        assert_eq!(
+            watch.moved(&wrote("host:loops", "triage/record", true)),
+            Telling::Tell
+        );
+        assert!(!watch.read(Ok(&read), watch.moved));
+        // A command tells it nothing: what the command committed does.
+        assert_eq!(watch.moved(&Moved::Commanded), Telling::Nothing);
+        assert_eq!(watch.moved(&store("store_a")), Telling::Tell);
+        // A view that read only where the store stands is moved by none.
+        let mut placed = Watch::default();
+        let only = Viewed {
+            reads: [("store_a".to_owned(), Reads::default())].into(),
+            ..viewed(1, 3, ViewMoves::Stores)
+        };
+        assert!(!placed.read(Ok(&only), 0));
+        assert_eq!(placed.moved(&store("store_a")), Telling::Nothing);
+        assert_eq!(placed.moved(&wrote("run", "run_a", true)), Telling::Nothing);
+    }
+
     /// A turn reads nothing again that it knows, and tells a view whose
     /// deadline came, once until its client reads it: time alone changed
     /// what it shows.
@@ -1001,8 +1097,8 @@ mod tests {
         assert_eq!(stores.moved(&edit("store_a")), Telling::Nothing);
         let files = Viewed {
             documents: vec![json!({"n": 1})],
-            until: None,
             moves: ViewMoves::Files,
+            ..Viewed::of(Vec::new(), None)
         };
         let mut watch = Watch::default();
         assert!(!watch.read(Ok(&files), 0));
@@ -1060,6 +1156,8 @@ mod tests {
         assert!(!files.read(Ok(&viewed(1, 3, ViewMoves::Files)), 0));
         assert_eq!(files.moved(&Moved::Observed), Telling::Nothing);
         assert_eq!(files.moved(&store("store_a")), Telling::Nothing);
+        // A command may change what it shows, as a setting does.
+        assert_eq!(files.moved(&Moved::Commanded), Telling::Tell);
         let mut live = Watch::default();
         assert!(!live.read(Ok(&viewed(1, 3, ViewMoves::Live)), 0));
         assert!(live.shown.is_none(), "a live view is never held");
@@ -1068,6 +1166,7 @@ mod tests {
             live.moved(&Moved::Files("store_a".to_owned())),
             Telling::Nothing
         );
+        assert_eq!(live.moved(&Moved::Commanded), Telling::Tell);
         assert_eq!(live.moved(&Moved::Anything), Telling::Tell);
     }
 

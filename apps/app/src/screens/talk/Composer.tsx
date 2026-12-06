@@ -37,7 +37,7 @@ type Props = {
       box with why. */
   readonly saying?: (words: string | null) => void;
   /** The view that draws what's said: the words are sent once it holds them, whatever else is still being read. */
-  readonly shownIn?: string;
+  readonly shownIn: string;
 };
 
 /** The box, once runx serves the message command it's the form of: there's no telling runx anything before. */
@@ -59,7 +59,7 @@ function Box({ workspace, loop, run, placeholder, over, who, entries = [], answe
     if (typed) void form.submit(async () => {
       saying?.(typed);
       // A screen that draws the words says they were sent by drawing them: elsewhere the toast says so.
-      try { const done = await commands.attempt("loop_message", { workspace, loop, ...(run ? { run } : {}), text: typed }, shownIn ?? true); if (!saying) commands.toast([done.said]); clear(); sent?.(); }
+      try { const done = await commands.attempt("loop_message", { workspace, loop, ...(run ? { run } : {}), text: typed }, shownIn); if (!saying) commands.toast([done.said]); clear(); sent?.(); }
       finally { saying?.(null); }
     });
   };

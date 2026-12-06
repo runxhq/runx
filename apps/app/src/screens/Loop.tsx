@@ -218,7 +218,7 @@ export function Loop({ workspace, name, resume = false }: { readonly workspace: 
         })}</ol></Block> : null}
         {/* What the person tells the loop is its own box, over the history its words and their answers land in. Who
             answers is said where runx says it: the loop itself, or runx about it. */}
-        {loop.can.includes("message") ? <Composer workspace={workspace} loop={name} placeholder={`Talk to ${name}`}
+        {loop.can.includes("message") ? <Composer workspace={workspace} loop={name} placeholder={`Talk to ${name}`} shownIn={uri.loop(workspace, name)}
           who={view?.messages_to === undefined ? null : view.messages_to === name ? <><code>{name}</code> answers</> : <>runx answers, about <code>{name}</code></>} /> : null}
         <Block label="History"><ol class="log">{history}</ol></Block>
       </div>

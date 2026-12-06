@@ -963,8 +963,10 @@ fn exercise(mut tunnel: Tunnel, code: &str, root: &Path) -> TestResult {
         approved.get("error").is_none() && approved["result"]["isError"] != json!(true),
         "{approved}"
     );
+    // Told once until it reads, the client reads the day each time it's told.
     while !root.join("told.txt").exists() {
         session.moved()?;
+        session.read("runx://today")?;
     }
 
     // What they decided stays in their day, as they answered it, and the
@@ -980,8 +982,9 @@ fn exercise(mut tunnel: Tunnel, code: &str, root: &Path) -> TestResult {
         waiting["workspace"].as_str().ok_or("a workspace")?,
         waiting["run"].as_str().ok_or("a run")?
     );
-    // The run writes its file before it seals: the day is read again as it
-    // changes, until the run the answer took has ended.
+    // The run writes its file before it seals: the day, watched, is read
+    // again as it changes, until the run the answer took has ended.
+    session.request("resources/subscribe", json!({"uri": day}))?;
     let mut today = session.read(&day)?;
     while today["decided"][0]["what"]["after"]["as"] == "running" {
         session.moved()?;

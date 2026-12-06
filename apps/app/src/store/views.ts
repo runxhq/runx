@@ -4,8 +4,9 @@
    Each starts from what the cache kept, so the app paints before runx answers,
    and every read goes back to the cache. Reads that overlap are one read, and
    a move during a read is read once more after it, so the last move is never
-   lost. After a command, the views behind the store positions it moved to are
-   read again; runx's own notices bring the rest. */
+   lost. After a command, the view that draws what it did is read again once
+   it's behind where the command left a store; runx tells every view the
+   command moved, as it tells of every commit. */
 import { signal, type ReadonlySignal, type Signal } from "@preact/signals";
 
 import type { Executed, Source } from "../runx/source.js";
@@ -123,17 +124,13 @@ export function createViewStore(options: { readonly source: Source; readonly cac
       };
     },
 
-    /** After a command: every watched view behind where it left a store is read again; with no positions, every one.
-        It settles once they're read, or once `shown` is, the view that draws what the command did, for a caller that
-        shows it only once the screen holds it: a view it never draws doesn't hold it up. */
-    moved(at: Executed["at"], shown?: string): Promise<void> {
-      const any = Object.keys(at).length > 0, reads: Promise<void>[] = [];
-      for (const [uri, found] of entries) {
-        if (!found.stop || (any && !behind(found.at, at))) continue;
-        const reading = read(uri);
-        if (shown === undefined || uri === shown) reads.push(reading);
-      }
-      return Promise.all(reads).then(() => undefined);
+    /** After a command: `shown`, the view that draws what it did, is read again while it's watched and behind where
+        the command left a store, or whatever it left when it says no store; it settles once that's read, for a caller
+        that shows what it did only once the screen holds it. runx tells every other view the command moved. */
+    moved(at: Executed["at"], shown: string): Promise<void> {
+      const found = entries.get(shown);
+      if (!found?.stop || (Object.keys(at).length > 0 && !behind(found.at, at))) return Promise.resolve();
+      return read(shown);
     },
 
     /** Reads the view at `uri` now, held or not: a search the person asked for again. */
