@@ -210,6 +210,20 @@ test("one repository failing leaves the rest read, an answer that isn't a list i
   assert.deepEqual(short.coverage.map(({ started }) => started), [true, false, false, false]);
 });
 
+test("a read stops at 2,000 items inside a page, and a read from its position takes up the rest", async () => {
+  const at = "2026-10-20T00:00:00Z";
+  const paged = (all) => Array.from({ length: Math.ceil(all.length / 100) }, (_, page) => all.slice(page * 100, page * 100 + 100));
+  const github = { "runxhq/big": paged(issues(1, 1950, at, true)), "runxhq/next": paged(issues(1, 100, at, true)) };
+  const repositories = Object.keys(github).map((repository) => ({ repository, since: SINCE }));
+  const { coverage } = await activity(context({ github }), { repositories });
+  assert.deepEqual(coverage.map(({ complete, items }) => [complete, items.length]), [[true, 1950], [false, 50]]);
+  const next = coverage[1];
+  assert.deepEqual(next.position, { updated_at: next.items.at(-1).updated_at, ids_at_mark: [50] });
+  const rest = await activity(context({ github }), { repositories: [{ repository: "runxhq/next", position: next.position }] });
+  assert.equal(rest.coverage[0].complete, true);
+  assert.deepEqual(rest.coverage[0].items.map(({ number }) => number), Array.from({ length: 50 }, (_, index) => 51 + index));
+});
+
 test("follow keeps a position per reader, account and query, loses a concurrent move by reading again, and a run out of calls makes progress the next run continues", async () => {
   const at = "2026-10-20T00:00:00Z";
   const github = { "runxhq/a": [issues(1, 2, at, true)] };

@@ -299,6 +299,23 @@ export function turned(reading, issues) {
 }
 
 /**
+ * The longest start of a page that adds at most `room` items the read
+ * hasn't read: an item read at the mark, or met earlier in the page, adds
+ * none.
+ */
+function within(reading, issues, room) {
+  const known = new Set(reading.mark.ids_at_mark);
+  const added = new Set();
+  for (const [index, { number, updated_at }] of issues.entries()) {
+    if (reading.items.has(number) || added.has(number)) continue;
+    if (updated_at === reading.mark.updated_at && known.has(number)) continue;
+    if (added.size === room) return issues.slice(0, index);
+    added.add(number);
+  }
+  return issues;
+}
+
+/**
  * activity: each repository read from its position, or from `since`, page by
  * page to the end. A repository that fails is reported with its error and the
  * rest go on, so a failure never reads as nothing changed. A read that
@@ -336,7 +353,16 @@ export async function activity(ctx, { repositories }) {
         };
         break;
       }
-      reading = turned(reading, read.result.issues);
+      const issues = read.result.issues;
+      const kept = within(reading, issues, room - reading.items.size);
+      reading = turned(reading, kept);
+      // A page past the read's items is taken only as far as they reach, so
+      // its position stands at the last item read and the next read takes
+      // up the rest of the page.
+      if (kept.length < issues.length) {
+        reading = { ...reading, done: false };
+        break;
+      }
     }
     room -= reading.items.size;
     coverage.push({
