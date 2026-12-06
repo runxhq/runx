@@ -38,7 +38,7 @@ Version: `0.2.0`
 
 runx machine-facing JSON contracts: doctor, dev, list, receipt, fixture, tool manifest, packet index.
 
-Version: `0.5.0`
+Version: `0.5.1`
 
 | Import | Types | Runtime |
 | --- | --- | --- |
