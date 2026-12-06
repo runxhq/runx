@@ -1,0 +1,24 @@
+name: Report an unavailable source without model extraction
+method: research-company
+inputs:
+  domain: fixture.runx.invalid
+  roles: [Founder]
+  known_pages: ["https://fixture.runx.invalid/about"]
+  company_type: agency
+  public_goal: Find a current founder at a client-services agency.
+providers:
+  http:
+    - request: {method: GET, url: "https://fixture.runx.invalid/about", body: none}
+      response:
+        status: 404
+        headers: {content-type: text/plain}
+        body: Page not found.
+expect:
+  status: sealed
+  http_request_counts: [1]
+  output:
+    subset:
+      research:
+        outcome: source_unavailable
+        pages_read: 0
+        people: []
