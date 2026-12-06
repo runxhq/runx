@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Source } from "../runx/source.js";
-import { memoryCache } from "./cache.js";
+import { KEEP, memoryCache } from "./cache.js";
 import { createViewStore, LINGER_MS } from "./views.js";
 
 /** A runx whose reads the test answers by hand, and whose watches it can move. */
@@ -96,6 +96,22 @@ describe("runx's views, as the app holds them", () => {
       vi.advanceTimersByTime(LINGER_MS);
       expect(runx.stopped).toEqual(["runx://schedule?a"]);
       expect(runx.reads).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("lets go of the oldest views no screen watches once more than the cache keeps are let go", async () => {
+    vi.useFakeTimers();
+    try {
+      const runx = fakeRunx(), store = createViewStore({ source: runx.source, cache: memoryCache(), scope: "s" });
+      const uris = Array.from({ length: KEEP + 1 }, (_, index) => `runx://runs/w/run_${index}`);
+      const releases = uris.map((uri) => store.hold(uri));
+      for (const [index, read] of runx.reads.entries()) read.answer([{ index }]);
+      await vi.runAllTimersAsync();
+      for (const release of releases) release();
+      vi.advanceTimersByTime(LINGER_MS);
+      expect(store.view(uris[0]).docs.value).toBeUndefined();
+      expect(store.view(uris[1]).docs.value).toEqual([{ index: 1 }]);
+      expect(store.view(uris[KEEP]).docs.value).toEqual([{ index: KEEP }]);
     } finally { vi.useRealTimers(); }
   });
 

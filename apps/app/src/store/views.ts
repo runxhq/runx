@@ -9,7 +9,7 @@
 import { signal, type ReadonlySignal, type Signal } from "@preact/signals";
 
 import type { Executed, Source } from "../runx/source.js";
-import type { Cached, ViewCache } from "./cache.js";
+import { KEEP, type Cached, type ViewCache } from "./cache.js";
 
 /** How long a view nobody draws stays watched. */
 export const LINGER_MS = 60_000;
@@ -54,6 +54,9 @@ export type ViewStore = ReturnType<typeof createViewStore>;
 export function createViewStore(options: { readonly source: Source; readonly cache: ViewCache; readonly scope: string; readonly kept?: ReadonlyMap<string, Cached>; readonly now?: () => number }) {
   const { source, cache, scope } = options, now = options.now ?? Date.now;
   const entries = new Map<string, Entry>();
+  /** The views no screen watches any more, the longest let go first. Past KEEP of them the oldest goes, as the cache
+      keeps no more, so a long session holds no more than a screen can step back to. */
+  const idle = new Set<string>();
   /** How many reads have landed: what a screen that failed to draw waits on to try again. */
   const landed = signal(0);
 
@@ -93,6 +96,7 @@ export function createViewStore(options: { readonly source: Source; readonly cac
     /** Keeps the view at `uri` read and watched until the returned release, and a while after. */
     hold(uri: string): () => void {
       const found = entry(uri);
+      idle.delete(uri);
       clearTimeout(found.linger);
       found.linger = undefined;
       if (found.holds++ === 0 && !found.stop) {
@@ -104,7 +108,18 @@ export function createViewStore(options: { readonly source: Source; readonly cac
         if (!held) return;
         held = false;
         if (--found.holds > 0) return;
-        found.linger = setTimeout(() => { found.linger = undefined; found.stop?.(); found.stop = undefined; }, LINGER_MS);
+        found.linger = setTimeout(() => {
+          found.linger = undefined;
+          found.stop?.();
+          found.stop = undefined;
+          idle.add(uri);
+          for (const oldest of idle) {
+            if (idle.size <= KEEP) break;
+            idle.delete(oldest);
+            const gone = entries.get(oldest);
+            if (gone && gone.holds === 0 && !gone.stop && !gone.reading) entries.delete(oldest);
+          }
+        }, LINGER_MS);
       };
     },
 

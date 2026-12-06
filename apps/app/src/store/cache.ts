@@ -17,7 +17,7 @@ export interface ViewCache {
 }
 
 /** The most views a scope keeps, and the longest one is kept unread: the oldest go first. */
-const KEEP = 160;
+export const KEEP = 160;
 const FOR = 14 * 86_400_000;
 
 /** Of what's kept, what to keep: at most KEEP, none older than FOR, newest first. */
