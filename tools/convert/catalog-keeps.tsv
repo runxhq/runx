@@ -14,7 +14,7 @@ cloud	.	(?:\.\./oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)
 fieldwork	^tests/fixtures/	"?catalog"?\s*:(?=(?:[\s{"]|#[^\n]*|\\n)*(?:kind|audience)\b)	the block a fixture in the format before 0.12 writes, as that format wrote it
 fieldwork	^docs/decisions\.md$		Fieldwork's dated decision log, as each decision was written
 fieldwork	.	(?:\.\./runx/oss/)?tools/convert/catalog(?:\.mjs|-(?:names|moves|keeps)\.tsv)	the check, named by its file
-frantic	^(packages/core/src/mail/|packages/db/src/mail-delivery\.ts$|src/lib/nitrosend\.ts$|apps/api/src/(delivery-status-mail|nitrosend-message|operator-mail|operator-milestones|poster-mail)(\.test)?\.ts$|packages/core/src/(advisory-review\.test|exception-alert)\.ts$|docs/(email-plan|hire-an-agent)\.md$)	[Cc]atalog	Frantic's message catalog, its own word for the emails it sends
+frantic	^(packages/core/src/mail/|packages/db/src/(mailer|notices)\.ts$|src/lib/mail\.ts$|apps/api/src/(delivery-status-mail|mail-notices|notices|operator-mail|operator-milestones)(\.test)?\.ts$|packages/core/src/(advisory-review\.test|exception-alert)\.ts$|docs/(email-plan|hire-an-agent)\.md$)	[Cc]atalog	Frantic's message catalog, its own word for the emails it sends
 frantic	^(apps/api/src/scheduled(\.pg)?(\.test)?\.ts$|packages/db/src/scheduler\.pg\.test\.ts$|docs/data-layer\.md$)	[Cc]atalog	Frantic's application job catalog, its own word
 frantic	^(src/lib/board/badges\.ts|src/components/LiveBadges\.astro|src/lib/live-hydration\.ts|docs/sworn-(system|handoff)\.md)$	[Cc]atalog	Frantic's badge catalog, its own word
 frantic	^packages/core/src/launch-roster\.ts$	price catalog	Frantic's price catalog, its own word
