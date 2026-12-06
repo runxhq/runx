@@ -291,6 +291,8 @@ const TEAM_ID = /^[A-Z][A-Z0-9]{2,}$/;
 const BOT_ID = /^B[A-Z0-9]{2,}$/;
 /** search.messages serves pages 1 to 100. */
 const SEARCH_PAGE = /^(?:[1-9][0-9]?|100)$/;
+/** search.messages is a tier 2 method, 20 calls a minute: one search spends at most five. */
+const SEARCH_PAGES_PER_CALL = 5;
 
 /** The UTC date `days` away from an instant, as Slack's after: and before: modifiers take a day. */
 const searchDay = (seconds, days) => new Date((seconds + days * 86_400) * 1_000).toISOString().slice(0, 10);
@@ -341,9 +343,10 @@ function searchMatch(value, user, fallbackTeam) {
 
 // Search runs on search.messages, the method Slack gives a distributed app
 // outside its Marketplace. Its query takes days, not instants, and no
-// conversation type or bot switch, so the page is asked for a day wider each
-// side and held to the exact bounds, types and bot policy here; a page can come
-// back shorter than its limit with more to read.
+// conversation type or bot switch, so the query asks two days wider each side
+// (a day's edge is the member's own time zone) and the page is held to the
+// exact bounds, types and bot policy here; a page can come back shorter than
+// its limit with more to read.
 async function searchMessages(input) {
   const { team, user } = await connected();
   const author = optionalPatternText(input.author_external_id, USER_ID, "author_external_id");
@@ -365,7 +368,7 @@ async function searchMessages(input) {
   const limit = boundedInteger(input.limit, 1, 20, 20, "limit");
   const cursor = optionalText(input.cursor, 500, "cursor");
   if (cursor && !SEARCH_PAGE.test(cursor)) throw new Refusal("cursor is invalid.");
-  const page = cursor ? Number(cursor) : 1;
+  let page = cursor ? Number(cursor) : 1;
   const query = [
     ...(expression ? [expression] : [
       channel ? `in:<#${channel}>` : undefined,
@@ -377,31 +380,38 @@ async function searchMessages(input) {
     after !== undefined ? `after:${searchDay(after, -2)}` : undefined,
     before !== undefined ? `before:${searchDay(before, 2)}` : undefined,
   ].filter(Boolean).join(" ");
-  const response = await slack("GET", "search.messages", { query, count: limit, page, sort: "timestamp", sort_dir: "desc", highlight: false });
-  const found = response.messages;
-  if (!isRecord(found) || (found.matches !== undefined && !Array.isArray(found.matches)) || !isRecord(found.paging)) {
-    throw new Error("Slack returned malformed search results.");
+  // Matches come newest first. A page the exact bounds, types or bot policy
+  // empty whole is passed over for the next, up to SEARCH_PAGES_PER_CALL, so an
+  // empty page means nothing was found; once a page reaches past `after`, no
+  // later page holds a match.
+  let messages = [];
+  let next = "";
+  for (let fetched = 1; ; fetched += 1) {
+    const response = await slack("GET", "search.messages", { query, count: limit, page, sort: "timestamp", sort_dir: "desc", highlight: false });
+    const found = response.messages;
+    if (!isRecord(found) || (found.matches !== undefined && !Array.isArray(found.matches)) || !isRecord(found.paging)) {
+      throw new Error("Slack returned malformed search results.");
+    }
+    const matches = (found.matches ?? []).map((match) => searchMatch(match, user, team));
+    if (matches.length > limit) throw new Error("Slack exceeded the requested search page size.");
+    const pages = requiredResponseInteger(found.paging.pages, 0, Number.MAX_SAFE_INTEGER, "paging.pages");
+    if (requiredResponseInteger(found.paging.page, 1, 100, "paging.page") !== page) throw new Error("Slack returned a different search page.");
+    messages = matches
+      .filter((match) => types.includes(match.kind)
+        && (bots || match.message.author.provider_actor_type === "user_account")
+        && (after === undefined || match.seconds >= after)
+        && (before === undefined || match.seconds < before))
+      .map((match) => match.message);
+    const oldest = matches.at(-1)?.seconds;
+    const more = page < Math.min(pages, 100) && !(after !== undefined && oldest !== undefined && oldest < after);
+    next = more ? String(page + 1) : "";
+    if (messages.length > 0 || !more || fetched === SEARCH_PAGES_PER_CALL) break;
+    page += 1;
   }
-  const matches = (found.matches ?? []).map((match) => searchMatch(match, user, team));
-  if (matches.length > limit) throw new Error("Slack exceeded the requested search page size.");
-  const pages = requiredResponseInteger(found.paging.pages, 0, Number.MAX_SAFE_INTEGER, "paging.pages");
-  if (requiredResponseInteger(found.paging.page, 1, 100, "paging.page") !== page) throw new Error("Slack returned a different search page.");
-  const messages = matches
-    .filter((match) => types.includes(match.kind)
-      && (bots || match.message.author.provider_actor_type === "user_account")
-      && (after === undefined || match.seconds >= after)
-      && (before === undefined || match.seconds < before))
-    .map((match) => match.message);
   if (messages.some((message) => (channel && message.conversation.external_id !== channel) || (author && message.author.external_id !== author))) {
     throw new Error("Slack returned a message outside the selected channel or author.");
   }
-  return {
-    provider: "slack",
-    external_tenant_ref: team,
-    connected_subject_ref: user,
-    messages,
-    next_cursor: page < Math.min(pages, 100) ? String(page + 1) : "",
-  };
+  return { provider: "slack", external_tenant_ref: team, connected_subject_ref: user, messages, next_cursor: next };
 }
 
 async function readThread(input) {
