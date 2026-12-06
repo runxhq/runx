@@ -9,7 +9,7 @@ import { useEntries, type Entry } from "../../ui/entries.js";
 import { Icon } from "../../ui/icons.js";
 import { Btn, Seg, Unread } from "../../ui/kit.js";
 import { TALK } from "../../ui/labels.js";
-import { laneOf, useMonth } from "../../ui/schedule.js";
+import { laneOf, monthAt, useMonth } from "../../ui/schedule.js";
 import { LoopTile } from "../../ui/tiles.js";
 import { uri, type LoopView, type RunView } from "../../runx/views.js";
 import { SetupConnections } from "../../forms/SetupConnections.js";
@@ -58,7 +58,7 @@ export function Talk() {
             {about ? <button type="button" class="t-about" title="Say it to runx itself" onClick={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}><LoopTile workspace={workspace} name={about} />{about}<Icon name="cross" /></button> : null}
           </> : null}
           leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}
-          saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}), at: moves.peek() ? Date.now() : now.peek() }; }} />
+          shownIn={monthAt(now.value)} saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}), at: moves.peek() ? Date.now() : now.peek() }; }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
       </> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
     </footer>

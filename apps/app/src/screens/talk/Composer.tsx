@@ -36,6 +36,8 @@ type Props = {
       draws these in its place meanwhile, so the box is clear for the next thing at once; refused, they're back in the
       box with why. */
   readonly saying?: (words: string | null) => void;
+  /** The view that draws what's said: the words are sent once it holds them, whatever else is still being read. */
+  readonly shownIn?: string;
 };
 
 /** The box, once runx serves the message command it's the form of: there's no telling runx anything before. */
@@ -44,7 +46,7 @@ export function Composer(props: Props) {
   return tool ? <Box {...props} tool={tool} /> : null;
 }
 
-function Box({ workspace, loop, run, placeholder, over, who, entries = [], answering, focus, leave, sent, saying, tool }: Props & { readonly tool: Schema }) {
+function Box({ workspace, loop, run, placeholder, over, who, entries = [], answering, focus, leave, sent, saying, shownIn, tool }: Props & { readonly tool: Schema }) {
   const { commands, now } = useApp(), { settings } = useCore(), box = useRef<HTMLTextAreaElement>(null), [at, setAt] = useState<number | null>(null);
   const blank = { workspace, loop, ...(run ? { run } : {}), text: "" };
   // The box is the form's own text field, drawn as this form draws it.
@@ -57,7 +59,7 @@ function Box({ workspace, loop, run, placeholder, over, who, entries = [], answe
     if (typed) void form.submit(async () => {
       saying?.(typed);
       // A screen that draws the words says they were sent by drawing them: elsewhere the toast says so.
-      try { const done = await commands.attempt("loop_message", { workspace, loop, ...(run ? { run } : {}), text: typed }, true); if (!saying) commands.toast([done.said]); clear(); sent?.(); }
+      try { const done = await commands.attempt("loop_message", { workspace, loop, ...(run ? { run } : {}), text: typed }, shownIn ?? true); if (!saying) commands.toast([done.said]); clear(); sent?.(); }
       finally { saying?.(null); }
     });
   };

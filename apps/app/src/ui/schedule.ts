@@ -7,7 +7,7 @@ import { dayAfter } from "./time.js";
 /** The schedule between two instants, held while drawn. */
 export const useSchedule = (from: number, until: number) => useView<ScheduleView>(uri.schedule(new Date(from), new Date(until))).data;
 /** Four weeks to the end of today, where `t` falls. */
-const monthAt = (t: number) => uri.schedule(new Date(dayAfter(t, -27)), new Date(dayAfter(t, 1)));
+export const monthAt = (t: number) => uri.schedule(new Date(dayAfter(t, -27)), new Date(dayAfter(t, 1)));
 /** Four weeks to the end of today. */
 export const useMonth = () => useView<ScheduleView>(monthAt(useApp().now.value)).data;
 /** The same four weeks as the app already holds them, never read for this: what a screen draws from while its own

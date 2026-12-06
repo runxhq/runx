@@ -125,4 +125,20 @@ describe("runx's views, as the app holds them", () => {
     store.moved({ w_1: 5 });
     expect(runx.reads.slice(2).map((read) => read.uri)).toEqual(["runx://today"]);
   });
+
+  // The audit's R14: a slow Settings read held a sent message's "Sending" copy on screen after the thread drew it.
+  it("after a command, settles once the view that draws it is read, whatever other view is still being read", async () => {
+    const runx = fakeRunx(), store = createViewStore({ source: runx.source, cache: memoryCache(), scope: "s" });
+    store.hold("runx://schedule");
+    store.hold("runx://settings");
+    runx.reads[0].answer([{ at: { w_1: 4 } }]);
+    runx.reads[1].answer([{ at: { w_1: 4 } }]);
+    await settle();
+    let shown = false;
+    void store.moved({ w_1: 5 }, "runx://schedule").then(() => { shown = true; });
+    expect(runx.reads.slice(2).map((read) => read.uri)).toEqual(["runx://schedule", "runx://settings"]);
+    runx.reads[2].answer([{ at: { w_1: 5 } }]);
+    await settle();
+    expect(shown).toBe(true);
+  });
 });

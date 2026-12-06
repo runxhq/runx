@@ -79,9 +79,10 @@ export function createCommands(source: Source, views: ViewStore, ui: Ui) {
       }
     },
     /** Runs a command whose refusal the caller shows in place, as a form does. With `shown`, it's done only once the
-        views it moved are read again, so the screen already holds what the command did when its caller says so. */
-    async attempt<K extends Tool>(tool: K, args: Args[K], shown = false): Promise<Executed> {
-      const done = await source.call(tool, args), read = views.moved(done.at);
+        views it moved are read again, or only the one `shown` names, so the screen already holds what the command did
+        when its caller says so. */
+    async attempt<K extends Tool>(tool: K, args: Args[K], shown: boolean | string = false): Promise<Executed> {
+      const done = await source.call(tool, args), read = views.moved(done.at, typeof shown === "string" ? shown : undefined);
       if (shown) await read;
       return done;
     },

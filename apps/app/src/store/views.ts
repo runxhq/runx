@@ -124,10 +124,15 @@ export function createViewStore(options: { readonly source: Source; readonly cac
     },
 
     /** After a command: every watched view behind where it left a store is read again; with no positions, every one.
-        It settles once they're read, for a caller that shows what the command did only once the screen holds it. */
-    moved(at: Executed["at"]): Promise<void> {
+        It settles once they're read, or once `shown` is, the view that draws what the command did, for a caller that
+        shows it only once the screen holds it: a view it never draws doesn't hold it up. */
+    moved(at: Executed["at"], shown?: string): Promise<void> {
       const any = Object.keys(at).length > 0, reads: Promise<void>[] = [];
-      for (const [uri, found] of entries) if (found.stop && (!any || behind(found.at, at))) reads.push(read(uri));
+      for (const [uri, found] of entries) {
+        if (!found.stop || (any && !behind(found.at, at))) continue;
+        const reading = read(uri);
+        if (shown === undefined || uri === shown) reads.push(reading);
+      }
       return Promise.all(reads).then(() => undefined);
     },
 
