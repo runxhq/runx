@@ -1811,6 +1811,8 @@ export type HttpPagesContract = {
 };
 
 export type HttpReadbackContract = {
+  /** The first readback can recover a write without its acknowledgement. Its GET addresses the write using the original call's arguments and returns the acknowledgement or HTTP 404 if it hasn't been recorded. */
+  readonly by_key?: true;
   readonly decode?: readonly DecodeStepContract[];
   readonly expected_status?: number;
   readonly matches?: readonly ReadbackMatchContract[];

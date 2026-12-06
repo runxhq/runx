@@ -6266,6 +6266,11 @@ export const runxSchemaArtifacts = {
       "HttpReadback": {
         "additionalProperties": false,
         "properties": {
+          "by_key": {
+            "const": true,
+            "description": "The first readback can recover a write without its acknowledgement. Its GET addresses the write using the original call's arguments and returns the acknowledgement or HTTP 404 if it hasn't been recorded.",
+            "type": "boolean"
+          },
           "decode": {
             "items": {
               "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/DecodeStep"
