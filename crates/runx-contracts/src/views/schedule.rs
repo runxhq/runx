@@ -139,6 +139,16 @@ pub struct ScheduledWake {
     /// The tokens its model calls used, summed; absent when it made none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<WakeUsage>,
+    /// How many calls a model's turn made in it, its child runs' among them:
+    /// none for a run whose model only replied, so what it said it did is
+    /// only said.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub calls: u32,
+    /// How many of its calls changed something, a turn's or a script's:
+    /// claimed before they ran, for work that leaves something behind. Its
+    /// run's record holds each.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub changed: u32,
 }
 
 /// What woke a run: the first event of its batch, and how many it took.

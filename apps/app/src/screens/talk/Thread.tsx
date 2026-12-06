@@ -111,8 +111,10 @@ function Doing({ workspace, run, wake }: { readonly workspace: string; readonly 
 
 /** Where a turn's run stands, on the line that opens to its progress. While runx works it, the line says what it's
     doing now and counts how long, and its progress is open, each step landing as it ends. A run that waits says what
-    on: the person, whose answer is asked under it, or something of runx's. One that ended says how long it worked. Its
-    progress folds away once the run stops working, unless the person opened or shut it. */
+    on: the person, whose answer is asked under it, or something of runx's. One that ended says how long it worked,
+    and how many things it changed, each a call its progress lists as runx recorded it; one whose model made no call
+    only replied, whatever its reply says it did. Its progress folds away once the run stops working, unless the
+    person opened or shut it. */
 function Work({ workspace, loop, run, wake, said, answering, reply, replied }: { readonly workspace: string; readonly loop: string; readonly run: string; readonly wake: Wake | undefined; readonly said: number; readonly answering: boolean; readonly reply?: string; readonly replied?: string }) {
   const { now } = useApp(), { loopAt } = useCore(), [chosen, setChosen] = useState<boolean | null>(null);
   // A run that still answers is at work unless its wake says it waits on something.
@@ -128,7 +130,9 @@ function Work({ workspace, loop, run, wake, said, answering, reply, replied }: {
     // Until its wake is read, only that it worked: the time lands beside the word.
     const took = wake ? tookAll([wake]) : "", word = wake ? wakeWord(wake) : "done";
     if (word === "failed" || word === "couldnt_run") return <><i class="dot failing" /><b>{took ? `Failed after ${took}` : "Failed"}</b></>;
-    return <b>{took ? `Worked ${took}` : "Worked"}</b>;
+    if (wake && !wake.calls) return <b>{took ? `Replied in ${took}` : "Replied"}</b>;
+    const changed = wake?.changed ?? 0;
+    return <><b>{took ? `Worked ${took}` : "Worked"}</b>{changed ? <span>{changed === 1 ? "1 change" : `${changed} changes`}</span> : null}</>;
   };
   return <>
     <Line cls={working ? "live" : waits === "person" ? "you" : ""} open={open} toggle={() => setChosen(!open)}>{head()}</Line>

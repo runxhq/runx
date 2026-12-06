@@ -577,6 +577,8 @@ export class World {
   private wake(run: Run): Wake {
     const ended = run.end != null && run.end <= this.now;
     const line = this.lineOf(run);
+    // Its model's calls: recalling memory is runx's own.
+    const calls = this.roundsOf(run).filter((round) => round.step !== "recall").reduce((sum, round) => sum + round.calls.length, 0);
     return {
       run: run.id, started: this.iso(run.at), woken_by: this.wokenBy(run), ...(line ? { line } : {}),
       ...(run.due != null ? { late: { due: this.iso(run.due), away: { from: this.iso(run.due - 9 * 60 - 2), until: this.iso(run.at) } } } : {}),
@@ -584,6 +586,7 @@ export class World {
       ...(run.outcome === "waiting" ? { waiting_since: this.iso(run.waitFrom!) } : {}),
       ...(run.waited ? { waited: [{ from: this.iso(run.waited[0]), until: this.iso(run.waited[1]) }] } : {}),
       ...(run.usage.inp ? { usage: { calls: run.rounds, tokens: tokens(run.usage.inp, run.usage.out, run.usage.cached) } } : {}),
+      ...(calls ? { calls } : {}),
     };
   }
 
@@ -924,6 +927,21 @@ export class World {
   }
 
   /* ------------------------------------------------------------- a run */
+  /** The rounds a run's record holds: its script's, or runx recalling memory and then its own round. */
+  private roundsOf(run: Run): Round[] {
+    const script: Script | undefined = this.raw.scripts[run.script ?? run.calls];
+    const bad = run.outcome === "failed" || run.outcome === "couldnt_run" || run.outcome === "unavailable";
+    const recall: Round = { step: "recall", calls: [{ target: "runx/memory#index", arg: "personal, workspace", ms: 96, result: bad ? "" : "lines",
+      ...(bad ? {} : { inside: [{ target: "private/key.list", arg: "said:personal", ms: 28, result: "keys listed" }, { target: "private/key.list", arg: "observed:workspace", ms: 31, result: "keys listed" }] }) }] };
+    // The conversation's own model writes its reply, which the thread draws: a run of a loop says what it ran.
+    return script && !bad ? script.rounds : run.outcome === "running" ? [recall] : [recall,
+      { step: run.calls.split("#")[1], ms: bad ? undefined : Math.round(run.secs * 380), usage: bad ? undefined : run.usage, sent: bad ? undefined : { policy: 3300, step: 2100, manuals: 5200, context: 2400, tools: 1900, transcript: 1200 },
+        text: bad || run.loop === CONVERSATION ? undefined : `${run.calls} for ${triggerWords(run.on)}.`,
+        calls: run.loop === CONVERSATION && !bad && !run.requests.length ? []
+          : [{ target: bad ? run.failure!.decided_by : run.calls, arg: run.on.source ?? triggerWords(run.on), ms: bad ? 40000 : Math.round(run.secs * 600), result: bad ? run.failure!.reason : "done", bad, waiting: run.requests.length > 0 }], wait: true },
+    ];
+  }
+
   run(id: string): RunView {
     const run = this.runs.find((r) => r.id === id);
     if (!run) throw new Refused(`no run ${id} in ${WORKSPACE}`);
@@ -932,15 +950,7 @@ export class World {
     // A run at work now holds only what has happened by now: a round its model hasn't answered isn't in its record, a
     // call that hasn't ended is under way, and what would follow either hasn't begun.
     const going = run.outcome === "running", until = going ? this.now : Infinity;
-    const recall: Round = { step: "recall", calls: [{ target: "runx/memory#index", arg: "personal, workspace", ms: 96, result: bad ? "" : "lines",
-      ...(bad ? {} : { inside: [{ target: "private/key.list", arg: "said:personal", ms: 28, result: "keys listed" }, { target: "private/key.list", arg: "observed:workspace", ms: 31, result: "keys listed" }] }) }] };
-    // The conversation's own model writes its reply, which the thread draws: a run of a loop says what it ran.
-    const rounds: Round[] = script && !bad ? script.rounds : going ? [recall] : [recall,
-      { step: run.calls.split("#")[1], ms: bad ? undefined : Math.round(run.secs * 380), usage: bad ? undefined : run.usage, sent: bad ? undefined : { policy: 3300, step: 2100, manuals: 5200, context: 2400, tools: 1900, transcript: 1200 },
-        text: bad || run.loop === CONVERSATION ? undefined : `${run.calls} for ${triggerWords(run.on)}.`,
-        calls: run.loop === CONVERSATION && !bad && !run.requests.length ? []
-          : [{ target: bad ? run.failure!.decided_by : run.calls, arg: run.on.source ?? triggerWords(run.on), ms: bad ? 40000 : Math.round(run.secs * 600), result: bad ? run.failure!.reason : "done", bad, waiting: run.requests.length > 0 }], wait: true },
-    ];
+    const rounds = this.roundsOf(run);
     const open = run.requests.filter((q) => !q.decided);
     let at = run.at, cut = false;
     // A skill call that started a run of its own: that run's one step, under the call, at the call's own address.

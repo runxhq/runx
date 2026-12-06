@@ -4274,3 +4274,74 @@ fn a_turn_that_asks_twice_waits_on_the_person_each_time_and_each_answer_names_it
     }
     Ok(())
 }
+
+/// A run's glance counts the calls its model's turn made and those that
+/// changed something, so a turn that only replied is told from one that did
+/// what it says: a model that says it wrote a file and called nothing made
+/// no call, and one that wrote it made one that changed it (Codex's audit,
+/// R12).
+#[test]
+fn a_glance_counts_the_calls_a_turn_made_and_those_that_changed_something()
+-> Result<(), Box<dyn std::error::Error>> {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env, tool_call};
+
+    let temp = tempdir()?;
+    let root = temp.path();
+    crate::support::write_test_skill_package(
+        &root.join("status"),
+        "---\nname: status\ndescription: Write the status file.\n---\n# Status\n\n## Agent task: status\n\nWrite status.txt.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  status:\n    steps:\n      - id: status\n        agent: status\n        calls: {tools: [fs.write], script: false}\n        outputs: {reply: {type: string}}\n",
+    )?;
+    let glance = |writes: bool| -> Result<(u32, u32), Box<dyn std::error::Error>> {
+        let mut round = 0;
+        let model = ScriptedModel::serve(move |_| {
+            round += 1;
+            if writes && round == 1 {
+                tool_call(
+                    "write",
+                    "fs_write",
+                    &json!({"path": "status.txt", "contents": "ok"}),
+                )
+            } else {
+                complete("done", &json!({"reply": "I created status.txt."}))
+            }
+        })?;
+        let mut env: BTreeMap<_, _> = drive_env(model.endpoint(), "fixture-model")
+            .into_iter()
+            .collect();
+        env.insert(
+            "RUNX_HOME".to_owned(),
+            root.join("home").display().to_string(),
+        );
+        crate::support::insert_test_signing_env(&mut env);
+        let result = LocalOrchestrator::default().run_skill_with_binding(
+            &SkillRunRequest {
+                current_context: Vec::new(),
+                historical_context: Vec::new(),
+                run_authority: None,
+                act: None,
+                skill_path: root.join("status"),
+                receipt_dir: Some(root.join("receipts")),
+                run_id: None,
+                answers: None,
+                inputs: JsonObject::new(),
+                env: env.clone(),
+                cwd: root.to_path_buf(),
+                drive: DrivePolicy::inline(Some(4))?,
+            },
+            None,
+            None,
+            None,
+        )?;
+        let output = serde_json::to_value(&result.output)?;
+        assert_eq!(output["status"], "sealed", "{output}");
+        let run = output["run_id"].as_str().ok_or("no run id")?;
+        let glance = crate::support::at_once::glance(&env, root, run)?;
+        Ok((glance.calls, glance.changed))
+    };
+    assert_eq!(glance(false)?, (0, 0));
+    assert!(!root.join("status.txt").exists());
+    assert_eq!(glance(true)?, (1, 1));
+    assert!(root.join("status.txt").exists());
+    Ok(())
+}

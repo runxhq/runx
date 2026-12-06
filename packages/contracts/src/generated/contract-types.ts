@@ -4407,6 +4407,10 @@ export type RunxX402PurchaseExtensionInfoContract = {
 
 /** One run of the loop: what woke it, when, how it stands or ended. */
 export type ScheduledWakeContract = {
+  /** How many calls a model's turn made in it, its child runs' among them: none for a run whose model only replied, so what it said it did is only said. */
+  readonly calls?: number;
+  /** How many of its calls changed something, a turn's or a script's: claimed before they ran, for work that leaves something behind. Its run's record holds each. */
+  readonly changed?: number;
   /** How it ended, and when. */
   readonly ended?: WakeEndContract;
   /** When its clock wake was due, for one that started late, and when its host wasn't running across it. */

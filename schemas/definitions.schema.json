@@ -12506,6 +12506,22 @@
       "additionalProperties": false,
       "description": "One run of the loop: what woke it, when, how it stands or ended.",
       "properties": {
+        "calls": {
+          "description": "How many calls a model's turn made in it, its child runs' among them: none for a run whose model only replied, so what it said it did is only said.",
+          "minimum": 0,
+          "not": {
+            "const": 0
+          },
+          "type": "integer"
+        },
+        "changed": {
+          "description": "How many of its calls changed something, a turn's or a script's: claimed before they ran, for work that leaves something behind. Its run's record holds each.",
+          "minimum": 0,
+          "not": {
+            "const": 0
+          },
+          "type": "integer"
+        },
         "ended": {
           "$ref": "https://schemas.runx.ai/runx/definitions/v1.json#/$defs/WakeEnd",
           "description": "How it ended, and when."

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use runx_contracts::{Actor, JsonObject, JsonValue, ModelCallUsage, ResolutionRequest};
 use serde::{Deserialize, Serialize};
 
-use super::{HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id};
+use super::{
+    CallOutcomeEvent, HoldEvent, RunEvent, RunRecordError, WaitingCallEvent, validate_run_id,
+};
 use crate::kernel::store::{Read, Source, tree_of};
 
 /// The most events one page of the tree takes.
@@ -36,6 +38,13 @@ pub struct RunGlance {
     pub stopped: Option<String>,
     /// When its host closed it where it stood, and who did.
     pub closed: Option<(String, Actor)>,
+    /// How many calls a model's turn made in its tree: none for a run whose
+    /// model only replied.
+    pub calls: u32,
+    /// How many calls in its tree changed something, a turn's or a
+    /// script's: claimed before they ran, for work that leaves something
+    /// behind, and never cancelled since.
+    pub changed: u32,
 }
 
 /// The most characters a run's line holds.
@@ -286,7 +295,20 @@ pub(super) fn fold(read: &Read<'_>, run_id: &str) -> Result<RunGlance, RunRecord
         .iter()
         .map(|(address, (since, _))| (address.clone(), since.clone()))
         .collect();
+    let count = |which: fn(&Made) -> bool| {
+        u32::try_from(folding.made.values().filter(|made| which(made)).count()).unwrap_or(u32::MAX)
+    };
+    glance.calls = count(|made| made.by_turn);
+    glance.changed = count(|made| made.changed);
     Ok(glance)
+}
+
+/// A call of the tree: whether a model's turn made it, and whether it
+/// changed something.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Made {
+    by_turn: bool,
+    changed: bool,
 }
 
 /// A run tree's glance as far as it's folded: the glance, what the fold
@@ -301,166 +323,166 @@ pub(super) struct Folding {
     calls: BTreeMap<(StepAt, u32), String>,
     /// Each request the run asked, by its digest, as the blob that holds it.
     asked: BTreeMap<String, String>,
+    /// Each call the tree made.
+    made: BTreeMap<(StepAt, u32), Made>,
     after: u64,
 }
 
 impl Folding {
     /// Fold on the tree's events committed after the commit it stands at.
+    #[allow(clippy::too_many_lines)]
     fn advance(&mut self, store: &impl Source, run_id: &str) -> Result<(), RunRecordError> {
         let Self {
             glance,
             open,
             calls,
             asked,
+            made,
             after,
         } = self;
-        advance(store, run_id, glance, open, calls, asked, after)
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn advance(
-    store: &impl Source,
-    run_id: &str,
-    glance: &mut RunGlance,
-    open: &mut BTreeMap<String, (String, StepAt)>,
-    calls: &mut BTreeMap<(StepAt, u32), String>,
-    asked: &mut BTreeMap<String, String>,
-    after: &mut u64,
-) -> Result<(), RunRecordError> {
-    loop {
-        let page = store.tree_after::<RunEvent>(run_id, *after, PAGE)?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        *after = last.recorded.sequence;
-        for event in page {
-            let at = event.recorded.committed_at;
-            let run = event.key;
-            match event.recorded.event {
-                RunEvent::Started(started) if started.setup.is_some() => {
-                    open.insert(
-                        super::SETUP_REQUEST_ID.to_owned(),
-                        (at, (run, String::new(), 0)),
-                    );
-                }
-                // Setup completing names no one who answered it, so it ends
-                // its ask but no span the person waited.
-                RunEvent::SetupCompleted(_) => {
-                    open.remove(super::SETUP_REQUEST_ID);
-                }
-                RunEvent::ModelCall(call) => {
-                    glance.model_calls += 1;
-                    if let Some(words) = call.call.text.as_deref().and_then(first_line) {
-                        glance.last_words = Some(words);
+        loop {
+            let page = store.tree_after::<RunEvent>(run_id, *after, PAGE)?;
+            let Some(last) = page.last() else {
+                break;
+            };
+            *after = last.recorded.sequence;
+            for event in page {
+                let at = event.recorded.committed_at;
+                let run = event.key;
+                match event.recorded.event {
+                    RunEvent::Started(started) if started.setup.is_some() => {
+                        open.insert(
+                            super::SETUP_REQUEST_ID.to_owned(),
+                            (at, (run, String::new(), 0)),
+                        );
                     }
-                    if let Some(usage) = call.call.usage {
-                        glance.usage.input_tokens += usage.input_tokens;
-                        glance.usage.output_tokens += usage.output_tokens;
-                        glance.usage.cached_input_tokens += usage.cached_input_tokens;
+                    // Setup completing names no one who answered it, so it ends
+                    // its ask but no span the person waited.
+                    RunEvent::SetupCompleted(_) => {
+                        open.remove(super::SETUP_REQUEST_ID);
                     }
-                }
-                RunEvent::Suspended(suspended) => {
-                    let step = (run, suspended.step_id, suspended.attempt);
-                    let mut held = BTreeMap::new();
-                    calls.retain(|(of, _), _| *of != step);
-                    for ask in asks(suspended.hold) {
-                        let since = open
-                            .get(&ask.address)
-                            .map_or_else(|| at.clone(), |(since, _)| since.clone());
-                        held.insert(ask.address.clone(), (since, step.clone()));
-                        if let Some(index) = ask.call {
-                            calls.insert((step.clone(), index), ask.address);
+                    RunEvent::ModelCall(call) => {
+                        glance.model_calls += 1;
+                        if let Some(words) = call.call.text.as_deref().and_then(first_line) {
+                            glance.last_words = Some(words);
                         }
-                        asked.insert(ask.digest, ask.request);
-                    }
-                    open.retain(|_, (_, of)| *of != step);
-                    open.extend(held);
-                }
-                RunEvent::Call(call) => {
-                    // A call's events are on its step's calls stream: its
-                    // step is its run's, as the step's hold and end name it.
-                    let run = super::calls_run(&run, &call.step_id, call.attempt)
-                        .map_or_else(|| run.clone(), str::to_owned);
-                    let step = (run, call.step_id, call.attempt);
-                    let waits = match WaitingCallEvent::of(call.index, &call.outcome) {
-                        Some(WaitingCallEvent::Request {
-                            request_id,
-                            request,
-                            digest,
-                            ..
-                        }) => Some((request_id, request, digest)),
-                        Some(WaitingCallEvent::Child { .. }) => continue,
-                        None => None,
-                    };
-                    // What the call waited at before is over: it asks
-                    // something else now, or it ended.
-                    let was = match &waits {
-                        Some((address, ..)) => {
-                            calls.insert((step.clone(), call.index), address.clone())
+                        if let Some(usage) = call.call.usage {
+                            glance.usage.input_tokens += usage.input_tokens;
+                            glance.usage.output_tokens += usage.output_tokens;
+                            glance.usage.cached_input_tokens += usage.cached_input_tokens;
                         }
-                        None => calls.remove(&(step.clone(), call.index)),
-                    };
-                    if let Some(was) = was
-                        && waits.as_ref().is_none_or(|(address, ..)| *address != was)
-                    {
-                        open.remove(&was);
                     }
-                    if let Some((address, request, digest)) = waits {
-                        open.entry(address).or_insert((at, step));
-                        asked.insert(digest, request);
+                    RunEvent::Suspended(suspended) => {
+                        let step = (run, suspended.step_id, suspended.attempt);
+                        let mut held = BTreeMap::new();
+                        calls.retain(|(of, _), _| *of != step);
+                        for ask in asks(suspended.hold) {
+                            let since = open
+                                .get(&ask.address)
+                                .map_or_else(|| at.clone(), |(since, _)| since.clone());
+                            held.insert(ask.address.clone(), (since, step.clone()));
+                            if let Some(index) = ask.call {
+                                calls.insert((step.clone(), index), ask.address);
+                            }
+                            asked.insert(ask.digest, ask.request);
+                        }
+                        open.retain(|_, (_, of)| *of != step);
+                        open.extend(held);
                     }
-                }
-                RunEvent::Step(ended) => {
-                    let step = (run, ended.step_id, ended.attempt);
-                    open.retain(|_, (_, of)| *of != step);
-                    calls.retain(|(of, _), _| *of != step);
-                }
-                RunEvent::Answered(answered) => {
-                    let value: JsonValue = store.blob_json(&answered.value)?;
-                    if let Some((since, _)) = open.remove(&answered.request_id)
-                        && answered.by.is_person()
-                    {
-                        glance.waited.push((since, at.clone()));
-                    }
-                    let request = asked
-                        .get(&answered.request_digest)
-                        .map(|blob| store.blob_json(blob))
-                        .transpose()?;
-                    glance.answers.push(GivenAnswer {
-                        at,
-                        by: answered.by,
-                        address: answered.request_id,
-                        said: said(&value),
-                        request_digest: answered.request_digest,
-                        request,
-                        value,
-                    });
-                }
-                RunEvent::Sealed(sealed) => {
-                    open.retain(|_, (_, (of, ..))| *of != run);
-                    calls.retain(|((of, ..), _), _| *of != run);
-                    // How the run itself ended: a child's end is its own.
-                    if run == run_id {
-                        glance.stopped = sealed
-                            .stop
-                            .as_ref()
-                            .and_then(|stop| first_line(&stop.reason));
-                        glance.closed = sealed.closed_by.map(|by| (at, by));
-                        if glance.stopped.is_none()
-                            && let Some(digest) = &sealed.terminal_result
-                            && let super::view::Returned::Whole(result) =
-                                super::view::result_at(store, run_id, digest, RETURNED_MOST)?
+                    RunEvent::Call(call) => {
+                        // A call's events are on its step's calls stream: its
+                        // step is its run's, as the step's hold and end name it.
+                        let run = super::calls_run(&run, &call.step_id, call.attempt)
+                            .map_or_else(|| run.clone(), str::to_owned);
+                        let step = (run, call.step_id, call.attempt);
+                        // A claim for work that leaves something behind changed
+                        // it, unless its host cancelled the call before it acted.
+                        let made = made.entry((step.clone(), call.index)).or_default();
+                        made.by_turn |= call.turn.is_some();
+                        match call.outcome {
+                            CallOutcomeEvent::Claimed { effect: true, .. } => made.changed = true,
+                            CallOutcomeEvent::Cancelled => made.changed = false,
+                            _ => {}
+                        }
+                        let waits = match WaitingCallEvent::of(call.index, &call.outcome) {
+                            Some(WaitingCallEvent::Request {
+                                request_id,
+                                request,
+                                digest,
+                                ..
+                            }) => Some((request_id, request, digest)),
+                            Some(WaitingCallEvent::Child { .. }) => continue,
+                            None => None,
+                        };
+                        // What the call waited at before is over: it asks
+                        // something else now, or it ended.
+                        let was = match &waits {
+                            Some((address, ..)) => {
+                                calls.insert((step.clone(), call.index), address.clone())
+                            }
+                            None => calls.remove(&(step.clone(), call.index)),
+                        };
+                        if let Some(was) = was
+                            && waits.as_ref().is_none_or(|(address, ..)| *address != was)
                         {
-                            glance.returned = first_line(&in_words(&result));
+                            open.remove(&was);
+                        }
+                        if let Some((address, request, digest)) = waits {
+                            open.entry(address).or_insert((at, step));
+                            asked.insert(digest, request);
                         }
                     }
+                    RunEvent::Step(ended) => {
+                        let step = (run, ended.step_id, ended.attempt);
+                        open.retain(|_, (_, of)| *of != step);
+                        calls.retain(|(of, _), _| *of != step);
+                    }
+                    RunEvent::Answered(answered) => {
+                        let value: JsonValue = store.blob_json(&answered.value)?;
+                        if let Some((since, _)) = open.remove(&answered.request_id)
+                            && answered.by.is_person()
+                        {
+                            glance.waited.push((since, at.clone()));
+                        }
+                        let request = asked
+                            .get(&answered.request_digest)
+                            .map(|blob| store.blob_json(blob))
+                            .transpose()?;
+                        glance.answers.push(GivenAnswer {
+                            at,
+                            by: answered.by,
+                            address: answered.request_id,
+                            said: said(&value),
+                            request_digest: answered.request_digest,
+                            request,
+                            value,
+                        });
+                    }
+                    RunEvent::Sealed(sealed) => {
+                        open.retain(|_, (_, (of, ..))| *of != run);
+                        calls.retain(|((of, ..), _), _| *of != run);
+                        // How the run itself ended: a child's end is its own.
+                        if run == run_id {
+                            glance.stopped = sealed
+                                .stop
+                                .as_ref()
+                                .and_then(|stop| first_line(&stop.reason));
+                            glance.closed = sealed.closed_by.map(|by| (at, by));
+                            if glance.stopped.is_none()
+                                && let Some(digest) = &sealed.terminal_result
+                                && let super::view::Returned::Whole(result) =
+                                    super::view::result_at(store, run_id, digest, RETURNED_MOST)?
+                            {
+                                glance.returned = first_line(&in_words(&result));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// A request a hold asks: where, its digest, the blob that holds it, and

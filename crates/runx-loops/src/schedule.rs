@@ -176,6 +176,8 @@ pub(crate) fn lane(
                 calls: glance.model_calls,
                 tokens: glance.usage,
             }),
+            calls: glance.calls,
+            changed: glance.changed,
         });
     }
     answers.sort_by(|left, right| left.at.cmp(&right.at));
