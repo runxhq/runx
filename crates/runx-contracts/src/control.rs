@@ -916,7 +916,7 @@ pub fn connector_manifest() -> String {
     );
     operation(
         "loop.read",
-        "One loop in full: its file, its state, its runs and what they told the person, its inbox, and what it proposes.",
+        "One loop in full: its file, its state, its runs and what they told the person, how far it has answered its inbox, and what it proposes.",
         &json!({
             "type": "object",
             "additionalProperties": false,

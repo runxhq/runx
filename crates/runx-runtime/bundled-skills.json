@@ -2617,9 +2617,9 @@
           "connectors": [
             {
               "connector": "runx",
-              "version": "sha-25b9ac32824a",
-              "manifest_digest": "sha256:351ae47d5d039163c78a1c309c3ee7f0c0720f6c6cbef3cb84c3aee4bb6f080e",
-              "connector_digest": "sha256:b906dc1dc51673b83c1f10131e151c44c9815e642c4a3aaa81d60fd37d34f627",
+              "version": "sha-81e1a0d90098",
+              "manifest_digest": "sha256:b2bd4bc5934715964b47a7420b8429074578210bcbdfacb6f4e6eeca215c3202",
+              "connector_digest": "sha256:5360fd8fb65b0039ef266a207e7e644882e5c968526ce4de789ba5d9a51e49dd",
               "runtime_capability": true,
               "operations": [
                 "connector.connect",
@@ -3675,9 +3675,9 @@
           "connectors": [
             {
               "connector": "runx",
-              "version": "sha-25b9ac32824a",
-              "manifest_digest": "sha256:351ae47d5d039163c78a1c309c3ee7f0c0720f6c6cbef3cb84c3aee4bb6f080e",
-              "connector_digest": "sha256:b906dc1dc51673b83c1f10131e151c44c9815e642c4a3aaa81d60fd37d34f627",
+              "version": "sha-81e1a0d90098",
+              "manifest_digest": "sha256:b2bd4bc5934715964b47a7420b8429074578210bcbdfacb6f4e6eeca215c3202",
+              "connector_digest": "sha256:5360fd8fb65b0039ef266a207e7e644882e5c968526ce4de789ba5d9a51e49dd",
               "runtime_capability": true,
               "operations": [
                 "loop.list",

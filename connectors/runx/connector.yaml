@@ -24,7 +24,7 @@ operations:
     implementation:
       control: {view: loops}
   loop.read:
-    description: "One loop in full: its file, its state, its runs and what they told the person, its inbox, and what it proposes."
+    description: "One loop in full: its file, its state, its runs and what they told the person, how far it has answered its inbox, and what it proposes."
     verb: read
     scopes: [runx.loop.read]
     # Runs in runx itself, so nothing charges for it.
