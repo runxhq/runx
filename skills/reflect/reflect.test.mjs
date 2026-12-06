@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { HISTORIES, HISTORY_ACTS, historiesOf, historyEntry, report, sentOf, windowNotice } from "./reflect.mjs";
+import { HISTORIES, HISTORY_ACTS, historiesOf, historyEntry, report, reviewContext, sentOf, windowNotice } from "./reflect.mjs";
 
 // A send as a sealed run's record holds it: a call to the mail slot's
 // message.send, its recorded output naming the recipient and subject.
@@ -94,4 +94,22 @@ test("a reflection's result lists what it concluded before what it read", async 
   const listed = (method) => new RegExp(`^  ${method}:\\n(?:.*\\n)*?    result_from: \\[(.*)\\]$`, "m").exec(manifest)[1].split(", ");
   assert.equal(listed("reflect")[0], "report");
   assert.deepEqual(listed("review-memory"), ["recommendations", "preview", "review", "recorded"]);
+});
+
+// The audit's R23: a review cited a loop as runx://loops/<name>, which runx
+// serves no view at. Its reference is the address runx serves the loop at.
+test("a review cites each loop at the address runx serves it", async () => {
+  const home = await readFile(new URL("../../crates/runx-loops/src/home.rs", import.meta.url), "utf8");
+  const template = home.match(/uri: "(runx:\/\/loops\/[^"]+)"/)[1];
+  const ctx = {
+    operation: async (name, input) => ({ provider_operation: { name, input } }),
+    read: async (value) => {
+      if (value?.name === "runx/loop.list") return { result: { loops: { workspace: "ws_7f3a", loops: [{ name: "inbox-sweep", state: "on", calls: 3 }] } } };
+      if (value?.name === "runx/loop.read") return { result: { loop: null } };
+      return [];
+    },
+    skill: async () => ({ entries: "entries" }),
+  };
+  const { context } = await reviewContext(ctx);
+  assert.deepEqual(context.loops.map(({ ref }) => ref), [template.replace("{workspace}", "ws_7f3a").replace("{loop}", "inbox-sweep")]);
 });

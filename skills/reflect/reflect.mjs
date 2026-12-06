@@ -803,13 +803,15 @@ export async function reviewContext(ctx) {
       return null;
     }
   };
-  const listed = (await viewed("runx/loop.list", {}))?.loops?.loops ?? [];
+  const listing = (await viewed("runx/loop.list", {}))?.loops;
+  const listed = listing?.loops ?? [];
   const loops = [];
   for (const { name, state, calls, last } of listed) {
     const view = (await viewed("runx/loop.read", { loop: name }))?.loop;
     const file = view?.file;
     loops.push({
-      ref: `runx://loops/${name}`, name, state, calls,
+      // The loop's address as runx serves it, under its workspace.
+      ref: `runx://loops/${listing.workspace}/${name}`, name, state, calls,
       ...(last?.run ? { last_run: last.run, last_outcome: last.ending?.outcome ?? last.ending?.as ?? null } : {}),
       ...(file ? { brief: file.brief, triggers: file.wakes_on ?? [], input_names: Object.keys(file.inputs ?? {}),
         memory_reads: file.reads_memory ?? [], memory_keeps: file.keeps_memory ?? [],
