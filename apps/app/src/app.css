@@ -220,6 +220,7 @@ button.conn-row:disabled { cursor: default; opacity: 1; }
 .side nav a i.you, .lw i.you, .levels button > i.you { background: var(--orange); color: var(--on-orange); padding: 1px 6px; border-radius: 5px; font: 600 11px var(--mono); }
 .sloops i.you { font: 600 11px var(--mono); color: var(--orange-ink); }
 .sws { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px 8px 4px; border: 0; background: none; color: var(--mut); font: 500 11px var(--sans); cursor: pointer; }
+.sws span { min-width: 0; overflow-wrap: anywhere; text-align: start; }
 .sws:hover { color: var(--text); }
 .sws em { font: 500 11px var(--mono); font-style: normal; }
 .sl { display: flex; align-items: center; justify-content: space-between; padding: 18px 8px 6px; color: var(--mut); font-size: 11.5px; font-weight: 500; }
@@ -229,7 +230,7 @@ button.conn-row:disabled { cursor: default; opacity: 1; }
 /* Light or dark: a small moon, an outline by day and filled by night. */
 .shead button { padding: 4.5px; }
 .shead button .ic { width: 13px; height: 13px; fill: light-dark(transparent, currentColor); }
-.sloops { flex: 1; min-height: 0; overflow: auto; display: grid; gap: 1px; align-content: start; }
+.sloops { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; align-content: start; }
 .sloops a { display: flex; align-items: center; gap: 14px; height: 28px; padding: 0 8px 0 13px; border-radius: 7px; color: var(--sec); }
 .sloops a:hover, .sloops a.on { background: color-mix(in oklch, var(--text) 5%, transparent); color: var(--text); }
 .sloops a span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
