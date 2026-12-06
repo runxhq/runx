@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { acquire, check } from "./outreach.mjs";
 
 function capturedPage(url, extracted) {
   return {
     skill: async () => ({ provider_operation: "page" }),
-    read: async () => ({ result: { final_url: url, status: 200, extracted, content_digest: `sha256:${"a".repeat(64)}` } }),
+    read: async () => ({ result: {
+      final_url: url, status: 200, extracted,
+      content_digest: `sha256:${createHash("sha256").update(JSON.stringify(extracted)).digest("hex")}`,
+    } }),
   };
 }
 
@@ -50,6 +54,20 @@ test("a concrete client service stays visible when nearby evidence windows overl
   });
 
   assert(pages[0].excerpts.some(excerpt => excerpt.includes(work)));
+});
+
+test("keeps short source pages intact and locates titles outside ASCII", async () => {
+  const domain = "example.com";
+  const url = `https://${domain}/about`;
+  const input = { domain, roles: ["Éditrice"], known_pages: [url], company_type: "any" };
+  const opening = "Projects and services. ".repeat(38);
+  const shortPage = `${opening} Aïcha Ndiaye manages our publishing department.`;
+  const short = await acquire(capturedPage(url, shortPage), input);
+  assert.deepEqual(short.pages[0].excerpts, [shortPage]);
+
+  const rolePassage = "Aïcha Ndiaye, Éditrice, leads the publishing department.";
+  const long = await acquire(capturedPage(url, `${opening.repeat(3)} ${rolePassage}`), input);
+  assert(long.pages[0].excerpts.some(excerpt => excerpt.includes(rolePassage)));
 });
 
 test("a linked work page can complete first-party research before a paid search", async () => {
@@ -134,4 +152,27 @@ test("an open role search only retains named people with an exact current title 
 
   assert.deepEqual(research.people.map(({ name, role }) => [name, role]), [["Kai Patel", "Managing Partner"]]);
   assert.equal(research.candidates_rejected, 2);
+});
+
+test("reads an approved biography before generic company links", async () => {
+  const domain = "example.com";
+  const site = `https://${domain}/`;
+  const profile = `${site}about-nora-reed`;
+  const scheduled = [];
+  const ctx = {
+    async skill(ref, { url, extract }) {
+      assert.equal(ref, "../web-fetch#web-fetch");
+      scheduled.push([url, extract]);
+      const text = url === profile ? "Nora Reed is our Founder." :
+        "We are an independent marketing agency. We design websites for our clients.";
+      const extracted = extract === "links" ? [{url: profile, text: "About"}] : text;
+      return { provider_operation: await capturedPage(url, extracted).read() };
+    },
+    read: async operation => operation,
+  };
+  const report = await acquire(ctx, {
+    domain, roles: ["Founder"], known_pages: [profile], company_type: "agency", page_strategy: "site_first",
+  });
+  assert.deepEqual(scheduled, [[profile, "text"], [site, "text"], [site, "links"]]);
+  assert.equal(report.has_pages, true);
 });

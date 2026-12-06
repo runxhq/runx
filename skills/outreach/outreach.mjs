@@ -67,8 +67,8 @@ async function capture(ctx, url, domain, extract) {
   }
 }
 
-function evidenceExcerpts(text, markers, limit = maxEvidenceChars) {
-  if (text.length <= limit) return [text];
+function evidenceRanges(text, markers, limit = maxEvidenceChars) {
+  if (text.length <= limit) return [{ start: 0, end: text.length }];
   const ranges = [];
   for (const match of text.matchAll(markers)) {
     const start = Math.max(0, match.index - 150);
@@ -81,13 +81,22 @@ function evidenceExcerpts(text, markers, limit = maxEvidenceChars) {
     }
     if (ranges.length >= 6) break;
   }
-  if (!ranges.length) return [text.slice(0, limit)];
   let remaining = limit;
   return ranges.map(({ start, end }) => {
-    const excerpt = text.slice(start, Math.min(end, start + remaining));
-    remaining -= excerpt.length;
-    return excerpt;
-  }).filter(Boolean);
+    const stop = Math.min(end, start + remaining);
+    remaining -= stop - start;
+    return { start, end: stop };
+  }).filter(({ start, end }) => end > start);
+}
+
+function compactEvidence(text, ranges) {
+  const merged = [];
+  for (const range of ranges.sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const last = merged.at(-1);
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push(range);
+  }
+  return merged.map(({ start, end }) => text.slice(start, end));
 }
 
 function path(url) {
@@ -100,13 +109,19 @@ function companyUrls(urls, domain) {
     .filter(url => !shopPage.test(path(url))))];
 }
 
+function titlePatterns(role) {
+  const title = role.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return [
+    `(?<![\\p{L}\\p{N}])${title}(?![\\p{L}\\p{N}])`,
+    rolePhrases.get(role.toLowerCase())?.source
+  ].filter(Boolean);
+}
+
 function hasResearchClues(pages, roles, companyType) {
   const excerpts = pages.flatMap(page => page.excerpts);
   const hasRole = (roles.length ? roles : leadershipTitles).some(role => {
     const title = role.toLowerCase();
-    const label = `\\b${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`;
-    const phrase = rolePhrases.get(title)?.source;
-    const roleMarker = new RegExp(phrase ? `${label}|${phrase}` : label, "giu");
+    const roleMarker = new RegExp(titlePatterns(role).join("|"), "giu");
     const nameBefore = new RegExp(`(${personName})(?:[, :–—-]+|\\s+is\\s+(?:our\\s+|the\\s+)?)$`, "iu");
     const nameAfter = new RegExp(`^(?:[, :]+)(${personName})`, "iu");
     const nameAfterPhrase = new RegExp(`^\\s+(${personName})`, "iu");
@@ -136,6 +151,8 @@ export async function acquire(ctx, { domain, roles, known_pages, company_type, p
   const root = `https://${domain}/`;
   const known = companyUrls(known_pages ?? [], domain);
   const agency = company_type === "agency";
+  const requestedMarkers = roles.flatMap(titlePatterns);
+  const markers = requestedMarkers.length ? new RegExp(requestedMarkers.join("|"), "giu") : roleEvidence;
   let failures = 0;
   let search_cost_usd = null;
   const pages = [];
@@ -173,24 +190,29 @@ export async function acquire(ctx, { domain, roles, known_pages, company_type, p
         failures += 1;
         continue;
       }
-      if (pages.some(({ url }) => url === page.final_url)) continue;
-      const excerpts = [page.extracted.slice(0, 700), ...evidenceExcerpts(page.extracted, roleEvidence)];
+      if (pages.some(({ url, digest }) => url === page.final_url || digest === page.content_digest)) continue;
+      const text = page.extracted;
+      const preferred = evidenceRanges(text, markers);
+      const roleContext = preferred.length || markers === roleEvidence ? preferred : evidenceRanges(text, roleEvidence);
+      const opening = roleContext.length ? 700 : maxEvidenceChars;
+      const ranges = [{ start: 0, end: Math.min(opening, text.length) }, ...roleContext];
       if (agency) {
-        excerpts.push(...evidenceExcerpts(page.extracted, agencyIdentity, maxEvidenceChars / 2));
-        excerpts.push(...evidenceExcerpts(page.extracted, clientWork, maxEvidenceChars / 2));
+        ranges.push(...evidenceRanges(text, agencyIdentity, maxEvidenceChars / 2));
+        ranges.push(...evidenceRanges(text, clientWork, maxEvidenceChars / 2));
       }
-      const unique = [...new Set(excerpts)].filter(Boolean);
       pages.push({ url: page.final_url, digest: page.content_digest,
-        excerpts: unique.filter(excerpt => !unique.some(other => other.length > excerpt.length && other.includes(excerpt))) });
+        excerpts: compactEvidence(text, ranges) });
     }
   }
 
   if (page_strategy === "site_first") {
+    const knownPage = known.find(url => rolePage.test(path(url))) ??
+      known.find(url => path(url) && path(url) !== "/" && !workPage.test(path(url)));
+    if (knownPage) await readPages([knownPage, root], 2);
     const direct = await directPages();
     const siteUrls = [...known, ...direct];
     const firstRolePage = siteUrls.find(url => rolePage.test(path(url)));
-    const firstKnownPage = known.find(url => path(url) !== "" && path(url) !== "/");
-    await readPages([root, firstRolePage ?? firstKnownPage ?? direct[0]].filter(Boolean), 2);
+    if (!knownPage) await readPages([root, firstRolePage ?? direct[0]].filter(Boolean), 2);
     const siteWork = agency && siteUrls.find(url => !attempted.has(url) && workPage.test(path(url)));
     if (siteWork && !hasResearchClues(pages, roles, company_type)) await readPages([siteWork], 3);
     const found = hasResearchClues(pages, roles, company_type) ? [] : await searchPages();
@@ -204,10 +226,10 @@ export async function acquire(ctx, { domain, roles, known_pages, company_type, p
     const work = agency && found.find(url => workPage.test(path(url)));
     await readPages(agency && found.length ? [root, work, ...urls].filter(Boolean) : urls);
   }
-  return { pages, failures, search_cost_usd };
+  return { pages, failures, search_cost_usd, has_pages: pages.length > 0 };
 }
 
-export function check(_ctx, { domain, roles, pages, failures, candidates, company_type, agency_services = [], search_cost_usd = null }) {
+export function check(_ctx, { domain, roles, pages, failures, candidates = [], company_type, agency_services = [], search_cost_usd = null }) {
   const accepted = [];
   const requested = new Set(roles.map(role => role.toLowerCase()));
   let partialIdentity = false;
@@ -240,9 +262,11 @@ export function check(_ctx, { domain, roles, pages, failures, candidates, compan
     if (actor) claim.actor = actor;
     return [type, claim];
   }));
+  const outcome = pages.length === 0 ? "source_unavailable" :
+    accepted.length ? "supported_people" : failures || partialIdentity ? "incomplete" : "no_supported_person";
   return { search_cost_usd, research: {
     domain,
-    outcome: accepted.length ? "supported_people" : failures || partialIdentity ? "incomplete" : "no_supported_person",
+    outcome,
     pages_read: pages.length,
     candidates_rejected: candidates.length - accepted.length,
     people: accepted,
