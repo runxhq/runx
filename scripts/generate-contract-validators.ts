@@ -7,12 +7,21 @@ import standaloneCode from "ajv/dist/standalone/index.js";
 const workspaceRoot = process.cwd();
 const check = process.argv.includes("--check");
 
+// Each contract a Cloudflare Worker may check inside a request. Workers refuse to compile code
+// from strings there, so these ship compiled: the x402 contracts a merchant's 402, payment and
+// settled answer pass through, and the paid-skill listing.
 const targets = [
-  {
-    schema: "paid-skill-listing.schema.json",
-    output: "packages/contracts/src/generated/paid-skill-listing-validator.ts",
-  },
-] as const;
+  "paid-skill-listing",
+  "runx-x402-purchase-extension-v1",
+  "x402-v2-payment-payload",
+  "x402-v2-payment-required",
+  "x402-v2-payment-requirements",
+  "x402-v2-resource-info",
+  "x402-v2-settle-response",
+].map((name) => ({
+  schema: `${name}.schema.json`,
+  output: `packages/contracts/src/generated/${name}-validator.ts`,
+}));
 
 // A published schema refers to the definitions it shares with the rest of
 // the set, so each validator compiles against the whole published set.

@@ -1,4 +1,12 @@
-import { generatedSchema, validateContractSchema } from "../internal.js";
+import { generatedSchema, validatePrecompiledContract } from "../internal.js";
+// Compiled when the package is built, never at runtime: Cloudflare Workers refuse to compile code
+// inside a request, and a merchant checks these there.
+import validateRunxX402PurchaseExtensionInfo from "../generated/runx-x402-purchase-extension-v1-validator.js";
+import validateX402PaymentPayload from "../generated/x402-v2-payment-payload-validator.js";
+import validateX402PaymentRequired from "../generated/x402-v2-payment-required-validator.js";
+import validateX402PaymentRequirements from "../generated/x402-v2-payment-requirements-validator.js";
+import validateX402ResourceInfo from "../generated/x402-v2-resource-info-validator.js";
+import validateX402SettleResponse from "../generated/x402-v2-settle-response-validator.js";
 import type {
   RunxX402PurchaseExtensionInfoContract,
   X402PaymentPayloadContract,
@@ -46,31 +54,31 @@ export const runxX402PurchaseExtensionInfoV1Schema =
   generatedSchema<RunxX402PurchaseExtensionInfoContract>("runx-x402-purchase-extension-v1.schema.json");
 
 export function validateX402ResourceInfoContract(value: unknown, label = "x402.resource") {
-  return validateContractSchema(x402ResourceInfoV2Schema, value, label);
+  return validatePrecompiledContract(x402ResourceInfoV2Schema, value, label, validateX402ResourceInfo);
 }
 
 export function validateX402PaymentRequirementsContract(
   value: unknown,
   label = "x402.paymentRequirements",
 ) {
-  return validateContractSchema(x402PaymentRequirementsV2Schema, value, label);
+  return validatePrecompiledContract(x402PaymentRequirementsV2Schema, value, label, validateX402PaymentRequirements);
 }
 
 export function validateX402PaymentRequiredContract(value: unknown, label = "x402.paymentRequired") {
-  return validateContractSchema(x402PaymentRequiredV2Schema, value, label);
+  return validatePrecompiledContract(x402PaymentRequiredV2Schema, value, label, validateX402PaymentRequired);
 }
 
 export function validateX402PaymentPayloadContract(value: unknown, label = "x402.paymentPayload") {
-  return validateContractSchema(x402PaymentPayloadV2Schema, value, label);
+  return validatePrecompiledContract(x402PaymentPayloadV2Schema, value, label, validateX402PaymentPayload);
 }
 
 export function validateX402SettleResponseContract(value: unknown, label = "x402.settleResponse") {
-  return validateContractSchema(x402SettleResponseV2Schema, value, label);
+  return validatePrecompiledContract(x402SettleResponseV2Schema, value, label, validateX402SettleResponse);
 }
 
 export function validateRunxX402PurchaseExtensionInfoContract(
   value: unknown,
   label = "runx.purchase.info",
 ) {
-  return validateContractSchema(runxX402PurchaseExtensionInfoV1Schema, value, label);
+  return validatePrecompiledContract(runxX402PurchaseExtensionInfoV1Schema, value, label, validateRunxX402PurchaseExtensionInfo);
 }
