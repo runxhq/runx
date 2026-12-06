@@ -129,7 +129,8 @@ methods:
         script: {module: outreach.mjs, export: acquire}
         calls:
           skills: [../web-fetch#web-fetch, ../web-search#search]
-        max_calls: 6
+        # Five captures may each need an artifact read, plus one search.
+        max_calls: 11
         inputs:
           domain: $input.domain
           roles: $input.roles
