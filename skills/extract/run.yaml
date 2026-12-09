@@ -67,6 +67,7 @@ methods:
         encoding: utf8_text
     - id: extract
       agent: extract-to-schema
+      context: {inherit: false}
       inputs:
         content: $input.content
         source_id: $input.source_id

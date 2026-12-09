@@ -180,8 +180,10 @@ steps:
   the events that woke it, or context a script passed to its call.
 - Set `context.inherit: true` to continue the caller's conversation with
   both current context and history. Set `context.inherit: false` to give a
-  turn only its explicitly selected material. A turn acting for one person
-  can use this when the run handles a batch for several people.
+  turn only its explicitly selected material. Auto-discovered project
+  conventions and instructions are omitted in that case. A turn acting
+  for one person can use this when the run handles a batch for several
+  people.
   `requires: [fresh_context]` separately asks the host to start a fresh
   conversation from the supplied turn.
 - A turn is given only what is its business. Its task says what it uses of

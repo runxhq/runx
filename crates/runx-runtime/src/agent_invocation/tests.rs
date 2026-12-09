@@ -538,6 +538,76 @@ fn an_act_carries_the_projects_conventions_and_never_its_memory()
 }
 
 #[test]
+fn isolated_turns_skip_project_profiles_and_keep_explicit_voice()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::execution::engine::turn::projection::brief::{Shape, brief};
+
+    let workspace = tempfile::tempdir()?;
+    fs::write(
+        workspace.path().join("CONVENTIONS.md"),
+        "Repository conventions.",
+    )?;
+    fs::write(
+        workspace.path().join("AGENTS.md"),
+        "Repository instructions.",
+    )?;
+    fs::write(
+        workspace.path().join("VOICE.md"),
+        "Use the requested voice.",
+    )?;
+    let skill = temp_skill("Use only the declared evidence.")?;
+    let mut request = invocation(skill.path().to_path_buf(), Some(outputs()));
+    request.inputs.insert(
+        "observed_outcome".to_owned(),
+        JsonValue::String("55 of 1403 workspaces".to_owned()),
+    );
+    request.env.insert(
+        "RUNX_CWD".to_owned(),
+        workspace.path().to_string_lossy().into_owned(),
+    );
+    let Executable::Agent(ref mut agent) = request.executable else {
+        return Err("expected an agent invocation".into());
+    };
+    agent.context_inherit = Some(false);
+    agent.context_voice = true;
+
+    let invocation =
+        build_turn_invocation(&request, &package_of(&request)?, None, "agent".to_owned())?;
+    assert!(invocation.envelope.context.is_none());
+    assert!(
+        invocation
+            .envelope
+            .instructions
+            .contains("Use only the declared evidence.")
+    );
+    assert_eq!(
+        invocation
+            .envelope
+            .voice_profile
+            .as_ref()
+            .map(|voice| voice.content.as_str()),
+        Some("Use the requested voice."),
+    );
+    let rendered = brief(
+        &invocation.task,
+        &invocation.envelope,
+        (&[], &[]),
+        &mut Default::default(),
+        Shape {
+            can_read: true,
+            rounds: None,
+            by_tool: true,
+            reaches_memory: false,
+            now: None,
+        },
+    )?;
+    assert!(rendered.opening.contains("55 of 1403 workspaces"));
+    assert!(rendered.opening.contains("Use the requested voice."));
+    assert!(!rendered.opening.contains("<project "));
+    Ok(())
+}
+
+#[test]
 fn the_act_carries_the_projects_instructions_from_the_repository_root_down()
 -> Result<(), Box<dyn std::error::Error>> {
     let repository = tempfile::tempdir()?;
