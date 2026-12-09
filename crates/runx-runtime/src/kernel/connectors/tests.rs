@@ -545,6 +545,7 @@ fn a_connector_that_cannot_be_read_fails_only_what_reaches_it() {
             if path.ends_with("later/connector.yaml")
     ));
     assert!(scope.credential_variables().is_err());
+    assert!(scope.credential_prefixes().is_err());
 }
 
 /// A manifest whose YAML this runtime cannot parse, a leaf's or a surface's,
