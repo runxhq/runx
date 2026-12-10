@@ -759,7 +759,7 @@ fn acknowledgement(write_result: JsonValue) -> Acknowledgement {
 /// field it states with another value contradicts the call, whatever else
 /// can't be compared.
 /// `withheld` is the result paths the call marks never to persist.
-fn verify(
+pub(crate) fn verify(
     matches: &[ReadbackMatch],
     arguments: &JsonValue,
     withheld: &[Vec<String>],

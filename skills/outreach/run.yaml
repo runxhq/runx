@@ -123,7 +123,7 @@ methods:
         description: The business relevance to check from public information.
         minLength: 1
         maxLength: 1200
-    result_from: [check]
+    result_from: [check, check-empty]
     steps:
       - id: read
         script: {module: outreach.mjs, export: acquire}
@@ -141,7 +141,9 @@ methods:
           pages: {type: array, items: {type: object}}
           failures: {type: integer}
           search_cost_usd: {type: [number, 'null']}
+          has_pages: {type: boolean}
       - id: extract
+        when: {value: $steps.read.has_pages, equals: true}
         agent: extract-people
         inputs:
           company: $input.domain
@@ -187,6 +189,7 @@ methods:
                     page_number: {type: integer, minimum: 1, maximum: 4}
                     actor: {type: string, minLength: 1, maxLength: 200}
       - id: check
+        when: {value: $steps.read.has_pages, equals: true}
         script: {module: outreach.mjs, export: check}
         max_calls: 1
         effects: none
@@ -198,6 +201,21 @@ methods:
           candidates: $steps.extract.candidates
           company_type: $input.company_type
           agency_services: $steps.extract.agency_services
+          search_cost_usd: $steps.read.search_cost_usd
+        outputs:
+          research: {type: object}
+          search_cost_usd: {type: [number, 'null']}
+      - id: check-empty
+        when: {value: $steps.read.has_pages, equals: false}
+        script: {module: outreach.mjs, export: check}
+        max_calls: 1
+        effects: none
+        inputs:
+          domain: $input.domain
+          roles: $input.roles
+          pages: $steps.read.pages
+          failures: $steps.read.failures
+          company_type: $input.company_type
           search_cost_usd: $steps.read.search_cost_usd
         outputs:
           research: {type: object}

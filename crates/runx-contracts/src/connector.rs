@@ -754,13 +754,17 @@ impl ConnectorOperation {
     /// sent with, so a lost acknowledgement is read back by key.
     #[must_use]
     pub fn finds_by_key(&self) -> bool {
-        matches!(
-            &self.implementation,
-            Some(Implementation::Process(ProcessImplementation {
-                readback: Some(ProcessReadback { by_key: true, .. }),
-                ..
-            }))
-        )
+        match &self.implementation {
+            Some(Implementation::Process(process)) => process
+                .readback
+                .as_ref()
+                .is_some_and(|readback| readback.by_key),
+            Some(Implementation::Http(http)) => http
+                .readbacks
+                .first()
+                .is_some_and(|readback| readback.by_key),
+            _ => false,
+        }
     }
 
     #[must_use]
@@ -1445,6 +1449,11 @@ pub enum HttpPageCursorLocation {
 #[serde(deny_unknown_fields)]
 pub struct HttpReadback {
     pub request: HttpRequest,
+    /// The first readback can recover a write without its acknowledgement.
+    /// Its GET addresses the write using the original call's arguments and
+    /// returns the acknowledgement or HTTP 404 if it hasn't been recorded.
+    #[serde(default, skip_serializing_if = "crate::schema::is_default")]
+    pub by_key: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matches: Vec<ReadbackMatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

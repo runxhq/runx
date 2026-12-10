@@ -2154,6 +2154,33 @@ fn validate_http(
     // A repeated write is read back once per item, so only its readbacks may
     // bind the item; a precondition runs once, before any item is sent.
     let repeats = !read && http.requests.iter().any(|request| request.each.is_some());
+    if http.preconditions.iter().any(|check| check.by_key) {
+        errors.push(
+            &format!("{field}.preconditions"),
+            "only a readback can find a write by its key",
+        );
+    }
+    for (index, readback) in http
+        .readbacks
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.by_key)
+    {
+        if index != 0
+            || read
+            || repeats
+            || readback.expected_status.is_some()
+            || !readback.request.responses().is_empty()
+            || readback.matches.is_empty()
+            || readback
+                .matches
+                .iter()
+                .any(|binding| !matches!(binding.expected, ReadbackExpected::Argument { .. }))
+        {
+            errors.push(&format!("{field}.readbacks"),
+                "by_key requires the first readback of a single write to match original arguments without an acknowledgement");
+        }
+    }
     let item_bound = |readback: &HttpReadback| {
         binds_item(&readback.request)
             || readback
