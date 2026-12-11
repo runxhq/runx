@@ -28,9 +28,9 @@ const MANIFEST_FIELDS: &[&str] = &[
     "methods",
 ];
 
-/// The runx release whose format this parser reads. A package naming a newer
-/// `minimum_runx` is refused by name, before anything else of it is read.
-pub const RUNX_VERSION: &str = "0.12.0";
+/// The Runx release version used for skill admission. The CLI release stamp
+/// keeps it aligned with the runtime, including fixes shipped in patches.
+pub const RUNX_VERSION: &str = "0.12.2";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RawMethodManifestIr {
@@ -327,7 +327,14 @@ fn validate_minimum_runx(value: Option<&JsonValue>) -> Result<String, Validation
             "minimum_runx {minimum:?} names a runx release as <major>.<minor>.<patch>."
         )));
     };
-    if version(RUNX_VERSION).is_some_and(|this| needed > this) {
+    let release = RUNX_VERSION.split('+').next().unwrap_or_default();
+    let (number, prerelease) = release
+        .split_once('-')
+        .map_or((release, false), |(number, _)| (number, true));
+    let Some(this) = version(number) else {
+        return Err(FIELDS.validation_error(format!("invalid runx version {RUNX_VERSION:?}.")));
+    };
+    if needed > this || (needed == this && prerelease) {
         return Err(FIELDS.validation_error(format!(
             "this package needs runx {minimum} or newer, and this is runx {RUNX_VERSION}: upgrade runx to run it."
         )));

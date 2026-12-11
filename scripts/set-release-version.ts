@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 
 // Single source of truth for the runx CLI release version across every CLI
 // channel. A cli-vX.Y.Z tag is the CLI distribution version only. It stamps the
-// npm selector/native packages, the `runx-cli` crate, and the runtime's
-// closure release identity so both displayed and bound versions stay
-// truthful, and regenerates the API surface, which names each package's
-// version. Internal library crate versions remain independent and unpublished.
+// npm selector/native packages, the `runx-cli` crate, the runtime's closure
+// identity and the parser's skill admission version. It regenerates the API
+// surface that lists package versions. Internal library crate versions remain
+// independent and unpublished.
 
 const workspaceRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
@@ -27,6 +27,7 @@ const packageJsonPath = path.join(workspaceRoot, "packages", "cli", "package.jso
 const cargoLockPath = path.join(workspaceRoot, "crates", "Cargo.lock");
 const cargoCliPackagePath = path.join(workspaceRoot, "crates", "runx-cli", "Cargo.toml");
 const runtimeSourcePath = path.join(workspaceRoot, "crates", "runx-runtime", "src", "lib.rs");
+const parserSourcePath = path.join(workspaceRoot, "crates", "runx-parser", "src", "manifest.rs");
 const topologyPath = path.join(workspaceRoot, "packages", "cli", "native", "supported-platforms.json");
 const apiSurfacePath = path.join(workspaceRoot, "docs", "api-surface.md");
 const options = parseArgs(process.argv.slice(2));
@@ -35,6 +36,7 @@ const findings: Finding[] = [];
 stampPackageJson(packageJsonPath, options, findings);
 stampCargoPackage(cargoCliPackagePath, options, findings);
 stampRustConstant(runtimeSourcePath, "RUNX_VERSION", options, findings);
+stampRustConstant(parserSourcePath, "RUNX_VERSION", options, findings);
 stampCargoLock(cargoLockPath, ["runx-cli"], options, findings);
 if (findings.length === 0) {
   stampApiSurface(options, findings);
@@ -51,6 +53,7 @@ emit({
     relative(packageJsonPath),
     relative(cargoCliPackagePath),
     relative(runtimeSourcePath),
+    relative(parserSourcePath),
     relative(cargoLockPath),
     relative(apiSurfacePath),
   ],

@@ -147,15 +147,20 @@ methods:
 #[test]
 fn a_package_needing_a_newer_runx_is_refused_by_that_runx_before_its_steps_are_read()
 -> Result<(), String> {
-    let mut parts = RUNX_VERSION.split('.').map(|part| part.parse::<u64>());
-    let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(_)), None) =
+    let core = RUNX_VERSION.split(['-', '+']).next().unwrap_or_default();
+    let prerelease = RUNX_VERSION
+        .split('+')
+        .next()
+        .is_some_and(|v| v.contains('-'));
+    let mut parts = core.split('.').map(|part| part.parse::<u64>());
+    let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(format!(
             "RUNX_VERSION {RUNX_VERSION} is <major>.<minor>.<patch>"
         ));
     };
-    let newer = format!("{major}.{}.0", minor + 1);
+    let newer = format!("{major}.{minor}.{}", patch + 1);
     // Everything after `minimum_runx` is in a format this runx can't read: a
     // key it doesn't know and a step kind it doesn't have.
     let future = |minimum: &str| {
@@ -165,20 +170,25 @@ fn a_package_needing_a_newer_runx_is_refused_by_that_runx_before_its_steps_are_r
         .map_err(|error| error.to_string())
     };
 
-    let refused = validation_rejection(validate_method_manifest("future", future(&newer)?))?;
-    assert_eq!(
-        refused,
-        ValidationError::InvalidField {
-            field: "run.yaml".to_owned(),
-            message: format!(
-                "this package needs runx {newer} or newer, and this is runx {RUNX_VERSION}: upgrade runx to run it."
-            ),
-        }
-    );
+    for minimum in [newer.as_str()]
+        .into_iter()
+        .chain(prerelease.then_some(core))
+    {
+        let refused = validation_rejection(validate_method_manifest("future", future(minimum)?))?;
+        assert_eq!(
+            refused,
+            ValidationError::InvalidField {
+                field: "run.yaml".to_owned(),
+                message: format!(
+                    "this package needs runx {minimum} or newer, and this is runx {RUNX_VERSION}: upgrade runx to run it."
+                ),
+            }
+        );
+    }
 
-    // At this runx's own version, the same package reaches its keys, and is
-    // refused for one of them instead.
-    let read = validation_rejection(validate_method_manifest("future", future(RUNX_VERSION)?))?;
+    // A supported minimum reaches the rest of the profile's validation.
+    let supported = if prerelease { "0.0.0" } else { core };
+    let read = validation_rejection(validate_method_manifest("future", future(supported)?))?;
     assert!(!read.to_string().contains("upgrade runx"), "{read}");
     Ok(())
 }
