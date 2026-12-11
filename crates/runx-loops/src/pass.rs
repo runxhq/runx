@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome};
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
-use runx_runtime::registry::resolve::resolve_skill_path;
+use runx_runtime::registry::resolve::resolve_skill_method_path;
 use runx_runtime::run_record::{RunJudged, RunStanding, RunWaits};
 use runx_runtime::{At, Read};
 use runx_runtime::{HostEvents, HostName, RunAuthority};
@@ -1481,8 +1481,7 @@ impl Loops {
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
     /// the owner its streams are kept under.
     pub(crate) fn bind(&self, calls: &Calls) -> Result<Bound, String> {
-        let skill_path =
-            resolve_skill_path(std::path::Path::new(&calls.skill), &self.cwd, &self.env)?;
+        let skill_path = self.package_path(calls)?;
         let owner = runx_runtime::stream_owner(&self.env, &skill_path)?;
         Ok(Bound {
             skill_path,
@@ -2314,7 +2313,12 @@ impl Loops {
     /// The package a loop's `calls` names, for what reads only it, such as
     /// one of its methods: who owns its streams isn't asked.
     pub(crate) fn package_path(&self, calls: &Calls) -> Result<PathBuf, String> {
-        resolve_skill_path(std::path::Path::new(&calls.skill), &self.cwd, &self.env)
+        resolve_skill_method_path(
+            std::path::Path::new(&calls.skill),
+            &calls.method,
+            &self.cwd,
+            &self.env,
+        )
     }
 }
 

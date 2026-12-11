@@ -10,7 +10,7 @@ use crate::registry::{
     InstallCandidate, InstallError, InstallLocalSkillOptions, UnreadVersion, parse_registry_ref,
     split_skill_id,
 };
-use crate::skill_package::Fixtures;
+use crate::skill_package::{Fixtures, RegistryReferenceScope, unheld_registry_refs_in_scope};
 
 #[derive(Clone, Copy)]
 pub struct SkillResolverOptions<'a> {
@@ -126,6 +126,20 @@ pub fn resolve_skill_ref_details(
     find_skill_ref(skill_ref, cwd, options)?.ok_or_else(|| unresolved(skill_ref, cwd, options.env))
 }
 
+/// Resolve the package and hydrate only the method that will run.
+///
+/// # Errors
+/// A package or a dependency in the selected method's closure could not resolve.
+pub fn resolve_skill_method_details(
+    skill_ref: &Path,
+    method: Option<&str>,
+    cwd: &Path,
+    options: SkillResolverOptions<'_>,
+) -> Result<ResolvedSkillRef, String> {
+    find_skill_ref_in_scope(skill_ref, cwd, options, RegistryReferenceScope::Run(method))?
+        .ok_or_else(|| unresolved(skill_ref, cwd, options.env))
+}
+
 /// The package `skill_ref` names, as [`resolve_skill_ref_details`] resolves
 /// it, or None where it is a bare name nothing goes by: no skill the
 /// workspace holds, none runx bundles, and no root name of the registry's.
@@ -140,10 +154,38 @@ pub fn find_skill_ref(
     cwd: &Path,
     options: SkillResolverOptions<'_>,
 ) -> Result<Option<ResolvedSkillRef>, String> {
+    find_skill_ref_in_scope(
+        skill_ref,
+        cwd,
+        options,
+        RegistryReferenceScope::Package(Fixtures::Walked),
+    )
+}
+
+pub(crate) fn find_load_skill_ref(
+    skill_ref: &Path,
+    method: Option<&str>,
+    cwd: &Path,
+    options: SkillResolverOptions<'_>,
+) -> Result<Option<ResolvedSkillRef>, String> {
+    find_skill_ref_in_scope(
+        skill_ref,
+        cwd,
+        options,
+        RegistryReferenceScope::Load(method),
+    )
+}
+
+fn find_skill_ref_in_scope(
+    skill_ref: &Path,
+    cwd: &Path,
+    options: SkillResolverOptions<'_>,
+    scope: RegistryReferenceScope<'_>,
+) -> Result<Option<ResolvedSkillRef>, String> {
     let Some(resolved) = resolve_skill_ref(skill_ref, cwd, options, false)? else {
         return Ok(None);
     };
-    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options, Fixtures::Walked)?;
+    fetch_unheld_registry_refs(&resolved.runnable_path, cwd, options, scope)?;
     Ok(Some(resolved))
 }
 
@@ -158,12 +200,45 @@ pub fn resolve_skill_path(
     cwd: &Path,
     env: &BTreeMap<String, String>,
 ) -> Result<PathBuf, String> {
+    resolve_project_skill_path(
+        skill_ref,
+        cwd,
+        env,
+        RegistryReferenceScope::Package(Fixtures::Passed),
+    )
+}
+
+/// Resolve a workspace invocation using the installed pin and the method's
+/// dependencies.
+///
+/// # Errors
+/// A package or a dependency in the selected method's closure could not resolve.
+pub fn resolve_skill_method_path(
+    skill_ref: &Path,
+    method: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
+    resolve_project_skill_path(
+        skill_ref,
+        cwd,
+        env,
+        RegistryReferenceScope::Run(Some(method)),
+    )
+}
+
+fn resolve_project_skill_path(
+    skill_ref: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    scope: RegistryReferenceScope<'_>,
+) -> Result<PathBuf, String> {
     let options = command_options(env);
     let path = resolve_skill_ref(skill_ref, cwd, options, true)?
         .map(|resolved| resolved.runnable_path)
         .ok_or_else(|| unresolved(skill_ref, cwd, options.env))?;
     if !names_no_registry_skill(&path, env)? {
-        fetch_unheld_registry_refs(&path, cwd, options, Fixtures::Passed)?;
+        fetch_unheld_registry_refs(&path, cwd, options, scope)?;
     }
     Ok(path)
 }
@@ -208,23 +283,21 @@ const fn command_options(env: &BTreeMap<String, String>) -> SkillResolverOptions
     }
 }
 
-/// A skill arrives when run, and so does every registry skill its methods
-/// name: each one the project does not hold is fetched exactly as a top-level
-/// ref is, into the project's added skills, until the closure holds them
-/// all, since a fetched skill can name its own. With `AbsentPins::Report`, a
-/// pin the registry does not hold stays unfetched for the inspection to report.
+/// Hydrate the selected closure, repeating the walk when a newly installed
+/// package names further dependencies. A missing pin is either refused or
+/// left for the inspection to report, according to `absent_pins`.
 fn fetch_unheld_registry_refs(
     skill_path: &Path,
     cwd: &Path,
     options: SkillResolverOptions<'_>,
-    fixtures: Fixtures,
+    scope: RegistryReferenceScope<'_>,
 ) -> Result<(), String> {
     if options.holder == Holder::Cache {
         return Ok(());
     }
     let mut absent = BTreeSet::new();
     for _ in 0..=MAX_NESTED_FETCH_DEPTH {
-        let unheld = crate::unheld_registry_refs_at(skill_path, options.env, fixtures)
+        let unheld = unheld_registry_refs_in_scope(skill_path, options.env, scope)
             .map_err(|error| error.to_string())?
             .into_iter()
             .filter(|reference| !absent.contains(reference))

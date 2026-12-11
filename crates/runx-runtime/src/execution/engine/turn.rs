@@ -627,10 +627,14 @@ where
         {
             Some(kept) => kept,
             None => {
-                let directory =
-                    super::step_handlers::resolve_loaded(&target.skill, &paths, &options.env)
-                        .map_err(changed)?
-                        .runnable_path;
+                let directory = super::step_handlers::resolve_loaded(
+                    &target.skill,
+                    Some(method),
+                    &paths,
+                    &options.env,
+                )
+                .map_err(changed)?
+                .runnable_path;
                 crate::skill_package::kept::package(&directory, paths.project(), pins)
                     .map_err(|error| changed(error.to_string()))?
             }

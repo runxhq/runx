@@ -25,8 +25,9 @@ pub use weighed::{
 };
 
 pub(crate) use inspection::{
-    CaseClosureTarget, LocalClosure, case_closure_connectors, closure_registry_refs,
-    inspect_loaded_local_closure, unheld_loaded_registry_refs,
+    CaseClosureTarget, LocalClosure, RegistryReferenceScope, case_closure_connectors,
+    closure_registry_refs, inspect_loaded_local_closure, unheld_loaded_registry_refs,
+    unheld_registry_refs_in_scope,
 };
 pub use inspection::{
     Fixtures, SkillInspectionError, inspect_skill_package, inspect_skill_readiness,

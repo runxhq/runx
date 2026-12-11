@@ -197,6 +197,7 @@ fn session(
     };
     let skill_path = crate::skill::resolve_skill_package(
         std::path::Path::new(runx_parser::AGENT_SKILL),
+        runx_parser::SESSION_TASK,
         workspace.env(),
         workspace.cwd(),
     )?;

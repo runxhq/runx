@@ -1265,8 +1265,9 @@ fn submit_skill(
         .as_ref()
         .map(|brief| skill_brief(brief, submission, giver, now))
         .transpose()?;
-    let path = runx_runtime::registry::resolve::resolve_skill_path(
+    let path = runx_runtime::registry::resolve::resolve_skill_method_path(
         std::path::Path::new(args.skill.as_str()),
+        args.method.as_str(),
         workspace.cwd(),
         workspace.env(),
     )
