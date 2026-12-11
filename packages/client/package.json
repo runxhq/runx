@@ -24,7 +24,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "@runxhq/contracts": "workspace:^"
+    "@runxhq/contracts": "workspace:^0.5.0"
   },
   "scripts": {
     "prepack": "pnpm --silent --dir ../.. build:pack"

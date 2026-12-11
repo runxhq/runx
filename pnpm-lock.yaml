@@ -91,7 +91,7 @@ importers:
   packages/client:
     dependencies:
       '@runxhq/contracts':
-        specifier: workspace:^
+        specifier: workspace:^0.5.0
         version: link:../contracts
 
   packages/contracts:
