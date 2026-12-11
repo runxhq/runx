@@ -1287,16 +1287,14 @@ mod tests {
             &self,
             request: RuntimeHttpRequest,
         ) -> Result<RuntimeHttpResponse, crate::http::RuntimeHttpError> {
-            match request.method {
-                HttpMethod::Post => Err(crate::http::RuntimeHttpError::TimedOut),
-                HttpMethod::Get => {
-                    self.reads
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    assert_eq!(request.url, "https://api.example.test/receipts/receipt-1");
-                    Ok(self.answer.clone())
-                }
-                _ => panic!("unexpected request"),
+            if request.method == HttpMethod::Post {
+                return Err(crate::http::RuntimeHttpError::TimedOut);
             }
+            assert_eq!(request.method, HttpMethod::Get);
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(request.url, "https://api.example.test/receipts/receipt-1");
+            Ok(self.answer.clone())
         }
     }
 
