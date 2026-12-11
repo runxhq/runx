@@ -410,7 +410,7 @@ fn load_rule_label(rule: &runx_contracts::LoadRule) -> String {
     }
 }
 
-/// Which executable graph is being hydrated.
+/// The workflow selected for dependency resolution.
 #[derive(Clone, Copy)]
 pub(crate) enum RegistryReferenceScope<'a> {
     Package(Fixtures),

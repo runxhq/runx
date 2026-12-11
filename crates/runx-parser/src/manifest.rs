@@ -28,7 +28,7 @@ const MANIFEST_FIELDS: &[&str] = &[
     "methods",
 ];
 
-/// The Runx release version used for skill admission. The CLI release stamp
+/// The runx release version used for skill admission. The CLI release stamp
 /// keeps it aligned with the runtime, including fixes shipped in patches.
 pub const RUNX_VERSION: &str = "0.12.2";
 
