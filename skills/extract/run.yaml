@@ -1,5 +1,5 @@
-version: "0.1.14"
-minimum_runx: 0.12.0
+version: "0.1.15"
+minimum_runx: 0.12.2
 default_method: extract
 visibility: public
 category: data
@@ -67,6 +67,7 @@ methods:
         encoding: utf8_text
     - id: extract
       agent: extract-to-schema
+      context: {inherit: false}
       inputs:
         content: $input.content
         source_id: $input.source_id

@@ -222,6 +222,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unreadable_operations_still_protect_connector_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let skill = root.path().join("skills/report");
+        let connector = root.path().join("connectors/later");
+        std::fs::create_dir_all(&skill)?;
+        std::fs::create_dir_all(&connector)?;
+        std::fs::write(
+            connector.join("connector.yaml"),
+            r#"schema: runx.connector.v1
+name: later
+title: Later
+description: Another connector in the source workspace.
+auth:
+  credentials:
+    api_key:
+      kind: api_key
+      fields: [{name: token, prefixes: [later_test_]}]
+      delivery: {env: LATER_API_KEY}
+placements: {local: {auth: [credentials]}}
+operations:
+  record.read:
+    description: Read one record.
+    verb: read
+    scopes: [record.read]
+    target: {template: "later://records"}
+    future_operation_field: true
+"#,
+        )?;
+        let environment = BTreeMap::from([
+            (
+                crate::paths::RUNX_CWD_ENV.to_owned(),
+                root.path().to_string_lossy().into_owned(),
+            ),
+            (
+                crate::paths::RUNX_PROJECT_DIR_ENV.to_owned(),
+                root.path().join("project").to_string_lossy().into_owned(),
+            ),
+            ("REPORT_ENDPOINT".to_owned(), "example.invalid".to_owned()),
+            ("LATER_API_KEY".to_owned(), "test-key".to_owned()),
+        ]);
+        let requires = |name: &str| EnvironmentRequirements {
+            required: vec![name.to_owned()],
+            optional: Vec::new(),
+        };
+
+        assert_eq!(
+            resolve_environment(&requires("REPORT_ENDPOINT"), &environment, &skill)?,
+            BTreeMap::from([("REPORT_ENDPOINT".to_owned(), "example.invalid".to_owned())])
+        );
+        assert!(matches!(
+            resolve_environment(&requires("LATER_API_KEY"), &environment, &skill),
+            Err(RuntimeError::CredentialEnvironment { names }) if names == ["LATER_API_KEY"]
+        ));
+        let scope = crate::ConnectorScope::at(&skill)?;
+        assert!(scope.credential_prefixes()?.contains("later_test_"));
+        let operation_error = scope
+            .connector("later")
+            .err()
+            .ok_or("unsupported operation was accepted")?;
+        assert!(
+            matches!(
+                &operation_error,
+                crate::kernel::connectors::ConnectorRegistryError::InvalidManifest { message, .. }
+                    if message.contains("future_operation_field")
+            ),
+            "{operation_error}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_run_under_the_hosted_workspace_policy_ran_hosted() {
         assert_eq!(ran_on(&BTreeMap::new()), runx_contracts::RanOn::Local);
         let hosted = BTreeMap::from([(

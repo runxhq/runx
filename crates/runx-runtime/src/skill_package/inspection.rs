@@ -16,6 +16,7 @@ use runx_parser::{Operand, Source, StepKind, ToolTarget, WorkflowStep};
 use super::LoadedSkillPackage;
 pub(super) use closure::ClosureInspector;
 pub use closure::Fixtures;
+pub(crate) use closure::RegistryReferenceScope;
 use closure::inspect_local_closure;
 use closure::unheld_registry_refs;
 pub(crate) use closure::{CaseClosureTarget, LocalClosure};
@@ -1025,8 +1026,16 @@ pub fn unheld_registry_refs_at(
     env: &std::collections::BTreeMap<String, String>,
     fixtures: Fixtures,
 ) -> Result<Vec<String>, SkillInspectionError> {
+    unheld_registry_refs_in_scope(skill_path, env, RegistryReferenceScope::Package(fixtures))
+}
+
+pub(crate) fn unheld_registry_refs_in_scope(
+    skill_path: &Path,
+    env: &BTreeMap<String, String>,
+    scope: RegistryReferenceScope<'_>,
+) -> Result<Vec<String>, SkillInspectionError> {
     let loaded = super::load_validated_skill_package(skill_path)?;
-    unheld_registry_refs(Arc::new(loaded), env, fixtures).map(|refs| refs.into_iter().collect())
+    unheld_registry_refs(Arc::new(loaded), env, scope).map(|refs| refs.into_iter().collect())
 }
 
 /// The registry refs a loaded package and its test fixtures name that
@@ -1035,8 +1044,12 @@ pub(crate) fn unheld_loaded_registry_refs(
     loaded: &LoadedSkillPackage,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Vec<String>, SkillInspectionError> {
-    unheld_registry_refs(Arc::new(loaded.clone()), env, Fixtures::Walked)
-        .map(|refs| refs.into_iter().collect())
+    unheld_registry_refs(
+        Arc::new(loaded.clone()),
+        env,
+        RegistryReferenceScope::Package(Fixtures::Walked),
+    )
+    .map(|refs| refs.into_iter().collect())
 }
 
 /// Every registry ref a loaded package's closure names, through the

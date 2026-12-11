@@ -9,9 +9,11 @@ use std::path::Path;
 mod skill;
 mod target;
 
+pub(crate) use skill::find_load_skill_ref;
 pub use skill::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
-    find_skill_ref, resolve_skill_path, resolve_skill_ref_details, unfound,
+    find_skill_ref, resolve_skill_method_details, resolve_skill_method_path, resolve_skill_path,
+    resolve_skill_ref_details, unfound,
 };
 pub use target::{RegistryTarget, resolve_registry_target};
 

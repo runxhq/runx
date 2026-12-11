@@ -35,7 +35,7 @@ use crate::kernel::connectors::{ConnectorScope, LoadedConnector};
 use crate::paths::RunxPaths;
 use crate::receipts::StepSeal;
 use crate::registry::resolve::{
-    AbsentPins, Holder, ResolvedSkillRef, SkillRefKind, SkillResolverOptions, find_skill_ref,
+    AbsentPins, Holder, ResolvedSkillRef, SkillRefKind, SkillResolverOptions, find_load_skill_ref,
     install_connector, resolve_registry_target, unfound,
 };
 
@@ -214,11 +214,13 @@ where
 /// the workspace, any other by its name and version, wherever runx holds it.
 pub(crate) fn resolve_loaded(
     reference: &str,
+    method: Option<&str>,
     paths: &RunxPaths,
     env: &BTreeMap<String, String>,
 ) -> Result<ResolvedSkillRef, String> {
-    find_skill_ref(
+    find_load_skill_ref(
         Path::new(reference),
+        method,
         paths.workspace(),
         SkillResolverOptions {
             env,
@@ -241,7 +243,7 @@ fn bind_skill(
     env: &BTreeMap<String, String>,
     calling: Calling,
 ) -> Result<Bound, String> {
-    let resolved = resolve_loaded(reference, paths, env)?;
+    let resolved = resolve_loaded(reference, method, paths, env)?;
     let directory = canonical(&resolved.runnable_path)?;
     // What a load binds is kept, so each call of a method it bound runs this
     // code, however the package changes meanwhile (E5).

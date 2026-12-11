@@ -410,16 +410,45 @@ fn load_rule_label(rule: &runx_contracts::LoadRule) -> String {
     }
 }
 
-/// The registry refs a package's methods and test workflows name that the
-/// environment's project does not hold: what is fetched into it before the
-/// package's closure can be bound.
+/// The workflow selected for dependency resolution.
+#[derive(Clone, Copy)]
+pub(crate) enum RegistryReferenceScope<'a> {
+    Package(Fixtures),
+    Run(Option<&'a str>),
+    Load(Option<&'a str>),
+}
+
+/// Registry references in the chosen closure that the project does not hold.
 pub(super) fn unheld_registry_refs(
     loaded: Arc<LoadedSkillPackage>,
     env: &BTreeMap<String, String>,
-    fixtures: Fixtures,
+    scope: RegistryReferenceScope<'_>,
 ) -> Result<BTreeSet<String>, SkillInspectionError> {
+    let accumulators = match scope {
+        RegistryReferenceScope::Package(fixtures) => closure_accumulators(loaded, env, fixtures)?,
+        RegistryReferenceScope::Run(requested) | RegistryReferenceScope::Load(requested) => {
+            let Some(manifest) = loaded.manifest() else {
+                return Ok(BTreeSet::new());
+            };
+            // A manual load with several methods offers their names without
+            // binding any method. A run without a name selects the default.
+            if matches!(scope, RegistryReferenceScope::Load(None)) && manifest.methods.len() != 1 {
+                return Ok(BTreeSet::new());
+            }
+            let Ok(method) = crate::execution::skill_front::method_manifest::selected_method(
+                manifest, requested,
+            ) else {
+                // The run or load reports its method error before executing.
+                return Ok(BTreeSet::new());
+            };
+            let method_name = method.name.clone();
+            let mut inspector =
+                ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
+            vec![inspector.inspect_root_method_accumulator(&method_name)?]
+        }
+    };
     // An unresolved edge reads `<ref>#<method>`.
-    Ok(closure_accumulators(loaded, env, fixtures)?
+    Ok(accumulators
         .into_iter()
         .flat_map(|accumulator| {
             let context = accumulator.unheld_context_registry_refs;

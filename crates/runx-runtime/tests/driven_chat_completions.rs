@@ -2949,6 +2949,67 @@ fn a_turn_completes_from_a_bound_script_result_after_checking_its_schema()
     Ok(())
 }
 
+#[test]
+fn an_isolated_step_sends_only_its_declared_context_to_the_model()
+-> Result<(), Box<dyn std::error::Error>> {
+    use runx_runtime::scripted_model::{ScriptedModel, complete, drive_env, run_context};
+
+    let temp = tempdir()?;
+    let root = temp.path();
+    fs::write(root.join("AGENTS.md"), "Repository instructions for coding")?;
+    fs::write(root.join("CONVENTIONS.md"), "Repository formatting rules")?;
+    fs::write(root.join("VOICE.md"), "Pronounce verified outcomes clearly")?;
+    crate::support::write_test_skill_package(
+        &root.join("proof"),
+        "---\nname: proof\ndescription: Report an observed outcome.\n---\n# Proof\n\n## Agent task: review\n\nReport the supplied workspace outcome.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  review:\n    inputs:\n      outcome: {type: object}\n    steps:\n      - id: review\n        agent: review\n        context: {inherit: false, voice: true}\n        inputs: {outcome: $input.outcome}\n        outputs: {text: {type: string}}\n",
+    )?;
+    let model = ScriptedModel::serve(|_| complete("done", &json!({"text":"Outcome observed."})))?;
+    let mut env: BTreeMap<_, _> = drive_env(model.endpoint(), "fixture-model")
+        .into_iter()
+        .collect();
+    env.insert(
+        "RUNX_HOME".to_owned(),
+        root.join("home").display().to_string(),
+    );
+    crate::support::insert_test_signing_env(&mut env);
+    let input = json!({"outcome":{"workspaces":1403,"first_campaigns":55}});
+    let result = LocalOrchestrator::default().run_skill_with_binding(
+        &SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: root.join("proof"),
+            receipt_dir: Some(root.join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: serde_json::from_value(input.clone())?,
+            env,
+            cwd: root.to_path_buf(),
+            drive: DrivePolicy::inline(Some(2))?,
+        },
+        None,
+        None,
+        None,
+    )?;
+    assert_eq!(serde_json::to_value(result.output)?["outcome"], "completed");
+    let requests = model.finish()?;
+    let [request] = requests.as_slice() else {
+        return Err("expected exactly one wire request".into());
+    };
+    assert_eq!(
+        run_context(request).ok_or("expected a model context")?["inputs"],
+        input
+    );
+    let wire = request.to_string();
+    assert!(wire.contains("Report the supplied workspace outcome."));
+    assert!(wire.contains("Pronounce verified outcomes clearly"));
+    assert!(!wire.contains("Repository instructions for coding"));
+    assert!(!wire.contains("Repository formatting rules"));
+    Ok(())
+}
+
 /// A model that calls a tool by the name runx calls it by, as its manual
 /// writes it, calls the tool it meant, beside one called as it's offered, so
 /// the whole batch runs. A name the turn doesn't offer is refused naming

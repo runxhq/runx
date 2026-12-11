@@ -90,6 +90,7 @@ fn envelope(
         request.artifacts.as_ref(),
         &request.skill_directory,
     )?;
+    let agent = agent_task(request)?;
     let instructions = task_instructions(request, package)?;
     Ok(AgentContextEnvelope {
         run_id: request
@@ -116,11 +117,15 @@ fn envelope(
         current_context: request.current_context.clone(),
         historical_context: request.historical_context.clone(),
         provenance: request.provenance.clone(),
-        context: profiles::resolve_context_profiles(request)?,
+        context: if agent.context_inherit == Some(false) {
+            None
+        } else {
+            profiles::resolve_context_profiles(request)?
+        },
         // The voice goes to a turn whose step says it writes in it, and to
         // no other: what isn't a call's business costs it its own job
         // (`plans/0.12/contracts/turn-brief.md`, "What the proof taught").
-        voice_profile: if agent_task(request)?.context_voice {
+        voice_profile: if agent.context_voice {
             profiles::resolve_voice_profile(request)?
         } else {
             None

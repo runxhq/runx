@@ -18,12 +18,14 @@
 //! capabilities always come from the binary, including inside a bundle. A
 //! connector a turn loads is the project's, and its calls resolve there.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use runx_contracts::connector::{
-    ConnectorManifest, ConnectorName, ConnectorOperation, Digest, OperationName, connector_digest,
+    ConnectorAuth, ConnectorManifest, ConnectorName, ConnectorOperation, ConnectorSchema,
+    CredentialDeclaration, Digest, OperationName, connector_digest,
 };
 use runx_parser::{ValidatedConnector, parse_connector_manifest, validate_connector_manifest};
 use thiserror::Error;
@@ -454,6 +456,36 @@ impl PluginConnectors {
 }
 
 impl PluginConnector {
+    /// The credential declarations protect environment names even before an
+    /// operation is bound. Their shape is independent of the operation schema.
+    fn auth(&self, name: &ConnectorName) -> Result<Cow<'_, ConnectorAuth>, ConnectorRegistryError> {
+        if let Some(connector) = self.loaded.get() {
+            return Ok(Cow::Borrowed(&connector.manifest.auth));
+        }
+        #[derive(serde::Deserialize)]
+        struct Declared {
+            #[serde(rename = "schema")]
+            _schema: ConnectorSchema,
+            name: ConnectorName,
+            auth: ConnectorAuth,
+        }
+        let path = self.directory.join(MANIFEST_FILE);
+        let invalid = |message| ConnectorRegistryError::InvalidManifest {
+            path: path.clone(),
+            message,
+        };
+        let document = read_bounded(&path).map_err(invalid)?;
+        let declared = runx_parser::parse_yaml_document::<Declared>(&document)
+            .map_err(|error| invalid(error.to_string()))?;
+        if &declared.name != name {
+            return Err(invalid(format!(
+                "expected connector {name}, found {}",
+                declared.name
+            )));
+        }
+        Ok(Cow::Owned(declared.auth))
+    }
+
     /// What the connector `name` loads as from its directory, read once.
     fn load(
         &self,
@@ -942,37 +974,64 @@ impl ConnectorScope {
             .collect())
     }
 
-    /// The variable every reachable connector delivers a credential in. A
-    /// project install that does not load is skipped: nothing can bind it.
-    pub fn credential_variables(&self) -> Result<BTreeSet<String>, ConnectorRegistryError> {
-        let mut connectors = self.connectors()?;
-        if !self.isolated() {
-            for name in self.installed_names()? {
-                connectors.extend(
-                    self.installed_versions(&name)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(_, installed)| installed),
-                );
+    /// Visit declarations from embedded and source connectors without binding
+    /// an operation, and from the verified snapshots of an isolated bundle.
+    fn visit_source_auth(
+        &self,
+        mut visit: impl FnMut(&ConnectorAuth),
+    ) -> Result<(), ConnectorRegistryError> {
+        for connector in runtime_capabilities()?.connectors.values() {
+            visit(&connector.manifest.auth);
+        }
+        if let Some(plugin) = &self.plugin {
+            for (name, connector) in &plugin.connectors {
+                visit(connector.auth(name)?.as_ref());
             }
         }
-        Ok(connectors
-            .iter()
-            .flat_map(|connector| connector.manifest.auth.credentials.values())
-            .filter_map(|declaration| declaration.env().map(|env| env.as_str().to_owned()))
-            .collect())
+        Ok(())
+    }
+
+    /// The variable every reachable connector delivers a credential in. Source
+    /// plugins must declare their auth, even if their operations are unreadable.
+    /// A project install that does not load is skipped: nothing can bind it.
+    pub fn credential_variables(&self) -> Result<BTreeSet<String>, ConnectorRegistryError> {
+        let mut variables = BTreeSet::new();
+        let mut protect = |auth: &ConnectorAuth| {
+            variables.extend(
+                auth.credentials
+                    .values()
+                    .filter_map(CredentialDeclaration::env)
+                    .map(|env| env.as_str().to_owned()),
+            );
+        };
+        self.visit_source_auth(&mut protect)?;
+        for name in self.installed_names()? {
+            for (_, connector) in self.installed_versions(&name).unwrap_or_default() {
+                protect(&connector.manifest.auth);
+            }
+        }
+        Ok(variables)
     }
 
     /// Every secret prefix a reachable connector declares for its credentials.
     pub fn credential_prefixes(&self) -> Result<BTreeSet<String>, ConnectorRegistryError> {
-        Ok(self
-            .reachable()?
-            .iter()
-            .flat_map(|connector| connector.manifest.auth.credentials.values())
-            .flat_map(|declaration| declaration.fields.iter())
-            .flat_map(|field| &field.prefixes)
-            .map(|prefix| prefix.as_str().to_owned())
-            .collect())
+        let mut prefixes = BTreeSet::new();
+        let mut protect = |auth: &ConnectorAuth| {
+            prefixes.extend(
+                auth.credentials
+                    .values()
+                    .flat_map(|declaration| declaration.fields.iter())
+                    .flat_map(|field| &field.prefixes)
+                    .map(|prefix| prefix.as_str().to_owned()),
+            );
+        };
+        self.visit_source_auth(&mut protect)?;
+        for name in self.installed_names()? {
+            for (_, connector) in self.installed_versions(&name)? {
+                protect(&connector.manifest.auth);
+            }
+        }
+        Ok(prefixes)
     }
 
     /// Source bytes for a bound snapshot, when present on disk. Embedded

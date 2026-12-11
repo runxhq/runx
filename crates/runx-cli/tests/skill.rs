@@ -653,6 +653,71 @@ methods:
 }
 
 #[test]
+fn selected_method_fetches_only_its_registry_dependencies() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = crate::support::temp_root("runx-skill-method-registry-closure");
+    let registry = publish_echo(&[("1.0.0", "# Echo\n")])?;
+    let skill_dir = root.join("project/multi-method");
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: multi-method\ndescription: scoped registry fixture.\n---\n# Multi Method\n\n## Agent task: readout\n\nSummarize the readout.\n",
+    )?;
+    fs::write(
+        skill_dir.join("run.yaml"),
+        r#"minimum_runx: 0.12.0
+default_method: readout
+methods:
+  readout:
+    steps:
+      - id: readout
+        agent: readout
+        outputs:
+          result: {type: object}
+  author:
+    steps:
+      - id: missing
+        skill: registry:acme/echo@2.0.0#default
+  compose:
+    steps:
+      - id: echo
+        skill: registry:acme/echo@1.0.0#default
+"#,
+    )?;
+    let run = |reference: &str| -> Result<std::process::Output, Box<dyn std::error::Error>> {
+        Ok(registry_runx_command(&root, &registry)?
+            .args(["skill", reference, "--registry", &registry.url, "--json"])
+            .output()?)
+    };
+    let skill = skill_dir.to_str().ok_or("non-utf8 skill dir")?;
+    let registry_before = registry.asked();
+    for reference in [skill.to_owned(), format!("{skill}#readout")] {
+        let readout = assert_json(&run(&reference)?, Some(2))?;
+        assert_eq!(
+            needs_agent_skill_directory(&readout, &root.join("project"))?.canonicalize()?,
+            skill_dir.canonicalize()?
+        );
+    }
+    assert_eq!(registry.asked(), registry_before);
+
+    let compose = assert_json(&run(&format!("{skill}#compose"))?, Some(2))?;
+    assert_eq!(
+        needs_agent_skill_directory(&compose, &root.join("project"))?.canonicalize()?,
+        crate::support::added_skills()
+            .join("acme/echo/1.0.0")
+            .canonicalize()?
+    );
+
+    let author = assert_json(&run(&format!("{skill}#author"))?, Some(1))?;
+    let message = author["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("fetching registry:acme/echo@2.0.0: registry skill not found"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[test]
 fn native_skill_resolves_trusted_registry_ref() -> Result<(), Box<dyn std::error::Error>> {
     let root = crate::support::temp_root("runx-skill-registry-ref");
     let registry = publish_echo(&[("1.0.0", "# Echo\n")])?;

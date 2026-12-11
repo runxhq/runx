@@ -25,7 +25,7 @@ use output::{ResumeHint, run_result_exit_code, write_skill_output};
 pub use parser::{CallerContext, parse_skill_plan, parse_skill_plan_with_workspace};
 use runx_runtime::registry::resolve::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
-    resolve_skill_ref_details,
+    resolve_skill_method_details,
 };
 
 #[derive(Debug, PartialEq)]
@@ -79,14 +79,16 @@ pub enum SkillAction {
 
 /// The package a skill ref names, resolved as `runx skill` resolves it: a
 /// path, an installed or bundled skill, or a registry ref fetched with the
-/// registry skills it names.
+/// registry skills its selected method names.
 pub(crate) fn resolve_skill_package(
     skill_ref: &Path,
+    method: &str,
     env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<PathBuf, String> {
-    resolve_skill_ref_details(
+    resolve_skill_method_details(
         skill_ref,
+        Some(method),
         cwd,
         SkillResolverOptions {
             env,
@@ -132,8 +134,9 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
     let cwd = workspace.cwd().to_path_buf();
     let env = workspace.env().clone();
     let artifacts = workspace.paths().artifacts();
-    let mut resolved = match resolve_skill_ref_details(
+    let mut resolved = match resolve_skill_method_details(
         &plan.skill_path,
+        plan.method.as_deref(),
         &cwd,
         SkillResolverOptions {
             env: &env,
