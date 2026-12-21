@@ -543,6 +543,19 @@ impl LoopState {
             .find(|batch| !self.open_wakes().any(|wake| wake.from == batch.wake.from))
     }
 
+    pub(crate) fn owns_proposal(&self, run: &str) -> bool {
+        !self.removed
+            && (self
+                .open_wakes()
+                .any(|w| w.run == run && w.lifetime == self.last_removal)
+                || self
+                    .people
+                    .values()
+                    .any(|p| p.run == run && p.lifetime == self.last_removal)
+                || self.current_check().is_some_and(|c| c.run == run)
+                || self.settled.iter().any(|last| last.run == run))
+    }
+
     pub(crate) fn open_wakes(&self) -> impl Iterator<Item = &Live> {
         self.live.iter().chain(self.parked.values())
     }
@@ -759,12 +772,24 @@ impl LoopState {
                 self.last_removal = version;
                 self.wakes.clear();
                 self.proposals.clear();
-                self.unwritten.clear();
+                // The original run history and reservations stay in the
+                // record. No decisions or schedules govern the next file.
+                self.unwritten.retain(|write| write.target.is_some());
+                self.answers.clear();
+                self.decided.clear();
+                self.settled.clear();
+                self.last_answered_at = None;
+                self.started_at = None;
+                self.cursors.clear();
+                self.tokens.clear();
+                self.feeds_failing.clear();
                 self.batches.clear();
                 self.admissions.clear();
                 self.show_batch();
-                self.goal.revise_owed = None;
-                self.goal.admission = None;
+                self.goal = GoalState {
+                    checking: self.goal.checking.take(),
+                    ..GoalState::default()
+                };
                 self.frontiers.clear();
                 self.setup.clear();
                 self.connections.clear();
@@ -933,12 +958,23 @@ impl LoopState {
                 {
                     return;
                 }
+                let retired = self
+                    .people
+                    .values()
+                    .any(|p| p.run == *run && p.lifetime != self.last_removal);
                 self.people.retain(|_, person| person.run != *run);
                 let wake = self
                     .parked
                     .remove(run)
                     .or_else(|| self.live.take_if(|live| live.run == *run));
-                if let Some(wake) = wake.filter(|w| w.lifetime == self.last_removal) {
+                if retired
+                    || wake
+                        .as_ref()
+                        .is_some_and(|w| w.lifetime != self.last_removal)
+                {
+                    return;
+                }
+                if let Some(wake) = wake {
                     // Only concurrent claims advance assignment ahead of
                     // settlement. A serial failure owns the same ladder
                     // without moving the ordinary inbox cursor.
@@ -1011,7 +1047,7 @@ impl LoopState {
                 refused,
                 at,
             } => {
-                if refused.is_some() {
+                if refused.is_some() || (self.last_removal != 0 && !self.owns_proposal(run)) {
                     return;
                 }
                 match proposal {
@@ -1355,6 +1391,11 @@ impl LoopState {
                 self.notice(&format!("{run}/unrevised"), Some(run), told, None, at);
             }
             RecordEvent::Decided { run, decisions, at } => {
+                // Decided accompanies Settled. The history keeps retired
+                // decisions, but only a current settlement informs a wake.
+                if self.settled.back().is_none_or(|last| last.run != *run) {
+                    return;
+                }
                 self.decided
                     .extend(decisions.iter().map(|decision| DecidedIn {
                         run: run.clone(),

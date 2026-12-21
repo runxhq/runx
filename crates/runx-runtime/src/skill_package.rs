@@ -66,9 +66,16 @@ pub struct LoadedSkillPackage {
     /// when it carried one: its identity is verified against these bytes,
     /// never against what's on disk now (E5).
     pub(crate) signature: Signature,
+    /// This directory contributes to a turn even when no package file
+    /// records its presence. Its existence must survive a move.
+    pub(crate) empty_tool_root: bool,
 }
 
 impl LoadedSkillPackage {
+    pub(crate) fn has_tool_root(&self) -> bool {
+        self.empty_tool_root || contains_tools(&self.package_root, &self.directory, &self.package)
+    }
+
     pub(crate) fn signature_document(&self) -> Option<&str> {
         match &self.signature {
             Signature::Retained { document, .. } | Signature::Source(document) => {
@@ -139,6 +146,7 @@ impl LoadedSkillPackage {
             .manifest_at(runx_parser::PROFILE_FILE)
             .map(|_| runx_parser::PROFILE_FILE.to_owned());
         Ok(Self {
+            empty_tool_root: false,
             directory: directory.to_owned(),
             package_root: directory.to_owned(),
             profile_path,
@@ -219,6 +227,9 @@ pub(crate) struct Child {
 /// verifies each signature again.
 #[derive(Clone, Debug)]
 pub(crate) struct AdmittedPackages {
+    /// A loaded method has its own callable closure but inherits its
+    /// caller's tool roots. These packages can supply only tool documents.
+    inherited_tools: Option<Arc<AdmittedPackages>>,
     packages: Arc<BTreeMap<PathBuf, Arc<LoadedSkillPackage>>>,
     /// Dependency names resolve at admission, including references
     /// found through configured skill roots outside the calling package.
@@ -233,14 +244,25 @@ pub(crate) struct AdmittedPackages {
 }
 
 impl AdmittedPackages {
+    pub(crate) fn with_caller_tools(&self, caller: Option<&Self>) -> Self {
+        let mut child = self.clone();
+        child.inherited_tools = caller.cloned().map(Arc::new);
+        child
+    }
+
     /// Nested methods inherit tool roots from their caller. A document
     /// belongs to the innermost package that admitted its directory.
     pub(crate) fn owner_of(&self, path: &Path) -> Option<&LoadedSkillPackage> {
         self.packages
             .values()
-            .filter(|p| path.starts_with(&p.package_root))
-            .max_by_key(|p| p.package_root.components().count())
             .map(Arc::as_ref)
+            .filter(|p| path.starts_with(&p.package_root))
+            .chain(
+                self.inherited_tools
+                    .as_ref()
+                    .and_then(|parent| parent.owner_of(path)),
+            )
+            .max_by_key(|p| p.package_root.components().count())
     }
 
     pub(crate) fn at(&self, directory: &Path) -> Option<&LoadedSkillPackage> {
@@ -398,6 +420,7 @@ fn verify_binding(
     Ok(ExecutionBinding {
         closure_digest: closure.fully_bound.then_some(closure.digest),
         packages: AdmittedPackages {
+            inherited_tools: None,
             packages: Arc::new(closure.packages),
             children: Arc::new(closure.children),
             identities: Arc::new(closure.identities),
@@ -454,6 +477,8 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     let signature = crate::registry::signature::read_signature(&package_root)
         .map_err(|reason| RuntimeError::failed("reading the package signature", reason))?;
     let loaded = LoadedSkillPackage {
+        empty_tool_root: directory.join("tools").is_dir()
+            && !contains_tools(&package_root, &directory, &package),
         directory,
         package_root,
         profile_path,
@@ -505,6 +530,18 @@ pub(crate) fn hold_own(loaded: LoadedSkillPackage) {
         .insert(loaded.directory.clone(), Arc::new(loaded));
 }
 
+fn contains_tools(root: &Path, directory: &Path, package: &ValidatedSkillPackage) -> bool {
+    let Ok(relative) = directory.strip_prefix(root) else {
+        return false;
+    };
+    let tools = relative.join("tools");
+    package
+        .source
+        .files
+        .keys()
+        .any(|key| Path::new(key).starts_with(&tools) && Path::new(key) != tools)
+}
+
 /// The package runx carries at its home copy `directory`, from `package`,
 /// the binary's bytes validated: rooted there and resolving its packets from
 /// there, as a load of the copy does.
@@ -519,6 +556,7 @@ pub(crate) fn own_loaded(
     let resolved_packet_schemas =
         crate::packet_schemas::hydrate_packet_contracts(&mut package, &directory, None)?;
     Ok(LoadedSkillPackage {
+        empty_tool_root: false,
         package_root: directory.clone(),
         directory,
         profile_path,
@@ -642,6 +680,13 @@ fn stamp_entries(
             RuntimeError::io(format!("reading {}", entry.path.display()), source)
         })?;
         if metadata.is_dir() {
+            if entry.name == "tools" {
+                let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+                let Some(stamp) = entry_stamp(&metadata) else {
+                    return Ok(false);
+                };
+                entries.push((relative.to_string_lossy().into_owned(), stamp));
+            }
             if !stamp_entries(root, &entry.path, entries)? {
                 return Ok(false);
             }

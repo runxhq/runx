@@ -627,27 +627,27 @@ where
                     .map_or(target.skill.as_str(), |(name, _)| name)
             }),
         };
-        let kept = match crate::skill_package::kept::kept(
-            paths.project(),
-            pins,
-            &paths.in_workspace(&target.skill),
-        )
-        .map_err(|error| changed(error.to_string()))?
-        {
-            Some(kept) => kept,
-            None => {
-                let directory = super::step_handlers::resolve_loaded(
-                    &target.skill,
-                    Some(method),
-                    &paths,
-                    &options.env,
-                )
-                .map_err(changed)?
-                .runnable_path;
-                crate::skill_package::kept::package(&directory, paths.project(), pins)
-                    .map_err(|error| changed(error.to_string()))?
-            }
-        };
+        let location = runx_parser::registry_ref(&target.skill)
+            .is_none()
+            .then(|| paths.in_workspace(&target.skill));
+        let kept =
+            match crate::skill_package::kept::kept(paths.project(), pins, location.as_deref())
+                .map_err(|error| changed(error.to_string()))?
+            {
+                Some(kept) => kept,
+                None => {
+                    let directory = super::step_handlers::resolve_loaded(
+                        &target.skill,
+                        Some(method),
+                        &paths,
+                        &options.env,
+                    )
+                    .map_err(changed)?
+                    .runnable_path;
+                    crate::skill_package::kept::package(&directory, paths.project(), pins)
+                        .map_err(|error| changed(error.to_string()))?
+                }
+            };
         let package = std::sync::Arc::clone(&kept.loaded);
         let binding = kept
             .bind(method, &options.env, &paths, pins)

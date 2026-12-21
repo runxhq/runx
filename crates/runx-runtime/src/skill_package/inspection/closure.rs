@@ -146,6 +146,8 @@ struct ExecutionPackageBinding {
     #[serde(skip)]
     signature: Option<String>,
     #[serde(skip)]
+    empty_tool_root: bool,
+    #[serde(skip)]
     guidance_signatures: BTreeMap<String, String>,
     source_kind: ExecutionPackageSourceKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1134,6 +1136,7 @@ impl<'a> ClosureInspector<'a> {
         walk.closure
             .package_bindings
             .insert(ExecutionPackageBinding {
+                empty_tool_root: loaded.empty_tool_root,
                 // Legacy project records omitted all signing evidence. An
                 // unsigned admission must never recreate a lost legacy key.
                 // Bundled starts keep their distinct home-copy contract.
@@ -1722,6 +1725,9 @@ fn closure_digest(
         append_digest_field(&mut canonical, binding.package_digest.as_bytes());
         // Project source and a registry installation may carry identical
         // code but distinct publishers, permissions and stream ownership.
+        if binding.empty_tool_root {
+            append_digest_field(&mut canonical, b"empty tools directory");
+        }
         if let Some(signature) = &binding.signature {
             append_digest_field(&mut canonical, b"signature");
             append_digest_field(&mut canonical, signature.as_bytes());
@@ -1852,6 +1858,7 @@ mod tests {
             method: "jot".to_owned(),
             package_digest: package.as_str().to_owned(),
             signature: None,
+            empty_tool_root: false,
             guidance_signatures: BTreeMap::new(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),

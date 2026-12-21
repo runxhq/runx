@@ -1475,6 +1475,20 @@ methods:
         let verified = kept
             .bind("main", &env, &paths, pins)
             .map_err(|e| e.to_string())?;
+        // Loading a method dynamically replaces callable packages only.
+        let independent =
+            package(&child, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let own = independent
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let nested = own.packages.with_caller_tools(Some(&verified.packages));
+        assert!(!nested.holds(&kept.loaded.directory));
+        let document = kept.loaded.directory.join(relative);
+        let owner = nested
+            .owner_of(&document)
+            .ok_or("lost parent tool ownership")?;
+        assert_eq!(owner.file_at(&document), Some(original.as_bytes()));
+        assert!(owner.confirm_on_disk("nested").is_err());
         let recovered = super::load_skill_operator_context_chain_from_package(
             &kept.loaded,
             Some(&verified.packages),

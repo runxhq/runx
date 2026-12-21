@@ -237,13 +237,16 @@ impl Loops {
         {
             errors.push(format!("could not close removed check: {error}"));
         }
+        // A removed loop can still owe a file to another loop.
+        if !state.unwritten.is_empty()
+            && let Err(error) = self.write_accepted(name, &mut state, clock())
+        {
+            errors.push(format!("could not publish accepted changes: {error}"));
+        }
         // An unfinished removal owns its continuations, never a new admission.
         let valid = if state.removed && state.goal.checking.is_some() {
             false
         } else {
-            if !state.removed {
-                self.write_accepted(name, &mut state, clock())?;
-            }
             self.take_revision(name, &mut state, clock())?
         };
         // One missing continuation must not strand another. Each attempt
@@ -794,11 +797,9 @@ impl Loops {
         state: &LoopState,
         file: &LoopFile,
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
-        if let Some(wake) = state
-            .next_batch()
-            .map(|b| &b.wake)
-            .filter(|w| w.overlapping || self.conversation() == Some(name))
-        {
+        if let Some(wake) = state.next_batch().map(|b| &b.wake).filter(|w| {
+            w.overlapping || w.from <= state.position || self.conversation() == Some(name)
+        }) {
             if state.live.is_some() {
                 // A different retry cannot replace a foreground claim.
                 // It need not prevent a new question passing a human wait.
@@ -836,7 +837,10 @@ impl Loops {
             .iter()
             .enumerate()
             .skip(1)
-            .find_map(|(i, (from, _))| state.admission_for(*from).map(|_| i))
+            .find_map(|(i, (from, _))| {
+                (state.admission_for(*from).is_some() || state.batches.contains_key(from))
+                    .then_some(i)
+            })
         {
             events.truncate(i);
         }
@@ -2381,6 +2385,9 @@ impl Loops {
 
     /// The person's "run now": one wake, whether the loop runs or not.
     pub fn run_now(&self, name: &LoopName, by: &Actor) -> Result<(), LoopError> {
+        // Removal and this submission linearize under the same file
+        // lock, including the check for a replacement draft.
+        let _change = self.lock_file_change(name)?;
         self.require(name)?;
         let identity = fresh("manual")?;
         self.put(
@@ -2491,8 +2498,11 @@ impl Loops {
     }
 
     pub(crate) fn require(&self, name: &LoopName) -> Result<(), LoopError> {
-        if self.written(name)?.is_none() && self.state_now(name)?.version == 0 {
-            return Err(LoopError::Unknown(name.to_string()));
+        if self.written(name)?.is_none() {
+            let state = self.state_now(name)?;
+            if state.removed || state.version == 0 {
+                return Err(LoopError::Unknown(name.to_string()));
+            }
         }
         Ok(())
     }
@@ -3581,6 +3591,104 @@ methods:
     }
 
     #[test]
+    fn removal_preserves_an_accepted_write_to_another_loop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        let loops = counter_loops(temp.path())?;
+        loops.start(&name, &kam(), now)?;
+        let source = temp.path().join("loops/acme.yaml");
+        let bytes = std::fs::read_to_string(&source)?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Answered {
+                id: "original".into(),
+                accepted: true,
+                by: kam(),
+                words: None,
+                changes: false,
+                at: stamp(now),
+                writes: Some(crate::records::Writes {
+                    target: Some("other".into()),
+                    base: None,
+                    bytes: bytes.clone(),
+                }),
+            }],
+        )?;
+        loops.remove(&name, &kam(), now)?;
+        let env = loops.env.clone();
+        drop(loops);
+        let loops = Loops::open(
+            env,
+            temp.path(),
+            runx_runtime::LocalOrchestrator::with_effects(
+                runx_runtime::RuntimeEffectRegistry::local()?,
+            ),
+        )?;
+        assert!(loops.host_names_now()?.contains(&name));
+        loops.pass(&name, now)?;
+        assert!(!source.exists());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("loops/other.yaml"))?,
+            bytes
+        );
+        assert!(!loops.host_names_now()?.contains(&name));
+        Ok(())
+    }
+
+    #[test]
+    fn the_replacement_never_uses_the_removed_loops_answer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        let loops = counter_loops(temp.path())?;
+        let revision = loops
+            .start(&name, &kam(), now)?
+            .active
+            .ok_or("no revision")?;
+        loops.run_now(&name, &kam())?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Woke {
+                run: "previous".into(),
+                from: 1,
+                through: 1,
+                revision,
+                reserved_micro_usd: 5,
+                day: "then".into(),
+                at: stamp(now),
+            }],
+        )?;
+        loops.remove(&name, &kam(), now)?;
+        drop(loops);
+        let loops = counter_loops(temp.path())?;
+        loops.start(&name, &kam(), now)?;
+        let state = loops.note(
+            &name,
+            vec![RecordEvent::Settled {
+                run: "previous".into(),
+                ending: Ending::Answered {
+                    outcome: "answered".into(),
+                },
+                through: Some(1),
+                changed: false,
+                spent_micro_usd: 3,
+                at: stamp(now),
+                retry_at: None,
+            }],
+        )?;
+        assert_eq!(state.status, Status::Running);
+        assert_eq!(state.spent.get("then"), Some(&3));
+        assert!(state.last_answered_at.is_none());
+        assert!(!state.owns_proposal("previous"));
+        assert!(state.answers.is_empty() && state.decided.is_empty());
+        assert!(loops.state_now(&name)?.last_answered_at.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_removed_clock_cannot_queue_an_event() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -4494,6 +4602,26 @@ methods:
                 woke("short", 1),
                 RecordEvent::Settled {
                     run: "short".into(),
+                    through: None,
+                    changed: false,
+                    spent_micro_usd: 0,
+                    at: stamp(now),
+                    retry_at: Some(stamp(now + chrono::Duration::seconds(60))),
+                    ending: Ending::Failed {
+                        outcome: "failed".into(),
+                        why: None,
+                    },
+                },
+            ],
+        )?;
+        // The policy can now cover both halves. Neither is new work.
+        assert!(loops.pass(&name, now)?.woke.is_none());
+        loops.note(
+            &name,
+            vec![
+                woke("again", 1),
+                RecordEvent::Settled {
+                    run: "again".into(),
                     through: Some(1),
                     changed: false,
                     spent_micro_usd: 0,
@@ -4606,6 +4734,34 @@ methods:
         )?;
         assert!(loops.state_now(&name)?.decision().is_some());
         assert!(loops.pass(&name, now)?.woke.is_none());
+        let revision = loops.state_now(&name)?.active.ok_or("revision")?;
+        loops.run_now(&name, &kam())?;
+        loops.note(
+            &name,
+            vec![
+                RecordEvent::Woke {
+                    run: "later".into(),
+                    from: 2,
+                    through: 2,
+                    revision,
+                    reserved_micro_usd: 0,
+                    day: "today".into(),
+                    at: stamp(now),
+                },
+                RecordEvent::Settled {
+                    run: "later".into(),
+                    through: Some(2),
+                    changed: false,
+                    spent_micro_usd: 0,
+                    at: stamp(now),
+                    retry_at: None,
+                    ending: Ending::Answered {
+                        outcome: "answered".into(),
+                    },
+                },
+            ],
+        )?;
+        assert_eq!(loops.state_now(&name)?.position, 2);
         loops.retry(&name, &kam(), now)?;
         assert!(loops.pass(&name, now)?.woke.is_some());
         Ok(())

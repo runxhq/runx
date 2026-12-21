@@ -483,7 +483,33 @@ pub(crate) fn bind_skill_run(
         expected_package_digest,
         expected_closure_digest,
     )?;
+    if let Some(started) = recorded.as_deref() {
+        let mut original = request.clone();
+        original.skill_path = continuation_directory(&paths, &request.skill_path, started)?;
+        return bind_pinned(&original, overrides, effects, &paths, pins);
+    }
     bind_pinned(request, overrides, effects, &paths, pins)
+}
+
+/// Select by the recorded directory. A document or link used on an
+/// explicit submission can name that directory but cannot redirect it.
+pub(super) fn continuation_directory(
+    paths: &crate::RunxPaths,
+    supplied: &Path,
+    started: &crate::execution::run_record::Started,
+) -> Result<std::path::PathBuf, SkillRunError> {
+    let recorded = paths.in_workspace(&started.skill_path);
+    let same = |path: &Path| paths.named(path) == paths.named(&recorded);
+    if same(supplied) {
+        return Ok(recorded);
+    }
+    let resolved = crate::skill_package::resolve_skill_package_directory(supplied)
+        .ok()
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    if resolved.as_deref().is_some_and(same) {
+        return Ok(recorded);
+    }
+    Err(invalid("submitted path does not name the recorded skill"))
 }
 
 pub(super) fn request_pins<'a>(
@@ -623,7 +649,14 @@ pub(crate) fn submitted_run(
             "this submission already named a different skill or method",
         ));
     }
-    let loaded = crate::load_validated_skill_package(&request.skill_path)?;
+    let directory = continuation_directory(&paths, &request.skill_path, &started)?;
+    let pins = started_pins(&started);
+    let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
+        .map_err(bind_error)?;
+    bound
+        .bind(method, &request.env, &paths, pins)
+        .map_err(bind_error)?;
+    let loaded = &bound.loaded;
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;

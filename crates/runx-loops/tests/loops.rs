@@ -2772,7 +2772,9 @@ fn a_runs_new_loop_from_a_skills_own_loop_waits_with_its_whole_file() -> TestRes
         why: "So the counts are judged.".to_owned(),
         ..runx_loops::AskedLoop::default()
     })?;
-    let id = loops.propose_new_loop((&acme, "run_acme", &revision), new, now)?;
+    loops.run_now(&acme, &kam())?;
+    let run = loops.pass(&acme, now)?.woke.ok_or("no proposer")?;
+    let id = loops.propose_new_loop((&acme, &run, &revision), new, now)?;
     let pending = loops
         .state_now(&acme)?
         .proposals
@@ -2971,6 +2973,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         Status::Stopped { .. }
     ));
     assert!(!loops.names_now()?.contains(&acme));
+    assert!(loops.run_now(&acme, &kam()).is_err());
     loops.create_calling(
         &acme,
         "./skills/ticker#tick",

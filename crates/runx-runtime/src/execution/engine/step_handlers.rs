@@ -878,7 +878,10 @@ where
         run_authority,
         env: nested.env,
         run: log.clone(),
-        packages: nested.admitted.cloned().or_else(|| parent.packages.clone()),
+        packages: nested
+            .admitted
+            .map(|child| child.with_caller_tools(parent.packages.as_ref()))
+            .or_else(|| parent.packages.clone()),
         clock: parent.clock.clone(),
         receipt_signature: parent.receipt_signature.clone(),
         effects: parent.effects.clone(),

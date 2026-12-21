@@ -257,7 +257,7 @@ impl BoundRun {
                 log.begin_submission(
                     StartRequest {
                         skill: &self.manifest.skill,
-                        skill_path: &self.workspace.paths().named(&request.skill_path),
+                        skill_path: &self.workspace.paths().named(&self.skill_dir),
                         method: &self.method.name,
                         description: self.method.description.as_deref(),
                         package_digest: &self.package_digest,
@@ -391,7 +391,7 @@ impl BoundRun {
             None => log.begin_submission(
                 StartRequest {
                     skill: &self.manifest.skill,
-                    skill_path: &self.workspace.paths().named(&request.skill_path),
+                    skill_path: &self.workspace.paths().named(&self.skill_dir),
                     method: &self.method.name,
                     description: self.method.description.as_deref(),
                     package_digest: &self.package_digest,

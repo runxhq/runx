@@ -311,6 +311,7 @@ impl Loops {
                 || (host
                     && (state.open_wakes().next().is_some()
                         || !state.people.is_empty()
+                        || !state.unwritten.is_empty()
                         || state.goal.checking.is_some()))
             {
                 names.insert(name);

@@ -73,7 +73,7 @@ pub(crate) fn package(
     project: &Path,
     pins: Pins<'_>,
 ) -> Result<Bound, BindError> {
-    match kept(project, pins, directory)? {
+    match kept(project, pins, Some(directory))? {
         Some(bound) => Ok(bound),
         None if pins.continuation && pins.closure_digest.is_some() && pins.bundled.is_none() => {
             Err(BindError::Kept(RuntimeError::failed(
@@ -96,7 +96,7 @@ pub(crate) fn package(
 pub(crate) fn kept(
     project: &Path,
     pins: Pins<'_>,
-    directory: &Path,
+    directory: Option<&Path>,
 ) -> Result<Option<Bound>, BindError> {
     let Some(closure_digest) = pins
         .closure_digest
@@ -200,6 +200,8 @@ struct Package {
     package_root: PathBuf,
     profile_path: Option<String>,
     package_digest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    empty_tool_root: bool,
     files: BTreeMap<String, String>,
     symlinks: Vec<String>,
     /// The digest of the `signature.json` it carried, kept beside its files,
@@ -392,10 +394,11 @@ fn keep(
                 .find(|item| item.directory == *path)
                 .ok_or_else(incompatible)?;
             let package = &packages.packages[directory];
-            if kept.signature
-                != package
-                    .signature_document()
-                    .map(|document| file_digest(document.as_bytes()))
+            if kept.empty_tool_root != package.empty_tool_root
+                || kept.signature
+                    != package
+                        .signature_document()
+                        .map(|document| file_digest(document.as_bytes()))
             {
                 return Err(incompatible());
             }
@@ -458,6 +461,7 @@ fn keep(
             })
             .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?;
         kept.push(Package {
+            empty_tool_root: package.empty_tool_root,
             packets: Some(packets),
             directory: paths[directory].clone(),
             children: children_of(directory),
@@ -514,7 +518,7 @@ fn keep(
 fn read(
     project: &Path,
     closure_digest: &str,
-    directory: &Path,
+    directory: Option<&Path>,
 ) -> Result<Option<Kept>, RuntimeError> {
     let record_path = closure_path(project, closure_digest);
     let bytes = match std::fs::read(&record_path) {
@@ -539,8 +543,35 @@ fn read(
             record.schema
         )));
     }
-    let location = recorded(project, directory);
+    let location = match directory {
+        Some(directory) => {
+            let path = recorded(project, directory);
+            if path == record.root || record.placements.contains_key(&path) {
+                path
+            } else if matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("SKILL.md" | runx_parser::PROFILE_FILE)
+            ) {
+                path.parent()
+                    .ok_or_else(|| invalid("missing package directory".into()))?
+                    .to_path_buf()
+            } else {
+                path
+            }
+        }
+        None if record.placements.is_empty() => record.root.clone(),
+        None => {
+            return Err(invalid(
+                "the loaded method has more than one installation".into(),
+            ));
+        }
+    };
     let placement = record.placements.get(&location);
+    if placement.is_none() && location != record.root {
+        return Err(invalid(
+            "the recorded execution directory was not retained".into(),
+        ));
+    }
     let placed_here = |path: PathBuf| {
         let mapped = placement.and_then(|entries| {
             path.ancestors().find_map(|parent| {
@@ -621,12 +652,22 @@ fn read(
             kept.package_root,
             kept.profile_path,
             kept.packets,
+            kept.empty_tool_root,
             package,
             kept_signature,
         ));
     }
     let mut packages = BTreeMap::new();
-    for (directory, package_root, profile_path, bindings, mut package, kept_signature) in verified {
+    for (
+        directory,
+        package_root,
+        profile_path,
+        bindings,
+        empty_tool_root,
+        mut package,
+        kept_signature,
+    ) in verified
+    {
         let load = |path: &Path,
                     digest: &str|
          -> Result<crate::packet_schemas::PacketSchemaEntry, RuntimeError> {
@@ -668,6 +709,7 @@ fn read(
         packages.insert(
             directory.clone(),
             Arc::new(LoadedSkillPackage {
+                empty_tool_root,
                 directory,
                 package_root,
                 profile_path,
@@ -700,6 +742,7 @@ fn read(
     Ok(Some(Kept {
         root,
         packages: AdmittedPackages {
+            inherited_tools: None,
             packages: Arc::new(packages),
             children: Arc::new(children),
             identities: Arc::default(),

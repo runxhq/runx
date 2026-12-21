@@ -10,13 +10,7 @@ pub(crate) fn inferred_tool_roots(
     let bundled_tools = skill_dir.join("tools");
     if packages.and_then(|set| set.at(skill_dir)).map_or_else(
         || bundled_tools.is_dir(),
-        |owner| {
-            owner
-                .package
-                .tools
-                .keys()
-                .any(|key| owner.package_root.join(key).starts_with(&bundled_tools))
-        },
+        crate::LoadedSkillPackage::has_tool_root,
     ) {
         roots.push(bundled_tools);
     }

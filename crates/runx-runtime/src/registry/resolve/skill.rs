@@ -348,11 +348,6 @@ fn resolve_skill_ref(
     options: SkillResolverOptions<'_>,
     use_installed: bool,
 ) -> Result<Option<ResolvedSkillRef>, String> {
-    let local_path = crate::RunxPaths::resolve(options.env, cwd).existing_input(skill_ref);
-    if local_path.exists() {
-        return Ok(Some(local_resolved(SkillRefKind::ExplicitPath, local_path)));
-    }
-
     let raw_ref = skill_ref.to_string_lossy();
     let parsed = parse_registry_ref(&raw_ref);
     // `runx/<name>` names the skill this runx bundles and nothing else: no
@@ -369,6 +364,11 @@ fn resolve_skill_ref(
                 )
             });
     }
+    let local_path = crate::RunxPaths::resolve(options.env, cwd).existing_input(skill_ref);
+    if local_path.exists() {
+        return Ok(Some(local_resolved(SkillRefKind::ExplicitPath, local_path)));
+    }
+
     // The user's own copy takes precedence over what runx adds, whatever
     // version the ref names (core-shape §6.5).
     if let Some(resolved) = resolve_workspace_skill(&parsed.skill_id, cwd, &options)? {
@@ -696,6 +696,28 @@ fn local_resolved(kind: SkillRefKind, runnable_path: PathBuf) -> ResolvedSkillRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_versioned_bundle_name_wins_over_an_existing_workspace_path() -> Result<(), String> {
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let cwd = temp.path();
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, cwd);
+        let paths = crate::RunxPaths::resolve(&env, cwd);
+        let name = &crate::registry::bundled_skills()?[0].skill_id;
+        let first = crate::registry::materialize_bundled_skill(name, &paths, None)?
+            .ok_or("no bundled skill")?;
+        let reference = format!("{name}@{}", first.version.ok_or("no version")?);
+        std::fs::create_dir_all(cwd.join(&reference)).map_err(|e| e.to_string())?;
+        let bound = resolve_skill_ref(Path::new(&reference), cwd, command_options(&env), false)?
+            .ok_or("unresolved bundle")?;
+        assert_eq!(bound.kind, SkillRefKind::Bundled);
+        assert_eq!(
+            bound.runnable_path,
+            first.destination.parent().ok_or("no parent")?
+        );
+        Ok(())
+    }
 
     #[test]
     fn explicit_registry_ref_requires_publisher_and_name() {

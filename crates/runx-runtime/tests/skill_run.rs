@@ -275,6 +275,53 @@ fn native_agent_task_skill_run_infers_bundled_tool_roots() -> Result<(), Box<dyn
 }
 
 #[test]
+fn a_turn_keeps_the_tool_roots_it_waited_on_when_the_source_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill = write_agent_task_skill(temp.path())?;
+    let tools = skill.join("tools");
+    let host = LocalOrchestrator::default();
+    for (id, empty) in [("without_tools", false), ("empty_tools", true)] {
+        if empty {
+            fs::create_dir(&tools)?;
+        }
+        let request = with_test_signing_env(SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill.clone(),
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: Some(id.into()),
+            answers: None,
+            inputs: JsonObject::new(),
+            env: BTreeMap::new(),
+            cwd: temp.path().to_path_buf(),
+            drive: Default::default(),
+        });
+        let first = host.run_skill_with_binding(&request, None, None, None)?;
+        assert_eq!(first.status, runx_runtime::RunStatus::NeedsAgent);
+        let output = serde_json::to_value(&first.output)?;
+        let roots =
+            &output["requests"][0]["invocation"]["envelope"]["execution_location"]["tool_roots"];
+        assert_eq!(roots.is_array(), empty);
+        let away = temp.path().join("away");
+        fs::rename(&skill, &away)?;
+        let recovered=host.resume(&ResumeRequest{
+            run_id:id.into(),
+            answers:runx_runtime::Answers{
+                document:crate::support::bind_resume(&request.env,&request.cwd,id,serde_json::json!({"answers":{"intake":{"intake_report":{"summary":"Checked."},"ending":"declined"}}}))?,
+                by:runx_contracts::Answerers::terminal("person".into())
+            },
+            receipt_dir:request.receipt_dir,env:request.env,cwd:request.cwd,drive:Default::default(),package_digest:None,closure_digest:None
+        })?;
+        assert_eq!(recovered.status, runx_runtime::RunStatus::Sealed);
+        fs::rename(away, &skill)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn native_skill_run_resumes_and_seals_receipt() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let skill_dir = write_agent_task_skill(temp.path())?;
@@ -6182,6 +6229,62 @@ fn preparation_continues_the_recorded_run_after_its_sources_move()
     let finished = host.run_prepared_skill(&again)?;
     assert_eq!(finished.status, runx_runtime::RunStatus::Sealed);
     assert_eq!(said(&finished)?, "first");
+    Ok(())
+}
+
+#[test]
+fn a_prepared_retry_reads_a_replaced_sibling_from_its_admission()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let id = "run_prepared_replaced";
+    let host = LocalOrchestrator::default();
+    let mut start = host.prepare_skill(
+        with_test_signing_env(gate.request(id, None)),
+        None,
+        Default::default(),
+    )?;
+    start.bind_context()?;
+    assert_eq!(
+        host.run_prepared_skill(&start)?.status,
+        runx_runtime::RunStatus::NeedsAgent
+    );
+    let answer = gate.approved(id)?;
+    fs::write(gate.child.join("run.yaml"), "invalid replacement")?;
+    let mut again = host.prepare_skill(
+        with_test_signing_env(gate.request(id, Some(answer))),
+        None,
+        Default::default(),
+    )?;
+    again.bind_context()?;
+    let finished = host.run_prepared_skill(&again)?;
+    assert_eq!(finished.status, runx_runtime::RunStatus::Sealed);
+    assert_eq!(said(&finished)?, "first");
+    Ok(())
+}
+
+#[test]
+fn an_identical_second_install_cannot_redirect_a_run() -> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let id = "run_admitted_at_document";
+    let second = gate.parent.with_file_name("second");
+    fs::create_dir(&second)?;
+    for file in ["SKILL.md", "run.yaml"] {
+        fs::copy(gate.parent.join(file), second.join(file))?;
+    }
+    let mut first = gate.request(id, None);
+    first.skill_path = gate.parent.join("run.yaml");
+    assert_eq!(
+        run_skill(first)?.status,
+        runx_runtime::RunStatus::NeedsAgent
+    );
+    let mut next = gate.request("run_second", None);
+    next.skill_path = second.clone();
+    assert_eq!(run_skill(next)?.status, runx_runtime::RunStatus::NeedsAgent);
+    let mut wrong = gate.request(id, Some(gate.approved(id)?));
+    wrong.skill_path = second;
+    assert!(run_skill(wrong).is_err());
+    fs::rename(&gate.parent, gate.temp.path().join("away"))?;
+    assert_eq!(said(&gate.resume(id)?)?, "first");
     Ok(())
 }
 

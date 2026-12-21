@@ -407,25 +407,19 @@ pub(crate) fn prepare_skill_run_with_effects(
     // An explicit resubmission must still agree with the recorded run.
     // It never supplies replacement bytes or publishes a missing closure.
     if let Some(started) = &started {
-        let recorded = paths.in_workspace(&started.skill_path);
+        let recorded =
+            super::skill_front::continuation_directory(&paths, &request.skill_path, started)?;
         if request
             .skill_path
             .try_exists()
             .map_err(|source| RuntimeError::io("checking submitted skill", source))?
         {
             let supplied = crate::load_validated_skill_package(&request.skill_path)?;
-            if supplied.package.package_digest != started.package_digest
-                || supplied.directory
-                    != fs::canonicalize(&recorded).unwrap_or_else(|_| recorded.clone())
-            {
+            if supplied.package.package_digest != started.package_digest {
                 return Err(SkillRunError::Invalid(
                     "submitted skill does not match the run it would continue".into(),
                 ));
             }
-        } else if request.skill_path != recorded {
-            return Err(SkillRunError::Invalid(
-                "submitted path does not name the recorded skill".into(),
-            ));
         }
         request.skill_path = recorded;
     }
@@ -550,7 +544,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     let guards = context
         .chain
         .as_ref()
-        .map(artifact_guards)
+        .map(|chain| artifact_guards(chain, &binding.packages))
         .unwrap_or_default();
     Ok(PreparedSkillRun {
         request,
@@ -860,22 +854,32 @@ fn summarize_node(node: &SkillOperatorContextNode, summary: &mut PreparedGoverna
     }
 }
 
-fn artifact_guards(chain: &SkillOperatorContextChain) -> Vec<PreparedArtifactGuard> {
+fn artifact_guards(
+    chain: &SkillOperatorContextChain,
+    packages: &crate::skill_package::AdmittedPackages,
+) -> Vec<PreparedArtifactGuard> {
     let mut guards = BTreeMap::<PathBuf, String>::new();
-    collect_node_guards(&chain.entry, &mut guards);
+    collect_node_guards(&chain.entry, &mut guards, packages);
     guards
         .into_iter()
         .map(|(path, digest)| PreparedArtifactGuard { path, digest })
         .collect()
 }
 
-fn collect_node_guards(node: &SkillOperatorContextNode, guards: &mut BTreeMap<PathBuf, String>) {
+fn collect_node_guards(
+    node: &SkillOperatorContextNode,
+    guards: &mut BTreeMap<PathBuf, String>,
+    packages: &crate::skill_package::AdmittedPackages,
+) {
     if let Some(path) = &node.skill_markdown.path {
         guards.insert(path.clone(), node.skill_markdown.digest.clone());
     }
     let manifest_path = node.package.directory.join(runx_parser::PROFILE_FILE);
-    if let Ok(content) = fs::read(&manifest_path) {
-        guards.insert(manifest_path, sha256_prefixed(&content));
+    if let Some(content) = packages
+        .owner_of(&manifest_path)
+        .and_then(|owner| owner.file_at(&manifest_path))
+    {
+        guards.insert(manifest_path, sha256_prefixed(content));
     }
     for tool in &node.tools {
         if let (Some(path), Some(digest)) = (&tool.path, &tool.digest) {
@@ -907,7 +911,7 @@ fn collect_node_guards(node: &SkillOperatorContextNode, guards: &mut BTreeMap<Pa
             }
         }
         for child in &step.children {
-            collect_node_guards(child, guards);
+            collect_node_guards(child, guards, packages);
         }
     }
 }

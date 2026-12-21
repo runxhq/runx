@@ -589,8 +589,9 @@ impl Loops {
         // One change to a loop for each run: a second the run gives replaces
         // its first, the latest being what it asks.
         let id = format!("{run}/change/{target}");
-        self.note(
+        self.submit_proposal(
             from,
+            run,
             vec![RecordEvent::Proposed {
                 run: run.to_owned(),
                 revision: base,
@@ -738,8 +739,9 @@ impl Loops {
         }
         check_new_loop(self, &mut new, true)?;
         let id = format!("{run}/new_loop/{}", new.name);
-        self.note(
+        self.submit_proposal(
             from,
+            run,
             vec![RecordEvent::Proposed {
                 run: run.to_owned(),
                 revision: revision.to_owned(),
@@ -822,8 +824,9 @@ impl Loops {
             )
         };
         let id = format!("{run}/{kind}/{target}");
-        self.note(
+        self.submit_proposal(
             from,
+            run,
             vec![RecordEvent::Proposed {
                 run: run.to_owned(),
                 // Against the file it starts or removes, as a change to
@@ -836,6 +839,21 @@ impl Loops {
             }],
         )?;
         Ok(id)
+    }
+
+    fn submit_proposal(
+        &self,
+        from: &LoopName,
+        run: &str,
+        facts: Vec<RecordEvent>,
+    ) -> Result<(), LoopError> {
+        self.decide_now(from, |state| {
+            if !state.owns_proposal(run) {
+                return Err(LoopError::Moved(from.to_string()));
+            }
+            Ok(Decision::commit(facts.clone(), ()))
+        })
+        .map(drop)
     }
 
     /// A person accepts proposal `id` of loop `name`. A change writes the
