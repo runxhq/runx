@@ -39,4 +39,11 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
   await page.reload();
   await expect(page.getByRole("region", { name: "Talk to runx" })).toBeVisible();
   expect(enrollments).toEqual([enrollments[0], enrollments[0]]);
+
+  await page.route("**/link/sign-in/logout", (route) => route.fulfill({ status: 503 }));
+  await page.goto("./#settings");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Retry sign-out" })).toBeVisible();
+  await expect(otherTab.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
+  await expect(otherTab.getByRole("region", { name: "Talk to runx" })).toHaveCount(0);
 });

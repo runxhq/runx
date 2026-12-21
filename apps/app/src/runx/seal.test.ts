@@ -96,3 +96,9 @@ describe("a session sealed between the app and runx", () => {
     await expect(source.read("runx://loops")).rejects.toThrow("wasn't opened by the runx this browser linked to");
   });
 });
+
+it.each([201, 202, 204, 206])("rejects an unverified %i opening", async (status) => {
+  const runx = await fakeRunx();
+  const source = mcpSource("https://relay.example/link/mcp", { fetch: sealed(runx.link, async () => new Response(null, { status })) });
+  await expect(source.ask("ping", {})).rejects.toThrow("prove this session");
+});

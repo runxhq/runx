@@ -24,12 +24,13 @@ const QUIET_MS = 45_000;
 const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked", link_sign_in_required: "signed_out" };
 
 /** A source on runx's MCP, which can also ask a method of its own: the link's notifications. */
-export type McpSource = Source & { ask(method: string, params: object): Promise<any> };
+export type McpSource = Source & { close(): void; ask(method: string, params: object): Promise<any> };
 
 export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): McpSource {
   const send = options.fetch ?? fetch.bind(globalThis);
   let session: string | null = null;
   let ready: Promise<void> | null = null;
+  const lifetime = new AbortController();
   let begun = 0;
   let next = 1;
   const watchers = new Map<string, Set<() => void>>();
@@ -60,7 +61,9 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   /** Sends to the relay; a relay it can't reach is said, and refused. */
   async function reach(init: RequestInit): Promise<Response> {
-    try { return await send(endpoint, { ...init, credentials: "include" }); }
+    lifetime.signal.throwIfAborted();
+    const signal = init.signal ? AbortSignal.any([init.signal, lifetime.signal]) : lifetime.signal;
+    try { return await send(endpoint, { ...init, signal, credentials: "include" }); }
     catch (error) {
       if ((error as Error)?.name === "AbortError") throw error;
       down("unreachable", "the relay can't be reached");
@@ -132,7 +135,14 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
     if (method !== "initialize") await begin();
     let answer: Message;
     try { answer = (await post({ jsonrpc: "2.0", id: next++, method, params }))!; }
-    catch (error) { if (error instanceof Gone && again) return request(method, params, false); throw error; }
+    catch (error) {
+      if (!(error instanceof Gone)) throw error;
+      if (again && ["ping", "tools/list", "resources/read", "resources/subscribe", "resources/unsubscribe", "runx/notify/read"].includes(method)) {
+        return request(method, params, false);
+      }
+      everyView();
+      throw new Refused("The session closed before runx answered. Check the result before trying again.");
+    }
     if (answer.error) throw new Refused(answer.error.message);
     return answer.result;
   }
@@ -178,6 +188,13 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   return {
     kind: "runx",
+    close() {
+      lifetime.abort();
+      listening?.abort();
+      listeners.clear();
+      watchers.clear();
+      forgetSession();
+    },
     ask: (method, params) => request(method, params),
     async read<T>(uri: string): Promise<readonly T[]> {
       const result = await request("resources/read", { uri });

@@ -193,3 +193,18 @@ describe("the update stream, kept", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it("does not replay a command whose response was lost", async () => {
+  const server = fakeRunx(false);
+  let calls = 0;
+  const source = mcpSource("https://relay.example/link/mcp", { fetch: async (input, init) => {
+    if (JSON.parse(String(init?.body)).method === "tools/call") {
+      calls++;
+      return new Response(null, { status: 410 });
+    }
+    return server.fetch(input, init);
+  } });
+  await expect(source.call("loop_run_now", { workspace: "w_1", loop: "outreach" })).rejects.toThrow("Check the result");
+  expect(calls).toBe(1);
+  expect((await source.read("runx://loops"))[0]).toEqual({ schema: "runx.loops.v1", loops: [] });
+});

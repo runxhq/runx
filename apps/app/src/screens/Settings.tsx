@@ -6,7 +6,7 @@ import type { Delivery } from "../notify/teller.js";
 import { useApp, useCore } from "../store/app.js";
 import type { SettingsView } from "../runx/views.js";
 import { Icon } from "../ui/icons.js";
-import { Btn, Chip, Facts, Seg, Tile, Toggle, Unread } from "../ui/kit.js";
+import { Btn, Chip, Facts, Seg, Tile, Toggle } from "../ui/kit.js";
 import { SERVING, accountWords } from "../ui/labels.js";
 import { ConnectorMark, useConnector } from "../ui/connector.js";
 
@@ -78,13 +78,15 @@ function LinkRow({ link, t }: { readonly link: NonNullable<SettingsView["link"]>
 }
 
 export function Settings() {
-  const { now, ui, here } = useApp(), { settings: s, wsName, unread } = useCore();
-  if (!s) return <Unread title="Settings" error={unread.settings} cls="settings" />;
+  const { now, ui, here, linked } = useApp(), { settings: s, wsName, unread } = useCore();
+  const logout = linked?.signIn && <button type="button" class="btn" onClick={linked.unlink}>Sign out</button>;
+  if (!s) return <section class="page settings"><header class="ph"><h1>Settings</h1>{logout}</header>
+    <p class="unread">{unread.settings || "Reading settings…"}</p></section>;
   const t = now.value, models = s.models ?? [], unready = s.unready_models ?? [];
   const price = (micro: number) => `$${(micro / 1e6).toLocaleString(undefined, { maximumFractionDigits: 4 })} / M`;
   type Theme = "" | "light" | "dark";
   return <section class="page settings">
-    <header class="ph"><h1>Settings</h1></header>
+    <header class="ph"><h1>Settings</h1>{logout}</header>
     <div class="sets">
       <section><h2>runx</h2><div class="box">
         {/* How runx runs is the terminal's to change: these say how it stands, and the command that changes it. */}

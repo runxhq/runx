@@ -311,3 +311,25 @@ clients. A home with no sign-in configuration offers its usual pairing flow.
 Verify a known staff identity against the exact configured issuer in a
 disposable home before enabling sign-in. If the home uses the superadmin proof,
 verify it with a designated superadmin and confirm that ordinary staff is refused.
+
+### Changing or restoring a served home
+
+Set the sign-in configuration on both the service and the shell that manages
+its link. In configured mode `runx link --serve` sets the listening address
+and clears outstanding pairing codes. Open the registered HTTPS origin to
+sign in. A pairing code from an unconfigured shell grants no access.
+
+Before switching versions, record the previous binary digest, service settings,
+private configuration and policy. Close the ingress and stop the service,
+including notification delivery. Snapshot the stopped home and project together
+with their ownership and permissions. Keep the link signing key with the home.
+Test the new version with a disposable home first.
+
+For rollback, isolate ingress and stop delivery again. Preserve the failed state
+for diagnosis. Restore a consistent snapshot and its matching binary and private
+configuration. Apply current revocations, retire outstanding codes and remove
+old sessions, clients and subscriptions whose access cannot be confirmed.
+Keep ingress closed when the restored version lacks the required identity
+policy. Before reopening, verify the signing identity, an authorized control
+read, denial for anonymous and revoked clients, and the notification recipients.
+Never restore an old grant merely because it was in a snapshot.

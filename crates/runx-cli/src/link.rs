@@ -83,8 +83,13 @@ fn link(workspace: &WorkspaceEnv, through: Option<&Through>) -> Result<String, S
     // and tells it the code.
     crate::always_on::start_for_link(workspace)?;
     let clients = runx_runtime::link::linked_clients(workspace)?;
-    let shown = issued
-        .code
+    let Some(code) = issued.code else {
+        return Ok(format!(
+            "Open the app at the configured browser sign-in origin.\n{}\n",
+            crate::always_on::link_line(workspace)
+        ));
+    };
+    let shown = code
         .as_bytes()
         .chunks(4)
         .map(|chunk| String::from_utf8_lossy(chunk).into_owned())

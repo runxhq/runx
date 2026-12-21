@@ -93,7 +93,7 @@ struct Open {
     heard: Heard,
     /// The last number runx sealed with.
     said: u64,
-    to_server: mpsc::Sender<String>,
+    to_server: mpsc::Sender<(String, Option<String>)>,
     /// When it opened among this handler's sessions.
     opened: u64,
     streams: BTreeMap<u64, mpsc::Sender<(u64, String)>>,
@@ -124,6 +124,18 @@ pub(super) struct Handler {
     open: Mutex<BTreeMap<String, Open>>,
     counted: AtomicU64,
     sends: mpsc::Sender<Value>,
+}
+
+struct StreamOwner {
+    handler: Arc<Handler>,
+    session: String,
+    stream: u64,
+}
+
+impl Drop for StreamOwner {
+    fn drop(&mut self) {
+        self.handler.stream_ended(&self.session, self.stream);
+    }
 }
 
 impl Handler {
@@ -165,9 +177,13 @@ impl Handler {
 
     /// Answer browsers on `listener` until it's dropped with this task.
     pub(super) async fn accept(self: Arc<Self>, listener: tokio::net::TcpListener) {
+        // The listener owns the connections, including idle keep-alives.
+        // Dropping this set on rebind cancels every connection it accepted.
+        let mut connections = tokio::task::JoinSet::new();
         while let Ok((stream, _)) = listener.accept().await {
+            while connections.try_join_next().is_some() {}
             let handler = Arc::clone(&self);
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let service = hyper::service::service_fn(move |request: Request<Incoming>| {
                     let handler = Arc::clone(&handler);
                     async move {
@@ -236,10 +252,13 @@ impl Handler {
             let Some(login) = SignIn::ticket(&parts.headers) else {
                 return sign_in::required();
             };
+            let Some(enrolled) = sign_in.current_client(&login) else {
+                return sign_in::required();
+            };
             if let Some(session) = header(&parts.headers, "mcp-session-id") {
                 let client = self.open().get(&session).map(|open| open.client.id.clone());
                 if let Some(client) = client
-                    && !sign_in.admits_client(&login, &client)
+                    && enrolled.id != client
                 {
                     // Only an authorized session holder can close it. The stream observes
                     // revocation on its next beat without trusting a caller's session ID.
@@ -394,7 +413,7 @@ impl Handler {
     /// point. runx agrees the session's keys, signs the transcript with its
     /// link key, and answers sealed.
     async fn open_session(
-        &self,
+        self: &Arc<Self>,
         headers: &HeaderMap,
         body: &[u8],
         ticket: Option<&str>,
@@ -488,9 +507,12 @@ impl Handler {
         if let Some(oldest) = oldest {
             self.close(&oldest);
         }
-        let to_server = self
-            .linked
-            .serve(session.clone(), &client, self.sends.clone());
+        let to_server = self.linked.serve(
+            session.clone(),
+            &client,
+            self.sends.clone(),
+            Arc::downgrade(self),
+        );
         self.open().insert(
             session.clone(),
             Open {
@@ -549,7 +571,7 @@ impl Handler {
         };
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         if method.starts_with("runx/notify/") {
-            let answer = self.notified(session, method, &message).await;
+            let answer = self.notified(session, method, &message, ticket).await;
             return self.answered(session, Ok(Some(answer.to_string())), ticket);
         }
         let answered = self.ask(session, &message, text, ticket).await;
@@ -585,7 +607,7 @@ impl Handler {
                 }
                 answer
             });
-            match held.to_server.try_send(text) {
+            match held.to_server.try_send((text, ticket.map(str::to_owned))) {
                 Ok(()) => answer,
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     if let Some(id) = &id {
@@ -628,6 +650,11 @@ impl Handler {
         }
     }
 
+    pub(super) fn session_admitted(&self, session: &str, ticket: Option<&str>) -> bool {
+        let client = self.open().get(session).map(|held| held.client.id.clone());
+        client.is_some_and(|id| self.admitted(ticket, &id))
+    }
+
     fn admitted(&self, ticket: Option<&str>, client: &str) -> bool {
         match (&self.sign_in, ticket) {
             (Ok(None), None) => true,
@@ -646,12 +673,9 @@ impl Handler {
     ) -> Response<Body> {
         // A grant may have been withdrawn while a tool or notification was
         // running. Never deliver that reply or try the command a second time.
-        if ticket.is_some() {
-            let client = self.open().get(session).map(|held| held.client.id.clone());
-            if !client.is_some_and(|id| self.admitted(ticket, &id)) {
-                self.close(session);
-                return sign_in::required();
-            }
+        if ticket.is_some() && !self.session_admitted(session, ticket) {
+            self.close(session);
+            return sign_in::required();
         }
         let text = match answered {
             Ok(Some(text)) => text,
@@ -677,7 +701,19 @@ impl Handler {
 
     /// A notification method of `session`'s client, answered by the link
     /// before its server sees it.
-    async fn notified(&self, session: &str, method: &str, message: &Value) -> Value {
+    async fn notified(
+        &self,
+        session: &str,
+        method: &str,
+        message: &Value,
+        ticket: Option<&str>,
+    ) -> Value {
+        // Notification writes serialize with background delivery. Check the
+        // requester only after this wait, at the point of dispatch.
+        let _working = self.notifier.working().await;
+        if !self.session_admitted(session, ticket) {
+            return rpc_value(message, -32000, "runx closed the session", None);
+        }
         let Some(client) = self.open().get(session).map(|held| held.client.id.clone()) else {
             return rpc_value(message, -32000, "runx closed the session", None);
         };
@@ -730,46 +766,33 @@ impl Handler {
             }
             None => return session_closed(),
         }
-        let (write, written) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(STREAM_WAITING);
-        let handler = Arc::clone(self);
-        let ended = session.clone();
-        tokio::spawn(async move {
-            let mut beat = tokio::time::interval(BEAT_EVERY);
-            beat.tick().await;
-            loop {
-                let frame = tokio::select! {
-                    said = carried.recv() => match said {
-                        Some((seq, sealed)) => format!("id: {seq}\nevent: message\ndata: {sealed}\n\n"),
-                        // The session closed.
-                        None => break,
-                    },
-                    _ = beat.tick() => ": beat\n\n".to_owned(),
-                    () = write.closed() => break,
-                };
-                if let Some(ticket) = &ticket {
-                    let client = handler
-                        .open()
-                        .get(&ended)
-                        .map(|open| open.client.id.clone());
-                    if !matches!((&handler.sign_in, client), (Ok(Some(sign_in)), Some(client)) if sign_in.admits_client(ticket, &client))
-                    {
-                        handler.close(&ended);
-                        break;
-                    }
-                }
-                if write
-                    .send(Ok(Frame::data(Bytes::from(frame))))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            handler.stream_ended(&ended, stream);
-        });
-        let mut written = written;
+        // Poll the session queue directly. A slow reader can never drain
+        // already buffered data after its enrollment has been withdrawn.
+        let owner = StreamOwner {
+            handler: Arc::clone(self),
+            session: session.clone(),
+            stream,
+        };
+        let mut beat =
+            tokio::time::interval_at(tokio::time::Instant::now() + BEAT_EVERY, BEAT_EVERY);
         let body = StreamBody::new(futures_util::stream::poll_fn(move |context| {
-            written.poll_recv(context)
+            use std::task::Poll;
+            let frame = match carried.poll_recv(context) {
+                Poll::Ready(Some((seq, sealed))) => {
+                    format!("id: {seq}\nevent: message\ndata: {sealed}\n\n")
+                }
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending if beat.poll_tick(context).is_ready() => ": beat\n\n".to_owned(),
+                Poll::Pending => return Poll::Pending,
+            };
+            if !owner
+                .handler
+                .session_admitted(&owner.session, ticket.as_deref())
+            {
+                owner.handler.close(&owner.session);
+                return Poll::Ready(None);
+            }
+            Poll::Ready(Some(Ok::<_, Infallible>(Frame::data(Bytes::from(frame)))))
         }));
         with_session(
             Response::builder()
@@ -830,7 +853,7 @@ impl Handler {
 
     /// End `session`: what waits on its answer is told it closed, its streams
     /// end, and its server hears its input end.
-    fn close(&self, session: &str) {
+    pub(super) fn close(&self, session: &str) {
         let held = self.open().remove(session);
         if let Some(held) = held {
             for (_, answered) in held.waiting {

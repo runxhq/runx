@@ -161,6 +161,10 @@ impl SignIn {
         std::env::var_os(SIGN_IN).is_some()
     }
 
+    pub fn forget(home: &WorkspaceEnv) -> Result<(), String> {
+        super::remove(&home.paths().home().join("browser-sessions.json"))
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "The service process owns browser identity and secrets. Workspace dotenv values cannot configure this boundary."
@@ -490,6 +494,13 @@ impl SignIn {
             client,
         };
         let role = self.grants().map_err(|_| unavailable())?.role(&login);
+        if role.is_none() {
+            self.change_logins(|logins| {
+                logins
+                    .retain(|_, old| old.binding != login.binding || old.subject != login.subject);
+                Ok(())
+            })?;
+        }
         if login.expires <= at || role.is_none() || (step_up && role != Some(Role::Superadmin)) {
             return Ok(redirect("/app/?signin=denied", PENDING_COOKIE, "", 0));
         }
@@ -959,12 +970,12 @@ mod tests {
                 person: "test-person".to_owned(),
                 linked_at: String::new(),
             };
-            if upgrade {
+            if upgrade || case == "outsider" {
                 lock(&sign_in.logins).insert(
                     prior.clone(),
                     Login {
                         binding: sign_in.binding.clone(),
-                        subject: "admin".to_owned(),
+                        subject: if upgrade { "admin" } else { subject }.to_owned(),
                         expires: issued + 600,
                         authenticated: None,
                         staff_claim: true,
@@ -1048,7 +1059,14 @@ mod tests {
                 assert!(!saved.contains_key(&prior));
             } else {
                 assert!(ticket.is_none(), "{case}");
-                assert!(!sign_in.saved.exists(), "{case}");
+                if case == "outsider" {
+                    let saved: BTreeMap<String, Login> =
+                        read(&sign_in.saved)?.ok_or("missing revocation")?;
+                    assert!(!saved.contains_key(&prior));
+                    assert!(!lock(&sign_in.logins).contains_key(&prior));
+                } else {
+                    assert!(!sign_in.saved.exists(), "{case}");
+                }
             }
         }
         Ok(())

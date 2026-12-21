@@ -256,7 +256,7 @@ impl Notifier {
     /// Push `payload` to each browser: one gone is told no more, and how each
     /// went is kept. Which client each went to, and how.
     async fn deliver(
-        &self,
+        self: &Arc<Self>,
         kept: &mut Kept,
         payload: &Value,
     ) -> Result<Vec<(String, Pushed)>, String> {
@@ -264,14 +264,15 @@ impl Notifier {
         let body = Arc::new(payload.to_string().into_bytes());
         let mut results = Vec::new();
         for browser in kept.browsers.clone() {
-            if !self.reaches(&browser.client) {
-                continue;
-            }
+            let notifier = Arc::clone(self);
             let (key, body, to) = (Arc::clone(&key), Arc::clone(&body), browser.clone());
             // A push waits on the network, apart from the link's runtime.
-            let pushed = tokio::task::spawn_blocking(move || {
+            let Some(pushed) = tokio::task::spawn_blocking(move || {
+                if !notifier.reaches(&to.client) {
+                    return None;
+                }
                 let now = u64::try_from(wall_millis() / 1_000).unwrap_or_default();
-                send(
+                Some(send(
                     &key,
                     &Subscription {
                         endpoint: &to.endpoint,
@@ -280,10 +281,12 @@ impl Notifier {
                     },
                     &body,
                     now,
-                )
+                ))
             })
             .await
-            .unwrap_or_else(|error| Pushed::Failed(error.to_string()));
+            .unwrap_or_else(|error| Some(Pushed::Failed(error.to_string()))) else {
+                continue;
+            };
             let at = iso8601_from_unix_millis(wall_millis());
             match &pushed {
                 Pushed::Gone => kept
@@ -312,10 +315,13 @@ impl Notifier {
         Ok(results)
     }
 
+    pub(super) async fn working(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.work.lock().await
+    }
+
     /// `runx/notify/read`: the push key, the person's choices, and each
     /// browser told, by its client's name.
     pub(crate) async fn view(&self, clients: &[Client]) -> Result<Value, String> {
-        let _working = self.work.lock().await;
         let mut kept = self.kept()?;
         let key = self.key(&mut kept)?.public();
         let browsers = kept
@@ -371,7 +377,6 @@ impl Notifier {
             )));
         }
         {
-            let _working = self.work.lock().await;
             let mut kept = self.kept()?;
             if !self.reaches(client) {
                 return Ok(Err(refused(
@@ -426,7 +431,6 @@ impl Notifier {
 
     /// `runx/notify/unpush`: `client`'s browser is told no more.
     pub(crate) async fn unsubscribe(&self, client: &str) -> Result<(), String> {
-        let _working = self.work.lock().await;
         let mut kept = self.kept()?;
         kept.browsers.retain(|browser| browser.client != client);
         write(&self.path, &kept)
@@ -455,7 +459,6 @@ impl Notifier {
                 _ => return Ok(Err(invalid())),
             }
         }
-        let _working = self.work.lock().await;
         let mut kept = self.kept()?;
         kept.on.waits = chose.0.unwrap_or(kept.on.waits);
         kept.on.failing = chose.1.unwrap_or(kept.on.failing);
@@ -482,7 +485,6 @@ impl Notifier {
                 format!("shown is {{notices: [\"sha256:…\"]}}, at most {SHOWN_MOST}"),
             )));
         };
-        let _working = self.work.lock().await;
         let mut kept = self.kept()?;
         let at = iso8601_from_unix_millis(wall_millis());
         for notice in notices {
@@ -498,7 +500,7 @@ impl Notifier {
 
     /// `runx/notify/test`: a test to every browser told, at most every
     /// ten seconds, and how each went.
-    pub(crate) async fn test(&self) -> Result<Result<Value, Refused>, String> {
+    pub(crate) async fn test(self: &Arc<Self>) -> Result<Result<Value, Refused>, String> {
         let now = wall_millis();
         if self
             .state()
@@ -510,7 +512,6 @@ impl Notifier {
                 "a test was sent a moment ago: wait a few seconds",
             )));
         }
-        let _working = self.work.lock().await;
         let mut kept = self.kept()?;
         if kept.browsers.is_empty() {
             return Ok(Err(refused(

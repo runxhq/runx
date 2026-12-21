@@ -85,6 +85,11 @@
   ],
   "allowlist": [
     {
+      "path": "crates/runx-runtime/src/link/sign_in/provider.rs",
+      "identifier": "authorize_url",
+      "rationale": "The oauth2 crate exposes Client::authorize_url to build the OIDC authorization request for the home operator's own issuer. This call is local and uses no hosted connector or broker."
+    },
+    {
       "path": "crates/runx-runtime/tests/license_boundary.rs",
       "identifier": "RunxPrivateBoundarySentinel",
       "rationale": "Boundary guard negative-case assertion for a copied excluded fixture."

@@ -36,10 +36,13 @@ const worker: Promise<ServiceWorkerRegistration | null> = "serviceWorker" in nav
     .then(() => navigator.serviceWorker.ready).catch(() => null)
   : Promise.resolve(null);
 
-async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }) {
+async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }, denied?: () => void) {
   const kept = await cache.load(scope);
   const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
-  source.link?.((state) => { ui.link.value = state; });
+  source.link?.((state) => {
+    if (!state.ok && state.why === "signed_out" && denied) return denied();
+    ui.link.value = state;
+  });
   const clock = createClock(views, !!extra.fixtures);
   const app: App = { source, views, ui, draftScope: scope, commands: createCommands(source, views, ui), ...clock, day: createDay(clock.now, !!extra.fixtures), push: createPush(worker), notify: createNotify(teller), tools: createTools(source, ui), ...extra };
   render(<AppRoot app={app} />, root);
@@ -51,6 +54,49 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
   // A relay can lack a policy endpoint. Confirm the sealed connection to
   // this exact home before allowing any of its local state to render.
   if (proveRelay) await source.ask("ping", {});
+  const changes = signIn && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("runx-sign-in") : null;
+  function hide() {
+    source.close();
+    if (changes) changes.onmessage = null;
+    changes?.close();
+    render(null, root);
+    forgetDrafts(scope);
+  }
+  function denied() {
+    changes?.postMessage(null);
+    hide();
+    drawSignIn(signIn, "Sign in again to open this home.");
+  }
+  if (changes) {
+    changes.onmessage = ({ data }) => {
+      if (data === made.client) return;
+      hide();
+      drawSignIn(signIn, "This browser’s sign-in changed. Reload to check access.");
+    };
+    changes.postMessage(made.client);
+  }
+  if (signIn) {
+    window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(); location.reload(); } });
+  }
+  async function logout() {
+    if (changes?.onmessage) {
+      changes.postMessage(null);
+      changes.onmessage = null;
+    }
+    hide();
+    render(<div class="pal link"><p role="status">Signing out…</p></div>, root);
+    try {
+      await signOut();
+      await forgetLink();
+      await cache.forget(scope);
+      location.replace(pairingUrl(false));
+    } catch {
+      render(<div class="pal link"><div class="pbox"><div class="lk">
+        <p role="alert">Sign-out could not be confirmed. Retry before leaving this browser.</p>
+        <button type="button" class="btn go" onClick={() => void logout()}>Retry sign-out</button>
+      </div></div></div>, root);
+    }
+  }
   return start(source, runxTeller(source.ask), cache, scope, {
     here: made.client,
     linked: {
@@ -58,14 +104,14 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
       relink() { location.assign(signIn ? signInUrl() : pairingUrl(true)); },
       signIn: !!signIn,
       async unlink() {
-        if (signIn) await signOut();
+        if (signIn) return logout();
         await forgetLink();
         forgetDrafts(scope);
         await cache.forget(scope);
-        location.replace(pairingUrl(!signIn));
+        location.replace(pairingUrl(true));
       },
     },
-  });
+  }, denied);
 }
 
 function pairingUrl(pairing: boolean) {

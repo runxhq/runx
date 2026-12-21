@@ -268,7 +268,7 @@ pub fn reach(home: &WorkspaceEnv) -> Result<Option<Reach>, String> {
 /// A code waiting for a client, and how the client reaches this home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
-    pub code: String,
+    pub code: Option<String>,
     pub reach: Reach,
     /// Why a relay the home left hasn't been told to forget it, if one
     /// hasn't: the next code or unlink tells it again.
@@ -303,6 +303,10 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
                 .to_owned(),
         ),
     };
+    let managed = sign_in::SignIn::configured();
+    if managed && !matches!(wanted, Reach::Served(_)) {
+        return Err("Browser sign-in requires a served link. Use runx link --serve.".into());
+    }
     let (kept, left) = match held {
         Some(held) if held.carries(&wanted) => (Some(held), false),
         held => (None, held.is_some()),
@@ -338,14 +342,21 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
     } else {
         tell(home, read(&forgetting_path(home))?.unwrap_or_default())?
     };
-    let now = wall_millis();
-    link.codes
-        .retain(|code| millis_of(&code.until).is_some_and(|until| until > now));
-    let code = mint_code()?;
-    link.codes.push(Code {
-        code: code.clone(),
-        until: iso8601_from_unix_millis(now + CODE_LIVES_MINUTES * 60_000),
-    });
+    let code = if managed {
+        sign_in::SignIn::open(home, &link.home)?;
+        link.codes.clear();
+        None
+    } else {
+        let now = wall_millis();
+        link.codes
+            .retain(|code| millis_of(&code.until).is_some_and(|until| until > now));
+        let code = mint_code()?;
+        link.codes.push(Code {
+            code: code.clone(),
+            until: iso8601_from_unix_millis(now + CODE_LIVES_MINUTES * 60_000),
+        });
+        Some(code)
+    };
     write(&link_path(home), &link)?;
     Ok(Issued {
         code,
@@ -395,6 +406,7 @@ fn register(relay: &str) -> Result<Link, String> {
 pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
     // Its clients, and what a served link told their browsers.
     remove(&clients_path(home))?;
+    sign_in::SignIn::forget(home)?;
     remove(&notify_path(home))?;
     // A relayed link is set aside first, beside any relay not told before,
     // so nothing dials it and a relay not told now is told later.
@@ -763,6 +775,7 @@ impl Linked {
             woken.notified().await;
         }
         accepting.abort();
+        let _ = accepting.await;
         handler.close_all();
         Ok(())
     }
@@ -864,7 +877,8 @@ impl Linked {
         session: String,
         client: &Client,
         sends: mpsc::Sender<Value>,
-    ) -> mpsc::Sender<String> {
+        handler: std::sync::Weak<Handler>,
+    ) -> mpsc::Sender<(String, Option<String>)> {
         use rmcp::ServiceExt as _;
         let server = self.control.session(Answerers {
             person: Some(Actor::Person {
@@ -879,14 +893,23 @@ impl Linked {
         });
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (reads, mut writes) = tokio::io::split(ours);
-        let (to_server, mut queued) = mpsc::channel::<String>(WAITING_EACH);
+        let (to_server, mut queued) = mpsc::channel::<(String, Option<String>)>(WAITING_EACH);
         tokio::spawn(async move {
             if let Ok(running) = server.serve(tokio::io::split(theirs)).await {
                 let _ = running.waiting().await;
             }
         });
+        let receiving = session.clone();
         tokio::spawn(async move {
-            while let Some(body) = queued.recv().await {
+            while let Some((body, ticket)) = queued.recv().await {
+                let Some(owner) = handler.upgrade() else {
+                    break;
+                };
+                if !owner.session_admitted(&receiving, ticket.as_deref()) {
+                    owner.close(&receiving);
+                    break;
+                }
+                drop(owner);
                 if writes
                     .write_all(format!("{body}\n").as_bytes())
                     .await

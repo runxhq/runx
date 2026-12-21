@@ -2084,9 +2084,15 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         )
     };
     put_access(&[])?;
-
+    let registry = TcpListener::bind("127.0.0.1:0")?;
+    registry.set_nonblocking(true)?;
     let mut on = BacklogHost(
         runx(root, &["on", "--foreground"])
+            .env(
+                "RUNX_REGISTRY_URL",
+                format!("http://{}", registry.local_addr()?),
+            )
+            .env("RUNX_PUBLIC_API_ALLOW_PRIVATE_NETWORK", "1")
             .env("RUNX_BROWSER_SIGN_IN", config)
             .stdout(std::process::Stdio::piped())
             .spawn()?,
@@ -2190,7 +2196,52 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         401
     );
     wire.borrow_mut().cookie = Some("__Host-runx_login=browser_staff".to_owned());
+    // A registry read has reached the real control server when its request
+    // reaches this listener. Revoke the requester before releasing the reply.
+    let held = json!({"id": 52, "jsonrpc": "2.0", "method": "resources/read",
+        "params": {"uri": "runx://registry?q=held"}});
+    let (seq, body) = session.seal("POST", held.to_string().as_bytes());
+    let headers = session.sealed_headers(seq);
+    let mut reader = Straight::new(&address);
+    reader.cookie.clone_from(&wire.borrow().cookie);
+    let request = std::thread::spawn(move || {
+        reader
+            .ask("POST", "/link/mcp", &headers, &body)
+            .map_err(|e| e.to_string())
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut stream = loop {
+        match registry.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if request.is_finished() {
+                    let reply = request.join().map_err(|_| "early response")??;
+                    return Err(format!(
+                        "the held read returned early: {}",
+                        session.opened(&reply)?
+                    )
+                    .into());
+                }
+                if std::time::Instant::now() >= until {
+                    return Err("the held read never reached the registry".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line)?;
+    assert!(line.starts_with("GET "), "{line}");
     put_access(&["staff", "admin"])?;
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")?;
+    drop(stream);
+    assert_eq!(request.join().map_err(|_| "held request")??.status, 401);
+    assert!(
+        registry.accept().is_err(),
+        "the withdrawn read was replayed"
+    );
     assert_eq!(
         session
             .post(&json!({"id": 51, "jsonrpc": "2.0", "method": "ping"}))?
