@@ -8,14 +8,17 @@ export type SignIn = {
   readonly client: string | null;
 };
 
-export async function signInMode(): Promise<SignIn | null> {
+type Pairing = { readonly pairing: true; readonly home: string };
+
+export async function signInMode(): Promise<SignIn | Pairing | null> {
   const response = await fetch(SIGN_IN, { cache: "no-store", signal: AbortSignal.timeout(8000) });
   if (response.status === 404 || response.status === 405) return null;
   // Vite's local router serves its HTML shell to an unknown path.
   if (import.meta.env.DEV && response.ok && !response.headers.get("content-type")?.includes("application/json")) return null;
-  if (!response.ok) throw new Error("Runx couldn't check how this home signs in.");
-  const mode: SignIn = await response.json();
-  if (typeof mode.label !== "string" || typeof mode.home !== "string") throw new Error("Runx didn't return its sign-in settings.");
+  if (!response.ok) throw new Error("runx couldn't check how this home signs in.");
+  const mode: SignIn | Pairing = await response.json();
+  if ("pairing" in mode && mode.pairing === true && typeof mode.home === "string") return mode;
+  if (!("label" in mode) || typeof mode.label !== "string" || typeof mode.home !== "string") throw new Error("runx didn't return its sign-in settings.");
   return mode;
 }
 
@@ -29,7 +32,7 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
   if (kept && matches(kept, mode)) return kept;
   const enroll = async () => {
     const [current, saved] = await Promise.all([signInMode(), readLink()]);
-    if (!current?.role || current.home !== mode.home) throw new Error("Sign in again to open Runx.");
+    if (!current || !("role" in current) || !current.role || current.home !== mode.home) throw new Error("Sign in again to open runx.");
     if (saved && matches(saved, current)) return saved;
     const keys = saved?.signedIn && saved.home === current.home && saved.relay === location.origin
       ? saved.keys
@@ -42,9 +45,9 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
       signal: AbortSignal.timeout(8000),
     });
     if (response.status === 409) throw new Error("Another tab enrolled this browser. Reload to use its link.");
-    if (!response.ok) throw new Error("Runx couldn't finish signing in this browser.");
+    if (!response.ok) throw new Error("runx couldn't finish signing in this browser.");
     const answer = await response.json() as Pick<Link, "home" | "client" | "runx">;
-    if (answer.home !== current.home || !answer.client || !answer.runx) throw new Error("Runx didn't return this browser's link.");
+    if (answer.home !== current.home || !answer.client || !answer.runx) throw new Error("runx didn't return this browser's link.");
     const link: Link = { ...answer, keys, relay: location.origin, signedIn: true };
     await keepLink(link);
     return link;
@@ -54,5 +57,5 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
 
 export async function signOut() {
   const response = await fetch(`${SIGN_IN}/logout`, { method: "POST", signal: AbortSignal.timeout(8000) });
-  if (!response.ok) throw new Error("Runx couldn't sign this browser out.");
+  if (!response.ok) throw new Error("runx couldn't sign this browser out.");
 }

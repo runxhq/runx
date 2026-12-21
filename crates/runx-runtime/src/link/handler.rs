@@ -133,7 +133,7 @@ impl Handler {
         let (sends, said) = mpsc::channel(SENDING);
         let sign_in = SignIn::open(&linked.home, &link.home).and_then(|sign_in| {
             if sign_in.is_some() && !matches!(link.carried, super::Carried::Served { .. }) {
-                return Err("Browser sign-in requires a served Runx home.".to_owned());
+                return Err("Browser sign-in requires a served runx home.".to_owned());
             }
             Ok(sign_in.map(Arc::new))
         });
@@ -261,6 +261,15 @@ impl Handler {
                 .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR)),
             (Method::GET | Method::HEAD, path) if path.starts_with("/app/") => {
                 app_file(self.app, path)
+            }
+            (Method::GET, "/link/sign-in") => {
+                let mut response =
+                    json_response(StatusCode::OK, &json!({"pairing": true, "home": self.home}));
+                response.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                response
             }
             (Method::POST, "/link/clients") => self.link_client(&body),
             (Method::POST, "/link/mcp") => match header(&parts.headers, "mcp-session-id") {
@@ -495,7 +504,7 @@ impl Handler {
                 waiting: BTreeMap::new(),
             },
         );
-        let answered = self.ask(&session, &message, text).await;
+        let answered = self.ask(&session, &message, text, ticket).await;
         // An initialize runx refused, or didn't answer, leaves no session.
         let refused = match &answered {
             Ok(Some(answer)) => serde_json::from_str::<Value>(answer)
@@ -543,7 +552,7 @@ impl Handler {
             let answer = self.notified(session, method, &message).await;
             return self.answered(session, Ok(Some(answer.to_string())), ticket);
         }
-        let answered = self.ask(session, &message, text).await;
+        let answered = self.ask(session, &message, text, ticket).await;
         self.answered(session, answered, ticket)
     }
 
@@ -554,6 +563,7 @@ impl Handler {
         session: &str,
         message: &Value,
         text: String,
+        ticket: Option<&str>,
     ) -> Result<Option<String>, Response<Body>> {
         let id = message
             .get("id")
@@ -565,6 +575,9 @@ impl Handler {
             let Some(held) = open.get_mut(session) else {
                 return Err(session_closed());
             };
+            if !self.admitted(ticket, &held.client.id) {
+                return Err(sign_in::required());
+            }
             let answer = asks.then(|| {
                 let (answered, answer) = oneshot::channel();
                 if let Some(id) = &id {
@@ -615,6 +628,14 @@ impl Handler {
         }
     }
 
+    fn admitted(&self, ticket: Option<&str>, client: &str) -> bool {
+        match (&self.sign_in, ticket) {
+            (Ok(None), None) => true,
+            (Ok(Some(sign_in)), Some(ticket)) => sign_in.admits_client(ticket, client),
+            _ => false,
+        }
+    }
+
     /// The response to a message in `session`: its answer sealed, nothing for
     /// a message that asks none, or why there's no answer.
     fn answered(
@@ -625,10 +646,9 @@ impl Handler {
     ) -> Response<Body> {
         // A grant may have been withdrawn while a tool or notification was
         // running. Never deliver that reply or try the command a second time.
-        if let Some(ticket) = ticket {
+        if ticket.is_some() {
             let client = self.open().get(session).map(|held| held.client.id.clone());
-            if !matches!((&self.sign_in, client), (Ok(Some(sign_in)), Some(client)) if sign_in.admits_client(ticket, &client))
-            {
+            if !client.is_some_and(|id| self.admitted(ticket, &id)) {
                 self.close(session);
                 return sign_in::required();
             }

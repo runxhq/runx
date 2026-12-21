@@ -89,7 +89,7 @@ impl Provider {
     }
 
     pub async fn start(&self, max_age: Option<i64>) -> Result<(Url, CsrfToken, Pending), String> {
-        let refused = || "Runx couldn't discover its configured sign-in provider.".to_owned();
+        let refused = || "runx couldn't discover its configured sign-in provider.".to_owned();
         let mut endpoint = Url::parse(&self.issuer).map_err(|_| refused())?;
         endpoint.set_path(&format!(
             "{}/.well-known/openid-configuration",
@@ -153,7 +153,7 @@ impl Provider {
 
     pub async fn finish(&self, pending: Pending, code: String) -> Result<Identity, String> {
         let refused =
-            || "Runx couldn't verify this sign-in with its configured provider.".to_owned();
+            || "runx couldn't verify this sign-in with its configured provider.".to_owned();
         let response = pending
             .client
             .exchange_code(AuthorizationCode::new(code))

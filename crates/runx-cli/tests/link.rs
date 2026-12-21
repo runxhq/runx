@@ -2080,7 +2080,7 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
     let put_access = |revoked: &[&str]| {
         put_private(
             &access,
-            &json!({"issuer": issuer, "staff": ["staff"], "superadmins": ["admin", "stale"], "revoked": revoked}),
+            &json!({"issuer": issuer, "staff": ["staff", "admin", "stale"], "superadmins": ["admin", "stale"], "revoked": revoked}),
         )
     };
     put_access(&[])?;

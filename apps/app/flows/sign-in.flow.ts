@@ -5,7 +5,7 @@ test("a hosted home offers its configured provider and preserves the Talk destin
     label: "Example identity", home: "test-home", role: null, client: null,
   } }));
   await page.goto("./#talk");
-  await expect(page.getByRole("heading", { name: "Sign in to Runx" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
   const continueWith = page.getByRole("link", { name: "Continue with Example identity" });
   await expect(continueWith).toHaveAttribute("href", "/link/sign-in/start?return=%23talk");
   await expect(page.getByRole("heading", { name: "Link runx" })).toHaveCount(0);

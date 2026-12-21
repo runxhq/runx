@@ -230,18 +230,18 @@ Use the issuer spelling advertised by OIDC discovery, including its path and
 any trailing slash. The callback above is
 `https://runx.example.com/link/sign-in/callback`. If the provider hosts an
 authorization endpoint, token endpoint or key set on another origin, include
-that exact HTTPS origin in `additional_origins`. Runx verifies RS256, ES256 and
+that exact HTTPS origin in `additional_origins`. runx verifies RS256, ES256 and
 Ed25519 ID tokens. The provider must support Authorization Code with S256 PKCE
 and a nonce. Omit `client_secret_env` for a registered public
 client. Confidential clients can use `client_secret_basic` or
-`client_secret_post` according to issuer discovery. Runx requests `openid`
+`client_secret_post` according to issuer discovery. runx requests `openid`
 by default. Add only the issuer scopes required for the configured identity
 claims. A reverse proxy must forward `/app/` and `/link/` without caching
 sign-in or control responses.
 
 Keep the policy in the protected home as `browser-access.json`. The issuer
 value must match the one in the sign-in configuration. Use exact provider
-subject IDs. Runx reads this file when it admits a request. Replace it
+subject IDs. runx reads this file when it admits a request. Replace it
 atomically and give it the same private permissions as the other home files.
 
 ```json
@@ -253,12 +253,17 @@ atomically and give it the same private permissions as the other home files.
 }
 ```
 
+Before rendering any stored views, the app asks `GET /link/sign-in` which
+policy the home serves. An unconfigured home responds with its home ID and
+`pairing: true`. On a relay without this route the client must first prove
+the sealed session. A failed probe alone never grants access to stored views.
+
 The staff claim or an explicit staff grant gives a verified person the team's
-control session. A superadmin requires an explicit subject grant and, if
+control session. A superadmin must also be staff and requires an explicit subject grant and, if
 configured, the matching admin claim. The operator verifying access makes a
 random challenge of 16 to 64 bytes, encoded as unpadded base64url, and opens
 `/link/sign-in/admin/start?challenge=<challenge>` in the administrator's
-browser. After the provider confirms the same identity, Runx returns a proof
+browser. After the provider confirms the same identity, runx returns a proof
 from `/link/sign-in/admin?challenge=<challenge>`. The proof requires a signed
 `auth_time` within five minutes. The verifier checks the signature on the
 canonical `proof` JSON using this home's independently trusted P-256 link
@@ -272,7 +277,7 @@ that person's browser access even if the provider still says they are staff.
 Control requests check the policy before dispatch. Event streams and browser
 pushes check it before delivery. A browser must sign in and enable push for its
 new enrollment when switching from a pairing code. Changes to issuer group
-membership take effect when Runx gets a fresh ID token. Use the home revocation
+membership take effect when runx gets a fresh ID token. Use the home revocation
 list when access must end right away.
 
 On the home server, use the protected `link.json` to derive the public key
@@ -292,13 +297,13 @@ print(base64.urlsafe_b64encode(public_der).decode().rstrip("="))
 PY
 ```
 
-A successful sign-in opens a Runx session with an HttpOnly cookie and a browser
+A successful sign-in opens a runx session with an HttpOnly cookie and a browser
 key. The issuer's access token stays out of the app and is discarded after the
-code exchange. Runx reuses the active session on reload up to eight hours or
+code exchange. runx reuses the active session on reload up to eight hours or
 the ID token's expiry, whichever is sooner. A restart preserves unexpired
 sessions for the same home and issuer configuration. Renewing with the same
 issuer identity and browser key preserves its enrollment. Signing out revokes
-the Runx session. Each person has a distinct issuer-bound identity on their control
+the runx session. Each person has a distinct issuer-bound identity on their control
 session. The selected workspace determines which conversation the app shows.
 
 When sign-in is required, the served browser entry point admits only signed-in

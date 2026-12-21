@@ -34,7 +34,7 @@ test("a linked tab starts while the previous build holds its view cache open", a
   });
 
   const linked = await context.newPage();
-  let status = 404;
+  let status = 200;
   let releaseProbe: () => void = () => {};
   let sawProbe = () => {};
   const requested = new Promise<void>((resolve) => { sawProbe = resolve; });
@@ -42,6 +42,7 @@ test("a linked tab starts while the previous build holds its view cache open", a
   await linked.route("**/link/sign-in", async (route) => {
     sawProbe();
     await waiting;
+    if (status === 200) return route.fulfill({ json: { pairing: true, home: "test-home" } });
     await route.fulfill({ status, contentType: "text/html", body: "<p>Legacy relay</p>" });
   });
   await linked.route("**/link/mcp", (route) => route.fulfill({
@@ -55,13 +56,11 @@ test("a linked tab starts while the previous build holds its view cache open", a
   releaseProbe();
   await expect(talk).toBeVisible();
   await page.close();
-  status = 405;
-  await linked.reload();
-  await expect(talk).toBeVisible();
-  status = 503;
-  await linked.reload();
-  await expect(linked.getByRole("alert")).toBeVisible();
-  await expect(talk).toHaveCount(0);
+  for (status of [404, 405, 503]) {
+    await linked.reload();
+    await expect(linked.getByRole("alert")).toBeVisible();
+    await expect(talk).toHaveCount(0);
+  }
   await linked.route("**/link/sign-in", (route) => route.fulfill({
     json: { label: "Example", home: "test-home", role: null, client: null },
   }));

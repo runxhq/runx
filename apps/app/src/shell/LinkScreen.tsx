@@ -6,7 +6,7 @@ import type { Schema } from "../forms/schema.js";
 import { keepLink, link, type Link } from "../runx/link.js";
 import { Btn } from "../ui/kit.js";
 
-/** The pairing code given to this browser by the Runx home. */
+/** The pairing code given to this browser by the runx home. */
 const LINKING: Schema = {
   type: "object", required: ["code"],
   properties: {
@@ -32,8 +32,8 @@ export function LinkScreen({ relay, linked, cancel }: { readonly relay: string; 
     <div class="pin"><img src={`${import.meta.env.BASE_URL}runx.svg`} alt="" /><Control form={form} pointer="/code" /></div>
     <div class="lk">
       <h1>Link runx</h1>
-      <p>Enter the pairing code from your Runx administrator.</p>
-      <details><summary>Running Runx yourself?</summary><p>Run <code>runx link</code> on the machine that runs this home.</p></details>
+      <p>Enter the pairing code from your runx administrator.</p>
+      <details><summary>Running runx yourself?</summary><p>Run <code>runx link</code> on the machine that runs this home.</p></details>
       {said && <p class="said" role="alert">{said}</p>}
       <div class="link-actions">
         <Btn cls="go" kbd="↵" disabled={form.busy || !hasCode} onClick={() => void submit()}>{form.busy ? "Linking…" : "Link"}</Btn>

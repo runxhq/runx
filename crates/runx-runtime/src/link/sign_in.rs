@@ -101,13 +101,15 @@ struct Login {
 
 impl Grants {
     fn role(&self, login: &Login) -> Option<Role> {
-        if self.revoked.contains(&login.subject) {
+        if self.revoked.contains(&login.subject)
+            || !(login.staff_claim || self.staff.contains(&login.subject))
+        {
             return None;
         }
         if login.admin_claim && self.superadmins.contains(&login.subject) {
             return Some(Role::Superadmin);
         }
-        (login.staff_claim || self.staff.contains(&login.subject)).then_some(Role::Staff)
+        Some(Role::Staff)
     }
 }
 
@@ -378,7 +380,7 @@ impl SignIn {
             (&Method::GET, ADMIN) => self.admin(&headers, challenge(&uri), home, runx),
             _ => Err(refused(
                 StatusCode::FORBIDDEN,
-                "Runx refused this sign-in request.",
+                "runx refused this sign-in request.",
             )),
         }
     }
@@ -656,19 +658,19 @@ pub(super) fn required() -> Response {
     error_response(
         StatusCode::UNAUTHORIZED,
         "link_sign_in_required",
-        "Sign in again to open this Runx home.",
+        "Sign in again to open this runx home.",
     )
 }
 
 pub(super) fn unavailable() -> Response {
     refused(
         StatusCode::SERVICE_UNAVAILABLE,
-        "Sign-in is unavailable for this Runx home.",
+        "Sign-in is unavailable for this runx home.",
     )
 }
 
 fn admin_required() -> Response {
-    refused(StatusCode::FORBIDDEN, "Runx superadmin access is required.")
+    refused(StatusCode::FORBIDDEN, "runx superadmin access is required.")
 }
 
 fn challenge_required() -> Response {
@@ -685,7 +687,7 @@ fn refused(status: StatusCode, why: &str) -> Response {
 fn invalid_key() -> Response {
     refused(
         StatusCode::BAD_REQUEST,
-        "A browser needs a P-256 public key to open Runx.",
+        "A browser needs a P-256 public key to open runx.",
     )
 }
 

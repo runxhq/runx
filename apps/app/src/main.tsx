@@ -45,9 +45,12 @@ async function start(source: Source, teller: Teller, cache: ViewCache, scope: st
   render(<AppRoot app={app} />, root);
 }
 
-function drawRunx(made: Link, signIn?: SignIn) {
+async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
   const scope = `link:${made.home}:${made.client}`, cache = signIn ? memoryCache() : indexedCache(__BUILD__);
   const source = mcpSource(`${made.relay}/link/mcp`, { fetch: sealed(made) });
+  // A relay can lack a policy endpoint. Confirm the sealed connection to
+  // this exact home before allowing any of its local state to render.
+  if (proveRelay) await source.ask("ping", {});
   return start(source, runxTeller(source.ask), cache, scope, {
     here: made.client,
     linked: {
@@ -83,7 +86,7 @@ function drawLink(previous?: Link) {
 
 function drawSignIn(mode?: SignIn, error?: string) {
   render(<div class="pal link"><div class="pbox"><div class="lk">
-    <h1>Sign in to Runx</h1>
+    <h1>Sign in to runx</h1>
     {error && <p class="said" role="alert">{error}</p>}
     <div class="link-actions">
       {mode
@@ -117,16 +120,17 @@ if (fixture != null) {
   const paired = linked && !linked.signedIn && !params.has("link") ? linked : undefined;
   // Never paint a previous pairing’s cached workspace before checking the home’s policy.
   try {
-    mode = await signInMode();
-    if (mode) {
+    const access = await signInMode();
+    if (access && "label" in access) {
+      mode = access;
       const failed = params.get("signin");
-      if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this Runx home.");
-      else if (failed) drawSignIn(mode, "Runx couldn't verify that sign-in. Try again.");
+      if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this runx home.");
+      else if (failed) drawSignIn(mode, "runx couldn't verify that sign-in. Try again.");
       else if (mode.role && !params.has("link")) await drawRunx(await enrollBrowser(mode, linked), mode);
       else drawSignIn(mode);
-    } else if (paired) await drawRunx(paired);
-    else drawLink(linked?.signedIn ? undefined : linked);
+    } else if (paired && (!access || access.home === paired.home)) await drawRunx(paired, undefined, !access);
+    else drawLink(access && linked?.home === access.home && !linked.signedIn ? linked : undefined);
   } catch (error) {
-    drawSignIn(mode ?? undefined, error instanceof Error ? error.message : "Runx couldn't open this home.");
+    drawSignIn(mode ?? undefined, error instanceof Error ? error.message : "runx couldn't open this home.");
   }
 }
