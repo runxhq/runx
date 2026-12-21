@@ -263,6 +263,8 @@ export function Thread({ workspace, lanes, messages, sending, asks }: Of & { rea
   const turns = exchanges(messages), first = turns[0] ? dayStart(instant(turns[0][0].at)) : d0;
   const decided = byRun(useHistory(Math.round((d0 - first) / DAY) + 1).past);
   const about = (loop?: string) => (loop ? <a class="t-about" href={loopHref(workspace, loop)}><LoopTile workspace={workspace} name={loop} />{loop}</a> : null);
+  const last = turns.at(-1);
+  const sendingDay = sending ? dayStart(sending.at) : undefined;
   return <ol class="thread">{turns.map((said, i) => {
     const day = dayStart(instant(said[0].at)), last = said[said.length - 1];
     return [i && dayStart(instant(turns[i - 1][0].at)) === day ? null : <li class="t-day" key={`day ${day}`}>{name(day)}</li>,
@@ -270,7 +272,8 @@ export function Thread({ workspace, lanes, messages, sending, asks }: Of & { rea
         {said.map((message) => <div class="t-you" key={message.id ?? message.at}>{about(message.about)}<p>{message.text}</p></div>)}
         <Answer workspace={workspace} lanes={lanes} message={last} decided={last.answer ? decided.get(last.answer.run) : undefined} />
       </li>];
-  })}{sending ? <li class="t-turn sending" key="sending">
+  })}{sendingDay !== undefined && (!last || dayStart(instant(last[0].at)) !== sendingDay)
+    ? <li class="t-day" key={`day ${sendingDay}`}>{name(sendingDay)}</li> : null}{sending ? <li class="t-turn sending" key="sending">
     <div class="t-you">{about(sending.about)}<p>{sending.text}</p></div>
     <div class="t-run" role="status"><Pending at={sending.at} sending /></div>
   </li> : null}{asks ? <li class="t-turn t-asks" key="asks">{asks}</li> : null}</ol>;

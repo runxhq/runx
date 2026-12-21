@@ -75,6 +75,17 @@ test("a run's page draws the run each skill call started under that call, two of
   await expect(qualify.locator(".trail li.nested")).toHaveCount(2);
   await expect(qualify.locator(".trail li.nested").nth(0)).toContainText("a91d33f0");
   await expect(qualify.locator(".trail li.nested").nth(1)).toContainText("4be17c02");
+  // The whole heading is a keyboard-operated disclosure and collapsed steps align.
+  const heads = page.locator(".round-head");
+  for (const head of await heads.all()) if (await head.getAttribute("aria-expanded") === "true") await head.click();
+  const heights = await heads.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(new Set(heights).size).toBe(1);
+  const heading = qualify.locator(".round-head");
+  await expect(heading).toHaveAttribute("aria-expanded", "false");
+  await expect(qualify.locator(".trail li.nested")).toHaveCount(0);
+  await heading.press("Space");
+  await expect(heading).toHaveAttribute("aria-expanded", "true");
+  await expect(qualify.locator(".trail li.nested")).toHaveCount(2);
   // A started run's steps are no rounds of the run's own.
   await expect(page.locator(".rounds .round header code").filter({ hasText: /^read$/ })).toHaveCount(0);
 });
@@ -89,6 +100,13 @@ test("a run's result reads by its parts: its lists as rows that open, what it re
   await expect(result.locator(".rd-sec > h3")).toHaveText([/^Recommendations2/, /^Proposals2/, /^Findings3/]);
   await expect(result.locator(".rd > .rd-rows > .rd-row")).toContainText(["Window"]);
   await expect(result.locator("pre")).toHaveCount(0);
+  const heights = await result.locator("button.rd-head").evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(new Set(heights).size).toBe(1);
+  const windowRow = result.locator("#result-window");
+  const windowJump = result.getByRole("navigation", { name: "Parts of the result" }).getByRole("button", { name: "Window" });
+  await windowJump.click();
+  await expect(windowRow.locator(":scope > .rd-head")).toHaveAttribute("aria-expanded", "true");
+  await expect(windowRow.locator(":scope > .rd-body")).toBeVisible();
   // A row says its item's fields in their order while it's closed, and opens to all of it: its words under their
   // names, and what it cites.
   const rows = result.locator("#result-recommendations .rd-row"), first = rows.first();

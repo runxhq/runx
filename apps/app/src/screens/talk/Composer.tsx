@@ -83,7 +83,7 @@ function Box({ workspace, loop, run, placeholder, over, who, entries = [], answe
     <textarea ref={box} class="c-text" rows={1} value={shown} readOnly={away} placeholder={placeholder} aria-label={placeholder} aria-invalid={invalid || undefined}
       autocomplete="off" enterkeyhint="send" onKeyDown={key} onInput={(event) => { set((event.target as HTMLTextAreaElement).value); setAt(null); }} /></div>; };
   // It takes the focus where its screen is for telling.
-  useEffect(() => { if (focus) box.current?.focus(); }, [focus, loop]);
+  useEffect(() => { if (focus) box.current?.focus({ preventScroll: true }); }, [focus, loop]);
   // The conversation is worked on the model chosen for Talk to runx, else the default.
   const model = modelFor(settings, "runx/agent", "converse"), state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot, halts = !!answering && !typed;
   return <div class={`composer${error ? " invalid" : ""}`}>

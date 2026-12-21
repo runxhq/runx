@@ -7,7 +7,7 @@ import { useRef } from "preact/hooks";
 import { useApp, useCore, useView } from "../../store/app.js";
 import { useEntries, type Entry } from "../../ui/entries.js";
 import { Icon } from "../../ui/icons.js";
-import { Btn, Seg, Unread } from "../../ui/kit.js";
+import { Seg } from "../../ui/kit.js";
 import { TALK } from "../../ui/labels.js";
 import { laneOf, monthAt, useMonth } from "../../ui/schedule.js";
 import { LoopTile } from "../../ui/tiles.js";
@@ -35,21 +35,23 @@ export function Talk() {
   const entries: Entry[] = [...here.map((loop): Entry => ({ label: `@${loop.name}`, tool: `about ${loop.name}`, hint: "say it about this loop", go: () => { ui.talk.about.value = loop.name; } })), ...commands];
   const answering = [...messages].reverse().find((message) => message.answer?.as === "answering")?.answer?.run;
   const sending = ui.talk.sending.value?.workspace === workspace ? ui.talk.sending.value : null;
+  // A subscription can deliver the saved message before the command's reads finish.
+  // Keep showing updates to existing turns, then reveal new turns as the sending row goes away.
+  const shown = sending ? messages.filter((message) => sending.shown.has(message.id)) : messages;
   const drawn = messages.length > 0 || !!sending || !!plan;
-  // The thread rests at its newest turn and never moves under the person: what they say next takes it there again.
-  const follow = useFollow([messages.length, !!sending, workspace]);
+  const follow = useFollow(workspace);
   // A reply that landed while they were elsewhere in the thread is named on the way back to its end.
-  const replied = messages.filter((message) => message.answer?.as === "replied").length, seen = useRef(replied);
+  const replied = shown.filter((message) => message.answer?.as === "replied").length, seen = useRef(replied);
   if (!follow.left || !follow.below) seen.current = replied;
-  if (!served) return <Unread title={TALK} error={unread.loops} cls="talk" />;
-  return <section class={`page talk${drawn ? "" : " none"}`} onKeyDown={follow.onKeyDown}>
-    <header class="ph">
-      <h1>{TALK}</h1>
-      {docs.length > 1 ? <div class="scope"><Seg<string> options={docs.map((served) => [served.workspace, wsName(served.workspace)] as const)} value={workspace} pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; ui.talk.run.value = null; }} /></div> : null}
-    </header>
-    <div class="t-scroll" ref={follow.scroll} onScroll={follow.onScroll} onClickCapture={follow.onClickCapture}>{drawn ? <Thread workspace={workspace} lanes={month?.lanes ?? []} messages={messages} sending={sending}
+  if (!served) return <section class="page talk" aria-label={TALK}>{unread.loops && <p class="unread">{unread.loops}</p>}</section>;
+  return <section class={`page talk${drawn ? "" : " none"}`} aria-label={TALK} onKeyDown={follow.onKeyDown}>
+    <div class="t-scroll" ref={follow.scroll} onScroll={follow.onScroll} onClickCapture={follow.onClickCapture}>{drawn ? <Thread workspace={workspace} lanes={month?.lanes ?? []} messages={shown} sending={sending}
       asks={conversation && plan ? <SetupConnections workspace={workspace} requirements={plan.requirements} subject={{ kind: "loop", loop: conversation, revision: plan.revision }} who={TALK} /> : null} /> : null}</div>
     <footer class="t-foot">
+      {docs.length > 1 ? <div class="t-workspaces" role="group" aria-label="Workspace">
+        <Seg<string> options={docs.map((served) => [served.workspace, wsName(served.workspace)] as const)} value={workspace}
+          pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; ui.talk.run.value = null; }} />
+      </div> : null}
       {follow.below && drawn ? <button type="button" class={`t-latest${replied > seen.current ? " new" : ""}`} onClick={follow.toEnd}><Icon name="up" />{replied > seen.current ? "New reply" : "Latest"}</button> : null}
       {conversation ? <>
         <Composer key={workspace} workspace={workspace} loop={about ?? conversation} run={run} placeholder={TALK} entries={entries} answering={answering} focus
@@ -58,7 +60,13 @@ export function Talk() {
             {about ? <button type="button" class="t-about" title="Say it to runx itself" onClick={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}><LoopTile workspace={workspace} name={about} />{about}<Icon name="cross" /></button> : null}
           </> : null}
           leave={() => { location.hash = ui.talk.from.peek() || "#today"; }} sent={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}
-          shownIn={monthAt(now.value)} saying={(text) => { ui.talk.sending.value = text === null ? null : { workspace, text, ...(about ? { about } : {}), at: moves.peek() ? Date.now() : now.peek() }; }} />
+          shownIn={monthAt(now.value)} saying={(text) => {
+            ui.talk.sending.value = text === null ? null : {
+              workspace, text, ...(about ? { about } : {}), at: moves.peek() ? Date.now() : now.peek(),
+              shown: new Set(messages.map((message) => message.id)),
+            };
+            if (text !== null) follow.toEnd();
+          }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
       </> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
     </footer>

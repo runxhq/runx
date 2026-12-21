@@ -39,9 +39,9 @@ test("a linked tab starts while the previous build holds its view cache open", a
     json: { code: "link_runx_offline", error: "runx is offline" },
   }));
   await linked.goto("./#talk");
-  await expect(linked.getByRole("heading", { name: "Talk to runx" })).toBeVisible();
+  await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
   await expect(linked.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
   await page.close();
   await linked.reload();
-  await expect(linked.getByRole("heading", { name: "Talk to runx" })).toBeVisible();
+  await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
 });
