@@ -2250,15 +2250,16 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         client: field("client")?,
         runx: field("runx")?,
     };
-    let wire = Rc::new(RefCell::new(browser));
-    let mut session = Session::begin(Rc::clone(&wire), &paired, &key)?;
-    let link_path = home.join("link.json");
-    let good = fs::read(&link_path)?;
-    fs::write(&link_path, b"{")?;
-    let uncertain = session.post(&json!({"id":49,"jsonrpc":"2.0","method":"ping"}))?;
-    fs::write(&link_path, good)?;
+    // Loss of authority can close an in-flight transport session. The
+    // browser checks access again before establishing a new session.
+    fs::write(&access, b"{")?;
+    let uncertain = browser.ask("POST", "/link/mcp", &[], b"{}")?;
     assert_eq!(uncertain.status, 503);
     assert_eq!(uncertain.json()?["code"], "link_sign_in_unavailable");
+    assert_eq!(browser.ask("GET", "/link/sign-in", &[], b"")?.status, 503);
+    put_access(&[])?;
+    let wire = Rc::new(RefCell::new(browser));
+    let mut session = Session::begin(Rc::clone(&wire), &paired, &key)?;
     let settings = session.read("runx://settings")?;
     assert_eq!(settings["link"]["served"], address);
     assert_eq!(settings["clients"][0]["id"], paired.client);

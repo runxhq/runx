@@ -1,4 +1,4 @@
-import { base64url, keepLink, makeKeys, readLink, type Link } from "./link.js";
+import { base64url, forgetLink, keepLink, makeKeys, readLink, type Link } from "./link.js";
 
 const SIGN_IN = "/link/sign-in";
 export type SignIn = {
@@ -32,14 +32,14 @@ export function signInUrl(hash = location.hash) {
   return `${SIGN_IN}/start?${new URLSearchParams({ return: hash })}`;
 }
 
-export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
+export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<{ link: Link; mode: SignIn }> {
   const matches = (saved: Link | undefined, current: SignIn) => !!saved?.signedIn
     && saved.home === current.home && saved.client === current.client && saved.relay === location.origin;
-  if (kept && matches(kept, mode)) return kept;
+  if (kept && matches(kept, mode)) return { link: kept, mode };
   const enroll = async () => {
     const [current, saved] = await Promise.all([signInMode(), readLink()]);
     if (!current || !("role" in current) || !current.role || current.home !== mode.home) throw new Error("Sign in again to open runx.");
-    if (saved && matches(saved, current)) return saved;
+    if (saved && matches(saved, current)) return { link: saved, mode: current };
     const keys = saved?.signedIn && saved.home === current.home && saved.relay === location.origin
       ? saved.keys
       : await makeKeys();
@@ -59,16 +59,25 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
     if (answer.home !== current.home || !answer.client || !answer.runx) throw new Error("runx didn't return this browser's link.");
     const link: Link = { ...answer, keys, relay: location.origin, signedIn: true };
     await keepLink(link);
-    return link;
+    return { link, mode: current };
   };
   return navigator.locks ? navigator.locks.request("runx-browser-enrollment", enroll) : enroll();
 }
 
-export async function signOut() {
-  return navigator.locks ? navigator.locks.request("runx-browser-identity", logout) : logout();
-}
-
-async function logout() {
-  const response = await fetch(`${SIGN_IN}/logout`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(8000) });
-  if (response.redirected || response.status !== 204) throw new Error("runx couldn't sign this browser out.");
+export async function signOut(link: Link, mode: SignIn) {
+  const logout = async () => {
+    if (!mode.challenge) throw new Error("Missing browser enrollment.");
+    const words = new TextEncoder().encode(`runx.browser.logout\n${mode.challenge}`);
+    const proof = base64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, words));
+    const response = await fetch(`${SIGN_IN}/logout`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client: link.client, proof }),
+    });
+    if (response.redirected || response.status !== 204) throw new Error("runx couldn't sign this browser out.");
+    const saved = await readLink();
+    if (saved?.signedIn && saved.client === link.client && saved.home === link.home) await forgetLink();
+  };
+  const retire = () => navigator.locks ? navigator.locks.request("runx-browser-identity", logout) : logout();
+  return navigator.locks ? navigator.locks.request("runx-browser-enrollment", retire) : retire();
 }

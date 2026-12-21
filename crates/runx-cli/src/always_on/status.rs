@@ -41,7 +41,7 @@ fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
     let dir = dir(workspace);
     let active = match super::service_status(&dir) {
         Ok(active) => active,
-        Err(why) => return (false, format!("runx status is unknown: {why}")),
+        Err(why) => return (running(&dir), format!("runx status is unknown: {why}")),
     };
     let Some(serving) = read_serving(&dir).filter(|_| active) else {
         return (

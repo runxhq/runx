@@ -121,11 +121,11 @@ struct Serving {
 }
 
 fn retire_link(dir: &Path) -> Result<(), String> {
-    if !dir.exists() {
+    if serving_record(dir)?.is_none() {
         return Ok(());
     }
     let _guard = runx_runtime::link::lock_service(dir.parent().ok_or("missing runx home")?)?;
-    if let Some(mut record) = read_serving(dir)
+    if let Some(mut record) = serving_record(dir)?
         && record.pid == std::process::id()
         && !record.draining
     {
@@ -188,6 +188,9 @@ fn running(dir: &Path) -> bool {
 // observation distinct from a confirmed stop for callers that report it.
 fn service_status(dir: &Path) -> Result<bool, String> {
     let held = service_running(dir)?;
+    if held && serving_record(dir)?.is_none() {
+        return Err("The service lock is held without its service record.".into());
+    }
     if !held {
         check_predecessor(dir)?;
     }
@@ -195,7 +198,7 @@ fn service_status(dir: &Path) -> Result<bool, String> {
 }
 
 fn clear_serving(dir: &Path) -> Result<(), String> {
-    if !dir.try_exists().map_err(|e| e.to_string())? {
+    if serving_record(dir)?.is_none() {
         return Ok(());
     }
     let _guard = runx_runtime::link::lock_service(dir.parent().ok_or("missing runx home")?)?;

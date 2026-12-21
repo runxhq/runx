@@ -445,6 +445,7 @@ pub fn issue_code(
         Err(why) if registering => return Err(abandon(home, &link, why)),
         Err(why) => return Err(why),
     };
+    let mut publishing = false;
     let result = (|| {
         if read_link(home)? != before {
             return Err("The link changed. Try again.".to_owned());
@@ -472,13 +473,17 @@ pub fn issue_code(
             Some(code)
         };
         let retired = before.as_ref().filter(|_| left);
-        commit_link(home, &link, retired.is_some(), verify, prepare()?)?;
+        let workspace = prepare()?;
+        publishing = true;
+        commit_link(home, &link, retired.is_some(), verify, workspace)?;
         Ok(code)
     })();
     let code = match result {
         Ok(code) => code,
         Err(why) => {
-            if registering && read_link(home)?.is_none_or(|active| !active.same(&link)) {
+            if registering
+                && (!publishing || read_link(home)?.is_none_or(|active| !active.same(&link)))
+            {
                 let recorded = remember_at(home.paths().home(), link.clone());
                 drop(guard);
                 if recorded.is_err() {
@@ -522,10 +527,9 @@ struct Transition {
     prior: Option<Link>,
     retire: bool,
     workspace: bool,
-    // Stage a complete queue for each outcome before changing the home.
-    // Only a relay that loses the transition should ever be forgotten.
+    // The live queue starts with the abandoned registration. A successful
+    // switch replaces it with the predecessor's retirement before publication.
     retry: bool,
-    rollback: bool,
 }
 
 fn list_stage(dir: &Path) -> PathBuf {
@@ -605,20 +609,28 @@ fn begin_transition(
     let retry = prior
         .as_ref()
         .filter(|old| retire && matches!(old.carried, Carried::Relay { .. }));
-    let rollback =
+    let registered =
         (retire || prior.is_none()) && matches!(replacement.carried, Carried::Relay { .. });
-    if let Some(old) = retry {
-        queue_retirement(&retries, &retries.with_extension("next"), old)?;
-    }
-    if rollback {
-        queue_retirement(&retries, &retries.with_extension("rollback"), replacement)?;
-    } else if retry.is_some() {
-        let previous = read::<Vec<Link>>(&retries)?.unwrap_or_default();
-        write(&retries.with_extension("rollback"), &previous)?;
+    let switching = registered || retry.is_some();
+    if switching {
+        let mut success = read::<Vec<Link>>(&retries)?.unwrap_or_default();
+        if registered {
+            // Persist the obligation for an abandoned registration first.
+            // If installing the success queue fails this is already correct.
+            remember_at(directory, replacement.clone())?;
+            success.retain(|item| !item.same(replacement));
+        }
+        if let Some(old) = retry
+            && !success.iter().any(|item| item.same(old))
+        {
+            success.push(old.clone());
+        }
+        write(&retries.with_extension("next"), &success)?;
+        let rollback = read::<Vec<Link>>(&retries)?.unwrap_or_default();
+        write(&retries.with_extension("rollback"), &rollback)?;
     }
     let change = Transition {
-        retry: retry.is_some(),
-        rollback: rollback || retry.is_some(),
+        retry: switching,
         prior,
         retire,
         workspace,
@@ -637,6 +649,11 @@ fn begin_transition(
     }
     crate::private_file::replace_private(&directory.join("link-retiring.json"), &bytes)
         .map_err(|e| e.to_string())?;
+    // The retirement that accompanies a successful change must be
+    // installed before the link or workspace can become authoritative.
+    if change.retry {
+        std::fs::rename(retries.with_extension("next"), &retries).map_err(|e| e.to_string())?;
+    }
     for file in change.backups(directory) {
         match std::fs::symlink_metadata(&file) {
             Ok(info) if info.is_file() => {}
@@ -645,11 +662,6 @@ fn begin_transition(
             Err(e) => return Err(e.to_string()),
         }
         std::fs::rename(&file, file.with_extension("retiring")).map_err(|e| e.to_string())?;
-    }
-    // The retirement that accompanies a successful change must be
-    // installed before the link or workspace can become authoritative.
-    if change.retry {
-        std::fs::rename(retries.with_extension("next"), &retries).map_err(|e| e.to_string())?;
     }
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())
 }
@@ -686,10 +698,6 @@ fn recover_retirement(directory: &Path) -> Result<(), String> {
     }
     let retries = directory.join("link-forgetting.json");
     let rollback = retries.with_extension("rollback");
-    if change.rollback && restore && rollback.try_exists().map_err(|e| e.to_string())? {
-        // A second recovery after this rename finds the queue already restored.
-        std::fs::rename(&rollback, &retries).map_err(|e| e.to_string())?;
-    }
     for file in change.backups(directory) {
         let backup = file.with_extension("retiring");
         if restore {
@@ -701,13 +709,22 @@ fn recover_retirement(directory: &Path) -> Result<(), String> {
         }
     }
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+    let next = retries.with_extension("next");
+    if change.retry
+        && restore
+        && !next.try_exists().map_err(|e| e.to_string())?
+        && rollback.try_exists().map_err(|e| e.to_string())?
+    {
+        // An absent next file proves installation. Restoring the queue
+        // comes after the enrollment files, and is itself idempotent.
+        std::fs::rename(&rollback, &retries).map_err(|e| e.to_string())?;
+        crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+    }
     remove(&record)?;
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
-    if change.rollback && !restore {
+    if change.retry {
         let _ = remove(&rollback);
-    }
-    if change.retry && restore {
-        let _ = remove(&retries.with_extension("next"));
+        let _ = remove(&next);
     }
     if restore && change.workspace {
         remove(&staged)?;

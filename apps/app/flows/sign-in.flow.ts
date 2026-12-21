@@ -124,9 +124,8 @@ for (const [status, code] of [
     await expect(tab.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
     await expect(tab.getByRole("region", { name: "Talk to runx" })).toHaveCount(0);
   }
-  const uncertain = code === "link_sign_in_unavailable";
-  expect(await page.evaluate((key) => localStorage.getItem(key), draft)).toBe(uncertain ? "unfinished" : null);
-  if (uncertain) {
+  expect(await page.evaluate((key) => localStorage.getItem(key), draft)).toBe("unfinished");
+  if (code === "link_sign_in_unavailable" || code === "link_session_closed") {
     retired = false;
     await page.getByRole("button", { name: "Try again" }).click();
     await expect(page.getByRole("region", { name: "Talk to runx" })).toBeVisible();

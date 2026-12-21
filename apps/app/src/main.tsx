@@ -36,65 +36,82 @@ const worker: Promise<ServiceWorkerRegistration | null> = "serviceWorker" in nav
     .then(() => navigator.serviceWorker.ready).catch(() => null)
   : Promise.resolve(null);
 
-async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }, denied?: (uncertain: boolean) => void) {
+async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }, denied?: () => void, signal?: AbortSignal) {
   const kept = await cache.load(scope);
+  if (signal?.aborted) return;
   const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
   source.link?.((state) => {
     if (!state.ok && denied && (state.why === "signed_out" || state.why === "unverified" || (extra.linked?.signIn && state.why === "unlinked"))) {
-      return denied(state.why === "unverified");
+      return denied();
     }
     ui.link.value = state;
   });
+  if (signal?.aborted) return;
   const clock = createClock(views, !!extra.fixtures);
   const app: App = { source, views, ui, draftScope: scope, commands: createCommands(source, views, ui), ...clock, day: createDay(clock.now, !!extra.fixtures), push: createPush(worker), notify: createNotify(teller), tools: createTools(source, ui), ...extra };
-  render(<AppRoot app={app} />, root);
+  if (!signal?.aborted) render(<AppRoot app={app} />, root);
 }
 
 async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
   const scope = `link:${made.home}:${made.client}`, cache = signIn ? memoryCache() : indexedCache(__BUILD__);
   const source = mcpSource(`${made.relay}/link/mcp`, { fetch: sealed(made) });
-  // A relay can lack a policy endpoint. Confirm the sealed connection to
-  // this exact home before allowing any of its local state to render.
-  if (proveRelay) await source.ask("ping", {});
+  const lifecycle = new AbortController();
   const changes = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("runx-sign-in") : null;
-  function hide(preserve = false) {
+  const generation = signIn?.challenge;
+  function hide() {
+    if (lifecycle.signal.aborted) return;
+    lifecycle.abort();
     source.close();
     if (changes) changes.onmessage = null;
     changes?.close();
     render(null, root);
-    if (!preserve) forgetDrafts(scope);
   }
-  function denied(uncertain: boolean) {
-    changes?.postMessage({ rejected: made.client, uncertain });
-    hide(uncertain);
-    if (uncertain) return drawSignIn(undefined, "runx couldn’t check your access. Try again.");
-    // The home might now pair by code. Recheck before offering an action,
-    // without automatically reopening this enrollment or its cached views.
+  function denied() {
+    if (lifecycle.signal.aborted) return;
+    changes?.postMessage({ rejected: made.client, generation });
+    hide();
+    // A reply can belong to an evicted transport or a previous login.
+    // Only a confirmed account change or sign-out discards scoped drafts.
     drawSignIn(undefined, "Checking how to open this home…");
     void signInMode().then((mode) => {
-      if (mode && "label" in mode) drawSignIn(mode, "Sign in again to open this home.");
-      else drawLink();
+      if (!mode || "pairing" in mode) {
+        if (mode && !signIn && mode.home === made.home) return drawSignIn(undefined, "Try again to check access.");
+        return drawLink();
+      }
+      if (!mode.role) return drawSignIn(mode, "Sign in again to open this home.");
+      drawSignIn(undefined, "Your connection changed. Try again to check access.");
     }).catch(() => drawSignIn(undefined, "runx couldn’t check your access. Try again."));
   }
   if (changes) {
     changes.onmessage = ({ data }) => {
-      if (data === made.client || (data?.rejected && data.rejected !== made.client)) return;
-      hide(data?.uncertain === true);
+      if (data?.rejected && (data.rejected !== made.client || data.generation !== generation)) return;
+      if (data?.admitted === made.client) return;
+      hide();
       drawSignIn(undefined, "This browser’s sign-in changed. Reload to check access.");
     };
-    if (signIn) changes.postMessage(made.client);
+    if (signIn) changes.postMessage({ admitted: made.client });
   }
-  window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(true); location.reload(); } });
+  window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(); location.reload(); } }, { signal: lifecycle.signal });
+  // Some relays have no policy endpoint. Prove this exact home before rendering.
+  if (proveRelay) {
+    try { await source.ask("ping", {}); }
+    catch (error) {
+      if (lifecycle.signal.aborted) return;
+      hide();
+      throw error;
+    }
+  }
   async function logout() {
+    if (!signIn) return;
     if (changes?.onmessage) {
-      changes.postMessage(null);
+      changes.postMessage({ rejected: made.client, generation });
       changes.onmessage = null;
     }
     hide();
     render(<div class="pal link"><p role="status">Signing out…</p></div>, root);
     try {
-      await signOut();
-      await forgetLink();
+      await signOut(made, signIn);
+      forgetDrafts(scope);
       await cache.forget(scope);
       history.replaceState(null, "", pairingUrl(false));
       drawSignIn(signIn);
@@ -119,7 +136,7 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
         location.replace(pairingUrl(true));
       },
     },
-  }, denied);
+  }, denied, lifecycle.signal);
 }
 
 function pairingUrl(pairing: boolean) {
@@ -181,11 +198,11 @@ if (fixture != null) {
       if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this runx home.");
       else if (failed) drawSignIn(mode, "runx couldn't verify that sign-in. Try again.");
       else if (mode.role && !params.has("link")) {
-        const made = await enrollBrowser(mode, linked);
+        const { link: made, mode: enrolled } = await enrollBrowser(mode, linked);
         if (linked?.signedIn && (linked.client !== made.client || linked.home !== made.home)) {
           forgetDrafts(`link:${linked.home}:${linked.client}`);
         }
-        await drawRunx(made, mode);
+        await drawRunx(made, enrolled);
       }
       else drawSignIn(mode);
     } else if (paired && (!access || access.home === paired.home)) await drawRunx(paired, undefined, !access);

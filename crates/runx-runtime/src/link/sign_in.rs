@@ -257,6 +257,13 @@ struct Flow {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Logout {
+    client: String,
+    proof: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Enrollment {
     key: String,
     proof: String,
@@ -583,7 +590,7 @@ impl SignIn {
                 {
                     // Never leave an enrolled device behind on an older
                     // binding, even when the old grant is temporarily absent.
-                    self.retire_browser(&headers)?;
+                    self.retire_browser(&headers, None)?;
                     let browser = new_browser()?;
                     response.headers_mut().append(
                         http::header::SET_COOKIE,
@@ -608,7 +615,7 @@ impl SignIn {
                     return Ok(redirect(&back));
                 };
                 if cookie(&headers, LOGIN_COOKIE).is_some() && self.ticket(&headers).is_none() {
-                    self.retire_browser(&headers)?;
+                    self.retire_browser(&headers, None)?;
                 }
                 self.start(back, None, self.ticket(&headers), Some(browser))
                     .await
@@ -645,7 +652,8 @@ impl SignIn {
                 self.enroll(&headers, &body, home, runx.map(seal::SigningKey::public))
             }
             (&Method::POST, "/link/sign-in/logout") if self.same_origin(&headers) => {
-                self.logout(&headers)
+                let logout: Logout = serde_json::from_slice(&body).map_err(|_| required())?;
+                self.logout(&headers, Some(&logout))
             }
             (&Method::GET, ADMIN) => self.admin(&headers, challenge(&uri), home, runx),
             _ => Err(refused(
@@ -858,6 +866,14 @@ impl SignIn {
                     .as_ref()
                     .is_some_and(|policy| policy.role(old).is_some())
             });
+            // The enrollment may have moved between checking the provider
+            // proof and acquiring the login writer. Never recreate a displaced
+            // client from the step-up snapshot.
+            if let Some(prior) = step_up {
+                valid &= logins.get(prior).is_some_and(|current| {
+                    current.subject == login.subject && current.client == login.client
+                });
+            }
             if !valid {
                 return Ok(false);
             }
@@ -977,14 +993,43 @@ impl SignIn {
         ))
     }
 
-    fn retire_browser(&self, headers: &HeaderMap) -> Result<(), Response> {
+    fn retire_browser(&self, headers: &HeaderMap, logout: Option<&Logout>) -> Result<(), Response> {
         // Revocation identifies the presented record even when the old
         // browser binding is no longer usable for admission.
         let ticket = cookie(headers, LOGIN_COOKIE).map(|value| digest(&value));
         let pending = cookie(headers, PENDING_COOKIE).map(|value| digest(&value));
         let mut flows = lock(&self.flows);
-        if ticket.is_some() || pending.is_some() {
+        if logout.is_some() || ticket.is_some() || pending.is_some() {
             self.change_logins(|logins| {
+                // A retained browser key can retire its own enrollment after
+                // cookie loss. A proof from an older login cannot revoke a new one.
+                let mut ticket = ticket;
+                if let Some(logout) = logout {
+                    let owner = logins.iter().find_map(|(id, login)| {
+                        login
+                            .client
+                            .as_ref()
+                            .filter(|client| client.id == logout.client)
+                            .map(|client| (id, client))
+                    });
+                    if let Some((id, client)) = owner {
+                        let words = format!("runx.browser.logout\n{}", digest(id));
+                        if !seal::signed_by(&client.key, words.as_bytes(), &logout.proof)
+                            || ticket.as_ref().is_some_and(|current| {
+                                current != id && logins.contains_key(current)
+                            })
+                        {
+                            return Err(required());
+                        }
+                        ticket = Some(id.clone());
+                    } else if ticket.as_ref().is_some_and(|id| logins.contains_key(id))
+                        || logins
+                            .values()
+                            .any(|login| pending.is_some() && login.flow == pending)
+                    {
+                        return Err(required());
+                    }
+                }
                 let prior = ticket
                     .as_ref()
                     .and_then(|key| logins.get(key))
@@ -1004,8 +1049,8 @@ impl SignIn {
         Ok(())
     }
 
-    fn logout(&self, headers: &HeaderMap) -> ResponseResult {
-        self.retire_browser(headers)?;
+    fn logout(&self, headers: &HeaderMap, logout: Option<&Logout>) -> ResponseResult {
+        self.retire_browser(headers, logout)?;
         let mut response = empty_response(StatusCode::NO_CONTENT);
         response
             .headers_mut()
@@ -1332,6 +1377,22 @@ mod tests {
         let saved: BTreeMap<String, Login> = read(&access.saved)?.ok_or("saved")?;
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[&digest("browser_two")].subject, "two");
+        let ticket = digest("browser_two");
+        let client = access.current_client(&ticket)?.ok_or("client")?.id;
+        let mut logout = Logout {
+            client,
+            proof: "invalid".to_owned(),
+        };
+        assert!(access.logout(&HeaderMap::new(), Some(&logout)).is_err());
+        assert!(access.admits_push(&logout.client));
+        logout.proof = seal::encode(
+            &key.sign(format!("runx.browser.logout\n{}", digest(&ticket)).as_bytes())?,
+        );
+        assert!(access.logout(&HeaderMap::new(), Some(&logout)).is_ok());
+        assert!(!access.admits_push(&logout.client));
+        assert!(
+            read::<BTreeMap<String, Login>>(&access.saved)?.is_some_and(|saved| saved.is_empty())
+        );
         Ok(())
     }
 
@@ -1742,7 +1803,7 @@ mod tests {
                         );
                         assert!(sign_in.ticket(&headers).is_none());
                         sign_in
-                            .logout(&headers)
+                            .logout(&headers, None)
                             .map_err(|_| "logout after rotation")?;
                         assert!(!lock(&sign_in.logins).contains_key(&digest(&raw)));
                     } else if attempt == "cancel" {
@@ -1759,7 +1820,7 @@ mod tests {
                             http::header::COOKIE,
                             format!("{PENDING_COOKIE}={browser}").parse()?,
                         );
-                        sign_in.logout(&headers).map_err(|_| "logout")?;
+                        sign_in.logout(&headers, None).map_err(|_| "logout")?;
                         resume.notify_one();
                         let late = response.await.map_err(|_| "late callback")?;
                         assert!(response_cookie(&late, LOGIN_COOKIE).is_none());
@@ -1979,7 +2040,7 @@ mod tests {
             http::header::COOKIE,
             format!("{PENDING_COOKIE}={id}").parse()?,
         );
-        let logout = sign_in.logout(&headers).map_err(|_| "logout")?;
+        let logout = sign_in.logout(&headers, None).map_err(|_| "logout")?;
         assert_eq!(
             logout
                 .headers()
