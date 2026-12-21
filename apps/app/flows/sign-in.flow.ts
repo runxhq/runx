@@ -66,7 +66,7 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
     await route.fulfill({ json: { home: "test-home", client, runx: body.key } });
   });
   await context.route("**/link/mcp", (route) => route.fulfill({
-    status: 503, json: { code: "link_runx_offline", error: "runx is offline" },
+    status: 503, json: { code: "link_sign_in_unavailable", error: "Temporarily unavailable" },
   }));
   const otherTab = await context.newPage();
   await Promise.all([page.goto("./#talk"), otherTab.goto("./#talk")]);

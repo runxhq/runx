@@ -2109,6 +2109,15 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
     }
     assert!(ready, "runx serves its link");
 
+    // Deny the retirement write. The command must tell the operator why
+    // the live service could not be stopped and remain usable afterward.
+    let blocked = home.join("always-on/state.tmp");
+    fs::create_dir(&blocked)?;
+    let rejected = runx(root, &["off"]).output()?;
+    fs::remove_dir(&blocked)?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("state.tmp"));
+
     // Both Settings and the browser handler must keep the same startup
     // policy even if its backing file is removed before a service restart.
     fs::remove_file(&config)?;

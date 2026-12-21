@@ -21,6 +21,7 @@ use crate::time::{iso8601_from_unix_millis, wall_millis};
 
 const SIGN_IN: &str = "RUNX_BROWSER_SIGN_IN";
 const PENDING_COOKIE: &str = "__Host-runx_oidc";
+pub(super) const SAVED: &str = "browser-sessions.json";
 const LOGIN_COOKIE: &str = "__Host-runx_login";
 const LOGIN: &str = "/link/sign-in";
 const CALLBACK: &str = "/link/sign-in/callback";
@@ -128,7 +129,7 @@ impl BrowserPolicy {
             let mut logins = lock(&access.logins);
             if logins.values().any(|login| login.pending_verification) {
                 let _guard = super::lock_link(home.paths().home())?;
-                if !access.still_linked() {
+                if !access.still_linked_locked() {
                     return Err("The link changed.".to_owned());
                 }
                 logins.retain(|_, login| !login.pending_verification);
@@ -315,7 +316,7 @@ impl SignIn {
     }
 
     pub(super) fn saved(home: &WorkspaceEnv) -> PathBuf {
-        home.paths().home().join("browser-sessions.json")
+        home.paths().home().join(SAVED)
     }
 
     #[expect(
@@ -446,6 +447,16 @@ impl SignIn {
     }
 
     fn still_linked(&self) -> bool {
+        let Some(dir) = self.saved.parent() else {
+            return false;
+        };
+        let Ok(_guard) = super::lock_link(dir) else {
+            return false;
+        };
+        self.still_linked_locked()
+    }
+
+    fn still_linked_locked(&self) -> bool {
         matches!(read::<super::Link>(&self.saved.with_file_name("link.json")), Ok(Some(link)) if link.same(&self.bound) && matches!(link.carried,super::Carried::Served{..}))
     }
 
@@ -726,7 +737,7 @@ impl SignIn {
                 // make the snapshot ineligible for restart before the await.
                 let _lock = super::lock_link(self.saved.parent().ok_or_else(unavailable)?)
                     .map_err(|_| unavailable())?;
-                if !self.still_linked() {
+                if !self.still_linked_locked() {
                     return Err(unavailable());
                 }
                 self.persist(&held).map_err(|_| unavailable())?;
@@ -919,16 +930,25 @@ impl SignIn {
     }
 
     fn logout(&self, headers: &HeaderMap) -> ResponseResult {
-        let ticket = self.ticket(headers);
+        // Revocation identifies the presented record even when the old
+        // browser binding is no longer usable for admission.
+        let ticket = cookie(headers, LOGIN_COOKIE).map(|value| digest(&value));
         let pending = cookie(headers, PENDING_COOKIE).map(|value| digest(&value));
         let mut flows = lock(&self.flows);
-        flows.retain(|key, flow| {
-            Some(key) != pending.as_ref() && (ticket.is_none() || flow.previous != ticket)
-        });
         if ticket.is_some() || pending.is_some() {
             self.change_logins(|logins| {
+                let prior = ticket
+                    .as_ref()
+                    .and_then(|key| logins.get(key))
+                    .and_then(|login| login.flow.clone());
+                let retiring = |browser: &String| {
+                    Some(browser) == pending.as_ref() || Some(browser) == prior.as_ref()
+                };
+                flows.retain(|key, flow| {
+                    !retiring(key) && (ticket.is_none() || flow.previous != ticket)
+                });
                 logins.retain(|key, login| {
-                    Some(key) != ticket.as_ref() && (pending.is_none() || login.flow != pending)
+                    Some(key) != ticket.as_ref() && !login.flow.as_ref().is_some_and(retiring)
                 });
                 Ok(())
             })?;
@@ -1019,7 +1039,7 @@ impl SignIn {
         let at = now();
         current.retain(|_, login| login.binding == self.binding && login.expires > at);
         let result = change(&mut current)?;
-        if !self.still_linked() {
+        if !self.still_linked_locked() {
             held.clear();
             return Err(unavailable());
         }
@@ -1047,8 +1067,9 @@ pub(super) fn required() -> Response {
 }
 
 pub(super) fn unavailable() -> Response {
-    refused(
+    error_response(
         StatusCode::SERVICE_UNAVAILABLE,
+        "link_sign_in_unavailable",
         "Sign-in is unavailable for this runx home.",
     )
 }
@@ -1495,8 +1516,8 @@ mod tests {
                         send(request).await
                     })
                 });
-                for cancel in [true, false] {
-                    let browser = "held".to_owned();
+                for attempt in ["positive", "cancel", "logout"] {
+                    let browser = new_browser().map_err(|_| "binding")?;
                     let start = sign_in
                         .start("/app/".into(), None, None, Some(browser.clone()))
                         .await
@@ -1526,7 +1547,23 @@ mod tests {
                     assert!(snapshot()?.pending_verification);
                     assert!(snapshot()?.client.is_some());
                     assert_eq!(sign_in.active_clients().len(), 1);
-                    if cancel {
+                    if attempt == "positive" {
+                        resume.notify_one();
+                        let ok = response.await.map_err(|_| "positive callback")?;
+                        let raw = response_cookie(&ok, LOGIN_COOKIE)
+                            .ok_or("valid held exchange was rejected")?;
+                        let mut headers = HeaderMap::new();
+                        let other = new_browser().map_err(|_| "changed binding")?;
+                        headers.insert(
+                            http::header::COOKIE,
+                            format!("{LOGIN_COOKIE}={raw}; {PENDING_COOKIE}={other}").parse()?,
+                        );
+                        assert!(sign_in.ticket(&headers).is_none());
+                        sign_in
+                            .logout(&headers)
+                            .map_err(|_| "logout after rotation")?;
+                        assert!(!lock(&sign_in.logins).contains_key(&digest(&raw)));
+                    } else if attempt == "cancel" {
                         drop(response);
                     } else {
                         let latest = sign_in

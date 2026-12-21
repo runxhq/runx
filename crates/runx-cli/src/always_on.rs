@@ -461,26 +461,22 @@ pub(crate) fn ring_submission(workspace: &WorkspaceEnv, run: String) {
     let Ok(body) = serde_json::to_vec(&(workspace.location(), run)) else {
         return;
     };
-    send_request(&dir(workspace), "ring/submission", &body);
+    let _ = send_request(&dir(workspace), "ring/submission", &body);
 }
 
 fn send(dir: &Path, word: &str) -> bool {
-    send_request(dir, word, &[])
+    send_request(dir, word, &[]).is_ok()
 }
 
 /// Say `word` to the always-on runx with `body`, carrying the home's token,
 /// which only its user reads. Whether runx took it.
-fn send_request(dir: &Path, word: &str, body: &[u8]) -> bool {
-    let Some(serving) = read_serving(dir) else {
-        return false;
-    };
-    let Ok(token) = std::fs::read_to_string(dir.join("token")) else {
-        return false;
-    };
+fn send_request(dir: &Path, word: &str, body: &[u8]) -> Result<(), String> {
+    let serving = read_serving(dir).ok_or("runx has no service record")?;
+    let token = std::fs::read_to_string(dir.join("token")).map_err(|e| e.to_string())?;
     let token = token.trim();
     // A word counts once runx answers it: a request whose client is gone
     // before then is never taken.
-    TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
+    let answer=TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
             let header = format!(
                 "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n",
@@ -493,7 +489,15 @@ fn send_request(dir: &Path, word: &str, body: &[u8]) -> bool {
             std::io::Read::read_to_end(&mut stream, &mut answer)?;
             Ok(answer)
         })
-        .is_ok_and(|answer| answer.starts_with(b"HTTP/1.1 2"))
+        .map_err(|e|e.to_string())?;
+    if answer.starts_with(b"HTTP/1.1 2") {
+        return Ok(());
+    }
+    let reply = String::from_utf8_lossy(&answer);
+    let why = reply
+        .split_once("\r\n\r\n")
+        .map_or("no service reply", |(_, body)| body.trim());
+    Err(format!("runx refused {word}: {why}"))
 }
 
 /// The address loop webhooks are taken at: `http://127.0.0.1:<port>`, once
@@ -649,7 +653,13 @@ const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     let dir = dir(workspace);
     let serving = read_serving(&dir);
-    if !running(&dir) || !send(&dir, "off") {
+    if !running(&dir) {
+        return Ok("runx is off\n".to_owned());
+    }
+    if let Err(why) = send_request(&dir, "off", &[]) {
+        if running(&dir) {
+            return Err(why);
+        }
         return Ok("runx is off\n".to_owned());
     }
     // It's off once its process ended, its port and every file it held

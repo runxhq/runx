@@ -158,6 +158,10 @@ impl Notifier {
     }
 
     fn kept(&self) -> Result<Kept, String> {
+        let _guard = super::lock_link(self.path.parent().ok_or("Missing link directory")?)?;
+        if !self.current() {
+            return Err("The link has changed.".to_owned());
+        }
         Ok(read(&self.path)?.unwrap_or_default())
     }
 
@@ -166,6 +170,12 @@ impl Notifier {
     }
 
     fn reaches(&self, client: &str) -> bool {
+        let Some(dir) = self.path.parent() else {
+            return false;
+        };
+        let Ok(guard) = super::lock_link(dir) else {
+            return false;
+        };
         if !self.current() {
             return false;
         }
@@ -176,9 +186,12 @@ impl Notifier {
                     && matches!(read::<Vec<Client>>(&self.path.with_file_name("clients.json")), Ok(Some(clients)) if clients.iter().any(|c| c.id == client))
             }
             Some(Err(())) => false,
-            Some(Ok(access)) => access
-                .upgrade()
-                .is_some_and(|sign_in| sign_in.admits_push(client)),
+            Some(Ok(access)) => {
+                drop(guard);
+                access
+                    .upgrade()
+                    .is_some_and(|sign_in| sign_in.admits_push(client))
+            }
         }
     }
 
@@ -616,6 +629,7 @@ mod tests {
         let notifier = fixture(root.path());
         let kept = notifier.kept().unwrap();
         std::fs::remove_file(root.path().join("link.json")).unwrap();
+        assert!(notifier.kept().is_err());
         assert!(notifier.save(&kept).is_err());
         assert!(!notifier.path.exists());
         assert!(!notifier.reaches("paired"));

@@ -212,6 +212,9 @@ impl Handler {
     }
 
     fn current(&self) -> bool {
+        let Ok(_guard) = super::lock_link(self.linked.home.paths().home()) else {
+            return false;
+        };
         matches!(read_link(&self.linked.home), Ok(Some(link)) if self.bound.same(&link))
     }
 
@@ -471,6 +474,13 @@ impl Handler {
             };
             client
         } else {
+            let Ok(_guard) = super::lock_link(self.linked.home.paths().home()) else {
+                return session_closed();
+            };
+            if !matches!(read_link(&self.linked.home),Ok(Some(active)) if active.same(&self.bound))
+            {
+                return session_closed();
+            }
             let Some(client) = read_clients(&self.linked.home)
                 .ok()
                 .and_then(|clients| clients.into_iter().find(|known| known.id == who.client))
