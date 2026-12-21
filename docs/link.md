@@ -22,8 +22,8 @@ listens on your network, and the relay forwards each request down it.
 
 | Words | What it does |
 |---|---|
-| `runx link --serve <address>` | runx serves its own link at `address`, such as `127.0.0.1:47950`, while it's on, and prints a one-time code. Point a tunnel or a reverse proxy at that address; nothing else of runx's is reached there |
-| `runx link [address]` | Prints a one-time code. The client that enters it is linked: runx registers its key and, from then on, the always-on runx keeps a connection to the relay at `address` (by default, runx's own) while it's on. Linked already, it says how its links stand |
+| `runx link --serve <address>` | runx serves its own link at `address`, such as `127.0.0.1:47950`, while it's on. It confirms browser sign-in when configured and prints a one-time code only for pairing. Point a tunnel or a reverse proxy at that address; nothing else of runx's is reached there |
+| `runx link [address]` | For pairing, prints a one-time code. Configured browser sign-in requires a served home. The client that enters it is linked: runx registers its key and, from then on, the always-on runx keeps a connection to the relay at `address` (by default, runx's own) while it's on. Linked already, it says how its links stand |
 | `runx unlink` | Forgets every client and the relay. Nothing dials out |
 | `runx status` | Says whether runx is connected to its relay, since when, or why not |
 

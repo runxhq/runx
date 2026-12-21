@@ -25,7 +25,6 @@ use runx_contracts::views::LinkedClient;
 use runx_contracts::{Actor, ActorProof, Answerers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -333,6 +332,11 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
     if link.key.is_none() {
         link.key = Some(seal::SigningKey::generate()?);
     }
+    if managed {
+        let config =
+            sign_in::SignIn::open(home, &link.home)?.ok_or("Browser sign-in is unavailable.")?;
+        config.validate_grants()?;
+    }
     // Reached another way now: the link it leaves is let go as unlinking
     // lets it go, once the new one is made, so nothing of this home rests
     // where it's no longer reached. A relay left before and not told yet is
@@ -343,7 +347,6 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
         tell(home, read(&forgetting_path(home))?.unwrap_or_default())?
     };
     let code = if managed {
-        sign_in::SignIn::open(home, &link.home)?;
         link.codes.clear();
         None
     } else {
@@ -404,10 +407,6 @@ fn register(relay: &str) -> Result<Link, String> {
 ///
 /// Returns why its link's files couldn't be changed.
 pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
-    // Its clients, and what a served link told their browsers.
-    remove(&clients_path(home))?;
-    sign_in::SignIn::forget(home)?;
-    remove(&notify_path(home))?;
     // A relayed link is set aside first, beside any relay not told before,
     // so nothing dials it and a relay not told now is told later.
     let mut forgetting = read::<Vec<Link>>(&forgetting_path(home))?.unwrap_or_default();
@@ -420,6 +419,10 @@ pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
         }
         remove(&link_path(home))?;
     }
+    // Its clients, and what a served link told their browsers.
+    remove(&clients_path(home))?;
+    sign_in::SignIn::forget(home)?;
+    remove(&notify_path(home))?;
     tell(home, forgetting)
 }
 
@@ -492,6 +495,9 @@ fn digest(text: &str) -> String {
 /// connected to its relay, since when, or why not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStanding {
+    /// The access mode reported by the running service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_sign_in: Option<bool>,
     /// The address of the link it says this of: its relay's, or where runx
     /// serves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -710,6 +716,7 @@ impl Linked {
         let _ = write(
             &self.standing,
             &LinkStanding {
+                browser_sign_in: carried.map(|_| sign_in::SignIn::configured()),
                 at: carried.map(|carried| match carried {
                     Carried::Relay { relay, .. } => relay.clone(),
                     Carried::Served { serve } => serve.clone(),
@@ -769,7 +776,11 @@ impl Linked {
         let handler = self.handler(link);
         let accepting = tokio::spawn(Arc::clone(&handler).accept(listener));
         let since = iso8601_from_unix_millis(wall_millis());
-        self.stands(Some(&link.carried), Some(since), None);
+        self.stands(
+            Some(&link.carried),
+            Some(since),
+            handler.configuration_error(),
+        );
         let mut announced = None;
         while self.still(link, &mut announced).await {
             woken.notified().await;
@@ -870,7 +881,7 @@ impl Linked {
     }
 
     /// Serve session `session` for `client`: its control server over an
-    /// in-memory pipe, each line it writes said through `sends` as the
+    /// admitted queue, each response said through `sends` as the
     /// session's.
     fn serve(
         &self,
@@ -891,49 +902,40 @@ impl Linked {
                 proof: ActorProof::ClientKey,
             },
         });
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let (reads, mut writes) = tokio::io::split(ours);
         let (to_server, mut queued) = mpsc::channel::<(String, Option<String>)>(WAITING_EACH);
-        tokio::spawn(async move {
-            if let Ok(running) = server.serve(tokio::io::split(theirs)).await {
-                let _ = running.waiting().await;
-            }
-        });
         let receiving = session.clone();
-        tokio::spawn(async move {
-            while let Some((body, ticket)) = queued.recv().await {
-                let Some(owner) = handler.upgrade() else {
-                    break;
-                };
-                if !owner.session_admitted(&receiving, ticket.as_deref()) {
-                    owner.close(&receiving);
-                    break;
-                }
-                drop(owner);
-                if writes
-                    .write_all(format!("{body}\n").as_bytes())
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
+        // The control server pulls from this queue directly. Admission and
+        // transfer happen in the same poll, with no intermediate byte pipe.
+        let incoming = futures_util::stream::poll_fn(move |cx| {
+            use std::task::Poll;
+            let (text, ticket) = match queued.poll_recv(cx) {
+                Poll::Ready(Some(item)) => item,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            };
+            let Some(owner) = handler.upgrade() else {
+                return Poll::Ready(None);
+            };
+            let message =
+                serde_json::from_str::<rmcp::service::RxJsonRpcMessage<rmcp::RoleServer>>(&text)
+                    .ok();
+            if !owner.session_admitted(&receiving, ticket.as_deref()) {
+                owner.close(&receiving);
+                return Poll::Ready(None);
             }
-            // The session closed: its server hears its input end, and ends
-            // with what it watched. The duplex ends only once shut, since its
-            // other half reads on until the server goes.
-            let _ = writes.shutdown().await;
+            Poll::Ready(message)
         });
+        let outgoing = futures_util::sink::unfold(
+            (sends.clone(), session.clone()),
+            |(send, id), message: rmcp::service::TxJsonRpcMessage<rmcp::RoleServer>| async move {
+                send.send(json!({"session": id, "message": message}))
+                    .await?;
+                Ok::<_, mpsc::error::SendError<Value>>((send, id))
+            },
+        );
         tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(reads).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Ok(message) = serde_json::from_str::<Value>(&line)
-                    && sends
-                        .send(json!({"session": session, "message": message}))
-                        .await
-                        .is_err()
-                {
-                    break;
-                }
+            if let Ok(running) = server.serve((Box::pin(outgoing), incoming)).await {
+                let _ = running.waiting().await;
             }
             let _ = sends.send(json!({"close": session})).await;
         });

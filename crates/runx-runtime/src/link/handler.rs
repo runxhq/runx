@@ -114,7 +114,7 @@ impl Open {
 /// notifier, runx's link key, and the sessions open.
 pub(super) struct Handler {
     linked: Linked,
-    home: String,
+    bound: Link,
     /// runx's link key, which a link made before sessions were sealed lacks
     /// until `runx link` issues a code.
     key: Option<SigningKey>,
@@ -156,7 +156,7 @@ impl Handler {
         let handler = Arc::new(Self {
             sign_in,
             linked,
-            home: link.home.clone(),
+            bound: link.clone(),
             key: link
                 .key
                 .as_deref()
@@ -207,10 +207,21 @@ impl Handler {
         }
     }
 
+    pub(super) fn configuration_error(&self) -> Option<String> {
+        self.sign_in.as_ref().err().cloned()
+    }
+
+    fn current(&self) -> bool {
+        matches!(read_link(&self.linked.home), Ok(Some(link)) if self.bound.same(&link))
+    }
+
     /// Answer `request`, its body read whole.
     pub(super) async fn answer(self: Arc<Self>, request: Request<Bytes>) -> Response<Body> {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
+        if path.starts_with("/link/") && !self.current() {
+            return sign_in::unavailable();
+        }
         let is_sign_in = path == "/link/sign-in" || path.starts_with("/link/sign-in/");
         let mut ticket = None;
         let sign_in = if is_sign_in || matches!(path, "/link/clients" | "/link/mcp") {
@@ -229,7 +240,7 @@ impl Handler {
                         parts.uri,
                         parts.headers,
                         body,
-                        &self.home,
+                        &self.bound.home,
                         self.key.as_ref(),
                     )
                     .await
@@ -282,8 +293,10 @@ impl Handler {
                 app_file(self.app, path)
             }
             (Method::GET, "/link/sign-in") => {
-                let mut response =
-                    json_response(StatusCode::OK, &json!({"pairing": true, "home": self.home}));
+                let mut response = json_response(
+                    StatusCode::OK,
+                    &json!({"pairing": true, "home": self.bound.home}),
+                );
                 response.headers_mut().insert(
                     http::header::CACHE_CONTROL,
                     http::HeaderValue::from_static("no-store"),
@@ -337,9 +350,9 @@ impl Handler {
                     StatusCode::OK,
                     &json!({
                         "client": client,
-                        "home": self.home,
+                        "home": self.bound.home,
                         "runx": runx,
-                        "proof": seal::link_proof(&code, &self.home, &client, &runx, key),
+                        "proof": seal::link_proof(&code, &self.bound.home, &client, &runx, key),
                     }),
                 )
             }
@@ -485,7 +498,13 @@ impl Handler {
         };
         let opened = Ephemeral::new().and_then(|ours| {
             let runx_point = ours.point.clone();
-            let said = seal::transcript(&self.home, &client.id, &session, &app_point, &runx_point);
+            let said = seal::transcript(
+                &self.bound.home,
+                &client.id,
+                &session,
+                &app_point,
+                &runx_point,
+            );
             let keys = ours.agree(&app_point, &said)?;
             Ok((keys, runx_point, key.sign(said.as_bytes())?))
         });
@@ -656,6 +675,9 @@ impl Handler {
     }
 
     fn admitted(&self, ticket: Option<&str>, client: &str) -> bool {
+        if !self.current() {
+            return false;
+        }
         match (&self.sign_in, ticket) {
             (Ok(None), None) => true,
             (Ok(Some(sign_in)), Some(ticket)) => sign_in.admits_client(ticket, client),
@@ -673,9 +695,24 @@ impl Handler {
     ) -> Response<Body> {
         // A grant may have been withdrawn while a tool or notification was
         // running. Never deliver that reply or try the command a second time.
-        if ticket.is_some() && !self.session_admitted(session, ticket) {
-            self.close(session);
-            return sign_in::required();
+        if let Some(ticket) = ticket {
+            let eligible = self
+                .sign_in
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|access| access.current_client(ticket));
+            if !self.current() || eligible.is_none() {
+                self.close(session);
+                return sign_in::required();
+            }
+            let Some(client) = self.open().get(session).map(|open| open.client.id.clone()) else {
+                return session_closed();
+            };
+            if !eligible.is_some_and(|person| person.id == client) {
+                self.close(session);
+                return sign_in::required();
+            }
         }
         let text = match answered {
             Ok(Some(text)) => text,
@@ -876,7 +913,7 @@ impl Handler {
                 "a linked client opens a session with runx-home, runx-client, runx-time and runx-signature",
             ));
         };
-        if home != self.home {
+        if home != self.bound.home {
             return Err(error_response(
                 StatusCode::NOT_FOUND,
                 "link_home_unknown",

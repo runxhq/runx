@@ -82,10 +82,35 @@ fn link(workspace: &WorkspaceEnv, through: Option<&Through>) -> Result<String, S
     // The always-on runx serves the link, or holds the relay's connection
     // and tells it the code.
     crate::always_on::start_for_link(workspace)?;
+    let untold = issued.untold.map_or_else(String::new, |why| {
+        format!(
+            "A relay this home left hasn't forgotten it yet ({why}): the next `runx link` or `runx unlink` tells it again.\n"
+        )
+    });
+    if matches!(issued.reach, Reach::Served(_)) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let service = crate::always_on::link_standing(workspace);
+            if let Some(mode) = service.browser_sign_in {
+                if mode != issued.code.is_none() || service.why.is_some() {
+                    return Err(format!(
+                        "Check browser sign-in configuration and restart the serving process. {untold}"
+                    ));
+                }
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "The serving process did not confirm its browser access mode. {untold}"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     let clients = runx_runtime::link::linked_clients(workspace)?;
     let Some(code) = issued.code else {
         return Ok(format!(
-            "Open the app at the configured browser sign-in origin.\n{}\n",
+            "Open the app at the configured browser sign-in origin.\n{}\n{untold}",
             crate::always_on::link_line(workspace)
         ));
     };
@@ -102,11 +127,6 @@ fn link(workspace: &WorkspaceEnv, through: Option<&Through>) -> Result<String, S
             format!("served at {address}"),
         ),
     };
-    let untold = issued.untold.map_or_else(String::new, |why| {
-        format!(
-            "A relay this home left hasn't forgotten it yet ({why}): the next `runx link` or `runx unlink` tells it again.\n"
-        )
-    });
     Ok(format!(
         "Enter {shown} {enter} within {CODE_LIVES_MINUTES} minutes.\n{} linked {reached}; {}\n{untold}",
         match clients.len() {

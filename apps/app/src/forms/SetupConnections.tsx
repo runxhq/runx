@@ -298,6 +298,9 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     ? parameters.submit((values) => run(action, values)) : run(action);
   const run = async (action: SetupAction, values?: Readonly<Record<string, unknown>>, background = false) => {
     if (inFlight.current || !subject) return;
+    // Only a confirmed pending response may arm another automatic check.
+    // A tab closing or a lost reply in the meantime cannot replay the action.
+    if (action.kind === "finish_connect") writeDraft(draftScope, sessionKey, undefined);
     inFlight.current = true;
     busyChanged(true);
     if (background) setChecking(true);
@@ -306,7 +309,10 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     try {
       // Another tab may already have opened authorization for this exact use.
       const prior = action.kind === "begin_connect" || action.kind === "connect" ? readDraft<string>(draftScope, sessionKey) : undefined;
-      if (prior) action = { kind: "finish_connect", session_id: prior };
+      if (prior) {
+        action = { kind: "finish_connect", session_id: prior };
+        writeDraft(draftScope, sessionKey, undefined);
+      }
       const done = await commands.attempt("setup_apply", {
         workspace,
         subject,
@@ -360,15 +366,17 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
   const session = pending?.session_id;
   const pollAfter = Math.max(3_000, pending?.poll_after_ms ?? 3_000);
   useEffect(() => {
-    if (!session || !ready || !waitingForProvider) return;
+    if (!session || !ready || !waitingForProvider || failure) return;
     const check = () => {
-      if (document.visibilityState === "visible") void run({ kind: "finish_connect", session_id: session }, undefined, true);
+      if (document.visibilityState === "visible" && readDraft<string>(draftScope, sessionKey) === session) {
+        void run({ kind: "finish_connect", session_id: session }, undefined, true);
+      }
     };
     if (restoreSession.current) {
       restoreSession.current = false;
       check();
     }
-    const timer = failure ? undefined : window.setInterval(check, pollAfter);
+    const timer = window.setInterval(check, pollAfter);
     document.addEventListener("visibilitychange", check);
     window.addEventListener("focus", check);
     return () => {
@@ -404,7 +412,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     {pending ? <div class="setup-authorization">
       <div class="setup-authorization-status" role="status">
         {busy || !providerUrl || waitingForProvider ? <strong>{busy || !providerUrl ? "Checking connection…" : "Waiting for authorization"}</strong> : null}
-        <p>{waitingForProvider ? "runx checks your connection automatically. You can also check it here." : "Sign in and review the requested access in a new tab."}</p>
+        <p>{failure ? "Check your connection before trying again." : waitingForProvider ? "runx checks your connection automatically. You can also check it here." : "Sign in and review the requested access in a new tab."}</p>
       </div>
       <div class="setup-buttons">
         {providerUrl ? <a class="btn ink" href={providerUrl} target="_blank" rel="noreferrer" onClick={() => setWaitingForProvider(true)}>

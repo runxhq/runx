@@ -129,6 +129,7 @@ struct Enrollment {
 }
 
 pub(super) struct SignIn {
+    home_id: String,
     issuer: String,
     origin: String,
     label: String,
@@ -237,6 +238,7 @@ impl SignIn {
             .to_string(),
         );
         Ok(Some(Self {
+            home_id: link.to_owned(),
             issuer,
             origin: origin.clone(),
             label: config.label,
@@ -261,6 +263,14 @@ impl SignIn {
         }))
     }
 
+    pub fn validate_grants(&self) -> Result<(), String> {
+        self.grants().map(|_| ())
+    }
+
+    fn still_linked(&self) -> bool {
+        matches!(read::<super::Link>(&self.saved.with_file_name("link.json")), Ok(Some(link)) if link.home == self.home_id && matches!(link.carried,super::Carried::Served{..}))
+    }
+
     fn grants(&self) -> Result<Grants, String> {
         let grants: Grants =
             read(&self.grants)?.ok_or("Browser access has not been configured.")?;
@@ -271,6 +281,9 @@ impl SignIn {
     }
 
     fn admission(&self, ticket: &str) -> Option<(Login, Role)> {
+        if !self.still_linked() {
+            return None;
+        }
         let login = lock(&self.logins).get(ticket)?.clone();
         if login.binding != self.binding || login.expires <= now() {
             return None;
@@ -307,6 +320,9 @@ impl SignIn {
     }
 
     pub fn admits_push(&self, client: &str) -> bool {
+        if !self.still_linked() {
+            return false;
+        }
         let at = now();
         let login = lock(&self.logins)
             .values()
@@ -494,7 +510,7 @@ impl SignIn {
             client,
         };
         let role = self.grants().map_err(|_| unavailable())?.role(&login);
-        if role.is_none() {
+        if role.is_none() || (step_up && role != Some(Role::Superadmin)) {
             self.change_logins(|logins| {
                 logins
                     .retain(|_, old| old.binding != login.binding || old.subject != login.subject);
@@ -656,6 +672,9 @@ impl SignIn {
         let at = now();
         current.retain(|_, login| login.binding == self.binding && login.expires > at);
         let result = change(&mut current)?;
+        if !self.still_linked() {
+            return Err(unavailable());
+        }
         write(&self.saved, &current).map_err(|_| unavailable())?;
         *held = current;
         Ok(result)
@@ -788,9 +807,14 @@ fn destination(hash: &str) -> String {
 mod tests {
     use super::*;
 
-    fn sign_in_fixture(dir: &std::path::Path) -> SignIn {
+    fn sign_in_fixture(dir: &std::path::Path) -> Result<SignIn, String> {
         let issuer = "https://identity.example.test/";
-        SignIn {
+        write(
+            &dir.join("link.json"),
+            &json!({"home":"test-home","serve":"127.0.0.1:47950"}),
+        )?;
+        Ok(SignIn {
+            home_id: "test-home".to_owned(),
             issuer: issuer.to_owned(),
             origin: "https://runx.example.test".to_owned(),
             label: "Your company".to_owned(),
@@ -814,14 +838,14 @@ mod tests {
             logins: Mutex::default(),
             starts: Semaphore::new(1),
             exchanges: Semaphore::new(1),
-        }
+        })
     }
 
     #[test]
     fn live_policy_revokes_the_superadmin_and_browser_with_existing_sessions()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let sign_in = sign_in_fixture(dir.path());
+        let sign_in = sign_in_fixture(dir.path())?;
         for (subject, claim) in [
             ("staff", true),
             ("admin", true),
@@ -923,6 +947,15 @@ mod tests {
                 0,
                 "/app/?signin=denied",
             ),
+            (
+                "admin downgrade",
+                "admin",
+                true,
+                true,
+                true,
+                10,
+                "/app/?signin=denied",
+            ),
             ("fresh admin", "admin", true, true, true, 10, ADMIN),
             (
                 "stale admin",
@@ -953,7 +986,13 @@ mod tests {
             ),
         ] {
             let dir = tempfile::tempdir()?;
-            let mut sign_in = sign_in_fixture(dir.path());
+            let mut sign_in = sign_in_fixture(dir.path())?;
+            if case == "admin downgrade" {
+                sign_in.admin_claim = Some(Claim {
+                    key: "groups".to_owned(),
+                    value: "admin".to_owned(),
+                });
+            }
             sign_in.staff_claim = Some(Claim {
                 key: "groups".to_owned(),
                 value: "staff".to_owned(),
@@ -1059,7 +1098,7 @@ mod tests {
                 assert!(!saved.contains_key(&prior));
             } else {
                 assert!(ticket.is_none(), "{case}");
-                if case == "outsider" {
+                if case == "outsider" || case == "admin downgrade" {
                     let saved: BTreeMap<String, Login> =
                         read(&sign_in.saved)?.ok_or("missing revocation")?;
                     assert!(!saved.contains_key(&prior));
@@ -1079,7 +1118,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let dir = tempfile::tempdir()?;
-        let mut sign_in = sign_in_fixture(dir.path());
+        let mut sign_in = sign_in_fixture(dir.path())?;
         write(&sign_in.grants, &json!({"issuer": sign_in.issuer}))?;
         let exchanges = Arc::new(AtomicUsize::new(0));
         let called = Arc::clone(&exchanges);

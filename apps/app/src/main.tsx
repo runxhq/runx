@@ -89,7 +89,8 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
       await signOut();
       await forgetLink();
       await cache.forget(scope);
-      location.replace(pairingUrl(false));
+      history.replaceState(null, "", pairingUrl(false));
+      drawSignIn(signIn);
     } catch {
       render(<div class="pal link"><div class="pbox"><div class="lk">
         <p role="alert">Sign-out could not be confirmed. Retry before leaving this browser.</p>

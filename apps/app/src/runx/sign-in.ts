@@ -56,6 +56,6 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
 }
 
 export async function signOut() {
-  const response = await fetch(`${SIGN_IN}/logout`, { method: "POST", signal: AbortSignal.timeout(8000) });
-  if (!response.ok) throw new Error("runx couldn't sign this browser out.");
+  const response = await fetch(`${SIGN_IN}/logout`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(8000) });
+  if (response.redirected || response.status !== 204) throw new Error("runx couldn't sign this browser out.");
 }
