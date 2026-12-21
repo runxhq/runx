@@ -1376,6 +1376,8 @@ impl Loops {
                     let Some(live) = state.open_wakes().find(|wake| wake.run == live.run) else {
                         return Ok(Decision::answer(false));
                     };
+                    let retired = state.last_removal != live.lifetime;
+                    let moved = moved || retired;
                     let (failures, outages) = state.attempts(live);
                     let mut record = vec![RecordEvent::Settled {
                         run: live.run.clone(),
@@ -1396,6 +1398,10 @@ impl Loops {
                         at: stamp(ended),
                     }];
                     record.extend(decisions.iter().cloned());
+                    if retired {
+                        record.extend(proposals.retired());
+                        return Ok(Decision::commit(record, true));
+                    }
                     if !moved
                         && let Some(why) = LoopState::pause_after(
                             &ending,
@@ -1537,6 +1543,10 @@ impl Loops {
                     at: stamp(ended),
                 }];
                 record.extend(decisions.iter().cloned());
+                if person.lifetime != state.last_removal {
+                    record.extend(proposals.retired());
+                    return Ok(Decision::commit(record, true));
+                }
                 record.extend(asks_done(state, &proposals.events, &stamp(ended)));
                 record.extend(proposals.events.iter().cloned());
                 Ok(Decision::commit(record, true))
@@ -4447,6 +4457,68 @@ methods:
     }
 
     #[test]
+    fn narrowing_a_retry_does_not_make_its_remainder_a_new_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        let loops = counter_loops(temp.path())?;
+        let revision = loops.start(&name, &kam(), now)?.active.ok_or("revision")?;
+        loops.run_now(&name, &kam())?;
+        loops.run_now(&name, &kam())?;
+        let woke = |run: &str, through| RecordEvent::Woke {
+            run: run.into(),
+            from: 1,
+            through,
+            revision: revision.clone(),
+            reserved_micro_usd: 0,
+            day: "today".into(),
+            at: stamp(now),
+        };
+        loops.note(
+            &name,
+            vec![
+                woke("original", 2),
+                RecordEvent::Settled {
+                    run: "original".into(),
+                    through: None,
+                    changed: false,
+                    spent_micro_usd: 0,
+                    at: stamp(now),
+                    retry_at: Some(stamp(now)),
+                    ending: Ending::Failed {
+                        outcome: "failed".into(),
+                        why: None,
+                    },
+                },
+                woke("short", 1),
+                RecordEvent::Settled {
+                    run: "short".into(),
+                    through: Some(1),
+                    changed: false,
+                    spent_micro_usd: 0,
+                    at: stamp(now),
+                    retry_at: None,
+                    ending: Ending::Answered {
+                        outcome: "answered".into(),
+                    },
+                },
+            ],
+        )?;
+        loops.stop(&name, &kam(), "stop", now)?;
+        drop(loops);
+        let loops = counter_loops(temp.path())?;
+        let state = loops.state_now(&name)?;
+        let rest = state.next_batch().ok_or("lost failed second request")?;
+        assert_eq!(
+            (rest.wake.from, rest.wake.through, rest.failures),
+            (2, 2, 1)
+        );
+        assert!(loops.pass(&name, now)?.woke.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_stopped_legacy_failure_requires_a_decision_on_start()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -4496,11 +4568,18 @@ methods:
         ));
         loops.note(
             &name,
-            vec![RecordEvent::Resumed {
-                by: Actor::run("other"),
-                batch: None,
-                at: stamp(now),
-            }],
+            vec![
+                RecordEvent::Skipped {
+                    through: 1,
+                    by: Actor::run("other"),
+                    at: stamp(now),
+                },
+                RecordEvent::Resumed {
+                    by: Actor::run("other"),
+                    batch: None,
+                    at: stamp(now),
+                },
+            ],
         )?;
         assert!(loops.state_now(&name)?.decision().is_some());
         assert!(loops.pass(&name, now)?.woke.is_none());

@@ -1116,6 +1116,21 @@ impl<'a> ClosureInspector<'a> {
                 }
             }
         }
+        let root = loaded.directory == self.root_directory;
+        let bundled = match walk.closure.identities.get(&loaded.package_root) {
+            Some(bound) => matches!(bound.identity, PackageIdentity::Bundled { .. }),
+            None if root && let Some(env) = self.env => {
+                let paths = crate::RunxPaths::resolve(env, &loaded.package_root);
+                crate::registry::bundled_identity(
+                    &loaded.package_root,
+                    &loaded.package.package_digest,
+                    &paths,
+                )
+                .map_err(SkillInspectionError::Identity)?
+                .is_some()
+            }
+            None => false,
+        };
         walk.closure
             .package_bindings
             .insert(ExecutionPackageBinding {
@@ -1126,13 +1141,12 @@ impl<'a> ClosureInspector<'a> {
                     .signature_in_digest()
                     .map(|doc| sha256_prefixed(doc.as_bytes()))
                     .or_else(|| {
-                        (loaded.directory == self.root_directory
-                            && self.started.is_none()
+                        (root
+                            && !bundled
                             && !matches!(
                                 loaded.signature,
                                 crate::skill_package::Signature::Retained { covered: false, .. }
-                            )
-                            && crate::skill_package::own_package(&loaded.directory).is_none())
+                            ))
                         .then(|| "unsigned".to_owned())
                     }),
                 guidance_signatures,

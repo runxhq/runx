@@ -166,7 +166,7 @@ pub(super) fn run_candidate_cases(
 ) -> Result<(PackageTestReport, BTreeSet<String>), RuntimeError> {
     let receipt_stage = ValidationReceiptStage::prepare(workspace)?;
     let mut test_env = isolated_test_env(workspace, env, receipt_stage.root());
-    crate::services::merge_inferred_tool_roots(&mut test_env, candidate);
+    crate::services::merge_inferred_tool_roots(&mut test_env, candidate, None);
     install_candidate_closure(workspace, candidate, &test_env)?;
     crate::execution::test::run_package_cases_with_effects(
         candidate,

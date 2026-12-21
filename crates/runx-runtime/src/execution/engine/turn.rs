@@ -620,10 +620,19 @@ where
             package_digest: Some(bound.package_digest.as_str()),
             closure_digest: Some(bound.closure_digest.as_str()),
             continuation: true,
-            bundled: None,
+            bundled: crate::registry::is_bundled_reference(&target.skill).then(|| {
+                target
+                    .skill
+                    .split_once('@')
+                    .map_or(target.skill.as_str(), |(name, _)| name)
+            }),
         };
-        let kept = match crate::skill_package::kept::kept(paths.project(), pins)
-            .map_err(|error| changed(error.to_string()))?
+        let kept = match crate::skill_package::kept::kept(
+            paths.project(),
+            pins,
+            &paths.in_workspace(&target.skill),
+        )
+        .map_err(|error| changed(error.to_string()))?
         {
             Some(kept) => kept,
             None => {

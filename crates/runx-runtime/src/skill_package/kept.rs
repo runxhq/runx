@@ -73,13 +73,9 @@ pub(crate) fn package(
     project: &Path,
     pins: Pins<'_>,
 ) -> Result<Bound, BindError> {
-    match kept(project, pins)? {
+    match kept(project, pins, directory)? {
         Some(bound) => Ok(bound),
-        None if pins.continuation
-            && pins.closure_digest.is_some()
-            && pins.bundled.is_none()
-            && super::own_package(directory).is_none() =>
-        {
+        None if pins.continuation && pins.closure_digest.is_some() && pins.bundled.is_none() => {
             Err(BindError::Kept(RuntimeError::failed(
                 "continuing a skill",
                 "missing retained closure: restore the original project record and package files",
@@ -97,14 +93,18 @@ pub(crate) fn package(
 /// The kept root `pins` name, when its closure is kept: nothing is resolved
 /// or read from where the package lies now, since the kept bytes are checked
 /// against their digests as they're read.
-pub(crate) fn kept(project: &Path, pins: Pins<'_>) -> Result<Option<Bound>, BindError> {
+pub(crate) fn kept(
+    project: &Path,
+    pins: Pins<'_>,
+    directory: &Path,
+) -> Result<Option<Bound>, BindError> {
     let Some(closure_digest) = pins
         .closure_digest
         .filter(|_| pins.continuation && pins.bundled.is_none())
     else {
         return Ok(None);
     };
-    Ok(read(project, closure_digest)
+    Ok(read(project, closure_digest, directory)
         .map_err(BindError::Kept)?
         .map(|kept| Bound {
             loaded: kept.root,
@@ -179,6 +179,10 @@ struct Record {
     #[serde(default)]
     covers_signatures: bool,
     root: PathBuf,
+    /// The same verified closure can start in multiple locations. The
+    /// recorded start selects the original paths for that admission.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    placements: BTreeMap<PathBuf, BTreeMap<PathBuf, PathBuf>>,
     packages: Vec<Package>,
 }
 
@@ -311,6 +315,9 @@ fn keep(
         )
     };
     let mut paths = BTreeMap::new();
+    let mut placement = BTreeMap::new();
+    let mut placements = BTreeMap::new();
+    let start = recorded(project, &root.directory);
     let mut remaining = previous
         .as_ref()
         .map(|record| record.packages.iter().collect::<Vec<_>>())
@@ -341,7 +348,22 @@ fn keep(
                     matches.next().is_none().then_some(index)
                 })
                 .ok_or_else(incompatible)?;
-            path = remaining.remove(at).directory.clone();
+            let previous = remaining.remove(at);
+            for (old, new) in [
+                (&previous.directory, path),
+                (
+                    &previous.package_root,
+                    recorded(project, &package.package_root),
+                ),
+            ] {
+                if placement
+                    .insert(old.clone(), new.clone())
+                    .is_some_and(|was| was != new)
+                {
+                    return Err(incompatible());
+                }
+            }
+            path = previous.directory.clone();
         }
         paths.insert(directory.clone(), path);
     }
@@ -382,6 +404,19 @@ fn keep(
                 return Err(incompatible());
             }
             complete &= children.len() == kept.children.len() && kept.packets.is_some();
+        }
+        placements.clone_from(&record.placements);
+        if start == record.root {
+            if placement.iter().any(|(was, now)| was != now) {
+                return Err(incompatible());
+            }
+        } else if let Some(existing) = placements.get(&start) {
+            if existing != &placement {
+                return Err(incompatible());
+            }
+        } else {
+            placements.insert(start, placement);
+            complete = false;
         }
         if complete {
             return Ok(());
@@ -456,6 +491,7 @@ fn keep(
     let record = Record {
         schema: SCHEMA.to_owned(),
         covers_signatures: true,
+        placements,
         root: paths
             .get(&root.directory)
             .cloned()
@@ -475,7 +511,11 @@ fn keep(
 /// The closure `closure_digest` names, when it's kept: each package rebuilt
 /// from its kept files, each file checked against its digest and each package
 /// against its own, so what's read back is what was admitted.
-fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeError> {
+fn read(
+    project: &Path,
+    closure_digest: &str,
+    directory: &Path,
+) -> Result<Option<Kept>, RuntimeError> {
     let record_path = closure_path(project, closure_digest);
     let bytes = match std::fs::read(&record_path) {
         Ok(bytes) => bytes,
@@ -499,12 +539,32 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
             record.schema
         )));
     }
+    let location = recorded(project, directory);
+    let placement = record.placements.get(&location);
+    let placed_here = |path: PathBuf| {
+        let mapped = placement.and_then(|entries| {
+            path.ancestors().find_map(|parent| {
+                let mut resolved = entries.get(parent)?.clone();
+                let tail = path.strip_prefix(parent).ok()?;
+                if !tail.as_os_str().is_empty() {
+                    resolved.push(tail);
+                }
+                Some(resolved)
+            })
+        });
+        placed(project, mapped.unwrap_or(path))
+    };
+    if placement.is_some() && placed_here(record.root.clone()) != placed(project, location) {
+        return Err(invalid(
+            "the root does not match its recorded location".into(),
+        ));
+    }
     let mut verified = Vec::new();
     let mut children: BTreeMap<PathBuf, Vec<super::Child>> = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for mut kept in record.packages {
-        kept.directory = placed(project, kept.directory);
-        kept.package_root = placed(project, kept.package_root);
+        kept.directory = placed_here(kept.directory);
+        kept.package_root = placed_here(kept.package_root);
         let mut source = SkillPackageSource::default();
         for (path, digest) in &kept.files {
             let at = file_path(project, digest);
@@ -550,7 +610,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 kept.children
                     .into_iter()
                     .map(|mut child| {
-                        child.directory = placed(project, child.directory);
+                        child.directory = placed_here(child.directory);
                         child
                     })
                     .collect(),
@@ -591,7 +651,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
             Some(entries) => entries
                 .into_iter()
                 .map(|(path, digest)| {
-                    let path = placed(project, path);
+                    let path = placed_here(path);
                     let entry = load(&path, &digest)?;
                     Ok((path, entry))
                 })
@@ -634,7 +694,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
         }
     }
     let root = packages
-        .get(&placed(project, record.root))
+        .get(&placed_here(record.root))
         .cloned()
         .ok_or_else(|| invalid("it names no package at its root".to_owned()))?;
     Ok(Some(Kept {

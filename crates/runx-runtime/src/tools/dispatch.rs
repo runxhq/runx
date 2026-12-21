@@ -25,7 +25,7 @@ pub(crate) struct ToolDispatchRequest<'a> {
     pub inputs: Cow<'a, JsonObject>,
     pub resolved_inputs: Cow<'a, JsonObject>,
     pub env: &'a BTreeMap<String, String>,
-    pub owner: Option<&'a crate::LoadedSkillPackage>,
+    pub owner: Option<&'a crate::skill_package::AdmittedPackages>,
     pub skill_directory: &'a Path,
     pub credential_delivery: &'a CredentialDelivery,
     pub local_artifacts: &'a crate::services::LocalArtifactService,
@@ -51,7 +51,7 @@ pub(crate) fn inspect_tool(
         &options.env,
         skill_directory,
         &options.effects,
-        options.tool_owner(skill_directory),
+        options.packages.as_ref(),
     )
 }
 

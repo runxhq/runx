@@ -502,9 +502,8 @@ impl LocalOrchestrator {
     }
 
     /// Prepare an explicit source submission. A caller-provided run id
-    /// requires the submitted code to match the run it would continue,
-    /// including after a crash. To continue by recorded id alone, without
-    /// submitting source, use [`Self::resume`].
+    /// uses the run's retained closure, including after a crash between
+    /// steps. If the caller supplies live source it must still match.
     pub fn prepare_skill(
         &self,
         request: SkillRunRequest,

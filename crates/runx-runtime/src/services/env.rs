@@ -252,7 +252,11 @@ impl WorkspaceEnv {
         })
     }
 
-    pub(crate) fn skill_env_for_skill(&self, skill_dir: &Path) -> BTreeMap<String, String> {
+    pub(crate) fn skill_env_for_skill(
+        &self,
+        skill_dir: &Path,
+        packages: Option<&crate::skill_package::AdmittedPackages>,
+    ) -> BTreeMap<String, String> {
         let mut env = self.env.clone();
         let cwd = self.cwd.to_string_lossy().into_owned();
         env.insert(RUNX_CWD_ENV.to_owned(), cwd);
@@ -260,7 +264,7 @@ impl WorkspaceEnv {
             RUNX_PROJECT_DIR_ENV.to_owned(),
             self.paths.project().to_string_lossy().into_owned(),
         );
-        merge_inferred_tool_roots(&mut env, skill_dir);
+        merge_inferred_tool_roots(&mut env, skill_dir, packages);
         env
     }
 }
@@ -459,8 +463,12 @@ fn workspace_env_error(path: &Path, error: dotenvy::Error) -> WorkspaceEnvError 
     }
 }
 
-pub(crate) fn merge_inferred_tool_roots(env: &mut BTreeMap<String, String>, skill_dir: &Path) {
-    if let Some(joined) = inferred_tool_roots(skill_dir) {
+pub(crate) fn merge_inferred_tool_roots(
+    env: &mut BTreeMap<String, String>,
+    skill_dir: &Path,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
+) {
+    if let Some(joined) = inferred_tool_roots(skill_dir, packages) {
         let key = crate::services::tool_roots::RUNX_TOOL_ROOTS_ENV.to_owned();
         env.entry(key)
             .and_modify(|existing| *existing = merge_path_env(existing, &joined))

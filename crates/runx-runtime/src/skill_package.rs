@@ -86,6 +86,11 @@ impl LoadedSkillPackage {
         self.signature_document()
     }
 
+    pub(crate) fn file_at(&self, path: &Path) -> Option<&[u8]> {
+        let key = relative_path(path.strip_prefix(&self.package_root).ok()?).ok()?;
+        self.package.source.files.get(&key).map(Vec::as_slice)
+    }
+
     /// Process steps and named process tools both execute files on disk.
     pub(crate) fn confirm_on_disk(&self, step_id: &str) -> Result<(), RuntimeError> {
         let directory = &self.directory;
@@ -228,6 +233,16 @@ pub(crate) struct AdmittedPackages {
 }
 
 impl AdmittedPackages {
+    /// Nested methods inherit tool roots from their caller. A document
+    /// belongs to the innermost package that admitted its directory.
+    pub(crate) fn owner_of(&self, path: &Path) -> Option<&LoadedSkillPackage> {
+        self.packages
+            .values()
+            .filter(|p| path.starts_with(&p.package_root))
+            .max_by_key(|p| p.package_root.components().count())
+            .map(Arc::as_ref)
+    }
+
     pub(crate) fn at(&self, directory: &Path) -> Option<&LoadedSkillPackage> {
         self.packages.get(directory).map(Arc::as_ref)
     }

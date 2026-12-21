@@ -51,7 +51,7 @@ mod tests {
     fn skill_env_injects_workspace_and_project_paths() -> Result<(), Box<dyn std::error::Error>> {
         let workspace = WorkspaceEnv::new(BTreeMap::new(), PathBuf::from("/tmp/runx-work"))?;
 
-        let env = workspace.skill_env_for_skill(Path::new("/tmp/runx-work/skills/demo"));
+        let env = workspace.skill_env_for_skill(Path::new("/tmp/runx-work/skills/demo"), None);
 
         assert_eq!(env.get(RUNX_CWD_ENV), Some(&"/tmp/runx-work".to_owned()));
         assert_eq!(
@@ -69,7 +69,7 @@ mod tests {
         std::fs::create_dir_all(&tools_dir)?;
         let workspace = WorkspaceEnv::new(BTreeMap::new(), temp.path().to_path_buf())?;
 
-        let env = workspace.skill_env_for_skill(&skill_dir);
+        let env = workspace.skill_env_for_skill(&skill_dir, None);
 
         let value = env
             .get(crate::services::tool_roots::RUNX_TOOL_ROOTS_ENV)

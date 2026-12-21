@@ -1763,14 +1763,15 @@ impl RunLog {
         }
     }
 
-    /// The run as a continuation finds it while it waits: what started it
-    /// and what it waits on, from the record this log took; `None` when it
-    /// waits on nothing or is a child run, which continues with its parent.
-    pub(crate) fn paused(&self) -> Result<Option<PausedRun>, RunRecordError> {
+    /// A host with an empty resume can take over an interrupted root
+    /// between steps. Answers and turn attachments still require a wait.
+    pub(crate) fn continuable(&self, recover: bool) -> Result<Option<PausedRun>, RunRecordError> {
         let Some(record) = self.load()? else {
             return Ok(None);
         };
-        if record.sealed.is_some() || (record.suspension.is_none() && record.setup.is_none()) {
+        if record.sealed.is_some()
+            || (!recover && record.suspension.is_none() && record.setup.is_none())
+        {
             return Ok(None);
         }
         let Origin::Run(started) = record.origin else {

@@ -128,6 +128,24 @@ pub(crate) struct Checked {
     pub events: Vec<RecordEvent>,
 }
 
+impl Checked {
+    /// Keep the run's reply and its historical proposals, without letting
+    /// another lifetime of the same loop act on them.
+    pub(crate) fn retired(&self) -> impl Iterator<Item = RecordEvent> + '_ {
+        self.events.iter().cloned().map(|mut event| {
+            if let RecordEvent::Proposed {
+                proposal, refused, ..
+            } = &mut event
+                && !matches!(proposal, Proposal::Reply { .. })
+                && refused.is_none()
+            {
+                *refused = Some("the loop that requested this was removed".to_owned());
+            }
+            event
+        })
+    }
+}
+
 /// The run being checked: its id, and whether its wake took a message from
 /// the person.
 pub(crate) struct Ran<'a> {

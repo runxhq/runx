@@ -136,6 +136,16 @@ impl Loops {
                         (*check, *through) =
                             self.refusal_origin(read, name, state, placed.sequence, at)?;
                     }
+                    if matches!(event, RecordEvent::Removed { .. }) {
+                        // Order by the store transaction, not the two streams'
+                        // unrelated versions or wall clocks. An old request
+                        // cannot be served by a new loop with this name.
+                        self.each_inbox_after(read, name, state.position, |item, _| {
+                            if item.sequence <= placed.sequence {
+                                state.position = item.version;
+                            }
+                        })?;
+                    }
                     state.apply(placed.version, &event);
                     Ok(())
                 })?;
@@ -412,7 +422,12 @@ impl Loops {
                         Landed::Overtaken => None,
                     };
                     if let Some((version, committed)) = landed {
-                        if let Some(version) = version {
+                        if record
+                            .iter()
+                            .any(|event| matches!(event, RecordEvent::Removed { .. }))
+                        {
+                            *state = self.state_now(name)?;
+                        } else if let Some(version) = version {
                             for fact in &record {
                                 state.apply(version, fact);
                             }

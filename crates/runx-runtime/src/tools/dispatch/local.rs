@@ -16,7 +16,7 @@ pub(super) fn inspect_tool(
     env: &BTreeMap<String, String>,
     skill_directory: &Path,
     effects: &RuntimeEffectRegistry,
-    owner: Option<&crate::LoadedSkillPackage>,
+    owner: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<ToolInspectResult, RuntimeError> {
     crate::tools::inspect::inspect_bound_tool(
         &ToolInspectOptions {
@@ -92,7 +92,7 @@ fn run(
 ) -> Result<InvocationOutput, RuntimeError> {
     if let Some(owner) = request
         .owner
-        .filter(|p| resolution.manifest_path.starts_with(&p.package_root))
+        .and_then(|p| p.owner_of(&resolution.manifest_path))
     {
         owner.confirm_on_disk(request.skill_name)?;
     }

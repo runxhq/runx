@@ -2960,6 +2960,7 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
     std::fs::write(root.join("loops/acme.yaml"), &last)?;
     let last = runx_loops::digest(last.as_bytes());
     assert!(!loops.state_now(&acme)?.revisions.contains_key(&last));
+    loops.run_now(&acme, &kam())?;
     loops.remove(&acme, &kam(), at("2026-11-17T00:01:00Z")?)?;
     assert!(!root.join("loops/acme.yaml").exists());
     assert!(loops.state_now(&acme)?.revisions.contains_key(&last));

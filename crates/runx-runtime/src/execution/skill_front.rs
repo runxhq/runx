@@ -478,7 +478,20 @@ pub(crate) fn bind_skill_run(
         Some(run_id) => started_under(&paths, run_id)?,
         None => None,
     };
-    let pins = match &recorded {
+    let pins = request_pins(
+        recorded.as_deref(),
+        expected_package_digest,
+        expected_closure_digest,
+    )?;
+    bind_pinned(request, overrides, effects, &paths, pins)
+}
+
+pub(super) fn request_pins<'a>(
+    recorded: Option<&'a crate::execution::run_record::Started>,
+    expected_package_digest: Option<&'a str>,
+    expected_closure_digest: Option<&'a str>,
+) -> Result<crate::skill_package::kept::Pins<'a>, SkillRunError> {
+    Ok(match recorded {
         Some(started) => {
             if expected_package_digest.is_some_and(|pinned| pinned != started.package_digest)
                 || expected_closure_digest.is_some_and(|pinned| pinned != started.closure_digest)
@@ -495,8 +508,7 @@ pub(crate) fn bind_skill_run(
             continuation: false,
             bundled: None,
         },
-    };
-    bind_pinned(request, overrides, effects, &paths, pins)
+    })
 }
 
 /// Bind the request's skill against `pins`, its kept closure when they're
@@ -860,7 +872,10 @@ pub(crate) fn bind_paused_run(
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
     refuse_stranded(&log)?;
-    let paused = match log.paused()? {
+    let recover = continuation
+        .answers
+        .is_some_and(|answers| answers.document == runx_contracts::ResumeDocument::default());
+    let paused = match log.continuable(recover)? {
         Some(paused) => paused,
         None => return bind_sealed_run(continuation, log, effects),
     };
@@ -974,6 +989,7 @@ fn bind_sealed_run(
         },
         &SkillRunOverrides {
             method: Some(sealed.method),
+            bundled: sealed.bundled,
             purchase: sealed.purchase,
             run_log: Some(log),
             ..SkillRunOverrides::default()
@@ -1081,7 +1097,7 @@ fn bind_resolved(
     // refuses the run before it starts.
     let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(workspace.env())
         .map_err(|error| invalid(error.to_string()))?;
-    let skill_env = workspace.skill_env_for_skill(skill_dir);
+    let skill_env = workspace.skill_env_for_skill(skill_dir, Some(&packages));
     if !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(
             loaded,

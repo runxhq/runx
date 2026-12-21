@@ -291,31 +291,22 @@ impl PreparedSkillRun {
         ),
         SkillRunError,
     > {
-        for guard in &self.guards {
-            let content = fs::read(&guard.path).map_err(|source| {
-                RuntimeError::io(
-                    format!("verifying prepared artifact {}", guard.path.display()),
-                    source,
-                )
-            })?;
-            let actual = sha256_prefixed(&content);
-            if actual != guard.digest {
-                return Err(SkillRunError::Invalid(format!(
-                    "prepared artifact drift at {}: expected {}, actual {}",
-                    guard.path.display(),
-                    guard.digest,
-                    actual
-                )));
-            }
+        let started = self
+            .run_log
+            .as_ref()
+            .map(crate::execution::run_record::RunLog::started)
+            .transpose()?
+            .flatten();
+        if started.is_none() {
+            self.check_guards(None)?;
         }
         let paths = crate::paths::RunxPaths::resolve(&self.request.env, &self.request.cwd);
         // Its execution binds what it prepared, refused if that drifted.
-        let pins = crate::skill_package::kept::Pins {
-            package_digest: Some(&self.package_digest),
-            closure_digest: self.closure_digest(),
-            continuation: false,
-            bundled: None,
-        };
+        let pins = super::skill_front::request_pins(
+            started.as_deref(),
+            Some(&self.package_digest),
+            self.closure_digest(),
+        )?;
         let drift = |message: String| {
             SkillRunError::Invalid(format!(
                 "skill execution binding drift at execution boundary: {message}"
@@ -330,13 +321,47 @@ impl PreparedSkillRun {
         let workspace =
             crate::services::WorkspaceEnv::new(self.request.env.clone(), self.request.cwd.clone())
                 .map_err(RuntimeError::from)?;
-        bound
+        let binding = bound
             .bind(&self.selected_method, workspace.env(), &paths, pins)
-            .map(|binding| (std::sync::Arc::clone(&bound.loaded), binding.packages))
             .map_err(|error| match error {
                 crate::skill_package::kept::BindError::Binding(error) => drift(error.to_string()),
                 other => super::skill_front::bind_error(other),
-            })
+            })?;
+        if started.is_some() {
+            self.check_guards(Some(&binding.packages))?;
+        }
+        Ok((std::sync::Arc::clone(&bound.loaded), binding.packages))
+    }
+
+    fn check_guards(
+        &self,
+        packages: Option<&crate::skill_package::AdmittedPackages>,
+    ) -> Result<(), SkillRunError> {
+        for guard in &self.guards {
+            let actual = if let Some(bytes) = packages
+                .and_then(|all| all.owner_of(&guard.path))
+                .and_then(|owner| owner.file_at(&guard.path))
+            {
+                sha256_prefixed(bytes)
+            } else {
+                let content = fs::read(&guard.path).map_err(|source| {
+                    RuntimeError::io(
+                        format!("verifying prepared artifact {}", guard.path.display()),
+                        source,
+                    )
+                })?;
+                sha256_prefixed(&content)
+            };
+            if actual != guard.digest {
+                return Err(SkillRunError::Invalid(format!(
+                    "prepared artifact drift at {}: expected {}, actual {}",
+                    guard.path.display(),
+                    guard.digest,
+                    actual
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -366,12 +391,44 @@ pub(crate) fn prepare_skill_run_with_effects(
 ) -> Result<PreparedSkillRun, SkillRunError> {
     strip_untrusted_prepared_env(&mut request.env);
     let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
-    let pins = crate::skill_package::kept::Pins {
-        package_digest: entry.package_digest.as_deref(),
-        closure_digest: entry.closure_digest.as_deref(),
-        continuation: false,
-        bundled: None,
-    };
+    let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
+        .map_err(RuntimeError::from)?;
+    let run_log = super::skill_front::restore_continuation_inputs(&mut request, &workspace, None)?;
+    let started = run_log
+        .as_ref()
+        .map(crate::execution::run_record::RunLog::started)
+        .transpose()?
+        .flatten();
+    let pins = super::skill_front::request_pins(
+        started.as_deref(),
+        entry.package_digest.as_deref(),
+        entry.closure_digest.as_deref(),
+    )?;
+    // An explicit resubmission must still agree with the recorded run.
+    // It never supplies replacement bytes or publishes a missing closure.
+    if let Some(started) = &started {
+        let recorded = paths.in_workspace(&started.skill_path);
+        if request
+            .skill_path
+            .try_exists()
+            .map_err(|source| RuntimeError::io("checking submitted skill", source))?
+        {
+            let supplied = crate::load_validated_skill_package(&request.skill_path)?;
+            if supplied.package.package_digest != started.package_digest
+                || supplied.directory
+                    != fs::canonicalize(&recorded).unwrap_or_else(|_| recorded.clone())
+            {
+                return Err(SkillRunError::Invalid(
+                    "submitted skill does not match the run it would continue".into(),
+                ));
+            }
+        } else if request.skill_path != recorded {
+            return Err(SkillRunError::Invalid(
+                "submitted path does not name the recorded skill".into(),
+            ));
+        }
+        request.skill_path = recorded;
+    }
     let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
         .map_err(super::skill_front::bind_error)?;
     let loaded = std::sync::Arc::clone(&bound.loaded);
@@ -391,17 +448,18 @@ pub(crate) fn prepare_skill_run_with_effects(
     };
     let package_digest = loaded.package.package_digest.clone();
     let skill_dir = loaded.directory.clone();
-    let method = selected_method(&manifest, selected_method_name)?.clone();
-    let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
-        .map_err(RuntimeError::from)?;
+    let method = selected_method(
+        &manifest,
+        selected_method_name.or_else(|| started.as_ref().map(|s| s.method.as_str())),
+    )?
+    .clone();
     let binding = bound
         .bind(&method.name, workspace.env(), &paths, pins)
         .map_err(super::skill_front::bind_error)?;
     if entry.closure_digest.is_none() {
         entry.closure_digest = binding.closure_digest;
     }
-    let run_log = super::skill_front::restore_continuation_inputs(&mut request, &workspace, None)?;
-    if run_log.is_none() {
+    if started.is_none() {
         method
             .require_launch(runx_contracts::views::SkillLaunch::Run)
             .map_err(SkillRunError::Invalid)?;

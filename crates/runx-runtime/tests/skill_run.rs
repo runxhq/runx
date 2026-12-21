@@ -6152,6 +6152,39 @@ fn a_waiting_run_finishes_after_its_workspace_moves() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+#[test]
+fn preparation_continues_the_recorded_run_after_its_sources_move()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let id = "run_prepared_moved";
+    let host = LocalOrchestrator::default();
+    let mut start = host.prepare_skill(
+        with_test_signing_env(gate.request(id, None)),
+        None,
+        Default::default(),
+    )?;
+    start.bind_context()?;
+    assert_eq!(
+        host.run_prepared_skill(&start)?.status,
+        runx_runtime::RunStatus::NeedsAgent
+    );
+    let answer = gate.approved(id)?;
+    fs::rename(
+        gate.temp.path().join("skills"),
+        gate.temp.path().join("aside"),
+    )?;
+    let mut again = host.prepare_skill(
+        with_test_signing_env(gate.request(id, Some(answer))),
+        None,
+        Default::default(),
+    )?;
+    again.bind_context()?;
+    let finished = host.run_prepared_skill(&again)?;
+    assert_eq!(finished.status, runx_runtime::RunStatus::Sealed);
+    assert_eq!(said(&finished)?, "first");
+    Ok(())
+}
+
 /// A kept file that no longer matches its digest is never run: the
 /// continuation is refused and explains which original evidence to restore.
 #[test]

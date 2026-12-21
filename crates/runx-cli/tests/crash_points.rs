@@ -383,6 +383,40 @@ fn a_kill_after_a_child_sealed_records_it_on_recovery_without_running_it_again()
     Ok(())
 }
 
+/// Restart by id after the source moves, without resubmitting the
+/// method or any answer. The child already finished before the crash.
+#[test]
+fn a_resume_between_steps_uses_the_original_closure_without_source() -> TestResult {
+    let root = crate::support::temp_root("crash-moved");
+    let skill = write_skills(
+        &root,
+        DIGEST_THEN_CONFIRM,
+        "          digested: {type: number}\n          confirmed: {type: number}\n",
+    )?;
+    crashed(&run(&root, &skill, Some("after_execution@prepare/1"))?);
+    fs::rename(&skill, root.join("moved"))?;
+    fs::rename(root.join("confirm-child"), root.join("away"))?;
+    let output = unsigned_runx_command_at(&root)
+        .args(["resume", RUN_ID, "--receipt-dir"])
+        .arg(root.join("receipts"))
+        .arg("--json")
+        .output()?;
+    let result = status(&output)?;
+    assert_eq!(result["status"], "sealed", "{result}");
+    let read = history(&root)?;
+    assert_eq!(steps(&read, &format!("{RUN_ID}/prepare/1")), 2);
+    assert_eq!(
+        calls(&read, RUN_ID),
+        [
+            pair(0, "executing"),
+            pair(0, "completed"),
+            pair(1, "child"),
+            pair(1, "completed")
+        ]
+    );
+    Ok(())
+}
+
 /// A fixed step recovers by the same rule as a call (D33): a safe read
 /// killed after it was admitted or after it ran reruns with nobody asked,
 /// and a write waits on its retry, then runs again on its acknowledgement.

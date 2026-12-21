@@ -432,7 +432,11 @@ pub(crate) fn child_env(
     skill: &LoadedStepSkill,
 ) -> BTreeMap<String, String> {
     let mut env = options.env.clone();
-    merge_inferred_tool_roots(&mut env, &skill.directory);
+    merge_inferred_tool_roots(
+        &mut env,
+        &skill.directory,
+        skill.admitted.as_ref().or(options.packages.as_ref()),
+    );
     env
 }
 
@@ -1917,7 +1921,7 @@ where
         |lock| lock.environment(&runtime.options.env),
     );
     let tool_request = crate::tools::dispatch::ToolDispatchRequest {
-        owner: runtime.options.tool_owner(workflow_dir),
+        owner: runtime.options.packages.as_ref(),
         input_paths: &runtime.options.input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Owned(inputs),
@@ -1991,7 +1995,7 @@ pub(crate) fn read_now(
         .as_ref()
         .map_or_else(|| env.clone(), |lock| lock.environment(env));
     let tool_request = crate::tools::dispatch::ToolDispatchRequest {
-        owner: options.tool_owner(workflow_dir),
+        owner: options.packages.as_ref(),
         input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Borrowed(&step.inputs),

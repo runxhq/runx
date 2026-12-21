@@ -248,6 +248,9 @@ fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDo
     let read = crate::workspace::read_now(workspace, |read| {
         runx_runtime::run_record::read_run(read, workspace.env(), workspace.cwd(), run_id, None)
     })?;
+    if read.waiting.is_empty() && read.run.state == runx_contracts::RunState::Stopped {
+        return Ok(ResumeDocument::default());
+    }
     if !read.waiting.is_empty()
         && read.waiting.iter().all(|waited| {
             matches!(

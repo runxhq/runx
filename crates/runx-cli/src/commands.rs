@@ -547,11 +547,10 @@ pub(crate) fn execute(
                 &format!("run it once with `runx run {name}`"),
             )?;
             loops.run_now(&name, &giver.actor()).map_err(fail)?;
-            // The person's wake of a stopped loop runs it once: it says so,
-            // and how the loop starts again.
+            // A stopped loop cannot skip earlier events to reach a request.
             if stopped {
                 format!(
-                    "{name} wakes now, once: it stays stopped, and `runx start {name}` starts it again"
+                    "request queued for {name}. It stays stopped. If earlier work blocks this request, review the queue and use `runx start {name}` to restart it."
                 )
             } else {
                 format!("{name} wakes now")

@@ -65,7 +65,8 @@ impl BoundRun {
         {
             host.work.root = self.request.drive.is_inline().then(|| {
                 std::sync::Arc::new(crate::adapters::drive::Drive::new(
-                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.workspace
+                        .skill_env_for_skill(&self.skill_dir, Some(&self.packages)),
                     self.skill_dir.clone(),
                     self.request
                         .drive
@@ -608,7 +609,9 @@ impl BoundRun {
         host: &RunHost,
         javascript: crate::adapters::javascript::JavaScriptAdapter,
     ) -> Result<Runtime<ExecutableAdapter>, RuntimeError> {
-        let mut env = self.workspace.skill_env_for_skill(&self.skill_dir);
+        let mut env = self
+            .workspace
+            .skill_env_for_skill(&self.skill_dir, Some(&self.packages));
         PreparedContext::apply(prepared, &mut env)?;
         env.insert(RUNX_RUN_ID_ENV.to_owned(), log.run_id().to_owned());
         env.insert(
@@ -694,7 +697,8 @@ impl BoundRun {
                 env: self.workspace.env().clone(),
                 #[cfg(feature = "agent")]
                 drive: std::sync::Arc::new(crate::adapters::drive::Drive::for_session_children(
-                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.workspace
+                        .skill_env_for_skill(&self.skill_dir, Some(&self.packages)),
                     self.skill_dir.clone(),
                     crate::agent_config::configured_rounds(&self.request.env, &self.request.cwd),
                 )),

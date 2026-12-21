@@ -751,8 +751,8 @@ pub(crate) fn step_skill(
         loaded.directory.join(runx_parser::PROFILE_FILE),
         manual_path,
     ] {
-        if path.exists() {
-            super::prepared_skill::verify_prepared_artifact_at_use(env, &path, None)?;
+        if let Some(source) = package.file_at(&path) {
+            super::prepared_skill::verify_prepared_artifact_at_use(env, &path, Some(source))?;
         }
     }
     Ok(loaded)

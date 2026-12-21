@@ -544,10 +544,6 @@ impl RuntimeOptions {
         admitted.get(directory)?.confirm_on_disk(step_id)
     }
 
-    pub(crate) fn tool_owner(&self, directory: &Path) -> Option<&crate::LoadedSkillPackage> {
-        self.packages.as_ref()?.at(directory)
-    }
-
     /// The chain a step of the package at `directory` calls from: this run's,
     /// or for a root run, its own package as it binds by itself. A workflow a
     /// runtime runs from a directory that holds no package is made from none,

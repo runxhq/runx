@@ -32,6 +32,7 @@ pub enum Status {
 /// `through`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
+    pub(crate) lifetime: u64,
     /// A wake stays part of a handover even if all its siblings finish first.
     pub(crate) overlapping: bool,
     pub run: String,
@@ -89,6 +90,7 @@ pub struct FeedFailing {
 /// A person's run on the loop (§10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonRun {
+    pub(crate) lifetime: u64,
     pub run: String,
     pub method: String,
     pub by: Actor,
@@ -291,7 +293,7 @@ pub struct LoopState {
     /// Whether the person removed it since it last ran.
     pub removed: bool,
     /// Version of the last removal, which invalidates outstanding file actions.
-    last_removal: u64,
+    pub(crate) last_removal: u64,
     activation: u64,
     /// Every revision of the loop's file, by digest: its bytes, and whether
     /// it widened the revision before it.
@@ -755,6 +757,12 @@ impl LoopState {
             RecordEvent::Removed { .. } => {
                 self.removed = true;
                 self.last_removal = version;
+                self.wakes.clear();
+                self.proposals.clear();
+                self.unwritten.clear();
+                self.batches.clear();
+                self.admissions.clear();
+                self.show_batch();
                 self.goal.revise_owed = None;
                 self.goal.admission = None;
                 self.frontiers.clear();
@@ -826,7 +834,17 @@ impl LoopState {
                     self.position = self.position.max(previous.through);
                     self.parked.insert(previous.run.clone(), previous);
                 }
+                // A smaller batch policy retries a prefix. The rest has
+                // already been attempted too and keeps its own deadline.
+                if let Some(prior) = self.batches.get(from)
+                    && prior.wake.through > *through
+                {
+                    let mut suffix = prior.clone();
+                    suffix.wake.from = through.saturating_add(1);
+                    self.batches.insert(suffix.wake.from, suffix);
+                }
                 self.live = Some(Live {
+                    lifetime: self.last_removal,
                     overlapping: !self.parked.is_empty()
                         || self.batches.get(from).is_some_and(|b| b.wake.overlapping),
                     run: run.clone(),
@@ -884,6 +902,7 @@ impl LoopState {
                 self.people.insert(
                     method.clone(),
                     PersonRun {
+                        lifetime: self.last_removal,
                         run: run.clone(),
                         method: method.clone(),
                         by: by.clone(),
@@ -919,7 +938,7 @@ impl LoopState {
                     .parked
                     .remove(run)
                     .or_else(|| self.live.take_if(|live| live.run == *run));
-                if let Some(wake) = wake {
+                if let Some(wake) = wake.filter(|w| w.lifetime == self.last_removal) {
                     // Only concurrent claims advance assignment ahead of
                     // settlement. A serial failure owns the same ladder
                     // without moving the ordinary inbox cursor.
@@ -1094,7 +1113,10 @@ impl LoopState {
                     );
                 }
             }
-            RecordEvent::Skipped { through, .. } => {
+            RecordEvent::Skipped { through, by, .. } => {
+                if !by.is_person() && self.decision().is_some() {
+                    return;
+                }
                 if let Some(from) = self
                     .decision()
                     .filter(|batch| batch.wake.through == *through)
@@ -1184,6 +1206,12 @@ impl LoopState {
                         .find(|batch| batch.wake.through == end)
                         .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from)
                 });
+                if let Some(end) = through
+                    && let Some(prior) = self.admission_for(from)
+                    && prior.through.is_some_and(|old| old > *end)
+                {
+                    self.admissions.insert(end.saturating_add(1), prior.clone());
+                }
                 let prior = self.admission_for(from);
                 self.admissions.insert(
                     from,

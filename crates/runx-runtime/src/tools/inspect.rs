@@ -37,7 +37,7 @@ pub fn inspect_tool_with_effects(
 pub(crate) fn inspect_bound_tool(
     options: &ToolInspectOptions,
     effects: &crate::RuntimeEffectRegistry,
-    owner: Option<&crate::LoadedSkillPackage>,
+    owner: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<ToolInspectReport, ToolError> {
     if native_source_allowed(options.source.as_deref(), &options.tool, effects)
         && let Some(report) = super::native::inspect(&options.tool, &options.root, effects)
@@ -73,10 +73,10 @@ pub fn resolve_local_tool(options: &ToolInspectOptions) -> Result<LocalToolResol
 /// Invoking an executable still requires normal resolution and verification.
 pub(crate) fn resolve_tool_document(
     options: &ToolInspectOptions,
-    owner: Option<&crate::LoadedSkillPackage>,
+    owner: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<LocalToolResolution, ToolError> {
     let admitted = |path: &Path| {
-        let owner = owner?;
+        let owner = owner?.owner_of(path)?;
         let relative = path.strip_prefix(&owner.package_root).ok()?;
         let manifest = relative
             .iter()
@@ -87,7 +87,7 @@ pub(crate) fn resolve_tool_document(
         Some((declaration, owner.package.source.files.get(&manifest)?))
     };
     let manifest_path = resolve_local_manifest(options, |path| {
-        if owner.is_some_and(|p| path.starts_with(&p.package_root)) {
+        if owner.and_then(|p| p.owner_of(path)).is_some() {
             admitted(path).is_some()
         } else {
             path.is_file()

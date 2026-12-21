@@ -246,6 +246,7 @@ impl Retried {
             RecordEvent::Paused { asks, .. } => {
                 self.paused = self.failed.take().filter(|_| asks.is_none());
             }
+            RecordEvent::Skipped { by, .. } if !by.is_person() && self.paused.is_some() => {}
             RecordEvent::Skipped { .. } => {
                 self.failed = None;
                 self.paused = None;
@@ -256,6 +257,7 @@ impl Retried {
                 self.paused = None;
                 self.failed = None;
             }
+            RecordEvent::Resumed { by, .. } if !by.is_person() && self.paused.is_some() => {}
             RecordEvent::Resumed { by, batch, .. } => {
                 let from = batch.or(self.paused.take());
                 self.failed = None;
@@ -623,7 +625,7 @@ mod tests {
     /// retries nothing.
     #[test]
     fn a_retry_names_its_giver_for_the_next_wake_and_a_skip_names_none() {
-        let kam = Actor::run("run_runx-agent_turn");
+        let kam = Actor::person_at_terminal("kam".into());
         let at = "2026-11-22T10:00:00Z".to_owned();
         let resumed = RecordEvent::Resumed {
             batch: None,
