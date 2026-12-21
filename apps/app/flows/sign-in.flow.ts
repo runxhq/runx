@@ -11,6 +11,23 @@ test("a hosted home offers its configured provider and preserves the Talk destin
   await expect(page.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
 });
 
+test("the sign-in link follows a destination change in the open tab", async ({ page }) => {
+  await page.route("**/link/sign-in", (route) => route.fulfill({ json: {
+    label: "Work account", home: "test-home", role: null, client: null,
+  } }));
+  await page.goto("./");
+  const link = page.getByRole("link", { name: "Continue with Work account" });
+  await expect(link).toHaveAttribute("href", "/link/sign-in/start?return=");
+  await page.evaluate(() => { location.hash = "views/home/skills/example"; });
+  await expect(link).toHaveAttribute("href", "/link/sign-in/start?return=%23views%2Fhome%2Fskills%2Fexample");
+  await page.evaluate(() => { location.hash = "talk"; });
+  await expect(link).toHaveAttribute("href", "/link/sign-in/start?return=%23talk");
+  await page.goBack();
+  await expect(link).toHaveAttribute("href", "/link/sign-in/start?return=%23views%2Fhome%2Fskills%2Fexample");
+  await page.evaluate(() => { location.hash = ""; });
+  await expect(link).toHaveAttribute("href", "/link/sign-in/start?return=");
+});
+
 test("the app checks the home before offering a sign-in start", async ({ page }) => {
   let release!: () => void;
   const ready = new Promise<void>((resolve) => { release = resolve; });
