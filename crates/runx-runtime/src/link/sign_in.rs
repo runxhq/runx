@@ -92,6 +92,8 @@ pub(super) enum Role {
 struct Login {
     binding: String,
     subject: String,
+    #[serde(default)]
+    flow: Option<String>,
     expires: i64,
     authenticated: Option<i64>,
     staff_claim: bool,
@@ -117,7 +119,8 @@ struct Flow {
     state: String,
     expires: i64,
     destination: String,
-    pending: Pending,
+    pending: Option<Pending>,
+    previous: Option<String>,
     step_up: Option<String>,
 }
 
@@ -129,7 +132,7 @@ struct Enrollment {
 }
 
 pub(super) struct SignIn {
-    home_id: String,
+    bound: super::Link,
     issuer: String,
     origin: String,
     label: String,
@@ -170,7 +173,7 @@ impl SignIn {
         clippy::disallowed_methods,
         reason = "The service process owns browser identity and secrets. Workspace dotenv values cannot configure this boundary."
     )]
-    pub fn open(home: &WorkspaceEnv, link: &str) -> Result<Option<Self>, String> {
+    pub fn open(home: &WorkspaceEnv, link: &super::Link) -> Result<Option<Self>, String> {
         let file = match std::env::var(SIGN_IN) {
             Ok(file) => file,
             Err(std::env::VarError::NotPresent) => return Ok(None),
@@ -210,6 +213,7 @@ impl SignIn {
         for extra in &config.additional_origins {
             origins.push(exact_origin(extra)?);
         }
+        Provider::check(&origins, &issuer_url)?;
         let client_secret = config
             .client_secret_env
             .as_ref()
@@ -227,7 +231,7 @@ impl SignIn {
             |claim: Option<&Claim>| claim.map(|claim| [claim.key.clone(), claim.value.clone()]);
         let binding = digest(
             &json!([
-                link,
+                link.home,
                 issuer,
                 origin,
                 config.client_id,
@@ -238,7 +242,7 @@ impl SignIn {
             .to_string(),
         );
         Ok(Some(Self {
-            home_id: link.to_owned(),
+            bound: link.clone(),
             issuer,
             origin: origin.clone(),
             label: config.label,
@@ -268,7 +272,7 @@ impl SignIn {
     }
 
     fn still_linked(&self) -> bool {
-        matches!(read::<super::Link>(&self.saved.with_file_name("link.json")), Ok(Some(link)) if link.home == self.home_id && matches!(link.carried,super::Carried::Served{..}))
+        matches!(read::<super::Link>(&self.saved.with_file_name("link.json")), Ok(Some(link)) if link.same(&self.bound) && matches!(link.carried,super::Carried::Served{..}))
     }
 
     fn grants(&self) -> Result<Grants, String> {
@@ -369,7 +373,7 @@ impl SignIn {
             (&Method::GET, "/link/sign-in/start") => {
                 let back = query(&uri, "return")
                     .map_or_else(|| "/app/".to_owned(), |hash| destination(&hash));
-                self.start(back, None).await
+                self.start(back, None, Self::ticket(&headers)).await
             }
             (&Method::GET, "/link/sign-in/admin/start") => {
                 let ticket = Self::ticket(&headers).ok_or_else(required)?;
@@ -378,8 +382,12 @@ impl SignIn {
                     return Err(admin_required());
                 }
                 let wanted = challenge(&uri).ok_or_else(challenge_required)?;
-                self.start(format!("{ADMIN}?challenge={wanted}"), Some(ticket))
-                    .await
+                self.start(
+                    format!("{ADMIN}?challenge={wanted}"),
+                    Some(ticket.clone()),
+                    Some(ticket),
+                )
+                .await
             }
             (&Method::GET, CALLBACK) => {
                 self.callback(
@@ -405,7 +413,12 @@ impl SignIn {
         }
     }
 
-    async fn start(&self, destination: String, step_up: Option<String>) -> ResponseResult {
+    async fn start(
+        &self,
+        destination: String,
+        step_up: Option<String>,
+        previous: Option<String>,
+    ) -> ResponseResult {
         self.grants().map_err(|_| unavailable())?;
         let _permit = self.starts.try_acquire().map_err(|_| unavailable())?;
         let (url, state, pending) = self
@@ -429,7 +442,8 @@ impl SignIn {
                 state: digest(state.secret()),
                 expires: started + FLOW_FOR,
                 destination,
-                pending,
+                pending: Some(pending),
+                previous,
                 step_up,
             },
         );
@@ -455,24 +469,32 @@ impl SignIn {
             return Ok(failed());
         }
         let _permit = self.exchanges.try_acquire().map_err(|_| unavailable())?;
-        let flow = {
+        // Claim the exchange once. Keep its browser binding revocable even
+        // while the provider is responding, then commit under the same guard
+        // as logout. Neither lock is held over a network call.
+        let key = digest(&browser);
+        let pending = {
             let mut flows = lock(&self.flows);
-            let key = digest(&browser);
-            if !flows
-                .get(&key)
-                .is_some_and(|flow| flow.expires > now() && flow.state == digest(&state))
-            {
-                return Ok(failed());
-            }
-            flows.remove(&key)
+            flows
+                .get_mut(&key)
+                .filter(|flow| flow.expires > now() && flow.state == digest(&state))
+                .and_then(|flow| flow.pending.take())
         };
-        let Some(flow) = flow else {
+        let Some(pending) = pending else {
             return Ok(failed());
         };
-        let Ok(identity) = self.provider.finish(flow.pending, code).await else {
-            return Ok(failed());
-        };
+        let result = self.provider.finish(pending, code).await;
+        let mut flows = lock(&self.flows);
         let at = now();
+        let Some(flow) = flows.remove(&key).filter(|flow| flow.expires > at) else {
+            return Ok(failed());
+        };
+        let Ok(identity) = result else {
+            return Ok(failed());
+        };
+        if flow.previous != previous {
+            return Ok(failed());
+        }
         let step_up = flow.step_up.is_some();
         let client = match flow.step_up {
             Some(ticket) => {
@@ -503,35 +525,47 @@ impl SignIn {
         let login = Login {
             binding: self.binding.clone(),
             subject: identity.subject,
+            flow: Some(key),
             expires: (at + SESSION_FOR).min(identity.expires),
             authenticated: identity.authenticated,
             staff_claim,
             admin_claim,
             client,
         };
-        let role = self.grants().map_err(|_| unavailable())?.role(&login);
-        if role.is_none() || (step_up && role != Some(Role::Superadmin)) {
-            self.change_logins(|logins| {
-                logins
-                    .retain(|_, old| old.binding != login.binding || old.subject != login.subject);
-                Ok(())
-            })?;
-        }
-        if login.expires <= at || role.is_none() || (step_up && role != Some(Role::Superadmin)) {
-            return Ok(redirect("/app/?signin=denied", PENDING_COOKIE, "", 0));
-        }
+        let grants = self.grants().map_err(|_| unavailable())?;
+        let role = grants.role(&login);
+        let denied =
+            login.expires <= at || role.is_none() || (step_up && role != Some(Role::Superadmin));
         let ticket = mint("browser").map_err(|_| unavailable())?;
         let lifetime = login.expires - at;
-        self.change_logins(|logins| {
-            if let Some(previous) = previous {
+        let issued = self.change_logins(|logins| {
+            // A verified identity can withdraw a claim on every older login.
+            // It must never grant another browser additional authority.
+            logins.retain(|_, old| {
+                if old.binding != login.binding || old.subject != login.subject {
+                    return true;
+                }
+                old.staff_claim &= login.staff_claim;
+                old.admin_claim &= login.admin_claim;
+                grants.role(old).is_some()
+            });
+            if let Some(previous) = previous
+                && (!denied || step_up)
+            {
                 logins.remove(&previous);
             }
-            if logins.len() >= LOGIN_MOST {
-                return Err(unavailable());
+            if denied || logins.len() >= LOGIN_MOST {
+                return Ok(false);
             }
             logins.insert(digest(&ticket), login);
-            Ok(())
+            Ok(true)
         })?;
+        if denied {
+            return Ok(redirect("/app/?signin=denied", PENDING_COOKIE, "", 0));
+        }
+        if !issued {
+            return Err(unavailable());
+        }
         let mut response = redirect(&flow.destination, LOGIN_COOKIE, &ticket, lifetime);
         response.headers_mut().append(
             http::header::SET_COOKIE,
@@ -602,16 +636,26 @@ impl SignIn {
     }
 
     fn logout(&self, headers: &HeaderMap) -> ResponseResult {
-        if let Some(ticket) = Self::ticket(headers) {
+        let ticket = Self::ticket(headers);
+        let pending = cookie(headers, PENDING_COOKIE).map(|value| digest(&value));
+        let mut flows = lock(&self.flows);
+        flows.retain(|key, flow| {
+            Some(key) != pending.as_ref() && (ticket.is_none() || flow.previous != ticket)
+        });
+        if ticket.is_some() || pending.is_some() {
             self.change_logins(|logins| {
-                logins.remove(&ticket);
+                logins.retain(|key, login| {
+                    Some(key) != ticket.as_ref() && (pending.is_none() || login.flow != pending)
+                });
                 Ok(())
             })?;
         }
         let mut response = empty_response(StatusCode::NO_CONTENT);
-        response
-            .headers_mut()
-            .insert(http::header::SET_COOKIE, cookie_value(LOGIN_COOKIE, "", 0));
+        for name in [LOGIN_COOKIE, PENDING_COOKIE] {
+            response
+                .headers_mut()
+                .append(http::header::SET_COOKIE, cookie_value(name, "", 0));
+        }
         Ok(response)
     }
 
@@ -668,6 +712,10 @@ impl SignIn {
         change: impl FnOnce(&mut BTreeMap<String, Login>) -> Result<T, Response>,
     ) -> Result<T, Response> {
         let mut held = lock(&self.logins);
+        let Ok(_lock) = super::lock_link(self.saved.parent().ok_or_else(unavailable)?) else {
+            held.clear();
+            return Err(unavailable());
+        };
         let mut current = held.clone();
         let at = now();
         current.retain(|_, login| login.binding == self.binding && login.expires > at);
@@ -675,7 +723,13 @@ impl SignIn {
         if !self.still_linked() {
             return Err(unavailable());
         }
-        write(&self.saved, &current).map_err(|_| unavailable())?;
+        if write(&self.saved, &current).is_err() {
+            // A failed revocation must not leave its predecessor usable.
+            // Invalidate all live tickets until a fresh sign-in is persisted.
+            held.clear();
+            let _ = super::remove(&self.saved);
+            return Err(unavailable());
+        }
         *held = current;
         Ok(result)
     }
@@ -814,7 +868,7 @@ mod tests {
             &json!({"home":"test-home","serve":"127.0.0.1:47950"}),
         )?;
         Ok(SignIn {
-            home_id: "test-home".to_owned(),
+            bound: read(&dir.join("link.json"))?.ok_or("missing test link")?,
             issuer: issuer.to_owned(),
             origin: "https://runx.example.test".to_owned(),
             label: "Your company".to_owned(),
@@ -856,6 +910,7 @@ mod tests {
             lock(&sign_in.logins).insert(
                 digest(&id),
                 Login {
+                    flow: None,
                     binding: sign_in.binding.clone(),
                     subject: subject.to_owned(),
                     expires: now() + 60,
@@ -908,6 +963,19 @@ mod tests {
         assert!(!sign_in.admits_client(&digest("browser_admin"), "admin"));
         assert!(!sign_in.admits_push("admin"));
         assert!(sign_in.admits_client(&digest("browser_staff"), "staff"));
+
+        put_grants(&["admin"], &[])?;
+        assert_eq!(admin("admin")?, StatusCode::OK);
+        std::fs::create_dir(&sign_in.saved)?;
+        assert!(
+            sign_in
+                .change_logins(|logins| {
+                    logins.remove(&digest("browser_admin"));
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(admin("admin")?, StatusCode::UNAUTHORIZED);
         Ok(())
     }
 
@@ -956,6 +1024,15 @@ mod tests {
                 10,
                 "/app/?signin=denied",
             ),
+            (
+                "ordinary downgrade",
+                "admin",
+                true,
+                false,
+                false,
+                0,
+                "/app/#talk",
+            ),
             ("fresh admin", "admin", true, true, true, 10, ADMIN),
             (
                 "stale admin",
@@ -987,7 +1064,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir()?;
             let mut sign_in = sign_in_fixture(dir.path())?;
-            if case == "admin downgrade" {
+            if case.ends_with("downgrade") {
                 sign_in.admin_claim = Some(Claim {
                     key: "groups".to_owned(),
                     value: "admin".to_owned(),
@@ -1009,10 +1086,11 @@ mod tests {
                 person: "test-person".to_owned(),
                 linked_at: String::new(),
             };
-            if upgrade || case == "outsider" {
+            if upgrade || case == "outsider" || case == "ordinary downgrade" {
                 lock(&sign_in.logins).insert(
                     prior.clone(),
                     Login {
+                        flow: None,
                         binding: sign_in.binding.clone(),
                         subject: if upgrade { "admin" } else { subject }.to_owned(),
                         expires: issued + 600,
@@ -1053,7 +1131,11 @@ mod tests {
             });
             let back = if upgrade { ADMIN } else { "/app/#talk" };
             let start = sign_in
-                .start(back.to_owned(), upgrade.then(|| prior.clone()))
+                .start(
+                    back.to_owned(),
+                    upgrade.then(|| prior.clone()),
+                    upgrade.then(|| prior.clone()),
+                )
                 .await
                 .map_err(|_| "start refused")?;
             let authorization: Uri = start.headers()[http::header::LOCATION].to_str()?.parse()?;
@@ -1095,7 +1177,12 @@ mod tests {
                     admitted.client.as_ref().map(|client| client.id.as_str()),
                     upgrade.then_some("enrolled")
                 );
-                assert!(!saved.contains_key(&prior));
+                if case == "ordinary downgrade" {
+                    assert!(!saved[&prior].admin_claim);
+                    assert!(matches!(sign_in.admission(&prior), Some((_, Role::Staff))));
+                } else {
+                    assert!(!saved.contains_key(&prior));
+                }
             } else {
                 assert!(ticket.is_none(), "{case}");
                 if case == "outsider" || case == "admin downgrade" {
@@ -1138,7 +1225,7 @@ mod tests {
             });
             Ok(http::Response::new(body.to_string().into_bytes()))
         });
-        let Ok(start) = sign_in.start("/app/#talk".to_owned(), None).await else {
+        let Ok(start) = sign_in.start("/app/#talk".to_owned(), None, None).await else {
             return Err("the fixture should start sign-in".into());
         };
         let url = Url::parse(start.headers()[http::header::LOCATION].to_str()?)?;
@@ -1152,6 +1239,26 @@ mod tests {
             .and_then(|value| value.split_once(';'))
             .map(|(ticket, _)| ticket)
             .ok_or("missing browser binding")?;
+        let second = sign_in
+            .start("/app/".to_owned(), None, None)
+            .await
+            .map_err(|_| "second start")?;
+        let id = response_cookie(&second, PENDING_COOKIE).ok_or("missing cookie")?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            format!("{PENDING_COOKIE}={id}").parse()?,
+        );
+        let logout = sign_in.logout(&headers).map_err(|_| "logout")?;
+        assert_eq!(
+            logout
+                .headers()
+                .get_all(http::header::SET_COOKIE)
+                .iter()
+                .count(),
+            2
+        );
+        assert!(!lock(&sign_in.flows).contains_key(&digest(&id)));
         let busy = sign_in.exchanges.try_acquire()?;
         let refused = sign_in
             .callback(

@@ -303,7 +303,9 @@ code exchange. runx reuses the active session on reload up to eight hours or
 the ID token's expiry, whichever is sooner. A restart preserves unexpired
 sessions for the same home and issuer configuration. Renewing with the same
 issuer identity and browser key preserves its enrollment. Signing out revokes
-the runx session. Each person has a distinct issuer-bound identity on their control
+the runx session and cancels pending sign-in in that browser. When a verified
+renewal loses a staff or administrator claim, earlier sessions for that person
+lose that claim too. New claims apply only to the renewed session. Each person has a distinct issuer-bound identity on their control
 session. The selected workspace determines which conversation the app shows.
 
 When sign-in is required, the served browser entry point admits only signed-in
@@ -317,7 +319,9 @@ verify it with a designated superadmin and confirm that ordinary staff is refuse
 Set the sign-in configuration on both the service and the shell that manages
 its link. In configured mode `runx link --serve` sets the listening address
 and clears outstanding pairing codes. Open the registered HTTPS origin to
-sign in. A pairing code from an unconfigured shell grants no access.
+sign in. If the shell and service disagree on the sign-in mode, linking
+stops before replacing the current transport. Restart the service with the
+intended settings before trying again.
 
 Before switching versions, record the previous binary digest, service settings,
 private configuration and policy. Close the ingress and stop the service,

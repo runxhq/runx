@@ -201,7 +201,7 @@ impl Provider {
         }
     }
 
-    fn check(origins: &[String], endpoint: &Url) -> Result<(), String> {
+    pub(super) fn check(origins: &[String], endpoint: &Url) -> Result<(), String> {
         if endpoint.scheme() != "https"
             || endpoint.fragment().is_some()
             || !endpoint.username().is_empty()

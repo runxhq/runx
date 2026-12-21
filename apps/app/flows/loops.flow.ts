@@ -387,3 +387,31 @@ test("Talk to runx finds a loop by its name and opens it", async ({ page, open }
   await page.keyboard.press("Enter");
   await expect(page.locator("section.page.loop h1")).toHaveText("payables");
 });
+
+test("authorization stays manual if the browser cannot save a pending check", async ({ page, open }) => {
+  await open("mixed", "#skills");
+  const sheet = await aNewLoop(page);
+  await sheet.getByPlaceholder("lowercase, digits and hyphens").fill("team-calendar");
+  await sheet.getByRole("button", { name: "Make and start" }).click();
+  const setup = sheet.getByRole("region", { name: "Setup required" });
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("runx.draft.") && value.includes("fixture-calendar")) throw new DOMException("Storage full", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+  });
+  await setup.getByRole("button", { name: "Connect Calendar" }).click();
+  await page.context().route("https://example.invalid/authorize", (route) => route.fulfill({ body: "Approved" }));
+  const popup = page.waitForEvent("popup");
+  await setup.getByRole("link", { name: "Open Calendar" }).click();
+  await (await popup).close();
+  await page.bringToFront();
+  await expect(setup).toContainText("Automatic checks are unavailable");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const check = setup.getByRole("button", { name: "Check connection" });
+  await check.click();
+  await expect(setup).toContainText("Automatic checks are unavailable");
+  await check.click();
+  await expect(setup.locator(".conn.done")).toContainText("Calendar");
+});

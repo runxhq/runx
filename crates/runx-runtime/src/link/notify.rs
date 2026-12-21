@@ -115,6 +115,7 @@ fn managed_browser(client: &str) -> bool {
 /// what was told is never read and written by two at once.
 pub(crate) struct Notifier {
     path: PathBuf,
+    bound: super::Link,
     work: tokio::sync::Mutex<()>,
     state: std::sync::Mutex<State>,
 }
@@ -129,9 +130,10 @@ struct State {
 }
 
 impl Notifier {
-    pub(crate) fn new(path: PathBuf) -> Arc<Self> {
+    pub(crate) fn new(path: PathBuf, bound: &super::Link) -> Arc<Self> {
         Arc::new(Self {
             path,
+            bound: bound.clone(),
             work: tokio::sync::Mutex::new(()),
             state: std::sync::Mutex::default(),
         })
@@ -143,6 +145,18 @@ impl Notifier {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn current(&self) -> bool {
+        matches!(read::<super::Link>(&self.path.with_file_name("link.json")), Ok(Some(link)) if self.bound.same(&link))
+    }
+
+    fn save(&self, kept: &Kept) -> Result<(), String> {
+        let _lock = super::lock_link(self.path.parent().ok_or("Missing link directory")?)?;
+        if !self.current() {
+            return Err("The link has changed.".to_owned());
+        }
+        write(&self.path, kept)
+    }
+
     fn kept(&self) -> Result<Kept, String> {
         Ok(read(&self.path)?.unwrap_or_default())
     }
@@ -152,9 +166,15 @@ impl Notifier {
     }
 
     fn reaches(&self, client: &str) -> bool {
+        if !self.current() {
+            return false;
+        }
         let access = self.state().browser_access.clone();
         match access {
-            None => !managed_browser(client),
+            None => {
+                !managed_browser(client)
+                    && matches!(read::<Vec<Client>>(&self.path.with_file_name("clients.json")), Ok(Some(clients)) if clients.iter().any(|c| c.id == client))
+            }
             Some(Err(())) => false,
             Some(Ok(access)) => access
                 .upgrade()
@@ -169,7 +189,7 @@ impl Notifier {
         }
         let key = PushKey::generate()?;
         kept.key = Some(key.text());
-        write(&self.path, kept)?;
+        self.save(kept)?;
         Ok(key)
     }
 
@@ -190,7 +210,7 @@ impl Notifier {
                     .is_some_and(|shown| now - shown < SHOWN_KEPT_MILLIS)
         });
         if kept.told.len() != before {
-            write(&self.path, &kept)?;
+            self.save(&kept)?;
         }
         if items
             .iter()
@@ -250,7 +270,7 @@ impl Notifier {
         for notice in due {
             kept.told.entry(notice).or_default().push = Some(at.clone());
         }
-        write(&self.path, &kept)
+        self.save(&kept)
     }
 
     /// Push `payload` to each browser: one gone is told no more, and how each
@@ -311,7 +331,7 @@ impl Notifier {
             }
             results.push((browser.client, pushed));
         }
-        write(&self.path, kept)?;
+        self.save(kept)?;
         Ok(results)
     }
 
@@ -415,7 +435,7 @@ impl Notifier {
                 since: iso8601_from_unix_millis(wall_millis()),
                 last: None,
             });
-            write(&self.path, &kept)?;
+            self.save(&kept)?;
             // What already waits and wasn't told is told this browser too.
             if self
                 .state()
@@ -433,7 +453,7 @@ impl Notifier {
     pub(crate) async fn unsubscribe(&self, client: &str) -> Result<(), String> {
         let mut kept = self.kept()?;
         kept.browsers.retain(|browser| browser.client != client);
-        write(&self.path, &kept)
+        self.save(&kept)
     }
 
     /// `runx/notify/choices`: what the person is told of, as `body`
@@ -462,7 +482,7 @@ impl Notifier {
         let mut kept = self.kept()?;
         kept.on.waits = chose.0.unwrap_or(kept.on.waits);
         kept.on.failing = chose.1.unwrap_or(kept.on.failing);
-        write(&self.path, &kept)?;
+        self.save(&kept)?;
         Ok(Ok(json!({"on": kept.on})))
     }
 
@@ -494,7 +514,7 @@ impl Notifier {
                 .shown
                 .get_or_insert_with(|| at.clone());
         }
-        write(&self.path, &kept)?;
+        self.save(&kept)?;
         Ok(Ok(()))
     }
 
@@ -583,6 +603,24 @@ fn words(items: &[&Attention]) -> String {
 mod tests {
     use super::*;
 
+    fn fixture(dir: &std::path::Path) -> Arc<Notifier> {
+        let link =
+            serde_json::from_value(json!({"home":"fixture","serve":"127.0.0.1:47950"})).unwrap();
+        write(&dir.join("link.json"), &link).unwrap();
+        Notifier::new(dir.join("link-notify.json"), &link)
+    }
+
+    #[test]
+    fn a_late_delivery_cannot_restore_a_retired_link() {
+        let root = tempfile::tempdir().unwrap();
+        let notifier = fixture(root.path());
+        let kept = notifier.kept().unwrap();
+        std::fs::remove_file(root.path().join("link.json")).unwrap();
+        assert!(notifier.save(&kept).is_err());
+        assert!(!notifier.path.exists());
+        assert!(!notifier.reaches("paired"));
+    }
+
     fn attention(notice: char, kind: NoticeKind) -> Attention {
         Attention {
             notice: format!("sha256:{}", notice.to_string().repeat(64)),
@@ -610,7 +648,7 @@ mod tests {
     #[tokio::test]
     async fn what_was_told_is_kept_while_it_waits_and_what_was_shown_a_day() {
         let root = tempfile::tempdir().unwrap();
-        let notifier = Notifier::new(root.path().join("link-notify.json"));
+        let notifier = fixture(root.path());
         let (a, b) = (
             attention('a', NoticeKind::Waits),
             attention('b', NoticeKind::Waits),
@@ -634,7 +672,9 @@ mod tests {
     #[tokio::test]
     async fn a_subscription_is_a_push_services_and_one_a_client() {
         let root = tempfile::tempdir().unwrap();
-        let notifier = Notifier::new(root.path().join("link-notify.json"));
+        let notifier = fixture(root.path());
+        let clients = root.path().join("clients.json");
+        write(&clients, &json!([{"id":"client_a","name":"browser","key":"test","person":"owner","linked_at":"now"}])).unwrap();
         let subscription =
             |endpoint: &str| json!({"endpoint": endpoint, "keys": {"p256dh": "k", "auth": "a"}});
         let refused = notifier
@@ -659,6 +699,9 @@ mod tests {
             browsers[0].endpoint,
             "https://fcm.googleapis.com/fcm/send/2"
         );
+        assert!(notifier.reaches("client_a"));
+        std::fs::remove_file(clients).unwrap();
+        assert!(!notifier.reaches("client_a"));
         // Its key is made once and kept.
         let view = notifier.view(&[]).await.unwrap();
         assert_eq!(view["key"], notifier.view(&[]).await.unwrap()["key"]);
@@ -668,7 +711,7 @@ mod tests {
     #[tokio::test]
     async fn choices_take_only_waits_and_failing() {
         let root = tempfile::tempdir().unwrap();
-        let notifier = Notifier::new(root.path().join("link-notify.json"));
+        let notifier = fixture(root.path());
         let chose = notifier
             .choose(&json!({"failing": false}))
             .await

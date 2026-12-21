@@ -207,7 +207,13 @@ pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
     std::fs::read(dir.join(LINK))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LinkStanding>(&bytes).ok())
-        .filter(|standing| standing.at == at)
+        .filter(|standing| {
+            standing.at == at
+                && read_serving(&dir).is_some_and(|service| {
+                    standing.current(workspace, service.pid)
+                        && standing.browser_sign_in == service.browser_sign_in
+                })
+        })
         .unwrap_or_default()
 }
 

@@ -120,7 +120,7 @@ pub(super) struct Handler {
     key: Option<SigningKey>,
     app: App,
     sign_in: Result<Option<Arc<SignIn>>, String>,
-    notifier: Arc<Notifier>,
+    pub(super) notifier: Arc<Notifier>,
     open: Mutex<BTreeMap<String, Open>>,
     counted: AtomicU64,
     sends: mpsc::Sender<Value>,
@@ -143,7 +143,7 @@ impl Handler {
     /// session's server says what it sends through the channel `route` reads.
     pub(super) fn new(linked: Linked, link: &Link, app: App, notifier: Arc<Notifier>) -> Arc<Self> {
         let (sends, said) = mpsc::channel(SENDING);
-        let sign_in = SignIn::open(&linked.home, &link.home).and_then(|sign_in| {
+        let sign_in = SignIn::open(&linked.home, link).and_then(|sign_in| {
             if sign_in.is_some() && !matches!(link.carried, super::Carried::Served { .. }) {
                 return Err("Browser sign-in requires a served runx home.".to_owned());
             }
@@ -371,7 +371,11 @@ impl Handler {
     fn link(&self, asked: &str, name: &str, key: &str, proof: &str) -> Result<Admitted, Unlinked> {
         let home = &self.linked.home;
         let refused = Unlinked::Refused;
-        let mut link = read_link(home).map_err(refused)?.ok_or(Unlinked::Unknown)?;
+        let _lock = super::lock_link(home.paths().home()).map_err(refused)?;
+        let mut link = read_link(home)
+            .map_err(refused)?
+            .filter(|link| self.bound.same(link))
+            .ok_or(Unlinked::Unknown)?;
         let now = wall_millis();
         let code = link
             .codes
@@ -693,6 +697,14 @@ impl Handler {
         answered: Result<Option<String>, Response<Body>>,
         ticket: Option<&str>,
     ) -> Response<Body> {
+        if !self.current() {
+            self.close(session);
+            return if ticket.is_some() {
+                sign_in::required()
+            } else {
+                session_closed()
+            };
+        }
         // A grant may have been withdrawn while a tool or notification was
         // running. Never deliver that reply or try the command a second time.
         if let Some(ticket) = ticket {
@@ -702,7 +714,7 @@ impl Handler {
                 .ok()
                 .and_then(Option::as_ref)
                 .and_then(|access| access.current_client(ticket));
-            if !self.current() || eligible.is_none() {
+            if eligible.is_none() {
                 self.close(session);
                 return sign_in::required();
             }

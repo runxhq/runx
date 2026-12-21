@@ -2107,6 +2107,24 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
     }
     assert!(ready, "runx serves its link");
 
+    // An unconfigured shell may neither switch this service to a relay
+    // nor provision a legacy pairing code in its managed home.
+    for args in [
+        vec!["link", "http://127.0.0.1:9"],
+        vec!["link", "--serve", &address],
+    ] {
+        let refused = runx(root, &args)
+            .env_remove("RUNX_BROWSER_SIGN_IN")
+            .output()?;
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("browser sign-in configuration"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(home.join("link.json"))?)?,
+            link
+        );
+        assert!(home.join("browser-sessions.json").is_file());
+    }
+
     let mut browser = Straight::new(&address);
     assert_eq!(
         browser.ask("POST", "/link/clients", &[], b"{}")?.status,

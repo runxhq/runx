@@ -107,6 +107,8 @@ fn dir(workspace: &WorkspaceEnv) -> PathBuf {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Serving {
+    #[serde(default)]
+    browser_sign_in: Option<bool>,
     pid: u32,
     port: u16,
     started_at: String,
@@ -608,6 +610,24 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
         Ok(()) => "runx is off\n".to_owned(),
         Err(_) => "runx is finishing the wake it's in, then goes off\n".to_owned(),
     })
+}
+
+/// Ask the running process about its mode before changing either transport.
+pub(crate) fn prepare_link(workspace: &WorkspaceEnv) -> Result<(), String> {
+    let dir = dir(workspace);
+    if !running(&dir) {
+        start(workspace, None, false)?;
+    }
+    if !running(&dir)
+        || read_serving(&dir).and_then(|s| s.browser_sign_in)
+            != Some(runx_runtime::link::browser_sign_in())
+    {
+        return Err(
+            "Check browser sign-in configuration and restart the serving process before linking."
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 /// Come on, if runx is off, so it holds the link; and take a new code now.

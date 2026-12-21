@@ -239,7 +239,13 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     }
     // runx says it's on once its port serves, token and all: what a runx
     // that ended without going off left says nothing until then.
-    let _ = std::fs::remove_file(dir.join("state.json"));
+    for name in ["state.json", LINK] {
+        if let Err(error) = std::fs::remove_file(dir.join(name))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("clearing stale service state: {error}"));
+        }
+    }
     // While it serves, stores' connections are held between the calls that
     // reach them, and as it ends, however it ends, each is let go.
     let _holding = runx_runtime::Holding::begin();
@@ -315,6 +321,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         watch.hear(move |heard| heard_from_os(heard, &told, &moved, &ringer));
     }
     let serving = Serving {
+        browser_sign_in: Some(runx_runtime::link::browser_sign_in()),
         pid: std::process::id(),
         port: port_number,
         started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),

@@ -148,6 +148,26 @@ struct Client {
     linked_at: String,
 }
 
+// Serialize CLI link retirement with all dependent service commits. Never
+// hold this lock across an await or during notification delivery.
+fn lock_link(directory: &Path) -> Result<std::fs::File, String> {
+    crate::private_file::ensure_private_directory(directory).map_err(|e| e.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("link.lock"))
+        .map_err(|e| e.to_string())?;
+    fs2::FileExt::lock_exclusive(&file).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// The access mode selected by this process, independent of workspace settings.
+pub fn browser_sign_in() -> bool {
+    sign_in::SignIn::configured()
+}
+
 fn link_path(home: &WorkspaceEnv) -> PathBuf {
     home.paths().home().join("link.json")
 }
@@ -228,13 +248,14 @@ fn read_clients(home: &WorkspaceEnv) -> Result<Vec<Client>, String> {
 /// Returns why its clients couldn't be read.
 pub fn linked_clients(home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> {
     let sign_in = if sign_in::SignIn::configured()
-        && let Some(Link {
-            home: id,
-            carried: Carried::Served { .. },
-            ..
-        }) = read_link(home)?
+        && let Some(
+            link @ Link {
+                carried: Carried::Served { .. },
+                ..
+            },
+        ) = read_link(home)?
     {
-        sign_in::SignIn::open(home, &id)?
+        sign_in::SignIn::open(home, &link)?
     } else {
         None
     };
@@ -286,6 +307,7 @@ pub struct Issued {
 /// Returns why the relay couldn't be reached or refused, the address isn't
 /// one to serve at, or the link's file couldn't be written.
 pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issued, String> {
+    let _lock = lock_link(home.paths().home())?;
     let held = read_link(home)?;
     let wanted = match (through, &held) {
         (Some(Through::Serve(address)), _) => Reach::Served(served_address(address)?.to_string()),
@@ -334,7 +356,7 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
     }
     if managed {
         let config =
-            sign_in::SignIn::open(home, &link.home)?.ok_or("Browser sign-in is unavailable.")?;
+            sign_in::SignIn::open(home, &link)?.ok_or("Browser sign-in is unavailable.")?;
         config.validate_grants()?;
     }
     // Reached another way now: the link it leaves is let go as unlinking
@@ -342,7 +364,7 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
     // where it's no longer reached. A relay left before and not told yet is
     // told again either way.
     let untold = if left {
-        unlink(home)?
+        unlink_locked(home)?
     } else {
         tell(home, read(&forgetting_path(home))?.unwrap_or_default())?
     };
@@ -407,6 +429,11 @@ fn register(relay: &str) -> Result<Link, String> {
 ///
 /// Returns why its link's files couldn't be changed.
 pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
+    let _lock = lock_link(home.paths().home())?;
+    unlink_locked(home)
+}
+
+fn unlink_locked(home: &WorkspaceEnv) -> Result<Option<String>, String> {
     // A relayed link is set aside first, beside any relay not told before,
     // so nothing dials it and a relay not told now is told later.
     let mut forgetting = read::<Vec<Link>>(&forgetting_path(home))?.unwrap_or_default();
@@ -495,6 +522,10 @@ fn digest(text: &str) -> String {
 /// connected to its relay, since when, or why not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStanding {
+    #[serde(default)]
+    pub process: u32,
+    #[serde(default)]
+    pub home: Option<String>,
     /// The access mode reported by the running service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_sign_in: Option<bool>,
@@ -506,6 +537,14 @@ pub struct LinkStanding {
     pub connected_since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+impl LinkStanding {
+    /// Only the handler for the currently served home can acknowledge a link.
+    pub fn current(&self, workspace: &WorkspaceEnv, process: u32) -> bool {
+        self.process == process
+            && matches!(read_link(workspace), Ok(Some(link)) if self.home.as_ref() == Some(&link.home))
+    }
 }
 
 /// The home's person a linked client acts for.
@@ -630,7 +669,6 @@ pub fn hold(
     let attended = Arc::clone(&attending);
     port.port.handle.spawn(async move {
         let link = Linked {
-            notifier: Notifier::new(notify_path(&home)),
             home,
             standing,
             app,
@@ -664,7 +702,7 @@ pub fn hold(
             match held_until {
                 Ok(()) => wait = Duration::from_secs(1),
                 Err(why) => {
-                    link.stands(Some(&held.carried), None, Some(why));
+                    link.stands(Some(&held), None, Some(why));
                     // Tried again sooner when something changes here.
                     let _ = tokio::time::timeout(wait, woken.notified()).await;
                     wait = (wait * 2).min(Duration::from_secs(60));
@@ -685,7 +723,6 @@ struct Linked {
     app: App,
     person: HomePerson,
     control: Control,
-    notifier: Arc<Notifier>,
     attending: Attending,
     told: LinkTold,
     /// What it last said, so it says each change once.
@@ -695,12 +732,8 @@ struct Linked {
 impl Linked {
     /// How the link `carried` stands, written for runx's words to read, and
     /// said once each time it changes.
-    fn stands(
-        &self,
-        carried: Option<&Carried>,
-        connected_since: Option<String>,
-        why: Option<String>,
-    ) {
+    fn stands(&self, bound: Option<&Link>, connected_since: Option<String>, why: Option<String>) {
+        let carried = bound.map(|link| &link.carried);
         let line = match (carried, &why) {
             (Some(Carried::Served { serve }), None) => format!("serving its link at {serve}"),
             (Some(Carried::Served { serve }), Some(why)) => {
@@ -716,6 +749,8 @@ impl Linked {
         let _ = write(
             &self.standing,
             &LinkStanding {
+                process: std::process::id(),
+                home: bound.map(|link| link.home.clone()),
                 browser_sign_in: carried.map(|_| sign_in::SignIn::configured()),
                 at: carried.map(|carried| match carried {
                     Carried::Relay { relay, .. } => relay.clone(),
@@ -742,12 +777,22 @@ impl Linked {
 
     /// The handler for `link`'s clients, serving the app runx carries.
     fn handler(&self, link: &Link) -> Arc<Handler> {
-        Handler::new(self.clone(), link, self.app, Arc::clone(&self.notifier))
+        Handler::new(
+            self.clone(),
+            link,
+            self.app,
+            Notifier::new(notify_path(&self.home), link),
+        )
     }
 
     /// Whether `link` is still this home's link, and the notifier told what
     /// waits if that changed since `announced`.
-    async fn still(&self, link: &Link, announced: &mut Option<Vec<Attention>>) -> bool {
+    async fn still(
+        &self,
+        link: &Link,
+        handler: &Handler,
+        announced: &mut Option<Vec<Attention>>,
+    ) -> bool {
         if !matches!(read_link(&self.home), Ok(Some(now)) if now.same(link)) {
             return false;
         }
@@ -759,7 +804,7 @@ impl Linked {
         if let Some(waiting) = waiting
             && announced.as_ref() != Some(&waiting)
         {
-            if let Err(why) = self.notifier.attention(waiting.clone()).await {
+            if let Err(why) = handler.notifier.attention(waiting.clone()).await {
                 self.say(format!("telling its browsers what waits: {why}"));
             }
             *announced = Some(waiting);
@@ -776,13 +821,9 @@ impl Linked {
         let handler = self.handler(link);
         let accepting = tokio::spawn(Arc::clone(&handler).accept(listener));
         let since = iso8601_from_unix_millis(wall_millis());
-        self.stands(
-            Some(&link.carried),
-            Some(since),
-            handler.configuration_error(),
-        );
+        self.stands(Some(link), Some(since), handler.configuration_error());
         let mut announced = None;
-        while self.still(link, &mut announced).await {
+        while self.still(link, &handler, &mut announced).await {
             woken.notified().await;
         }
         accepting.abort();
@@ -823,7 +864,7 @@ impl Linked {
             .await
             .map_err(|error| format!("reaching {relay}: {error}"))?;
         self.stands(
-            Some(&link.carried),
+            Some(link),
             Some(iso8601_from_unix_millis(wall_millis())),
             None,
         );
@@ -834,7 +875,7 @@ impl Linked {
         let mut told = BTreeSet::new();
         let mut announced = None;
         let ended = loop {
-            if !self.still(link, &mut announced).await {
+            if !self.still(link, &handler, &mut announced).await {
                 break Ok(());
             }
             // Every live code the relay hasn't heard of.
