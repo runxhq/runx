@@ -200,3 +200,109 @@ It can drop or delay one.
 The app a relay serves is the code the browser runs, so a relay serving a
 changed app could read what that app shows. The app can also be opened from
 your own runx, at the address it serves.
+
+## Browser sign-in on a served home
+
+A served home can require OpenID Connect sign-in on its public HTTPS origin.
+Configure the issuer and client before enabling this mode. A site with several
+workspaces applies one browser access policy to all of them.
+On a new home, `runx link --serve 127.0.0.1:47882` creates the served link
+and its signing key. Pairing codes are refused by a home enforcing sign-in.
+
+Set `RUNX_BROWSER_SIGN_IN` in the always-on process environment to the absolute
+path of a private JSON file. Set the environment on the service that runs the
+home. Register the exact public callback with the issuer.
+
+```json
+{
+  "issuer": "https://identity.example.com",
+  "public_origin": "https://runx.example.com",
+  "client_id": "runx-production",
+  "client_secret_env": "RUNX_BROWSER_CLIENT_SECRET",
+  "label": "Example",
+  "additional_scopes": ["groups"],
+  "staff_claim": { "key": "groups", "value": "runx-staff" },
+  "admin_claim": { "key": "groups", "value": "runx-administrators" }
+}
+```
+
+Use the issuer spelling advertised by OIDC discovery, including its path and
+any trailing slash. The callback above is
+`https://runx.example.com/link/sign-in/callback`. If the provider hosts an
+authorization endpoint, token endpoint or key set on another origin, include
+that exact HTTPS origin in `additional_origins`. Runx verifies RS256, ES256 and
+Ed25519 ID tokens. The provider must support Authorization Code with S256 PKCE
+and a nonce. Omit `client_secret_env` for a registered public
+client. Confidential clients can use `client_secret_basic` or
+`client_secret_post` according to issuer discovery. Runx requests `openid`
+by default. Add only the issuer scopes required for the configured identity
+claims. A reverse proxy must forward `/app/` and `/link/` without caching
+sign-in or control responses.
+
+Keep the policy in the protected home as `browser-access.json`. The issuer
+value must match the one in the sign-in configuration. Use exact provider
+subject IDs. Runx reads this file when it admits a request. Replace it
+atomically and give it the same private permissions as the other home files.
+
+```json
+{
+  "issuer": "https://identity.example.com",
+  "staff": ["person-1"],
+  "superadmins": ["person-2"],
+  "revoked": []
+}
+```
+
+The staff claim or an explicit staff grant gives a verified person the team's
+control session. A superadmin requires an explicit subject grant and, if
+configured, the matching admin claim. The operator verifying access makes a
+random challenge of 16 to 64 bytes, encoded as unpadded base64url, and opens
+`/link/sign-in/admin/start?challenge=<challenge>` in the administrator's
+browser. After the provider confirms the same identity, Runx returns a proof
+from `/link/sign-in/admin?challenge=<challenge>`. The proof requires a signed
+`auth_time` within five minutes. The verifier checks the signature on the
+canonical `proof` JSON using this home's independently trusted P-256 link
+public key. The response carries the raw 64-byte ECDSA signature as unpadded
+base64url. The proof binds the exact home, origin, issuer, hashed person
+identity, scope `runx.browser.superadmin`, and challenge. Times are Unix
+seconds. Check expiry and consume the challenge once. The proof is valid for
+at most one minute. Remove a superadmin's entry to end their administrative
+access. Put a subject in `revoked` to end
+that person's browser access even if the provider still says they are staff.
+Control requests check the policy before dispatch. Event streams and browser
+pushes check it before delivery. A browser must sign in and enable push for its
+new enrollment when switching from a pairing code. Changes to issuer group
+membership take effect when Runx gets a fresh ID token. Use the home revocation
+list when access must end right away.
+
+On the home server, use the protected `link.json` to derive the public key
+for the verifier. This command prints the base64url SPKI public key.
+
+```sh
+python3 - "$RUNX_HOME/link.json" <<'PY'
+import base64, json, subprocess, sys
+from pathlib import Path
+encoded = json.loads(Path(sys.argv[1]).read_bytes())["key"]
+private_der = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+public_der = subprocess.run(
+    ["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+    input=private_der, stdout=subprocess.PIPE, check=True,
+).stdout
+print(base64.urlsafe_b64encode(public_der).decode().rstrip("="))
+PY
+```
+
+A successful sign-in opens a Runx session with an HttpOnly cookie and a browser
+key. The issuer's access token stays out of the app and is discarded after the
+code exchange. Runx reuses the active session on reload up to eight hours or
+the ID token's expiry, whichever is sooner. A restart preserves unexpired
+sessions for the same home and issuer configuration. Renewing with the same
+issuer identity and browser key preserves its enrollment. Signing out revokes
+the Runx session. Each person has a distinct issuer-bound identity on their control
+session. The selected workspace determines which conversation the app shows.
+
+When sign-in is required, the served browser entry point admits only signed-in
+clients. A home with no sign-in configuration offers its usual pairing flow.
+Verify a known staff identity against the exact configured issuer in a
+disposable home before enabling sign-in. If the home uses the superadmin proof,
+verify it with a designated superadmin and confirm that ordinary staff is refused.

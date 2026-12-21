@@ -10,6 +10,7 @@ import { render } from "preact";
 import { createNotify, runxTeller, type Teller } from "./notify/teller.js";
 import { createPush } from "./notify/push.js";
 import { forgetLink, readLink, type Link } from "./runx/link.js";
+import { enrollBrowser, signInMode, signInUrl, signOut, type SignIn } from "./runx/sign-in.js";
 import { mcpSource } from "./runx/mcp.js";
 import { sealed } from "./runx/seal.js";
 import type { Source } from "./runx/source.js";
@@ -44,19 +45,21 @@ async function start(source: Source, teller: Teller, cache: ViewCache, scope: st
   render(<AppRoot app={app} />, root);
 }
 
-function drawRunx(made: Link) {
-  const scope = `link:${made.home}:${made.client}`, cache = indexedCache(__BUILD__);
+function drawRunx(made: Link, signIn?: SignIn) {
+  const scope = `link:${made.home}:${made.client}`, cache = signIn ? memoryCache() : indexedCache(__BUILD__);
   const source = mcpSource(`${made.relay}/link/mcp`, { fetch: sealed(made) });
-  void start(source, runxTeller(source.ask), cache, scope, {
+  return start(source, runxTeller(source.ask), cache, scope, {
     here: made.client,
     linked: {
       client: made.client,
-      relink() { location.assign(pairingUrl(true)); },
+      relink() { location.assign(signIn ? signInUrl() : pairingUrl(true)); },
+      signIn: !!signIn,
       async unlink() {
+        if (signIn) await signOut();
         await forgetLink();
         forgetDrafts(scope);
         await cache.forget(scope);
-        location.replace(pairingUrl(true));
+        location.replace(pairingUrl(!signIn));
       },
     },
   });
@@ -78,6 +81,18 @@ function drawLink(previous?: Link) {
     cancel={previous ? () => resume(previous) : undefined} />, root);
 }
 
+function drawSignIn(mode?: SignIn, error?: string) {
+  render(<div class="pal link"><div class="pbox"><div class="lk">
+    <h1>Sign in to Runx</h1>
+    {error && <p class="said" role="alert">{error}</p>}
+    <div class="link-actions">
+      {mode
+        ? <a class="btn go" href={signInUrl()}>Continue with {mode.label}</a>
+        : <button class="btn go" type="button" onClick={() => location.reload()}>Try again</button>}
+    </div>
+  </div></div></div>, root);
+}
+
 /** The fixture the address asks for, in development only: one of the situations, else the first. */
 const fixture = import.meta.env.DEV ? params.get("fixture") : null;
 if (fixture != null) {
@@ -97,7 +112,20 @@ if (fixture != null) {
     },
   });
 } else {
+  let mode: SignIn | null = null;
   const linked = await readLink();
-  if (linked && !params.has("link")) drawRunx(linked);
-  else drawLink(linked);
+  const paired = linked && !linked.signedIn && !params.has("link") ? linked : undefined;
+  if (paired) await drawRunx(paired);
+  try {
+    mode = await signInMode();
+    if (mode) {
+      const failed = params.get("signin");
+      if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this Runx home.");
+      else if (failed) drawSignIn(mode, "Runx couldn't verify that sign-in. Try again.");
+      else if (mode.role && !params.has("link")) await drawRunx(await enrollBrowser(mode, linked), mode);
+      else drawSignIn(mode);
+    } else if (!paired) drawLink(linked);
+  } catch (error) {
+    if (!paired || mode) drawSignIn(mode ?? undefined, error instanceof Error ? error.message : "Runx couldn't open this home.");
+  }
 }

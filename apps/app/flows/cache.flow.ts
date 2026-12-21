@@ -34,14 +34,28 @@ test("a linked tab starts while the previous build holds its view cache open", a
   });
 
   const linked = await context.newPage();
+  let status = 405;
+  let releaseProbe: () => void = () => {};
+  const waiting = new Promise<void>((resolve) => { releaseProbe = resolve; });
+  await linked.route("**/link/sign-in", async (route) => {
+    await waiting;
+    await route.fulfill({ status, contentType: "text/html", body: "<p>Legacy relay</p>" });
+  });
   await linked.route("**/link/mcp", (route) => route.fulfill({
     status: 503,
     json: { code: "link_runx_offline", error: "runx is offline" },
   }));
-  await linked.goto("./#talk");
-  await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  try {
+    await linked.goto("./#talk");
+    await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  } finally {
+    releaseProbe();
+  }
   await expect(linked.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
   await page.close();
+  await linked.reload();
+  await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  status = 200;
   await linked.reload();
   await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
 });

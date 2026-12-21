@@ -21,7 +21,7 @@ type Down = Extract<LinkState, { ok: false }>["why"];
 const QUIET_MS = 45_000;
 
 /** What a relay's coded refusal says about the way to runx; anything else is runx's own answer. */
-const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked" };
+const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked", link_sign_in_required: "signed_out" };
 
 /** A source on runx's MCP, which can also ask a method of its own: the link's notifications. */
 export type McpSource = Source & { ask(method: string, params: object): Promise<any> };

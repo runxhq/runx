@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::notify::{Notifier, Refused};
 use super::seal::{self, Ephemeral, Keys, Side, SigningKey};
+use super::sign_in::{self, SignIn};
 use super::{
     App, Client, Link, Linked, SENDING, SESSIONS_EACH, SKEW_SECONDS, WAITING_EACH, clients_path,
     digest, link_path, read_clients, read_link, write,
@@ -118,6 +119,7 @@ pub(super) struct Handler {
     /// until `runx link` issues a code.
     key: Option<SigningKey>,
     app: App,
+    sign_in: Result<Option<Arc<SignIn>>, String>,
     notifier: Arc<Notifier>,
     open: Mutex<BTreeMap<String, Open>>,
     counted: AtomicU64,
@@ -129,7 +131,18 @@ impl Handler {
     /// session's server says what it sends through the channel `route` reads.
     pub(super) fn new(linked: Linked, link: &Link, app: App, notifier: Arc<Notifier>) -> Arc<Self> {
         let (sends, said) = mpsc::channel(SENDING);
+        let sign_in = SignIn::open(&linked.home, &link.home).and_then(|sign_in| {
+            if sign_in.is_some() && !matches!(link.carried, super::Carried::Served { .. }) {
+                return Err("Browser sign-in requires a served Runx home.".to_owned());
+            }
+            Ok(sign_in.map(Arc::new))
+        });
+        if let Err(why) = &sign_in {
+            (linked.told)(&format!("browser sign-in is unavailable: {why}"));
+        }
+        notifier.bind_browser_access(sign_in.as_ref().map(|mode| mode.as_ref()).map_err(|_| ()));
         let handler = Arc::new(Self {
+            sign_in,
             linked,
             home: link.home.clone(),
             key: link
@@ -182,14 +195,66 @@ impl Handler {
     pub(super) async fn answer(self: Arc<Self>, request: Request<Bytes>) -> Response<Body> {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
-        // What anyone may read is answered to a probe's HEAD as to GET, its
-        // body left off by hyper; a session's stream is opened by GET alone.
+        let is_sign_in = path == "/link/sign-in" || path.starts_with("/link/sign-in/");
+        let mut ticket = None;
+        let sign_in = if is_sign_in || matches!(path, "/link/clients" | "/link/mcp") {
+            match &self.sign_in {
+                Ok(configured) => configured.as_ref(),
+                Err(_) => return sign_in::unavailable(),
+            }
+        } else {
+            None
+        };
+        if let Some(sign_in) = sign_in {
+            if is_sign_in {
+                let mut response = match sign_in
+                    .answer(
+                        parts.method,
+                        parts.uri,
+                        parts.headers,
+                        body,
+                        &self.home,
+                        self.key.as_ref(),
+                    )
+                    .await
+                {
+                    Ok(response) | Err(response) => response,
+                };
+                response.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                response.headers_mut().insert(
+                    http::header::REFERRER_POLICY,
+                    http::HeaderValue::from_static("no-referrer"),
+                );
+                return response;
+            }
+            if path == "/link/clients" {
+                return sign_in::required();
+            }
+            let Some(login) = SignIn::ticket(&parts.headers) else {
+                return sign_in::required();
+            };
+            if let Some(session) = header(&parts.headers, "mcp-session-id") {
+                let client = self.open().get(&session).map(|open| open.client.id.clone());
+                if let Some(client) = client
+                    && !sign_in.admits_client(&login, &client)
+                {
+                    // Only an authorized session holder can close it. The stream observes
+                    // revocation on its next beat without trusting a caller's session ID.
+                    return sign_in::required();
+                }
+            }
+            ticket = Some(login);
+        }
+        // Probes may read the app's shell. The link owns access to all of its data.
         match (parts.method.clone(), path) {
             (Method::GET | Method::HEAD, "/health") => json_response(
                 StatusCode::OK,
                 &json!({"status": "ok", "service": "runx-link"}),
             ),
-            (Method::GET | Method::HEAD, "/app") => Response::builder()
+            (Method::GET | Method::HEAD, "/" | "/app") => Response::builder()
                 .status(StatusCode::FOUND)
                 .header("location", "/app/")
                 .body(empty())
@@ -200,9 +265,12 @@ impl Handler {
             (Method::POST, "/link/clients") => self.link_client(&body),
             (Method::POST, "/link/mcp") => match header(&parts.headers, "mcp-session-id") {
                 Some(session) => self.message(&parts.headers, &session, &body).await,
-                None => self.open_session(&parts.headers, &body).await,
+                None => {
+                    self.open_session(&parts.headers, &body, ticket.as_deref())
+                        .await
+                }
             },
-            (Method::GET, "/link/mcp") => self.stream(&parts.headers),
+            (Method::GET, "/link/mcp") => self.stream(&parts.headers, ticket),
             (Method::DELETE, "/link/mcp") => match self.proven(&parts.headers, &Method::DELETE) {
                 Ok(session) => {
                     self.close(&session);
@@ -313,7 +381,12 @@ impl Handler {
     /// `initialize`, signed with the key it linked with over its session's
     /// point. runx agrees the session's keys, signs the transcript with its
     /// link key, and answers sealed.
-    async fn open_session(&self, headers: &HeaderMap, body: &[u8]) -> Response<Body> {
+    async fn open_session(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        ticket: Option<&str>,
+    ) -> Response<Body> {
         let who = match self.client_headers(headers) {
             Ok(who) => who,
             Err(refused) => return refused,
@@ -338,11 +411,25 @@ impl Handler {
         let Some(key) = &self.key else {
             return key_absent();
         };
-        let Some(client) = read_clients(&self.linked.home)
-            .ok()
-            .and_then(|clients| clients.into_iter().find(|known| known.id == who.client))
-        else {
-            return session_closed();
+        let client = if let Some(ticket) = ticket {
+            let Ok(Some(sign_in)) = &self.sign_in else {
+                return sign_in::required();
+            };
+            let Some(client) = sign_in
+                .current_client(ticket)
+                .filter(|client| client.id == who.client)
+            else {
+                return sign_in::required();
+            };
+            client
+        } else {
+            let Some(client) = read_clients(&self.linked.home)
+                .ok()
+                .and_then(|clients| clients.into_iter().find(|known| known.id == who.client))
+            else {
+                return session_closed();
+            };
+            client
         };
         if !in_time(&who.time) {
             return time_off();
@@ -558,7 +645,10 @@ impl Handler {
         let notifier = &self.notifier;
         let answered = match method {
             "runx/notify/read" => {
-                let clients = read_clients(&self.linked.home).unwrap_or_default();
+                let clients = match self.sign_in.as_ref() {
+                    Ok(Some(sign_in)) => sign_in.active_clients(),
+                    _ => read_clients(&self.linked.home).unwrap_or_default(),
+                };
                 notifier.view(&clients).await.map(Ok)
             }
             "runx/notify/push" => notifier
@@ -587,7 +677,7 @@ impl Handler {
 
     /// `GET /link/mcp`: what runx sends the session unasked, each event sealed
     /// under runx's next number, which is its id.
-    fn stream(self: &Arc<Self>, headers: &HeaderMap) -> Response<Body> {
+    fn stream(self: &Arc<Self>, headers: &HeaderMap, ticket: Option<String>) -> Response<Body> {
         let session = match self.proven(headers, &Method::GET) {
             Ok(session) => session,
             Err(refused) => return refused,
@@ -616,6 +706,17 @@ impl Handler {
                     _ = beat.tick() => ": beat\n\n".to_owned(),
                     () = write.closed() => break,
                 };
+                if let Some(ticket) = &ticket {
+                    let client = handler
+                        .open()
+                        .get(&ended)
+                        .map(|open| open.client.id.clone());
+                    if !matches!((&handler.sign_in, client), (Ok(Some(sign_in)), Some(client)) if sign_in.admits_client(ticket, &client))
+                    {
+                        handler.close(&ended);
+                        break;
+                    }
+                }
                 if write
                     .send(Ok(Frame::data(Bytes::from(frame))))
                     .await
@@ -853,7 +954,7 @@ pub(super) fn most(method: &Method, path: &str) -> usize {
     }
 }
 
-fn header(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
@@ -1000,13 +1101,13 @@ fn empty() -> Body {
     full(Bytes::new())
 }
 
-fn empty_response(status: StatusCode) -> Response<Body> {
+pub(super) fn empty_response(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(empty());
     *response.status_mut() = status;
     response
 }
 
-fn json_response(status: StatusCode, value: &Value) -> Response<Body> {
+pub(super) fn json_response(status: StatusCode, value: &Value) -> Response<Body> {
     Response::builder()
         .status(status)
         .header("content-type", "application/json")

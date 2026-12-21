@@ -100,8 +100,8 @@ export const PROPOSED: Record<Proposes, { readonly accept: string; readonly acce
 export const proposedWords = (kind: LoopProposal["proposal"]["kind"]) => PROPOSED[kind as Proposes];
 export const APPROVE: Record<string, string> = { message: "Approve and send", change: "Approve", command: "Approve and run", document: "Approve", table: "Approve" };
 /** Why runx can't be reached, as the link says it: in full, and in a word for the sidebar. */
-export const DOWN: Record<string, string> = { offline: "runx isn't connected", silent: "runx didn't answer", unreachable: "runx can't be reached", unlinked: "runx no longer knows this browser" };
-export const DOWN_SHORT: Record<string, string> = { offline: "offline", silent: "no answer", unreachable: "unreachable", unlinked: "unlinked" };
+export const DOWN: Record<string, string> = { offline: "runx isn't connected", silent: "runx didn't answer", unreachable: "runx can't be reached", unlinked: "runx no longer knows this browser", signed_out: "Sign in to Runx again" };
+export const DOWN_SHORT: Record<string, string> = { offline: "offline", silent: "no answer", unreachable: "unreachable", unlinked: "unlinked", signed_out: "signed out" };
 export const TIER: Record<string, string> = { first_party: "First party", verified: "Verified", community: "Community" };
 export const MATURITY: Record<string, string> = { stable: "Stable", beta: "Beta", alpha: "Alpha", experimental: "Experimental", deprecated: "Deprecated" };
 export const PURPOSE: Record<string, string> = { mandate: "Mandate", procedure: "Procedure", confirmed_memory: "Confirmed", observation: "Observation" };

@@ -1,0 +1,42 @@
+import { expect, test } from "@playwright/test";
+
+test("a hosted home offers its configured provider and preserves the Talk destination", async ({ page }) => {
+  await page.route("**/link/sign-in", (route) => route.fulfill({ json: {
+    label: "Example identity", home: "test-home", role: null, client: null,
+  } }));
+  await page.goto("./#talk");
+  await expect(page.getByRole("heading", { name: "Sign in to Runx" })).toBeVisible();
+  const continueWith = page.getByRole("link", { name: "Continue with Example identity" });
+  await expect(continueWith).toHaveAttribute("href", "/link/sign-in/start?return=%23talk");
+  await expect(page.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
+});
+
+test("a signed-in browser enrolls once across two tabs and reopens Talk", async ({ context, page }) => {
+  let client: string | null = null;
+  const enrollments: string[] = [];
+  await context.route("**/link/sign-in", (route) => route.fulfill({ json: {
+    label: "Another issuer", home: "test-home", role: "staff", client,
+  } }));
+  await context.route("**/link/sign-in/client", async (route) => {
+    client = "test-client";
+    // The in-browser flow supplies a valid public key. For this fixture it
+    // also serves as the mock home's key, since MCP stays offline.
+    const body = route.request().postDataJSON() as { key: string };
+    enrollments.push(body.key);
+    await route.fulfill({ json: { home: "test-home", client, runx: body.key } });
+  });
+  await context.route("**/link/mcp", (route) => route.fulfill({
+    status: 503, json: { code: "link_runx_offline", error: "runx is offline" },
+  }));
+  const otherTab = await context.newPage();
+  await Promise.all([page.goto("./#talk"), otherTab.goto("./#talk")]);
+  await expect(page.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  await expect(otherTab.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  expect(enrollments).toHaveLength(1);
+  client = null;
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  expect(enrollments).toEqual([enrollments[0], enrollments[0]]);
+});

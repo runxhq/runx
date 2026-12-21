@@ -59,6 +59,7 @@ link = [
     "mcp-http-server",
     "rmcp/transport-async-rw",
     "dep:futures-util",
+    "dep:oauth2",
     "dep:tokio-tungstenite",
     "tokio/io-util",
     "tokio/macros",
@@ -144,6 +145,7 @@ tower-service = { version = "0.3.3", optional = true }
 url.workspace = true
 wait-timeout = "0.2.1"
 zeroize.workspace = true
+oauth2 = { version = "5.0.0", default-features = false, optional = true }
 
 # The supervisor reads one child PID's CPU clock outside the sandbox. Darwin
 # reports Mach ticks. Keep both platform calls behind safe Rust bindings.

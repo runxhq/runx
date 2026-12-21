@@ -12,6 +12,7 @@ mod handler;
 mod notify;
 mod push;
 pub mod seal;
+mod sign_in;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -227,7 +228,22 @@ fn read_clients(home: &WorkspaceEnv) -> Result<Vec<Client>, String> {
 ///
 /// Returns why its clients couldn't be read.
 pub fn linked_clients(home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> {
-    Ok(read_clients(home)?
+    let sign_in = if sign_in::SignIn::configured()
+        && let Some(Link {
+            home: id,
+            carried: Carried::Served { .. },
+            ..
+        }) = read_link(home)?
+    {
+        sign_in::SignIn::open(home, &id)?
+    } else {
+        None
+    };
+    let clients = match sign_in {
+        Some(sign_in) => sign_in.active_clients(),
+        None => read_clients(home)?,
+    };
+    Ok(clients
         .into_iter()
         .map(|client| LinkedClient {
             id: client.id.into(),

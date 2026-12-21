@@ -6,7 +6,7 @@
 
 /** A link, as the app keeps it: where the relay is, the home it reached, the client runx named it, its keys, and
     runx's link key (base64url SPKI), which signs each session runx opens. */
-export type Link = { readonly relay: string; readonly home: string; readonly client: string; readonly keys: CryptoKeyPair; readonly runx: string };
+export type Link = { readonly relay: string; readonly home: string; readonly client: string; readonly keys: CryptoKeyPair; readonly runx: string; readonly signedIn?: true };
 
 const CROCKFORD = /^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{12}$/;
 const bytes = (text: string) => new TextEncoder().encode(text);

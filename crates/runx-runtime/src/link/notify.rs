@@ -7,13 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::push::{PushKey, Pushed, Subscription, is_push_service, send};
+use super::sign_in::{BROWSER_CLIENT, SignIn};
 use super::{Attention, Client, NoticeKind, read, write};
 use crate::time::{iso8601_from_unix_millis, millis_of, wall_millis};
 
@@ -105,6 +106,10 @@ fn refused(code: &'static str, message: impl Into<String>) -> Refused {
     }
 }
 
+fn managed_browser(client: &str) -> bool {
+    client.starts_with(BROWSER_CLIENT)
+}
+
 /// The link's notifier: the home's file, the set that waits now, and
 /// the hold, if one is running. Its work goes one step after another, so
 /// what was told is never read and written by two at once.
@@ -120,6 +125,7 @@ struct State {
     set: Option<Vec<Attention>>,
     holding: bool,
     tested_at: Option<i64>,
+    browser_access: Option<Result<Weak<SignIn>, ()>>,
 }
 
 impl Notifier {
@@ -139,6 +145,21 @@ impl Notifier {
 
     fn kept(&self) -> Result<Kept, String> {
         Ok(read(&self.path)?.unwrap_or_default())
+    }
+
+    pub(super) fn bind_browser_access(&self, access: Result<Option<&Arc<SignIn>>, ()>) {
+        self.state().browser_access = access.map(|mode| mode.map(Arc::downgrade)).transpose();
+    }
+
+    fn reaches(&self, client: &str) -> bool {
+        let access = self.state().browser_access.clone();
+        match access {
+            None => !managed_browser(client),
+            Some(Err(())) => false,
+            Some(Ok(access)) => access
+                .upgrade()
+                .is_some_and(|sign_in| sign_in.admits_push(client)),
+        }
     }
 
     /// The push key, made and kept the first time.
@@ -243,6 +264,9 @@ impl Notifier {
         let body = Arc::new(payload.to_string().into_bytes());
         let mut results = Vec::new();
         for browser in kept.browsers.clone() {
+            if !self.reaches(&browser.client) {
+                continue;
+            }
             let (key, body, to) = (Arc::clone(&key), Arc::clone(&body), browser.clone());
             // A push waits on the network, apart from the link's runtime.
             let pushed = tokio::task::spawn_blocking(move || {
@@ -297,6 +321,7 @@ impl Notifier {
         let browsers = kept
             .browsers
             .iter()
+            .filter(|browser| self.reaches(&browser.client))
             .map(|browser| {
                 let name = clients
                     .iter()
@@ -348,7 +373,23 @@ impl Notifier {
         {
             let _working = self.work.lock().await;
             let mut kept = self.kept()?;
-            if kept.browsers.len() >= BROWSERS_EACH
+            if !self.reaches(client) {
+                return Ok(Err(refused(
+                    "notify_client_signed_out",
+                    "This browser must sign in again.",
+                )));
+            }
+            if kept.browsers.len() >= 2 * BROWSERS_EACH {
+                kept.browsers.retain(|browser| {
+                    !managed_browser(&browser.client) || self.reaches(&browser.client)
+                });
+            }
+            if kept
+                .browsers
+                .iter()
+                .filter(|browser| self.reaches(&browser.client))
+                .count()
+                >= BROWSERS_EACH
                 && !kept.browsers.iter().any(|browser| browser.client == client)
             {
                 return Ok(Err(refused(

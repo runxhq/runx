@@ -356,6 +356,7 @@ impl Wire for Tunnel {
 /// connection, and a stream held on one.
 struct Straight {
     address: String,
+    cookie: Option<String>,
     stream: Option<BufReader<TcpStream>>,
     events: Events,
 }
@@ -364,9 +365,18 @@ impl Straight {
     fn new(address: &str) -> Self {
         Self {
             address: address.to_owned(),
+            cookie: None,
             stream: None,
             events: Events::default(),
         }
+    }
+
+    fn headers<'a>(&self, headers: &[(&'a str, String)]) -> Vec<(&'a str, String)> {
+        let mut headers = headers.to_vec();
+        if let Some(cookie) = &self.cookie {
+            headers.push(("cookie", cookie.clone()));
+        }
+        headers
     }
 }
 
@@ -378,12 +388,13 @@ impl Wire for Straight {
         headers: &[(&str, String)],
         body: &[u8],
     ) -> TestResult<Answered> {
-        http(&self.address, method, path, headers, body)
+        http(&self.address, method, path, &self.headers(headers), body)
     }
 
     fn listen(&mut self, headers: &[(&str, String)]) -> TestResult<Answered> {
         let mut stream = TcpStream::connect(&self.address)?;
-        stream.write_all(&request(&self.address, "GET", "/link/mcp", headers, b""))?;
+        let headers = self.headers(headers);
+        stream.write_all(&request(&self.address, "GET", "/link/mcp", &headers, b""))?;
         let mut reader = BufReader::new(stream);
         let mut head = String::new();
         while !head.ends_with("\r\n\r\n") {
@@ -2011,6 +2022,190 @@ fn request(
     }
     request.push_str("\r\n");
     [request.into_bytes(), body.to_vec()].concat()
+}
+
+#[cfg(unix)]
+#[test]
+fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string();
+    let config = root.join("identity.json");
+    let home = root.join("home");
+    fs::create_dir(&home)?;
+    let issuer = "https://sso.example.test";
+    let origin = "https://runx.example.test";
+    let put_private = |file: &Path, value: &Value| -> TestResult {
+        let replacement = file.with_extension("new");
+        fs::write(&replacement, value.to_string())?;
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600))?;
+        fs::rename(replacement, file)?;
+        Ok(())
+    };
+    put_private(
+        &config,
+        &json!({"issuer": issuer, "public_origin": origin, "client_id": "runx", "label": "Company"}),
+    )?;
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(BTreeMap::from([
+        ("RUNX_HOME".to_owned(), home.display().to_string()),
+        ("RUNX_CWD".to_owned(), root.display().to_string()),
+    ]))?;
+    runx_runtime::link::issue_code(
+        &workspace,
+        Some(&runx_runtime::link::Through::Serve(address.clone())),
+    )?;
+    let link: Value = serde_json::from_slice(&fs::read(home.join("link.json"))?)?;
+    let binding =
+        code_digest(&json!([link["home"], issuer, origin, "runx", null, null, []]).to_string());
+    // Start at the persisted session boundary. The signed provider exchange
+    // is covered separately by the runtime's issuer fixtures.
+    let now = chrono::Utc::now().timestamp();
+    let saved_login = |subject: &str, authenticated: i64| {
+        json!({
+            "binding": binding, "subject": subject, "authenticated": authenticated,
+            "expires": now + 600, "staff_claim": false, "admin_claim": true, "client": null
+        })
+    };
+    put_private(
+        &home.join("browser-sessions.json"),
+        &json!({
+            code_digest("browser_staff"): saved_login("staff", now),
+            code_digest("browser_admin"): saved_login("admin", now),
+            code_digest("browser_stale"): saved_login("stale", now - 301),
+        }),
+    )?;
+    let access = home.join("browser-access.json");
+    let put_access = |revoked: &[&str]| {
+        put_private(
+            &access,
+            &json!({"issuer": issuer, "staff": ["staff"], "superadmins": ["admin", "stale"], "revoked": revoked}),
+        )
+    };
+    put_access(&[])?;
+
+    let mut on = BacklogHost(
+        runx(root, &["on", "--foreground"])
+            .env("RUNX_BROWSER_SIGN_IN", config)
+            .stdout(std::process::Stdio::piped())
+            .spawn()?,
+    );
+    let lines = BufReader::new(on.0.stdout.take().ok_or("runx log")?).lines();
+    let mut ready = false;
+    for line in lines {
+        if line?.ends_with(&format!("serving its link at {address}")) {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "runx serves its link");
+
+    let mut browser = Straight::new(&address);
+    assert_eq!(
+        browser.ask("POST", "/link/clients", &[], b"{}")?.status,
+        401
+    );
+    assert_eq!(
+        browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
+        401
+    );
+    browser.cookie = Some("__Host-runx_login=browser_stale".to_owned());
+    assert_eq!(
+        browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
+        403
+    );
+    browser.cookie = Some("__Host-runx_login=browser_admin".to_owned());
+    let challenge = seal::encode(&[7; 32]);
+    let admin = format!("/link/sign-in/admin?challenge={challenge}");
+    let proof = browser.ask("GET", &admin, &[], b"")?;
+    assert_eq!(proof.status, 200, "{}", proof.text());
+    let signed = proof.json()?;
+    let mut body = signed["proof"].clone();
+    assert_eq!(body["scope"], "runx.browser.superadmin");
+    assert_eq!(body["home"], link["home"]);
+    assert_eq!(body["origin"], origin);
+    assert_eq!(body["challenge"], challenge);
+    let home_key = SigningKey::from_pkcs8(link["key"].as_str().ok_or("home key")?)?.public();
+    let signature = signed["signature"].as_str().ok_or("superadmin signature")?;
+    assert!(seal::signed_by(
+        &home_key,
+        &runx_contracts::to_canonical_bytes(&body)?,
+        signature
+    ));
+    body["home"] = json!("another-home");
+    assert!(!seal::signed_by(
+        &home_key,
+        &runx_contracts::to_canonical_bytes(&body)?,
+        signature
+    ));
+    assert_eq!(
+        proof.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    browser.cookie = Some("__Host-runx_login=browser_staff".to_owned());
+    assert_eq!(
+        browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
+        403
+    );
+    assert_eq!(
+        browser
+            .ask("GET", "/link/sign-in/admin/start", &[], b"")?
+            .status,
+        403
+    );
+    let key = client_key()?;
+    let enrolled = browser.ask(
+        "POST",
+        "/link/sign-in/client",
+        &[("origin", origin.to_owned())],
+        json!({"key": key.public(), "previous": null})
+            .to_string()
+            .as_bytes(),
+    )?;
+    assert_eq!(enrolled.status, 200, "{}", enrolled.text());
+    let enrolled = enrolled.json()?;
+    let field = |name: &str| -> TestResult<String> {
+        Ok(enrolled[name]
+            .as_str()
+            .ok_or_else(|| format!("missing {name}"))?
+            .to_owned())
+    };
+    let paired = Paired {
+        home: field("home")?,
+        client: field("client")?,
+        runx: field("runx")?,
+    };
+    let wire = Rc::new(RefCell::new(browser));
+    let mut session = Session::begin(Rc::clone(&wire), &paired, &key)?;
+    let settings = session.read("runx://settings")?;
+    assert_eq!(settings["link"]["served"], address);
+    assert_eq!(settings["clients"][0]["id"], paired.client);
+    assert_eq!(session.listen()?.status, 200);
+    wire.borrow_mut().cookie = None;
+    assert_eq!(
+        session
+            .post(&json!({"id": 50, "jsonrpc": "2.0", "method": "ping"}))?
+            .status,
+        401
+    );
+    wire.borrow_mut().cookie = Some("__Host-runx_login=browser_staff".to_owned());
+    put_access(&["staff", "admin"])?;
+    assert_eq!(
+        session
+            .post(&json!({"id": 51, "jsonrpc": "2.0", "method": "ping"}))?
+            .status,
+        401
+    );
+    assert!(session.unasked()?.is_none(), "revoked event stream closes");
+    wire.borrow_mut().cookie = Some("__Host-runx_login=browser_admin".to_owned());
+    assert_eq!(
+        wire.borrow_mut()
+            .ask("GET", "/link/sign-in/admin", &[], b"")?
+            .status,
+        401
+    );
+    Ok(())
 }
 
 /// A browser links to the runx that serves its link, with nothing between
