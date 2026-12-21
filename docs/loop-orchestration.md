@@ -300,9 +300,9 @@ waiting requests and their digests, last resolved positions and reservations
 on the same snapshot. Leave approvals unanswered.
 
 Older records can contain a refusal without an inbox position or a goal marker.
-Runx checks whether a goal was due and which events were pending at the refusal's
+runx checks whether a goal was due and which events were pending at the refusal's
 commit. A refusal with one possible owner keeps that owner's deadline. When
-both were possible, Runx holds the loop. Review the outstanding messages, check
+both were possible, runx holds the loop. Review the outstanding messages, check
 and any effects in history before a person retries it. A later message cannot
 resolve that ambiguity. A new **Run Now** can retry a known wake after a repair.
 Polling the same request still respects its original deadline.
