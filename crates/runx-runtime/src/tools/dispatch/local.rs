@@ -85,6 +85,7 @@ fn run(
     crate::execution::prepared_skill::verify_prepared_artifact_at_use(
         request.env,
         &resolution.manifest_path,
+        None,
     )?;
 
     let artifacts = resolution.tool.artifacts.clone();

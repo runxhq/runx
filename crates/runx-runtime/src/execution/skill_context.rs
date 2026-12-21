@@ -22,6 +22,17 @@ pub fn load_context_skills(
     env: &BTreeMap<String, String>,
     created_at: &str,
 ) -> Result<Vec<ContextEntry>, RuntimeError> {
+    load_context_skills_for(step_id, workflow_dir, refs, env, created_at, None)
+}
+
+pub(crate) fn load_context_skills_for(
+    step_id: &str,
+    workflow_dir: &Path,
+    refs: &[String],
+    env: &BTreeMap<String, String>,
+    created_at: &str,
+    owner: Option<&crate::LoadedSkillPackage>,
+) -> Result<Vec<ContextEntry>, RuntimeError> {
     if refs.len() > MAX_CONTEXT_SKILLS {
         return Err(RuntimeError::step_failed(
             step_id.to_owned(),
@@ -39,7 +50,7 @@ pub fn load_context_skills(
             if !seen.insert(reference.as_str()) {
                 return Err(RuntimeError::step_failed(step_id.to_owned(), format!("context skill '{reference}' is declared more than once")));
             }
-            let entry = load_context_skill(step_id, workflow_dir, reference, env, created_at)?;
+            let entry = load_context_skill(step_id, workflow_dir, reference, env, created_at,owner)?;
             let entry_bytes =
                 usize::try_from(entry.origin.size_bytes).map_err(|_| RuntimeError::step_failed(step_id.to_owned(), format!(
                         "context skill '{reference}' size exceeds this platform's address space"
@@ -64,6 +75,7 @@ fn load_context_skill(
     reference: &str,
     env: &BTreeMap<String, String>,
     created_at: &str,
+    owner: Option<&crate::LoadedSkillPackage>,
 ) -> Result<ContextEntry, RuntimeError> {
     if runx_parser::registry_ref(reference).is_some() {
         let paths = crate::paths::RunxPaths::resolve(env, workflow_dir);
@@ -71,7 +83,7 @@ fn load_context_skill(
             crate::execution::workflow::installed_registry_skill(reference, &paths)?
         {
             return load_context_skill_directory(
-                step_id, reference, &directory, true, env, created_at,
+                step_id, reference, &directory, true, env, created_at, None,
             );
         }
         return Err(RuntimeError::step_failed(
@@ -89,6 +101,7 @@ fn load_context_skill(
         false,
         env,
         created_at,
+        owner,
     )
 }
 
@@ -106,6 +119,7 @@ pub(crate) fn plain_skill_guidance(
         false,
         env,
         created_at,
+        None,
     )
 }
 
@@ -128,15 +142,13 @@ fn load_context_skill_directory(
     installed: bool,
     env: &BTreeMap<String, String>,
     created_at: &str,
+    owner: Option<&crate::LoadedSkillPackage>,
 ) -> Result<ContextEntry, RuntimeError> {
-    let package = crate::load_validated_skill_package(skill_dir)?;
-    let skill_path = package.package_root.join("SKILL.md");
-    let canonical_skill_path = skill_path.canonicalize().map_err(|source| {
-        RuntimeError::io(
-            format!("canonicalizing context skill {}", skill_path.display()),
-            source,
-        )
-    })?;
+    let package = match owner {
+        Some(owner) => owner.guidance(skill_dir)?,
+        None => crate::load_validated_skill_package(skill_dir)?,
+    };
+    let canonical_skill_path = package.package_root.join("SKILL.md");
     let signed = installed
         .then(|| crate::identity::registry_copy_identity(reference, &package, env))
         .transpose()
@@ -177,12 +189,6 @@ fn load_context_skill_directory(
                 )
             })?;
         let profile_path = package.package_root.join(profile_relative);
-        let profile_path = profile_path.canonicalize().map_err(|source| {
-            RuntimeError::io(
-                format!("canonicalizing context profile {}", profile_path.display()),
-                source,
-            )
-        })?;
         insert_string(
             &mut data,
             "profile_path",
@@ -196,7 +202,19 @@ fn load_context_skill_directory(
     }
     insert_listing(&mut data, package.manifest());
     let entry = manual_context_entry(step_id, reference, env, created_at, &package.package, data)?;
-    super::prepared_skill::verify_prepared_artifact_at_use(env, &canonical_skill_path)?;
+    let manual = package
+        .package
+        .source
+        .files
+        .get("SKILL.md")
+        .ok_or_else(|| {
+            RuntimeError::step_failed(step_id.to_owned(), "missing context manual".to_owned())
+        })?;
+    super::prepared_skill::verify_prepared_artifact_at_use(
+        env,
+        &canonical_skill_path,
+        Some(manual),
+    )?;
     Ok(entry)
 }
 

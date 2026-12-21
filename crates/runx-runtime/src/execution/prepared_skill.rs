@@ -656,6 +656,7 @@ pub(crate) fn prepared_context_ref(env: &BTreeMap<String, String>) -> Option<Ref
 pub(crate) fn verify_prepared_artifact_at_use(
     env: &BTreeMap<String, String>,
     path: &Path,
+    admitted: Option<&[u8]>,
 ) -> Result<(), RuntimeError> {
     let Some(PreparedContext {
         artifact_guards: guards,
@@ -664,23 +665,31 @@ pub(crate) fn verify_prepared_artifact_at_use(
     else {
         return Ok(());
     };
-    let canonical = fs::canonicalize(path).map_err(|source| {
-        RuntimeError::io(
-            format!("canonicalizing prepared artifact {}", path.display()),
-            source,
-        )
-    })?;
+    let canonical = if admitted.is_some() {
+        path.to_path_buf()
+    } else {
+        fs::canonicalize(path).map_err(|source| {
+            RuntimeError::io(
+                format!("canonicalizing prepared artifact {}", path.display()),
+                source,
+            )
+        })?
+    };
     let key = canonical.to_string_lossy();
     let Some(expected) = guards.get(key.as_ref()) else {
         return Ok(());
     };
-    let content = fs::read(&canonical).map_err(|source| {
-        RuntimeError::io(
-            format!("verifying prepared artifact {} at use", canonical.display()),
-            source,
-        )
-    })?;
-    let actual = sha256_prefixed(&content);
+    let actual = if let Some(bytes) = admitted {
+        sha256_prefixed(bytes)
+    } else {
+        let content = fs::read(&canonical).map_err(|source| {
+            RuntimeError::io(
+                format!("verifying prepared artifact {} at use", canonical.display()),
+                source,
+            )
+        })?;
+        sha256_prefixed(&content)
+    };
     if &actual != expected {
         return Err(RuntimeError::failed(
             "prepared-run".to_owned(),

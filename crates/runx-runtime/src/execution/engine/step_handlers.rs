@@ -26,7 +26,7 @@ use runx_parser::{AskGate, AskReason, OutputArtifacts, StepKind, ToolTarget, Wor
 use self::host_resolution::resolve_step_approval;
 pub(super) use self::load::resolve_loaded;
 use self::verdict::Evaluating;
-use super::super::skill_context::load_context_skills;
+use super::super::skill_context::load_context_skills_for;
 use super::super::workflow::{
     LoadedStepSkill, StepSkillLoadOptions, bind_run_inputs, load_step_skill,
 };
@@ -1575,12 +1575,13 @@ pub(crate) fn ask_turn(
         artifacts: step.artifacts.clone(),
         inputs,
         resolved_inputs: JsonObject::new(),
-        current_context: load_context_skills(
+        current_context: load_context_skills_for(
             &step.id,
             workflow_dir,
             &step.context_skills,
             env,
             admitted_at,
+            Some(package),
         )?,
         provenance,
         skill_directory: workflow_dir.to_path_buf(),

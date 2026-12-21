@@ -235,7 +235,13 @@ impl Loops {
             };
         };
         if state.goal.couldnts > 0 {
-            return Some(last + file.policy.retry_after(state.goal.couldnts));
+            let ended = state
+                .goal
+                .last
+                .as_ref()
+                .and_then(|check| instant(&check.at))
+                .unwrap_or(last);
+            return Some(ended + file.policy.retry_after(state.goal.couldnts));
         }
         Some(if answered.is_some_and(|answered| answered > last) {
             last + file.policy.check_interval.0
@@ -264,10 +270,13 @@ impl Loops {
             .last()
             .and_then(|last| instant(&last.at))
             .map_or(now, |ended| ended.max(now));
-        if Self::check_due(state, file).is_none_or(|due| due > now) {
+        if file.end()?.is_some_and(|end| end <= now)
+            || Self::check_due(state, file).is_none_or(|due| due > now)
+        {
             return Ok(());
         }
         let revision = state.active_token();
+        let began = std::time::Instant::now();
         let started = self
             .evaluator(file, goal)
             .map_err(LoopError::Refused)
@@ -275,7 +284,7 @@ impl Loops {
                 self.start_check(name, state, file, goal, &evaluator, &Actor::Runx, now)
             });
         match started {
-            Ok(Some(_)) => self.settle_check(name, state, now, passed),
+            Ok(Some(_)) => self.settle_check(name, state, now + crate::pass::since(began), passed),
             Ok(None) => Ok(()),
             Err(LoopError::Refused(why)) => {
                 let (recorded, _) = self.decide(name, state, |state| {
@@ -296,6 +305,7 @@ impl Loops {
                             why: why.clone(),
                             at: stamp(now),
                             retry_at: stamp(now + file.policy.retry_after(tries)),
+                            through: None,
                             check: true,
                             file: false,
                         }],
@@ -336,6 +346,7 @@ impl Loops {
             ))
         };
         let revision = state.active_token();
+        let began = std::time::Instant::now();
         let run = if let Some(check) = &state.goal.checking {
             check.run.clone()
         } else {
@@ -369,12 +380,17 @@ impl Loops {
                 })
                 .ok_or_else(superseded)?
         };
-        self.settle_check(name, &mut state, now, &mut passed)?;
+        self.settle_check(
+            name,
+            &mut state,
+            now + crate::pass::since(began),
+            &mut passed,
+        )?;
         if revision.is_none() || state.active_token() != revision {
             return Err(superseded());
         }
         if let Some(checking) = &state.goal.checking {
-            return if checking.run == run && state.active.as_ref() == Some(&checking.revision) {
+            return if checking.run == run && state.current_check().is_some() {
                 Ok(None)
             } else {
                 Err(superseded())
@@ -407,7 +423,9 @@ impl Loops {
         let (started, _) = self.decide(name, state, |state| {
             if expected.is_none()
                 || state.active_token() != expected
-                || (!by.is_person() && Self::check_due(state, file).is_none_or(|due| due > now))
+                || (!by.is_person()
+                    && (file.end()?.is_some_and(|end| end <= now)
+                        || Self::check_due(state, file).is_none_or(|due| due > now)))
             {
                 return Ok(Decision::answer(None));
             }
@@ -610,9 +628,7 @@ impl Loops {
                 };
                 // Accounting belongs to this run. Its decision belongs only
                 // to the revision that commissioned the check.
-                if state.active.as_ref() != Some(&checking.revision)
-                    || state.active_token().is_none()
-                {
+                if state.current_check().is_none() {
                     return Ok(Decision::commit(vec![settlement], true));
                 }
                 let (verdict, decided, couldnt) = match outcome.clone() {

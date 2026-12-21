@@ -116,6 +116,17 @@ export function heldTurn(waiting: readonly WaitingRun[] | undefined, workspace: 
   return !!requests?.length && requests.every(q => q.waited.request.kind === "turn");
 }
 
+/** An approval or input belongs to its own message. Requests that block
+    later messages explain what the person can do in Today. */
+export function blockingRequest(waiting: readonly WaitingRun[] | undefined, workspace: string, run: string): string | undefined {
+  const requests = waiting?.find(w => w.workspace === workspace && w.run === run)?.requests;
+  const request = requests?.map(q => q.waited.request).find(q => q.kind !== "turn" && q.kind !== "approval" && q.kind !== "input");
+  if (!request) return undefined;
+  if (request.kind === "setup") return "Finish setup for the previous reply in Today.";
+  if (request.kind === "purchase") return "Review the purchase for the previous reply in Today.";
+  return "Review the previous reply’s request in Today.";
+}
+
 /** Where a turn's run stands, on the line that opens to its progress. While runx works it, the line says what it's
     doing now and counts how long, and its progress is open, each step landing as it ends. A run that waits says what
     on: the person, whose answer is asked under it, or something of runx's. One that ended says how long it worked,
@@ -231,8 +242,9 @@ function Queued({ workspace, at }: { readonly workspace: string; readonly at: nu
   const { data: view } = useView<LoopView>(conversation ? uri.loop(workspace, conversation) : null);
   if (!conversation) return null;
   const loop = loopAt(workspace, conversation), overdue = today?.overdue.find((o) => o.workspace === workspace && o.loop === conversation);
-  const setup = view?.setup?.requirements.length ? SETUP_FIRST : undefined;
   const live = loop?.live;
+  const setup = view?.setup?.requirements.length ? SETUP_FIRST
+    : live?.waits_on === "person" ? blockingRequest(today?.waiting, workspace, live.run) : undefined;
   const held = live?.waits_on === "person" && heldTurn(today?.waiting, workspace, live.run);
   const behind = held ? "until a model driver continues the previous reply or you stop that run."
     : live && live.waits_on !== "person" ? BEHIND[live.waits_on] : undefined;

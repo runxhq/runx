@@ -88,11 +88,43 @@ pub fn today_part(
             LoopStateName::Failing | LoopStateName::CouldntRun | LoopStateName::Paused
         ) && state.asks().is_none()
         {
-            let since = state
-                .troubled_since
-                .clone()
+            use crate::view::Failure;
+            let selected = state.decision().or_else(|| state.next_batch());
+            let wake_since = selected
+                .map(|batch| batch.since.clone())
+                .or_else(|| state.troubled_since.clone())
                 .or_else(|| state.last().map(|last| last.at.clone()))
                 .unwrap_or_else(|| stamp(now));
+            let wake_count = state.failures.max(state.outages);
+            let (since, in_a_row, retry_at) = if summary.state == LoopStateName::Paused {
+                (
+                    wake_since,
+                    if state.decision().is_some() || wake_count > 0 {
+                        wake_count
+                    } else {
+                        state.goal.missed_in_a_row
+                    },
+                    None,
+                )
+            } else {
+                match crate::view::failure(&state) {
+                    Some(Failure::Check(delay)) => (
+                        delay.since.clone(),
+                        delay.attempts,
+                        summary
+                            .goal
+                            .as_ref()
+                            .and_then(|goal| goal.next_check.clone()),
+                    ),
+                    Some(Failure::Admission(delay)) => {
+                        (stamp(delay.since), state.couldnts, summary.retry_at.clone())
+                    }
+                    Some(Failure::Setup) if let Some(delay) = state.admission => {
+                        (stamp(delay.since), state.couldnts, summary.retry_at.clone())
+                    }
+                    _ => (wake_since, wake_count, summary.retry_at.clone()),
+                }
+            };
             failing.push(FailingLoop {
                 notice: notice("failing", &[workspace, loop_name.as_str(), &since]),
                 workspace: workspace.into(),
@@ -103,19 +135,8 @@ pub fn today_part(
                     .unwrap_or_else(|| "it failed".to_owned())
                     .into(),
                 since: since.into(),
-                in_a_row: state
-                    .failures
-                    .max(state.couldnts)
-                    .max(state.outages)
-                    .max(state.goal.missed_in_a_row)
-                    .max(
-                        state
-                            .goal
-                            .admission
-                            .as_ref()
-                            .map_or(0, |delay| delay.attempts),
-                    ),
-                retry_at: summary.retry_at.clone(),
+                in_a_row,
+                retry_at,
                 paused: summary.state == LoopStateName::Paused,
             });
         }

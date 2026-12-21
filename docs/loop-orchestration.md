@@ -292,6 +292,27 @@ runx's loops meet them in code:
   since when (`failing`); each clears once it works. `runx status` lists all
   the always-on runx can't do, a workspace it can't read among them.
 
+## Upgrading a running operator
+
+Stop admissions, let the current driver finish its step and snapshot the stopped
+home and project together. Before opening traffic, compare the running loops,
+waiting requests and their digests, last resolved positions and reservations
+on the same snapshot. Leave approvals unanswered.
+
+Older records can contain a refusal without an inbox position or a goal marker.
+Runx checks whether a goal was due and which events were pending at the refusal's
+commit. A refusal with one possible owner keeps that owner's deadline. When
+both were possible, Runx holds the loop. Review the outstanding messages, check
+and any effects in history before a person retries it. A later message cannot
+resolve that ambiguity. A new **Run Now** can retry a known wake after a repair.
+Polling the same request still respects its original deadline.
+
+Use the same or a newer reader after overlapping conversation runs, targeted
+retries or superseded checks have been recorded. Older readers cannot replay
+their ownership. Before any downgrade, reconcile those runs and reservations
+with the snapshot and account for effects outside the workspace. An empty
+queue alone does not establish that an older reader can replay the record.
+
 ## What Belongs Where
 
 The engine, for every run:

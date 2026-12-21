@@ -41,8 +41,16 @@ pub struct Live {
     pub at: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WakeDelay {
+    pub since: DateTime<Utc>,
+    pub through: Option<u64>,
+    pub retry_at: DateTime<Utc>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CheckDelay {
+    pub since: String,
     pub why: String,
     pub retry_at: DateTime<Utc>,
     pub attempts: u32,
@@ -52,6 +60,7 @@ pub(crate) struct CheckDelay {
 /// count and permission to try again belong to this batch alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FailedBatch {
+    pub since: String,
     pub wake: Live,
     pub last: Last,
     pub pause: Option<String>,
@@ -164,6 +173,7 @@ pub struct Reservation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checking {
     pub run: String,
+    pub(crate) origin: Option<String>,
     /// The revision of the loop's file it checks under.
     pub revision: String,
     pub window: Window,
@@ -272,6 +282,7 @@ pub struct LoopState {
     pub removed: bool,
     /// Version of the last removal, which invalidates outstanding file actions.
     last_removal: u64,
+    activation: u64,
     /// Every revision of the loop's file, by digest: its bytes, and whether
     /// it widened the revision before it.
     pub revisions: BTreeMap<String, (String, bool)>,
@@ -297,7 +308,7 @@ pub struct LoopState {
     pub retry_at: Option<DateTime<Utc>>,
     /// A claim can fail before the earlier wake settles. Its deadline
     /// belongs to admission, independent of that wake's retry ladder.
-    pub(crate) admission_at: Option<DateTime<Utc>>,
+    pub(crate) admission: Option<WakeDelay>,
     pub(crate) outage: Option<Last>,
     /// Why the loop last couldn't run, and how many times in a row, until a
     /// run starts.
@@ -355,7 +366,18 @@ impl LoopState {
         self.active
             .as_deref()
             .filter(|_| !self.invalid_file && !self.removed)
-            .map(|digest| self.revision_token(digest))
+            .map(|digest| format!("{}:{}", self.activation, self.revision_token(digest)))
+    }
+
+    pub(crate) fn unassigned(&self) -> bool {
+        !self.invalid_file && self.admission.is_some_and(|delay| delay.through.is_none())
+    }
+
+    pub(crate) fn current_check(&self) -> Option<&Checking> {
+        let token = self.active_token()?;
+        self.goal.checking.as_ref().filter(|check| {
+            check.origin.as_ref() == Some(&token) && self.active.as_ref() == Some(&check.revision)
+        })
     }
 
     /// Only a contiguous prefix is answered. The assignment cursor may
@@ -402,7 +424,7 @@ impl LoopState {
             .filter(|_| failures > 0)
             .map(|last| last.ending.clone());
         self.outage = last.filter(|_| outages > 0);
-        if self.admission_at.is_none() {
+        if self.admission.is_none() {
             self.couldnt = self.outage.as_ref().and_then(|last| match &last.ending {
                 Ending::Unavailable { why, .. } => Some(
                     why.clone()
@@ -456,11 +478,7 @@ impl LoopState {
         {
             self.status = Status::Paused { why, asks: None };
         }
-        if self.failures == 0
-            && self.couldnts == 0
-            && self.outages == 0
-            && self.goal.admission.is_none()
-        {
+        if self.failures == 0 && self.outages == 0 {
             self.troubled_since = None;
         }
     }
@@ -509,6 +527,7 @@ impl LoopState {
     /// needs approval changes nothing here until the person starts it.
     fn activate(&mut self, revision: &str) {
         if self.active.as_deref() != Some(revision) {
+            self.activation = self.version;
             self.goal.revise_owed = None;
             self.goal.admission = None;
             if let Some(file) = self.file_of(revision) {
@@ -535,7 +554,7 @@ impl LoopState {
                 if self.invalid_file {
                     self.invalid_file = false;
                     self.couldnt = None;
-                    self.admission_at = None;
+                    self.admission = None;
                 }
                 let widens = self.widens(bytes);
                 self.revisions
@@ -586,7 +605,7 @@ impl LoopState {
                 self.outage = None;
                 self.retry_at = None;
                 self.couldnt = None;
-                self.admission_at = None;
+                self.admission = None;
                 self.couldnts = 0;
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
@@ -614,26 +633,41 @@ impl LoopState {
                 self.setup.clear();
                 self.connections.clear();
             }
-            RecordEvent::Resumed { by, .. } => {
-                if by.is_person()
-                    && matches!(self.status, Status::Paused { asks: None, .. })
-                    && let Some(batch) = self
-                        .batches
-                        .values_mut()
-                        .find(|batch| batch.pause.is_some())
-                {
+            RecordEvent::Resumed {
+                batch: Some(from), ..
+            } => {
+                // A targeted retry, or a skip whose range was just removed.
+                // Keep other requests, including Done and refused admissions.
+                if let Some(batch) = self.batches.get_mut(from) {
                     batch.pause = None;
                     batch.failures = 0;
                     batch.outages = 0;
                     batch.retry_at = None;
                 }
+                self.show_batch();
+                self.status = self
+                    .proposals
+                    .values()
+                    .find_map(|pending| {
+                        if let Proposal::Done { why } = &pending.proposal {
+                            Some(Status::Paused {
+                                why: format!("its run says it's done: {why}"),
+                                asks: Some(pending.id.clone()),
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(Status::Running);
+            }
+            RecordEvent::Resumed { batch: None, .. } => {
                 self.status = Status::Running;
                 self.failures = 0;
                 self.outages = 0;
                 self.outage = None;
                 self.retry_at = None;
                 self.couldnt = None;
-                self.admission_at = None;
+                self.admission = None;
                 self.couldnts = 0;
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
@@ -681,7 +715,7 @@ impl LoopState {
                     at: at.clone(),
                 });
                 self.couldnt = None;
-                self.admission_at = None;
+                self.admission = None;
                 self.couldnts = 0;
                 self.retry_at = None;
                 self.reserve(run, day, *reserved_micro_usd);
@@ -699,6 +733,7 @@ impl LoopState {
                 // takes nothing of theirs.
                 self.goal.admission = None;
                 self.goal.checking = Some(Checking {
+                    origin: self.active_token(),
                     run: run.clone(),
                     revision: revision.clone(),
                     window: window.clone(),
@@ -778,6 +813,9 @@ impl LoopState {
                         self.batches.insert(
                             wake.from,
                             FailedBatch {
+                                since: prior
+                                    .as_ref()
+                                    .map_or_else(|| at.clone(), |old| old.since.clone()),
                                 wake: wake.clone(),
                                 pause: None,
                                 failures,
@@ -960,10 +998,11 @@ impl LoopState {
                     .map(|batch| batch.wake.from)
                 {
                     self.batches.remove(&from);
-                    // The paired Resumed must not retry a different batch.
-                    self.status = Status::Running;
+                    // The paired Resumed restores any independent decision.
+                    self.position = self.position.max(*through);
+                    return;
                 }
-                self.admission_at = None;
+                self.admission = None;
                 self.position = self.position.max(*through);
                 self.retry_through = None;
                 self.failures = 0;
@@ -1004,25 +1043,38 @@ impl LoopState {
                     .admission
                     .as_ref()
                     .map_or(1, |failed| failed.attempts.saturating_add(1));
+                let since = self
+                    .goal
+                    .admission
+                    .as_ref()
+                    .map_or_else(|| at.clone(), |delay| delay.since.clone());
                 self.goal.admission = instant(retry_at).map(|retry_at| CheckDelay {
+                    since,
                     why: why.clone(),
                     retry_at,
                     attempts,
                 });
-                self.troubled_since.get_or_insert_with(|| at.clone());
             }
             RecordEvent::Couldnt {
                 why,
                 retry_at,
                 check: false,
+                through,
                 file,
                 at,
             } => {
                 self.invalid_file = *file;
                 self.couldnt = Some(why.clone());
                 self.couldnts += 1;
-                self.troubled_since.get_or_insert_with(|| at.clone());
-                self.admission_at = instant(retry_at);
+                self.admission = instant(retry_at).map(|retry_at| WakeDelay {
+                    since: self
+                        .admission
+                        .map(|delay| delay.since)
+                        .or_else(|| instant(at))
+                        .unwrap_or(retry_at),
+                    through: *through,
+                    retry_at,
+                });
             }
             RecordEvent::Written { target, .. } => {
                 self.unwritten.retain(|writes| writes.target != *target);

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { LoopMessage } from "../../runx/views.js";
 import type { WaitingRun } from "../../runx/views.js";
-import { answeringRun, exchanges, heldTurn } from "./Thread.js";
+import { answeringRun, blockingRequest, exchanges, heldTurn } from "./Thread.js";
 
 const said = (at: string, text: string, run?: string): LoopMessage => ({ at, text, by: { kind: "person", id: "person_1" }, ...(run ? { answer: { as: "replied", run, text: "ok", at } } : {}) }) as LoopMessage;
 
@@ -16,6 +16,13 @@ describe("exchanges", () => {
 describe("heldTurn", () => {
   const waiting = (...kinds: string[]) => [{ workspace: "w", run: "r",
     requests: kinds.map(kind => ({ waited: { request: { kind } } })) }] as unknown as WaitingRun[];
+  it("explains only the matching requests that block a later message", () => {
+    expect(blockingRequest(waiting("setup"), "w", "r")).toContain("setup");
+    expect(blockingRequest(waiting("approval", "purchase"), "w", "r")).toContain("purchase");
+    expect(blockingRequest(waiting("retry"), "w", "r")).toContain("Today");
+    expect(blockingRequest(waiting("setup"), "w", "other")).toBeUndefined();
+    expect(blockingRequest(waiting("approval", "turn", "input"), "w", "r")).toBeUndefined();
+  });
   it("only describes the same live run and workspace", () => {
     expect(heldTurn(waiting("turn"), "w", "r")).toBe(true);
     expect(heldTurn(waiting("turn"), "elsewhere", "r")).toBe(false);

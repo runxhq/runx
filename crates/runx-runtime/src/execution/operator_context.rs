@@ -21,7 +21,7 @@ use crate::RuntimeError;
 use crate::services::{WorkspaceEnv, merge_inferred_tool_roots};
 use crate::tools::{ToolError, ToolInspectOptions, resolve_local_tool};
 
-use super::skill_context::load_context_skills;
+use super::skill_context::load_context_skills_for;
 use super::skill_front::SkillRunError;
 use super::skill_front::method_manifest::selected_method;
 use super::workflow::{
@@ -475,12 +475,18 @@ impl<'a> ExpansionState<'a> {
         step: &WorkflowStep,
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<SkillOperatorContextContextSkill>, SkillRunError> {
-        let entries = load_context_skills(
+        let owner = self
+            .packages
+            .filter(|_| !step.context_skills.is_empty())
+            .map(|packages| packages.get(workflow_dir))
+            .transpose()?;
+        let entries = load_context_skills_for(
             &step.id,
             workflow_dir,
             &step.context_skills,
             env,
             OPERATOR_CONTEXT_CREATED_AT,
+            owner.as_deref(),
         )?;
         step.context_skills
             .iter()
@@ -1060,6 +1066,26 @@ methods:
             Some("---\nname: rubric\ndescription: rubric fixture.\n---\nchild-local rubric\n")
         );
         assert!(context.artifact.contains_key("manual_digest"));
+        let loaded = crate::load_validated_skill_package(&entry)?;
+        let binding = crate::skill_package::verify_loaded_execution_binding(
+            loaded.clone(),
+            "main",
+            &BTreeMap::new(),
+            None,
+            None,
+        )?;
+        fs::rename(&entry, temp.path().join("moved"))?;
+        let recovered = super::load_skill_operator_context_chain_from_package(
+            &loaded,
+            Some(&binding.packages),
+            None,
+            SkillOperatorContextOptions::new(BTreeMap::new(), temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        assert_eq!(
+            recovered.entry.steps[0].children[0].steps[0].context_skills[0].artifact,
+            context.artifact
+        );
         Ok(())
     }
 

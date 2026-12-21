@@ -122,12 +122,63 @@ impl Loops {
             &format!("{host}/{}", name.as_str()),
             |read, state: &mut LoopState| {
                 let from = state.version;
-                self.each_fact_after(read, name, from, |placed, event| {
+                self.each_fact_after(read, name, from, |placed, mut event| {
+                    if let RecordEvent::Couldnt {file:false, through, check, at, ..} = &mut event
+                        && through.is_none() && !*check
+                    {
+                        (*check,*through)=self.refusal_origin(read,name,state,placed.sequence,at)?;
+                    }
                     state.apply(placed.version, &event);
                     Ok(())
-                })
+                })?;
+                // Do not hold on historical failures cleared by later facts.
+                // A still ambiguous refusal needs a person to reconcile it.
+                if state.unassigned() && state.status==crate::Status::Running {
+                    state.status = crate::Status::Paused {
+                        why: "A previous refusal could belong to a wake or a goal check. Review both before retrying.".into(),
+                        asks: None,
+                    };
+                }
+                Ok(())
             },
         )
+    }
+
+    /// Reconcile an unscoped refusal at the record boundary. Only the
+    /// inbox and check eligibility *at that commit* count. Neither the
+    /// reason text nor a later message is evidence of what failed.
+    fn refusal_origin(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+        state: &LoopState,
+        sequence: u64,
+        at: &str,
+    ) -> Result<(bool, Option<u64>), LoopError> {
+        let file = state.active_file().transpose()?;
+        let due = file.as_ref().and_then(|file| Self::check_due(state, file));
+        let checking = state.status == crate::Status::Running
+            && (state.goal.admission.is_some()
+                || due
+                    .zip(chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_some_and(|(due, at)| due <= at));
+        let pending = if state.live.is_none() {
+            let inbox = Keys::of(name).inbox;
+            let limit = file.as_ref().map_or(1, |file| file.policy.batch);
+            self.streams
+                .read_after(read, &inbox, state.position, limit as usize)?
+                .iter()
+                .rev()
+                .find(|event| event.sequence < sequence)
+                .map(|event| event.version)
+        } else {
+            None
+        };
+        Ok(match (checking, pending) {
+            (true, None) => (true, None),
+            (false, through) => (false, through),
+            (true, Some(_)) => (false, None),
+        })
     }
 
     /// Loop `name`'s state as the store holds it now: what a writer acts on,

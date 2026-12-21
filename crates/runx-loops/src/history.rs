@@ -215,14 +215,33 @@ impl History {
 #[derive(Clone, Debug, Default)]
 struct Retried {
     by: Option<Actor>,
+    batches: BTreeMap<u64, Actor>,
     skipped: bool,
 }
 
 impl Retried {
+    fn take(&mut self, from: u64) -> Option<Actor> {
+        self.batches.remove(&from).or_else(|| self.by.take())
+    }
+
     fn see(&mut self, event: &RecordEvent) {
         match event {
             RecordEvent::Skipped { .. } => self.skipped = true,
-            RecordEvent::Resumed { by, .. } => {
+            RecordEvent::Resumed {
+                by,
+                batch: Some(from),
+                ..
+            } => {
+                if self.skipped {
+                    self.batches.remove(from);
+                } else {
+                    self.batches.insert(*from, by.clone());
+                }
+                self.skipped = false;
+            }
+            RecordEvent::Resumed {
+                by, batch: None, ..
+            } => {
                 self.by = (!self.skipped).then(|| by.clone());
                 self.skipped = false;
             }
@@ -350,7 +369,7 @@ fn fold(
                 at: when,
                 ..
             } => {
-                let retried_by = history.retried.by.take();
+                let retried_by = history.retried.take(from);
                 // A run started before what's kept may still be open there:
                 // it's held until its end says otherwise.
                 {
@@ -585,6 +604,7 @@ mod tests {
         let kam = Actor::run("run_runx-agent_turn");
         let at = "2026-11-22T10:00:00Z".to_owned();
         let resumed = RecordEvent::Resumed {
+            batch: None,
             by: kam.clone(),
             at: at.clone(),
         };
@@ -599,5 +619,18 @@ mod tests {
         });
         retried.see(&resumed);
         assert_eq!(retried.by, None);
+        let a = Actor::person_at_terminal("a".into());
+        let b = Actor::person_at_terminal("b".into());
+        let retry = |from, by| RecordEvent::Resumed {
+            by,
+            batch: Some(from),
+            at: String::new(),
+        };
+        retried.see(&retry(1, a.clone()));
+        retried.see(&retry(2, b.clone()));
+        assert_eq!(retried.take(3), None);
+        assert_eq!(retried.take(2), Some(b));
+        assert_eq!(retried.take(1), Some(a));
+        assert_eq!(retried.take(1), None);
     }
 }

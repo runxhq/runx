@@ -323,14 +323,7 @@ fn summary(
             .next(read, name, state, now)?
             .inspect(|next| read.observe_deadline((*next).into()))
             .map(stamp),
-        retry_at: match (
-            loops.retry_at(read, name, state, now)?,
-            state.goal.admission.as_ref(),
-        ) {
-            (Some(wake), Some(check)) => Some(wake.min(check.retry_at)),
-            (wake, check) => wake.or_else(|| check.map(|delay| delay.retry_at)),
-        }
-        .map(stamp),
+        retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
         failing: failing(name, state, &host.troubles),
         notice: state.notices.last().map(notice),
         proposals: state
@@ -386,6 +379,7 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
             .as_ref()
             .map(|method| format!("{}#{method}", file.calls.skill)),
         standing: match last.map(|last| last.decided) {
+            _ if state.goal.admission.is_some() => GoalStanding::CouldntCheck,
             None => GoalStanding::Unchecked,
             Some(Some(VerdictAnswer::Met)) => GoalStanding::Met,
             Some(Some(VerdictAnswer::NotMet)) => GoalStanding::NotMet,
@@ -406,11 +400,14 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
                     .collect()
             })
             .unwrap_or_default(),
-        why: last.and_then(|last| last.couldnt.clone()),
-        checking: state
+        why: state
             .goal
-            .checking
+            .admission
             .as_ref()
+            .map(|delay| delay.why.clone())
+            .or_else(|| last.and_then(|last| last.couldnt.clone())),
+        checking: state
+            .current_check()
             .map(|checking| checking.run.clone().into()),
         missed: state
             .goal
@@ -428,6 +425,31 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
     })
 }
 
+/// The same order drives the summary reason and Today's failure details.
+/// The wake's retry and the evaluator's next check are independent clocks.
+pub(crate) enum Failure<'a> {
+    Setup,
+    Admission(&'a crate::state::WakeDelay),
+    Wake,
+    Check(&'a crate::state::CheckDelay),
+}
+
+pub(crate) fn failure(state: &LoopState) -> Option<Failure<'_>> {
+    if state
+        .active
+        .as_ref()
+        .is_some_and(|r| state.setup.contains_key(r))
+    {
+        Some(Failure::Setup)
+    } else if let Some(delay) = state.admission.as_ref() {
+        Some(Failure::Admission(delay))
+    } else if state.couldnt.is_some() || state.failures > 0 {
+        Some(Failure::Wake)
+    } else {
+        state.goal.admission.as_ref().map(Failure::Check)
+    }
+}
+
 /// How the loop runs, and why when it isn't simply running or new. A
 /// person's pause or stop outranks a file that doesn't validate, which
 /// outranks a wake that couldn't run or failed.
@@ -441,24 +463,16 @@ pub(crate) fn state_name(
         _ if invalid.is_some() => (LoopStateName::NotReady, invalid.map(str::to_owned)),
         _ if state.invalid_file => (LoopStateName::NotReady, state.couldnt.clone()),
         Status::New => (LoopStateName::New, None),
-        Status::Running
-            if state
-                .active
-                .as_ref()
-                .is_some_and(|revision| state.setup.contains_key(revision)) =>
-        {
-            (LoopStateName::CouldntRun, Some("Setup required".to_owned()))
-        }
-        Status::Running if state.couldnt.is_some() => {
-            (LoopStateName::CouldntRun, state.couldnt.clone())
-        }
-        Status::Running if state.failures > 0 => {
-            (LoopStateName::Failing, state.failed.as_ref().map(failed))
-        }
-        Status::Running if let Some(delay) = &state.goal.admission => {
-            (LoopStateName::CouldntRun, Some(delay.why.clone()))
-        }
-        Status::Running => (LoopStateName::Running, None),
+        Status::Running => match failure(state) {
+            Some(Failure::Setup) => (LoopStateName::CouldntRun, Some("Setup required".to_owned())),
+            Some(Failure::Admission(_)) => (LoopStateName::CouldntRun, state.couldnt.clone()),
+            Some(Failure::Wake) if state.couldnt.is_some() => {
+                (LoopStateName::CouldntRun, state.couldnt.clone())
+            }
+            Some(Failure::Wake) => (LoopStateName::Failing, state.failed.as_ref().map(failed)),
+            Some(Failure::Check(delay)) => (LoopStateName::CouldntRun, Some(delay.why.clone())),
+            None => (LoopStateName::Running, None),
+        },
     }
 }
 

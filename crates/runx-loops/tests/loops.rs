@@ -4680,7 +4680,23 @@ fn a_missing_evaluator_waits_for_its_own_retry_deadline() -> TestResult {
     let retry = first.next.ok_or("missing check retry")?;
     assert!(retry > due);
     let view = loop_view(&loops, "ws", &name, &off(), due)?;
-    assert!(view.summary.retry_at.is_some());
+    assert!(view.summary.retry_at.is_none());
+    let goal = view.summary.goal.ok_or("missing goal")?;
+    assert!(goal.why.is_some());
+    let today = today_part(
+        &loops,
+        "ws",
+        &off(),
+        Range {
+            from: now,
+            until: due + Duration::days(1),
+        },
+        None,
+        due,
+    )?;
+    let failure = today.failing.first().ok_or("missing check failure")?;
+    assert_eq!(failure.in_a_row, 1);
+    assert_eq!(failure.retry_at, goal.next_check);
     let version = loops.state_now(&name)?.version;
     drop(loops);
     let loops = open(root)?;

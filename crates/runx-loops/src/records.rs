@@ -195,7 +195,13 @@ pub enum RecordEvent {
     Removed { by: Actor, at: String },
     /// The person resumed a paused loop on its revision: a retry of its
     /// batch, or after a skip. A pending revision still waits for a start.
-    Resumed { by: Actor, at: String },
+    Resumed {
+        by: Actor,
+        at: String,
+        /// First inbox position when the decision concerns one overlapping range.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<u64>,
+    },
     /// The loop paused itself, saying why. `asks` is the proposal whose
     /// answer ends the pause: a run's `done` (§20).
     Paused {
@@ -372,6 +378,10 @@ pub enum RecordEvent {
         why: String,
         at: String,
         retry_at: String,
+        /// Last event in a refused wake. A later manual request can try
+        /// again, but this same request must respect its retry deadline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<u64>,
         /// A goal check and an inbox wake retry independently.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,

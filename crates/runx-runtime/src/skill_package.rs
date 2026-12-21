@@ -60,6 +60,46 @@ pub struct LoadedSkillPackage {
 }
 
 impl LoadedSkillPackage {
+    /// A local manual is below its declaring workflow. Revalidate the
+    /// corresponding subtree of the admitted source, never a replacement.
+    pub(crate) fn guidance(&self, directory: &Path) -> Result<Self, RuntimeError> {
+        let below = directory.strip_prefix(&self.package_root).map_err(|_| {
+            runx_parser::SkillPackageError::invalid(
+                directory.to_string_lossy(),
+                "context is outside its package",
+            )
+        })?;
+        if below.as_os_str().is_empty() {
+            return Ok(self.clone());
+        }
+        let relative = relative_path(below)?;
+        let directory = self.package_root.join(&relative);
+        let prefix = format!("{relative}/");
+        let mut source = SkillPackageSource::default();
+        for (path, bytes) in &self.package.source.files {
+            if let Some(name) = path.strip_prefix(&prefix) {
+                source.files.insert(name.to_owned(), bytes.clone());
+            }
+        }
+        for path in &self.package.source.symlinks {
+            if let Some(name) = path.strip_prefix(&prefix) {
+                source.symlinks.insert(name.to_owned());
+            }
+        }
+        let package = validated_package(source)?;
+        let profile_path = package
+            .manifest_at(runx_parser::PROFILE_FILE)
+            .map(|_| runx_parser::PROFILE_FILE.to_owned());
+        Ok(Self {
+            directory: directory.to_owned(),
+            package_root: directory.to_owned(),
+            profile_path,
+            package: Arc::new(package),
+            resolved_input_packet_schemas: Arc::default(),
+            kept_signature: None,
+        })
+    }
+
     #[must_use]
     pub fn manifest(&self) -> Option<&runx_parser::SkillMethodManifest> {
         self.profile_path
@@ -139,6 +179,21 @@ impl AdmittedPackages {
     /// one it admitted.
     pub(crate) fn holds(&self, directory: &Path) -> bool {
         self.packages.contains_key(directory)
+    }
+
+    /// Local child references can name a sibling. Resolve the reference
+    /// within the admitted set, without following a replacement on disk.
+    pub(crate) fn local_child(&self, parent: &Path, reference: &str) -> Option<PathBuf> {
+        let mut directory = parent.to_path_buf();
+        for part in Path::new(reference).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(name) => directory.push(name),
+                std::path::Component::ParentDir if directory.pop() => {}
+                _ => return None,
+            }
+        }
+        self.holds(&directory).then_some(directory)
     }
 
     /// The admitted package at `directory`, as the run names it or as the

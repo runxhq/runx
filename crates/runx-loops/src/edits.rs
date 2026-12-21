@@ -293,13 +293,6 @@ impl Loops {
         {
             return Err(LoopError::Moved(name.to_string()));
         }
-        // A check of its goal under way changed nothing and judges a loop
-        // that's going: it's closed, and its record says so, since no pass
-        // takes a removed loop's runs further.
-        if let Some(checking) = state.goal.checking.clone() {
-            self.close_check(&checking.run)?;
-            self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
-        }
         // The file as it goes, when it validates: its record keeps it, so
         // what was removed stays said, a file written moments ago or while
         // runx was off included.
@@ -321,7 +314,7 @@ impl Loops {
         // or paused is stopped in the commit that removes it, and the file
         // that went is kept where the record doesn't hold it yet, since the
         // scheduler may have read it while it was there.
-        self.decide(name, &mut state, |state| {
+        let (checking, _) = self.decide(name, &mut state, |state| {
             let mut record = Vec::new();
             if matches!(state.status, Status::Running | Status::Paused { .. }) {
                 let why = "the person removed it";
@@ -347,9 +340,24 @@ impl Loops {
                 by: by.clone(),
                 at: crate::pass::stamp(now),
             });
-            Ok(Decision::commit(record, ()))
-        })
-        .map(drop)
+            Ok(Decision::commit(
+                record,
+                state.goal.checking.as_ref().map(|check| check.run.clone()),
+            ))
+        })?;
+        // Removal owns exactly the check observed at its commit, even if
+        // a host started one between reading the file and removing it.
+        if let Some(run) = checking
+            && state
+                .goal
+                .checking
+                .as_ref()
+                .is_some_and(|check| check.run == run)
+        {
+            self.close_check(&run)?;
+            self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
+        }
+        Ok(())
     }
 
     /// Write loop `name`'s file, whole or not at all.

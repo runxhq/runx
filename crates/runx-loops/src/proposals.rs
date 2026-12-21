@@ -1213,6 +1213,7 @@ impl Loops {
         // ends. One beside a pause of the loop's own leaves that pause.
         if state.asks().is_some_and(|asks| asks.id == id) {
             record.push(RecordEvent::Resumed {
+                batch: None,
                 by: by.clone(),
                 at: stamp(now),
             });

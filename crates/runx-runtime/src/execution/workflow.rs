@@ -752,7 +752,7 @@ pub(crate) fn step_skill(
         manual_path,
     ] {
         if path.exists() {
-            super::prepared_skill::verify_prepared_artifact_at_use(env, &path)?;
+            super::prepared_skill::verify_prepared_artifact_at_use(env, &path, None)?;
         }
     }
     Ok(loaded)
@@ -988,6 +988,15 @@ fn resolve_step_skill_directory(
                     "nested skill '{skill}' is not installed in this project; `runx skill` fetches it before the run"
                 ),
             ));
+        }
+        if let Some(directory) = options
+            .packages
+            .and_then(|packages| packages.local_child(workflow_dir, skill))
+        {
+            return Ok(ResolvedStepSkillDirectory {
+                directory,
+                registry_ref: None,
+            });
         }
         if let Some(directory) =
             crate::registry::package_bundle::resolve_bundled_skill(workflow_dir, skill)
