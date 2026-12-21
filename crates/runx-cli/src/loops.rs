@@ -11,7 +11,8 @@ use chrono::{DateTime, Local, Utc};
 use runx_contracts::loops::{Ending, LoopNameText, Proposal};
 use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
-    FailingWhat, GoalStanding, LiveRun, LoopGoal, LoopStateName, LoopSummary, Trigger, WaitsOn,
+    FailingWhat, GoalStanding, LiveRun, LoopGoal, LoopStateName, LoopSummary, OpenRun, Trigger,
+    WaitsOn,
 };
 use runx_loops::{LoopName, Loops};
 use runx_runtime::WorkspaceEnv;
@@ -737,12 +738,7 @@ fn summary_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> {
     if let Some(next) = &summary.next_wake {
         lines.push(format!("next due: {}", when(next)));
     }
-    for open in &summary.open {
-        lines.push(format!(
-            "{} is open: {} (`runx resume {}`)",
-            open.method, open.run, open.run
-        ));
-    }
+    lines.extend(summary.open.iter().map(open_line));
     if let Some(notice) = &summary.notice {
         let action = notice
             .action
@@ -804,6 +800,13 @@ fn proposal_lines(summary: &LoopSummary) -> Vec<String> {
         .collect()
 }
 
+fn open_line(open: &OpenRun) -> String {
+    format!(
+        "{} is open: {} (`runx resume {}`)",
+        open.method, open.run, open.run
+    )
+}
+
 /// What Talk to runx holds for the person, a line each: a run of it that
 /// waits on them, how it stands when it can't simply answer, what it can't
 /// do and what it proposes, each with the command that answers it. While
@@ -817,6 +820,17 @@ fn conversation_lines(summary: &LoopSummary, now: DateTime<Utc>) -> Vec<String> 
         .filter(|live| matches!(live.waits_on, WaitsOn::Person))
     {
         lines.push(live_line(live, now));
+    }
+    lines.extend(
+        summary
+            .open
+            .iter()
+            .filter(|run| run.waits_on == WaitsOn::Person)
+            .map(open_line),
+    );
+    if usize::try_from(summary.waiting).unwrap_or(usize::MAX) > lines.len() {
+        lines
+            .push("Earlier messages still need your answer. Open Today to review them.".to_owned());
     }
     if !matches!(summary.state, LoopStateName::Running | LoopStateName::New) {
         lines.push(state_line(summary));

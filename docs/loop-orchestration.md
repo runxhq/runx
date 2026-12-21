@@ -129,10 +129,17 @@ person accepts, or from their own `loop.edit`.
   again is the same event whatever its body, and a request without that
   header is refused.
 - **A wake** is one run of the method on a batch of the inbox, claimed and
-  started in one commit, one at a time. The run is given the loop, its brief,
+  started in one commit. Ordinary loops take one batch at a time. The run
+  is given the loop, its brief,
   the time and its day, and what woke it, as two context entries,
   `runx.loop.wake` and `runx.loop.batch`. What arrived from outside is
   evidence, never anyone's instruction.
+- **In Talk**, a person can send another message while an earlier one waits
+  for approval or input. Only consecutive messages from people can pass
+  that decision. Each decision, reply and cost stays with the run that
+  asked. A later message cannot approve an earlier action. The first run
+  keeps its daily reservation. A new run can use only the unreserved
+  balance and waits for capacity if the balance is zero.
 - **A run that waits keeps its code.** Each run keeps the packages it was
   admitted with, by digest, so a skill improved while a run waits on a person
   or a time never strands it: it finishes on what it started with, and every
@@ -265,6 +272,15 @@ runx's loops meet them in code:
   `agent.output_price`) or to be served on this machine. Zero, or none, meters
   nothing, and any model set up works their turns. A call that quotes a
   charge, such as a priced connector's, still needs a limit that covers it.
+- If a conversation run needs a retry, its attempt covers just its own
+  messages. Later replies stand. If several batches need a decision,
+  `runx loop retry` and `runx loop skip` address the earliest such batch
+  first, selected when the host reads the command. A conflict that changes
+  that selection requires a fresh decision. The conversation's
+  `answered_through` stops before the first unresolved message.
+- A timer or end time changes when the loop adopts its file revision.
+  A pass that loses a concurrent write checks that revision again. An
+  external file edit takes effect when runx reads and adopts the edit.
 - A failed wake is tried again on a ladder (`policy.retry`), and failures in
   a row pause the loop for the person, three by default
   (`policy.on_failure.pause_after`).

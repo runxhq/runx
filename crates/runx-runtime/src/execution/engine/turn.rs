@@ -3986,12 +3986,13 @@ where
 
     /// The connectors the turn's skill may use, within its project.
     fn connector_scope(&self) -> Result<crate::kernel::connectors::ConnectorScope, RuntimeError> {
-        crate::kernel::connectors::ConnectorScope::in_project(
+        crate::kernel::connectors::ConnectorScope::for_workflow(
             self.scope.workflow_dir,
             &crate::paths::RunxPaths::resolve(
                 &self.scope.runtime.options.env,
                 self.scope.workflow_dir,
             ),
+            None,
         )
         .map_err(|error| {
             RuntimeError::effect_state("reading the skill's connectors", error.to_string())

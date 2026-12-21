@@ -526,6 +526,25 @@ impl ConnectorScope {
         Self::in_project_with_indexes(dir, paths, None)
     }
 
+    /// An admitted workflow can outlive its directory. Without the
+    /// directory there is no trustworthy plugin or bundle boundary, so
+    /// only capabilities carried by the runtime itself are in reach.
+    pub(crate) fn for_workflow(
+        dir: &Path,
+        paths: &RunxPaths,
+        indexes: Option<&mut PluginIndexes>,
+    ) -> Result<Self, ConnectorRegistryError> {
+        if dir.is_absolute() && matches!(dir.try_exists(), Ok(false)) {
+            runtime_capabilities()?;
+            return Ok(Self {
+                plugin: None,
+                searched: dir.to_path_buf(),
+                installed: None,
+            });
+        }
+        Self::in_project_with_indexes(dir, paths, indexes)
+    }
+
     pub(crate) fn in_project_with_indexes(
         dir: &Path,
         paths: &RunxPaths,
@@ -548,12 +567,11 @@ impl ConnectorScope {
         workflow_dir: &Path,
         paths: &RunxPaths,
     ) -> Result<Self, ConnectorRegistryError> {
-        let dir = if target.loaded.is_some() {
-            paths.workspace()
+        if target.loaded.is_some() {
+            Self::in_project(paths.workspace(), paths)
         } else {
-            workflow_dir
-        };
-        Self::in_project(dir, paths)
+            Self::for_workflow(workflow_dir, paths, None)
+        }
     }
 
     /// `dir`'s runtime capabilities, and a bundle's own snapshots or the

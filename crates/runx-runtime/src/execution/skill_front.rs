@@ -479,20 +479,15 @@ pub(crate) fn bind_skill_run(
         None => None,
     };
     let pins = match &recorded {
-        Some((package_digest, closure_digest, bundled)) => {
-            if expected_package_digest.is_some_and(|pinned| pinned != package_digest)
-                || expected_closure_digest.is_some_and(|pinned| pinned != closure_digest)
+        Some(started) => {
+            if expected_package_digest.is_some_and(|pinned| pinned != started.package_digest)
+                || expected_closure_digest.is_some_and(|pinned| pinned != started.closure_digest)
             {
                 return Err(invalid(
                     "a continuation's pinned digests must be the ones its run started under",
                 ));
             }
-            crate::skill_package::kept::Pins {
-                package_digest: Some(package_digest),
-                closure_digest: Some(closure_digest),
-                continuation: true,
-                bundled: bundled.as_deref(),
-            }
+            started_pins(started)
         }
         None => crate::skill_package::kept::Pins {
             package_digest: expected_package_digest,
@@ -660,7 +655,7 @@ pub(crate) fn submitted_run(
 fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
-) -> Result<Option<(String, String, Option<String>)>, SkillRunError> {
+) -> Result<Option<Box<crate::execution::run_record::Started>>, SkillRunError> {
     let store = crate::kernel::store::KernelStore::for_project(paths)
         .map_err(crate::execution::run_record::RunRecordError::from)?;
     let log = crate::execution::run_record::RunLog::open(
@@ -668,13 +663,50 @@ fn started_under(
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
     refuse_stranded(&log)?;
-    Ok(log.started()?.map(|started| {
-        (
-            started.package_digest,
-            started.closure_digest,
-            started.bundled,
-        )
-    }))
+    Ok(log.started()?)
+}
+
+fn started_pins(
+    started: &crate::execution::run_record::Started,
+) -> crate::skill_package::kept::Pins<'_> {
+    crate::skill_package::kept::Pins {
+        package_digest: Some(&started.package_digest),
+        closure_digest: Some(&started.closure_digest),
+        continuation: true,
+        bundled: started.bundled.as_deref(),
+    }
+}
+
+/// The method whose output declarations apply to a run, even after a
+/// workspace edit. Verify its package and closure just as a continuation does.
+///
+/// # Errors
+///
+/// Returns why the run or its admitted method could not be read or verified.
+pub fn admitted_method(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    run_id: &str,
+) -> Result<runx_parser::SkillMethodDefinition, SkillRunError> {
+    let paths = crate::RunxPaths::resolve(env, cwd);
+    let started =
+        started_under(&paths, run_id)?.ok_or_else(|| invalid("the run hasn't started"))?;
+    let pins = started_pins(&started);
+    let bound = crate::skill_package::kept::package(
+        &paths.in_workspace(&started.skill_path),
+        paths.project(),
+        pins,
+    )
+    .map_err(bind_error)?;
+    bound
+        .bind(&started.method, env, &paths, pins)
+        .map_err(bind_error)?;
+    bound
+        .loaded
+        .manifest()
+        .and_then(|manifest| manifest.methods.get(&started.method))
+        .cloned()
+        .ok_or_else(|| invalid("the run has no declared method"))
 }
 
 /// What continues a paused run: the run, where its receipts go, and what

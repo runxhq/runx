@@ -157,6 +157,7 @@ fn acting(home: &WorkspaceEnv) -> Result<bool, String> {
             let state = loops.state_now(&name).map_err(|error| error.to_string())?;
             let Some(last) = state.last() else { continue };
             if state.live.is_none()
+                && state.parked.is_empty()
                 && state.people.is_empty()
                 && state.notices.iter().any(|notice| {
                     notice.run.as_deref() == Some(last.run.as_str())

@@ -601,6 +601,13 @@ impl<'a> ClosureInspector<'a> {
             return Ok(Arc::clone(scope));
         }
         let scope = match self.env {
+            Some(env) if self.kept.is_some() => {
+                crate::kernel::connectors::ConnectorScope::for_workflow(
+                    package_root,
+                    &crate::paths::RunxPaths::resolve(env, package_root),
+                    self.plugin_indexes.as_deref_mut(),
+                )
+            }
             Some(env) => crate::kernel::connectors::ConnectorScope::in_project_with_indexes(
                 package_root,
                 &crate::paths::RunxPaths::resolve(env, package_root),
@@ -620,8 +627,8 @@ impl<'a> ClosureInspector<'a> {
         env: Option<&'a BTreeMap<String, String>>,
         unheld_registry_refs: UnheldRegistryRefs,
     ) -> Result<Self, SkillInspectionError> {
-        let root_directory = canonical_directory(&root.directory, "inspected skill")?;
-        let package_root = canonical_directory(&root.package_root, "inspected package")?;
+        let root_directory = loaded_directory(&root.directory, "inspected skill")?;
+        let package_root = loaded_directory(&root.package_root, "inspected package")?;
         Ok(Self {
             root,
             root_directory,
@@ -845,7 +852,7 @@ impl<'a> ClosureInspector<'a> {
             materialize_local,
             reach,
         } = target;
-        let package_root = canonical_directory(&loaded.package_root, "bound skill package")?;
+        let package_root = loaded_directory(&loaded.package_root, "bound skill package")?;
         self.record_identity(&loaded, &package_root, reach, walk)?;
         if !walk.visited.insert((
             skill_directory.clone(),
@@ -861,12 +868,12 @@ impl<'a> ClosureInspector<'a> {
         walk.closure
             .methods
             .insert((skill_directory.clone(), method_name.clone()));
-        let scope = self.connector_scope(&package_root)?;
         for (key, requirement) in loaded
             .manifest()
             .into_iter()
             .flat_map(|manifest| &manifest.connectors)
         {
+            let scope = self.connector_scope(&package_root)?;
             let references = requirement.references(key);
             let mut missed = None;
             let mut bound = 0;
@@ -996,7 +1003,7 @@ impl<'a> ClosureInspector<'a> {
         walk: &mut ExecutionWalkState<'_>,
     ) -> Result<(), SkillInspectionError> {
         if context.materialize_local {
-            let package_root = canonical_directory(&loaded.package_root, "bound workflow package")?;
+            let package_root = loaded_directory(&loaded.package_root, "bound workflow package")?;
             let packet_ids = walk.closure.local_packages.entry(package_root).or_default();
             for step in &workflow.steps {
                 packet_ids.extend(crate::packet_schemas::declared_artifact_packet_ids(
@@ -1132,13 +1139,13 @@ impl<'a> ClosureInspector<'a> {
                     && let Some(nested) = nested.as_ref()
                 {
                     let source_package_root =
-                        canonical_directory(&loaded.package_root, "bound workflow package")?;
+                        loaded_directory(&loaded.package_root, "bound workflow package")?;
                     let target_package_root =
-                        canonical_directory(&nested.loaded.package_root, "referenced sub-skill")?;
+                        loaded_directory(&nested.loaded.package_root, "referenced sub-skill")?;
                     if source_package_root != target_package_root {
                         walk.closure.local_skill_edges.insert(LocalSkillEdge {
                             source_package_root,
-                            workflow_directory: canonical_directory(
+                            workflow_directory: loaded_directory(
                                 context.directory,
                                 "bound workflow directory",
                             )?,
@@ -1161,18 +1168,14 @@ impl<'a> ClosureInspector<'a> {
                     );
                 }
                 if let Some(nested) = nested {
-                    let carrier =
-                        canonical_directory(&loaded.package_root, "bound workflow package")?;
+                    let carrier = loaded_directory(&loaded.package_root, "bound workflow package")?;
                     let reach = if runx_parser::registry_ref(reference).is_some() {
                         Reach::Registry(nested.signed)
                     } else if crate::registry::is_bundled_reference(reference) {
                         Reach::Bundled(reference.to_owned())
                     } else if crate::identity::carries(
                         &carrier,
-                        &canonical_directory(
-                            &nested.loaded.package_root,
-                            "bound workflow package",
-                        )?,
+                        &loaded_directory(&nested.loaded.package_root, "bound workflow package")?,
                     ) {
                         Reach::Incorporated(carrier)
                     } else {
@@ -1268,7 +1271,7 @@ impl<'a> ClosureInspector<'a> {
             self.reached.insert(reached, found.clone());
             found
         };
-        let canonical_directory = canonical_directory(&nested.directory, "referenced sub-skill")?;
+        let canonical_directory = loaded_directory(&nested.directory, "referenced sub-skill")?;
         let manifest =
             nested
                 .manifest()
@@ -1429,6 +1432,27 @@ fn record_direct_external_skill_edge(
 /// A skill step's reference; empty for any other step.
 fn step_reference(step: &WorkflowStep) -> &str {
     step.skill().map_or("", |target| target.skill.as_str())
+}
+
+// The loader has already resolved the package directory. A continuation
+// holds that directory and its bytes together. Looking through the live
+// filesystem here would bind the walk to a move or a replacement symlink.
+fn loaded_directory(path: &Path, label: &'static str) -> Result<PathBuf, SkillInspectionError> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(SkillInspectionError::Canonicalize {
+            label,
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a resolved package directory",
+            ),
+        });
+    }
+    Ok(path.to_path_buf())
 }
 
 fn canonical_directory(path: &Path, label: &'static str) -> Result<PathBuf, SkillInspectionError> {

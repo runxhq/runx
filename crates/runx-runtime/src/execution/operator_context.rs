@@ -5,7 +5,6 @@
 //! skill, registry admission, and context-skill loaders as execution.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use runx_contracts::{
@@ -297,7 +296,7 @@ impl ExpansionState {
         input: &NodeInput,
     ) -> Result<SkillOperatorContextNode, SkillRunError> {
         self.admit_node(input.depth)?;
-        let identity = node_identity(&input.package, &input.skill_dir, &input.method.name)?;
+        let identity = node_identity(&input.package, &input.skill_dir, &input.method.name);
         if !self.ancestry.insert(identity.clone()) {
             return Err(blocked(format!(
                 "operator context chain contains a cycle at {} ({identity})",
@@ -735,9 +734,9 @@ fn node_identity(
     package: &SkillOperatorContextPackage,
     skill_dir: &Path,
     method_name: &str,
-) -> Result<String, SkillRunError> {
+) -> String {
     if let Some(registry) = &package.registry {
-        return Ok(format!(
+        return format!(
             "registry:{}@{}:{}:{}",
             registry.skill_id,
             registry.version,
@@ -746,15 +745,10 @@ fn node_identity(
                 .as_deref()
                 .unwrap_or(&registry.digest),
             method_name
-        ));
+        );
     }
-    let canonical = fs::canonicalize(skill_dir).map_err(|source| {
-        RuntimeError::io(
-            format!("canonicalizing skill directory {}", skill_dir.display()),
-            source,
-        )
-    })?;
-    Ok(format!("local:{}:{method_name}", canonical.display()))
+    // The loader has already resolved this directory. A kept package may outlive it.
+    format!("local:{}:{method_name}", skill_dir.display())
 }
 
 fn referenced_tools(workflow: &Workflow) -> BTreeSet<String> {
@@ -832,6 +826,7 @@ fn blocked(message: impl Into<String>) -> SkillRunError {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::fs;
 
     use tempfile::tempdir;
 

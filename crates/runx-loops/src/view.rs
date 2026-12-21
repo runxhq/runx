@@ -214,7 +214,7 @@ pub fn loop_view(
             written_view(file)
         }),
         setup,
-        answered_through: state.position,
+        answered_through: state.answered_through(),
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
         messages_to: {
@@ -279,12 +279,17 @@ fn summary(
             until,
         });
     }
-    let waiting = live
+    let mut waiting = live
         .iter()
         .map(|live| live.waits_on)
         .chain(open.iter().map(|open| open.waits_on))
         .filter(|waits_on| *waits_on == WaitsOn::Person)
         .count();
+    for wake in state.parked.values() {
+        if loops.waiting(read, &wake.run)? == RunWaits::Person {
+            waiting += 1;
+        }
+    }
     let startable = runs.is_some() && !state.invalid_file && name.path(loops.cwd()).exists();
     let (calls, brief, wakes_on) = match runs.map(said) {
         Some(ActsOn {
@@ -318,7 +323,7 @@ fn summary(
             .next(read, name, state, now)?
             .inspect(|next| read.observe_deadline((*next).into()))
             .map(stamp),
-        retry_at: state.retry_at.map(stamp),
+        retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
         failing: failing(name, state, &host.troubles),
         notice: state.notices.last().map(notice),
         proposals: state

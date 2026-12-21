@@ -39,6 +39,18 @@ pub struct Live {
     pub at: String,
 }
 
+/// An overlapping batch that needs another attempt. Its range, failure
+/// count and permission to try again belong to this batch alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedBatch {
+    pub wake: Live,
+    pub last: Last,
+    pub pause: Option<String>,
+    pub retry_at: Option<DateTime<Utc>>,
+    pub failures: u32,
+    pub outages: u32,
+}
+
 /// A feed the loop can't read now: why, and since when.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FeedFailing {
@@ -261,6 +273,10 @@ pub struct LoopState {
     /// The inbox version the loop has answered for.
     pub position: u64,
     pub live: Option<Live>,
+    /// Earlier conversation batches still owned by their original runs.
+    pub parked: BTreeMap<String, Live>,
+    /// Failed concurrent batches, ordered by their first inbox event.
+    pub(crate) batches: BTreeMap<u64, FailedBatch>,
     pub people: BTreeMap<String, PersonRun>,
     /// Failures in a row, and when the wake is tried again.
     pub failures: u32,
@@ -268,6 +284,10 @@ pub struct LoopState {
     /// whatever a person's run on it did since.
     pub failed: Option<Ending>,
     pub retry_at: Option<DateTime<Utc>>,
+    /// A claim can fail before the earlier wake settles. Its deadline
+    /// belongs to admission, independent of that wake's retry ladder.
+    pub(crate) admission_at: Option<DateTime<Utc>>,
+    pub(crate) outage: Option<Last>,
     /// Why the loop last couldn't run, and how many times in a row, until a
     /// run starts.
     pub couldnt: Option<String>,
@@ -320,6 +340,75 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
 }
 
 impl LoopState {
+    pub(crate) fn active_token(&self) -> Option<String> {
+        self.active
+            .as_deref()
+            .filter(|_| !self.invalid_file && !self.removed)
+            .map(|digest| self.revision_token(digest))
+    }
+
+    /// Only a contiguous prefix is answered. The assignment cursor may
+    /// already have passed a batch whose run is still waiting for a reply.
+    pub(crate) fn answered_through(&self) -> u64 {
+        self.open_wakes()
+            .chain(self.batches.values().map(|batch| &batch.wake))
+            .fold(self.position, |through, wake| {
+                through.min(wake.from.saturating_sub(1))
+            })
+    }
+
+    /// Once wakes overlap, only an earlier attempt on this exact batch
+    /// contributes to its failure ladder.
+    pub(crate) fn attempts(&self, from: u64) -> (u32, u32) {
+        if self.parked.is_empty() && self.batches.is_empty() {
+            return (self.failures, self.outages);
+        }
+        self.batches
+            .get(&from)
+            .map_or((0, 0), |batch| (batch.failures, batch.outages))
+    }
+
+    fn show_batch(&mut self) {
+        let selected = self.decision().or_else(|| self.next_batch());
+        let (failures, outages, retry, last) = selected.map_or((0, 0, None, None), |batch| {
+            (
+                batch.failures,
+                batch.outages,
+                batch.retry_at,
+                Some(batch.last.clone()),
+            )
+        });
+        self.failures = failures;
+        self.outages = outages;
+        self.retry_at = retry;
+        self.failed = last
+            .as_ref()
+            .filter(|_| failures > 0)
+            .map(|last| last.ending.clone());
+        self.outage = last.filter(|_| outages > 0);
+        if self.admission_at.is_none() {
+            self.couldnt = self.outage.as_ref().and_then(|last| match &last.ending {
+                Ending::Unavailable { why, .. } => Some(
+                    why.clone()
+                        .unwrap_or_else(|| "its model couldn't be reached".to_owned()),
+                ),
+                _ => None,
+            });
+        }
+    }
+
+    pub(crate) fn decision(&self) -> Option<&FailedBatch> {
+        self.batches.values().find(|batch| batch.pause.is_some())
+    }
+
+    pub(crate) fn next_batch(&self) -> Option<&FailedBatch> {
+        self.batches.values().next()
+    }
+
+    pub(crate) fn open_wakes(&self) -> impl Iterator<Item = &Live> {
+        self.live.iter().chain(self.parked.values())
+    }
+
     /// A file action is bound to the file and the lifetime of the named loop.
     pub(crate) fn revision_token(&self, digest: &str) -> String {
         if self.last_removal == 0 {
@@ -331,6 +420,26 @@ impl LoopState {
     /// Fold `event`, the record's `version`th.
     pub fn apply(&mut self, version: u64, event: &RecordEvent) {
         self.fold(version, event);
+        if !self.batches.is_empty()
+            && matches!(
+                event,
+                RecordEvent::Resumed { .. }
+                    | RecordEvent::Paused { .. }
+                    | RecordEvent::Started { .. }
+            )
+        {
+            self.show_batch();
+        }
+        // One decision never clears another. A start cannot authorize a
+        // replay of a batch that changed something before failing.
+        if matches!(
+            event,
+            RecordEvent::Started { .. } | RecordEvent::Paused { .. } | RecordEvent::Resumed { .. }
+        ) && !matches!(self.status, Status::Stopped { .. })
+            && let Some(why) = self.decision().and_then(|batch| batch.pause.clone())
+        {
+            self.status = Status::Paused { why, asks: None };
+        }
         if self.failures == 0 && self.couldnts == 0 && self.outages == 0 {
             self.troubled_since = None;
         }
@@ -388,6 +497,7 @@ impl LoopState {
                 if self.invalid_file {
                     self.invalid_file = false;
                     self.couldnt = None;
+                    self.admission_at = None;
                 }
                 let widens = self.widens(bytes);
                 self.revisions
@@ -437,8 +547,10 @@ impl LoopState {
                 self.pending = None;
                 self.failures = 0;
                 self.outages = 0;
+                self.outage = None;
                 self.retry_at = None;
                 self.couldnt = None;
+                self.admission_at = None;
                 self.couldnts = 0;
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
@@ -463,17 +575,39 @@ impl LoopState {
                 self.setup.clear();
                 self.connections.clear();
             }
-            RecordEvent::Resumed { .. } => {
+            RecordEvent::Resumed { by, .. } => {
+                if by.is_person()
+                    && matches!(self.status, Status::Paused { asks: None, .. })
+                    && let Some(batch) = self
+                        .batches
+                        .values_mut()
+                        .find(|batch| batch.pause.is_some())
+                {
+                    batch.pause = None;
+                    batch.failures = 0;
+                    batch.outages = 0;
+                    batch.retry_at = None;
+                }
                 self.status = Status::Running;
                 self.failures = 0;
                 self.outages = 0;
+                self.outage = None;
                 self.retry_at = None;
                 self.couldnt = None;
+                self.admission_at = None;
                 self.couldnts = 0;
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
             }
-            RecordEvent::Paused { why, asks, .. } => {
+            RecordEvent::Paused { why, asks, run, .. } => {
+                if let Some(run) = run
+                    && let Some(batch) = self
+                        .batches
+                        .values_mut()
+                        .find(|batch| batch.wake.run == *run)
+                {
+                    batch.pause = Some(why.clone());
+                }
                 self.status = Status::Paused {
                     why: why.clone(),
                     asks: asks.clone(),
@@ -488,6 +622,13 @@ impl LoopState {
                 day,
                 at,
             } => {
+                // Only a successfully admitted conversation message can
+                // claim the next batch while the previous one is open.
+                if let Some(previous) = self.live.take() {
+                    self.position = self.position.max(previous.through);
+                    self.parked.insert(previous.run.clone(), previous);
+                    self.retry_through = None;
+                }
                 self.live = Some(Live {
                     run: run.clone(),
                     from: *from,
@@ -496,6 +637,7 @@ impl LoopState {
                     at: at.clone(),
                 });
                 self.couldnt = None;
+                self.admission_at = None;
                 self.couldnts = 0;
                 self.retry_at = None;
                 self.reserve(run, day, *reserved_micro_usd);
@@ -557,32 +699,80 @@ impl LoopState {
                 if let Some(reservation) = self.reservations.remove(run) {
                     *self.spent.entry(reservation.day).or_default() += spent_micro_usd;
                 }
-                // A check's end is its `checked`, which follows: it's none of
-                // the loop's own runs, which the loop's last run and counts
-                // are of.
+                // Superseded checks settle without a verdict. Neither kind
+                // of check counts towards the loop's own wakes.
                 if self
                     .goal
                     .checking
-                    .as_ref()
-                    .is_some_and(|checking| checking.run == *run)
+                    .take_if(|checking| checking.run == *run)
+                    .is_some()
                 {
                     return;
                 }
                 self.people.retain(|_, person| person.run != *run);
-                if let Some(live) = self.live.take_if(|live| live.run == *run) {
+                let concurrent = !self.parked.is_empty() || !self.batches.is_empty();
+                let wake = self
+                    .parked
+                    .remove(run)
+                    .or_else(|| self.live.take_if(|live| live.run == *run));
+                if concurrent && let Some(wake) = wake.as_ref() {
+                    // Assignment may already have passed this wake. Keep the
+                    // exact gap until this batch moves or the person skips it.
+                    self.position = self.position.max(wake.through);
+                    let prior = self.batches.remove(&wake.from);
+                    if through.is_none() && !ending.moves() {
+                        let failures = if matches!(ending, Ending::Failed { .. }) {
+                            prior.as_ref().map_or(1, |batch| batch.failures + 1)
+                        } else {
+                            0
+                        };
+                        let outages = if matches!(ending, Ending::Unavailable { .. }) {
+                            prior.as_ref().map_or(1, |batch| batch.outages + 1)
+                        } else {
+                            0
+                        };
+                        let pause = match ending {
+                            Ending::Refused { reason, .. } => Some(reason.clone()),
+                            Ending::FailedAfterChange { .. } => {
+                                Some("a run failed after a change: retry or skip it".to_owned())
+                            }
+                            _ => None,
+                        };
+                        self.batches.insert(
+                            wake.from,
+                            FailedBatch {
+                                wake: wake.clone(),
+                                pause,
+                                failures,
+                                outages,
+                                last: Last {
+                                    run: run.clone(),
+                                    ending: ending.clone(),
+                                    at: at.clone(),
+                                },
+                                retry_at: retry_at.as_deref().and_then(instant),
+                            },
+                        );
+                        self.troubled_since.get_or_insert_with(|| at.clone());
+                    }
+                    self.show_batch();
+                } else if let Some(live) = wake {
                     // The loop moves past what its settlement says it moved
                     // past: an ending that moves, or a failure the person's no
                     // came before, which its retry would only ask again.
                     if let Some(through) = through {
                         self.position = self.position.max(*through);
                     }
+                    if !matches!(ending, Ending::Unavailable { .. }) {
+                        self.outage = None;
+                        self.outages = 0;
+                    }
                     if ending.moves() {
                         self.failures = 0;
-                        self.outages = 0;
                         self.retry_at = None;
                         self.retry_through = None;
                     } else {
-                        self.retry_through = Some(live.through);
+                        self.retry_through = through.is_none().then_some(live.through);
                         match ending {
                             Ending::Failed { .. } => {
                                 self.failures += 1;
@@ -592,6 +782,11 @@ impl LoopState {
                             }
                             Ending::Unavailable { why, .. } => {
                                 self.outages += 1;
+                                self.outage = Some(Last {
+                                    run: run.clone(),
+                                    ending: ending.clone(),
+                                    at: at.clone(),
+                                });
                                 self.troubled_since.get_or_insert_with(|| at.clone());
                                 self.couldnt =
                                     Some(why.clone().unwrap_or_else(|| {
@@ -722,6 +917,16 @@ impl LoopState {
                 }
             }
             RecordEvent::Skipped { through, .. } => {
+                if let Some(from) = self
+                    .decision()
+                    .filter(|batch| batch.wake.through == *through)
+                    .map(|batch| batch.wake.from)
+                {
+                    self.batches.remove(&from);
+                    // The paired Resumed must not retry a different batch.
+                    self.status = Status::Running;
+                }
+                self.admission_at = None;
                 self.position = self.position.max(*through);
                 self.retry_through = None;
                 self.failures = 0;
@@ -760,7 +965,7 @@ impl LoopState {
                 self.couldnt = Some(why.clone());
                 self.couldnts += 1;
                 self.troubled_since.get_or_insert_with(|| at.clone());
-                self.retry_at = instant(retry_at);
+                self.admission_at = instant(retry_at);
             }
             RecordEvent::Written { target, .. } => {
                 self.unwritten.retain(|writes| writes.target != *target);
@@ -778,7 +983,6 @@ impl LoopState {
                 told,
                 at,
             } => {
-                self.goal.checking.take_if(|checking| checking.run == *run);
                 // A goal edited since the last check is judged afresh.
                 let file = self.file_of(revision);
                 let goal = file.as_ref().and_then(|file| file.goal.as_ref());
@@ -904,7 +1108,7 @@ impl LoopState {
 
     /// Revision `revision` of the loop's file, when the record holds it and
     /// it validates.
-    fn file_of(&self, revision: &str) -> Option<crate::file::LoopFile> {
+    pub(crate) fn file_of(&self, revision: &str) -> Option<crate::file::LoopFile> {
         let (bytes, _) = self.revisions.get(revision)?;
         crate::file::LoopFile::parse(bytes.as_bytes()).ok()
     }

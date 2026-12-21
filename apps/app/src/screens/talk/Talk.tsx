@@ -15,7 +15,7 @@ import { uri, type LoopView, type RunView } from "../../runx/views.js";
 import { SetupConnections } from "../../forms/SetupConnections.js";
 import { Composer } from "./Composer.js";
 import { useFollow } from "./follow.js";
-import { Thread } from "./Thread.js";
+import { answeringRun, Thread } from "./Thread.js";
 
 export function Talk() {
   const { ui, now, moves } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries();
@@ -33,7 +33,7 @@ export function Talk() {
   const { data: ran } = useView<RunView>(run ? uri.run(workspace, run) : null);
   const about = here.find((loop) => loop.name === (ui.talk.about.value ?? ran?.wake?.loop))?.name;
   const entries: Entry[] = [...here.map((loop): Entry => ({ label: `@${loop.name}`, tool: `about ${loop.name}`, hint: "say it about this loop", go: () => { ui.talk.about.value = loop.name; } })), ...commands];
-  const answering = [...messages].reverse().find((message) => message.answer?.as === "answering")?.answer?.run;
+  const answering = answeringRun(messages, doc?.conversation.live?.run);
   const sending = ui.talk.sending.value?.workspace === workspace ? ui.talk.sending.value : null;
   // A subscription can deliver the saved message before the command's reads finish.
   // Keep showing updates to existing turns, then reveal new turns as the sending row goes away.

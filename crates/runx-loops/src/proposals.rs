@@ -422,8 +422,7 @@ impl Loops {
         for name in self.names_now()? {
             let state = self.state_now(&name)?;
             let revision = state
-                .live
-                .iter()
+                .open_wakes()
                 .filter(|live| live.run == run)
                 .map(|live| live.revision.clone())
                 .chain(

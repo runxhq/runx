@@ -11,10 +11,10 @@ use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
     Changed, DayTally, Decided, DecidedWhat, FailingLoop, LoopProposal, LoopStateName, NextWake,
     Overdue, RunAfter, RunCall, RunRound, RunStep, ScheduleLane, StrandedRun, Through, TodayView,
-    TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun, WaitsOn,
+    TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun,
 };
 use runx_contracts::{RunCallOutcome, RunOutcome, RunState, WaitedRequest};
-use runx_runtime::run_record::{RunFilter, glance, list_runs, run_standing, run_view};
+use runx_runtime::run_record::{RunFilter, RunWaits, glance, list_runs, run_standing, run_view};
 
 use crate::pass::stamp;
 use crate::records::Ending;
@@ -62,9 +62,9 @@ pub fn today_part(
         let name = LoopName::new(summary.name.as_str())?;
         let state = loops.state(read, &name)?;
         let loop_name = summary.name.clone();
-        if let Some(live) = &summary.live {
-            runs_of.insert(live.run.to_string(), loop_name.to_string());
-            if live.waits_on == WaitsOn::Nothing {
+        for wake in state.open_wakes() {
+            runs_of.insert(wake.run.clone(), loop_name.to_string());
+            if loops.waiting(read, &wake.run)? == RunWaits::Driving {
                 running += 1;
             }
         }
@@ -112,8 +112,7 @@ pub fn today_part(
                 paused: summary.state == LoopStateName::Paused,
             });
         }
-        if state.outages > 0
-            && let Some(last) = state.last()
+        if let Some(last) = &state.outage
             && let Ending::Unavailable { why, model, .. } = &last.ending
         {
             outages.push(Outage {
@@ -169,32 +168,52 @@ pub fn today_part(
         // A reply is read in the conversation's thread: Today says in a line
         // what it answered, in the person's own words, never the reply again.
         if loops.conversation() == Some(&name) {
-            let history = loops.history(read, &name)?;
-            let said = history
-                .messages
-                .iter()
-                .filter_map(|message| match &message.event {
-                    crate::records::InboxEvent::Message { text, .. } => {
-                        Some((message.version, text))
+            // A reply can arrive days after the original message has left
+            // history. Find the reply by settlement, then read its own batch.
+            let history =
+                loops.history_since(read, &name, &stamp(seen_through.unwrap_or(day.from)))?;
+            for wake in &history.runs {
+                let Some((at, _)) = history
+                    .told
+                    .get(&wake.run)
+                    .and_then(|told| told.reply.as_ref())
+                else {
+                    continue;
+                };
+                let Some((from, through)) = wake.batch.filter(|_| unseen(at)) else {
+                    continue;
+                };
+                let text = history.messages.iter().find_map(|msg| match &msg.event {
+                    crate::records::InboxEvent::Message { text, .. } if msg.version == from => {
+                        Some(text.clone())
                     }
                     _ => None,
-                })
-                .collect::<BTreeMap<_, _>>();
-            let mut replied = BTreeSet::new();
-            for (version, answer) in crate::conversation::answers_in(&name, &history) {
-                if let runx_contracts::views::MessageAnswer::Replied { run, at, .. } = answer
-                    && unseen(at.as_str())
-                    && let Some(text) = said.get(&version)
-                    && replied.insert(run.clone())
-                {
+                });
+                let text = match text {
+                    Some(text) => Some(text),
+                    None => loops
+                        .inbox_after(
+                            read,
+                            &name,
+                            from - 1,
+                            u32::try_from(through - from + 1).unwrap_or(u32::MAX),
+                            u64::MAX,
+                        )?
+                        .into_iter()
+                        .find_map(|(_, event)| match event {
+                            crate::records::InboxEvent::Message { text, .. } => Some(text),
+                            _ => None,
+                        }),
+                };
+                if let Some(text) = text {
                     changed.push(Changed {
                         workspace: workspace.into(),
                         loop_name: loop_name.clone(),
-                        run: Some(run),
-                        at,
+                        run: Some(wake.run.clone().into()),
+                        at: at.clone().into(),
                         text: format!(
                             "Replied to “{}”",
-                            runx_runtime::run_record::first_line(text).unwrap_or_default()
+                            runx_runtime::run_record::first_line(&text).unwrap_or_default()
                         ),
                     });
                 }

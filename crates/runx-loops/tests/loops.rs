@@ -4398,3 +4398,218 @@ fn a_day_read_again_with_nothing_moved_reads_the_same_however_long_its_history()
     );
     Ok(())
 }
+/// A request to a person belongs to its run. A new message isn't its
+/// answer. Each run can settle later, including across host restarts.
+#[test]
+fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
+    for (name, metered) in [("runx", false), ("another", false), ("runx", true)] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write_quiet_and_talker(root)?;
+        let profile = root.join("skills/talker/run.yaml");
+        let original = std::fs::read_to_string(&profile)?;
+        std::fs::write(&profile,original.replace("      - id: converse", "      - id: confirm\n        ask: {gate: reply.confirm, reason: Reply now?}\n      - id: converse"))?;
+        let policy = if metered {
+            "policy: {spend: {per_day_usd: 1}}\n"
+        } else {
+            ""
+        };
+        write_loop(
+            root,
+            name,
+            &format!(
+                "calls: ./skills/talker#converse\nbrief: Answer the person.\nmemory: {{read: [personal], keep: [said]}}\n{policy}"
+            ),
+        )?;
+        let conversation = LoopName::new(name)?;
+        let now = runx_loops::now();
+        let reopen = || -> TestResult<Loops> {
+            let mut local = env(root);
+            local.insert("RUNX_MAX_HISTORY_KEPT".to_owned(), "1".to_owned());
+            Ok(Loops::open(local, root, orchestrator()?)?
+                .conversing(LoopName::new("runx")?)
+                .identified("ws".to_owned()))
+        };
+        let loops = reopen()?;
+        loops.start(&conversation, &kam(), now)?;
+        loops.message(&conversation, &kam(), "first")?;
+        let pass = loops.pass(&conversation, now)?;
+        assert_eq!(pass.waiting, Some(RunWaits::Person), "{pass:?}");
+        let first = pass.woke.ok_or("missing first run")?;
+        assert!(loops.pass(&conversation, now)?.woke.is_none());
+        loops.message(&conversation, &kam(), "second")?;
+        drop(loops);
+        let loops = reopen()?;
+        let second = loops.pass(&conversation, now)?;
+        if name != "runx" {
+            assert!(second.woke.is_none());
+            continue;
+        }
+        if metered {
+            let state = loops.state_now(&conversation)?;
+            assert_eq!(state.reservations[&first].micro_usd, 1_000_000);
+            assert!(second.woke.is_none());
+            let next = loops.pass(&conversation, now + Duration::days(1))?;
+            assert!(next.woke.is_some(), "{next:?}");
+            continue;
+        }
+        let second = second
+            .woke
+            .ok_or("second message was blocked by a decision")?;
+        assert_ne!(first, second);
+        drop(loops);
+        let loops = reopen()?;
+        let view = loop_view(&loops, "ws", &conversation, &off(), now)?;
+        assert_eq!(view.summary.waiting, 2);
+        assert!(view.summary.open.is_empty());
+        assert_eq!(view.answered_through, 0);
+        assert!(loops.loop_of(&first)?.is_some());
+        let range = Range {
+            from: now - Duration::minutes(1),
+            until: now + Duration::minutes(1),
+        };
+        let messages = messages_of(&loops, name, range)?;
+        assert_eq!(messages[0]["answer"]["run"], first);
+        assert_eq!(messages[1]["answer"]["run"], second);
+        drop(loops);
+        for run in [&second, &first] {
+            let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
+                &env(root),
+                root,
+            ))?
+            .read(|read| runx_runtime::run_record::read_run(read, &env(root), root, run, None))?;
+            let asked = &read.waiting[0];
+            let approval = runx_contracts::BoundApproval {
+                request_digest: asked.request_digest.clone(),
+                approved: Some(true),
+                reason: Some("fixture reply".into()),
+                choice: None,
+                revise: None,
+                changes: None,
+                value: None,
+            };
+            orchestrator()?.deliver(&runx_runtime::orchestrator::ResumeRequest {
+                run_id: run.clone(),
+                answers: runx_runtime::orchestrator::Answers {
+                    document: runx_contracts::ResumeDocument {
+                        approvals: BTreeMap::from([(asked.address.to_string(), approval)]),
+                        ..Default::default()
+                    },
+                    by: runx_contracts::Answerers {
+                        person: Some(kam()),
+                        agent: runx_contracts::Actor::agent_at_terminal(),
+                    },
+                },
+                receipt_dir: None,
+                env: env(root),
+                cwd: root.to_path_buf(),
+                drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+                package_digest: None,
+                closure_digest: None,
+            })?;
+            if run == &first {
+                // The admitted package is sufficient after a restart.
+                std::fs::rename(&profile, root.join("old-skill.yaml"))?;
+            }
+            let loops = reopen()?;
+            assert!(runx_loops::ready_standalone_runs(&loops, |_| false, |_, _| {})?.is_empty());
+            let pass = loops.pass(&conversation, now)?;
+            assert!(pass.woke.is_none(), "{pass:?}");
+            assert_eq!(pass.settled.len(), 1, "{pass:?}");
+            assert_eq!(pass.settled[0].0, *run);
+            let view = loop_view(&loops, "ws", &conversation, &off(), now)?;
+            assert_eq!(view.answered_through, if run == &second { 0 } else { 2 });
+            if run == &second {
+                assert_eq!(
+                    loops.moment(|r| loops.waiting(r, &first))?,
+                    RunWaits::Person
+                );
+                let today = today_part(&loops, "ws", &off(), range, None, now)?;
+                assert!(
+                    today
+                        .changed
+                        .iter()
+                        .any(|item| item.text.contains("second")),
+                    "{:?}",
+                    today.changed
+                );
+                assert_eq!(
+                    messages_of(&loops, name, range)?[1]["answer"]["text"],
+                    "you said: second"
+                );
+            }
+        }
+        let loops = reopen()?;
+        let state = loops.state_now(&conversation)?;
+        let today = today_part(&loops, "ws", &off(), range, None, now)?;
+        for word in ["first", "second"] {
+            assert!(
+                today.changed.iter().any(|item| item.text.contains(word)),
+                "{:?}",
+                today.changed
+            );
+        }
+        assert!(state.reservations.is_empty());
+        assert_eq!(state.position, 2);
+        assert!(loops.pass(&conversation, now)?.woke.is_none());
+        assert_eq!(
+            messages_of(&loops, name, range)?[0]["answer"]["text"],
+            "you said: first"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResult {
+    for superseded in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write_counter(root, "none")?;
+        let file = counter_loop("", "stop").replace("target: 3", "target: 0");
+        write_loop(root, "acme", &file)?;
+        let acme = LoopName::new("acme")?;
+        let now = runx_loops::now();
+        let script = root.join("skills/counter/counter.mjs");
+        let source = std::fs::read_to_string(&script)?;
+        std::fs::write(
+            &script,
+            source.replace(
+                "const count = await seen(ctx, label);",
+                "await ctx.wait({ until: ctx.now() });\n  const count = await seen(ctx, label);",
+            ),
+        )?;
+        let loops = open(root)?;
+        loops.start(&acme, &kam(), now)?;
+        assert!(loops.check_now(&acme, &kam(), now)?.is_none());
+        let check = loops.state_now(&acme)?.goal.checking.ok_or("no check")?;
+        drop(loops);
+
+        let loops = open(root)?;
+        if superseded {
+            write_loop(root, "acme", &counter_loop("", "go_on"))?;
+            loops.start(&acme, &kam(), now)?;
+        } else {
+            std::fs::rename(root.join("skills/counter"), root.join("removed"))?;
+        }
+        let pass = loops.pass(&acme, runx_loops::now())?;
+        let state = loops.state_now(&acme)?;
+        assert!(state.goal.checking.is_none(), "{pass:?}");
+        assert!(!state.reservations.contains_key(&check.run));
+        assert_eq!(
+            pass.settled
+                .iter()
+                .filter(|(run, _)| run == &check.run)
+                .count(),
+            1
+        );
+        if superseded {
+            assert_eq!(state.status, Status::Running);
+            assert!(state.goal.last.is_none());
+        } else {
+            assert_eq!(state.goal.last.as_ref().map(LastCheck::answer), Some("met"));
+            assert!(matches!(state.status, Status::Stopped { .. }));
+        }
+    }
+    Ok(())
+}

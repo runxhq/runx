@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { LoopMessage } from "../../runx/views.js";
 import type { WaitingRun } from "../../runx/views.js";
-import { exchanges, heldTurn } from "./Thread.js";
+import { answeringRun, exchanges, heldTurn } from "./Thread.js";
 
 const said = (at: string, text: string, run?: string): LoopMessage => ({ at, text, by: { kind: "person", id: "person_1" }, ...(run ? { answer: { as: "replied", run, text: "ok", at } } : {}) }) as LoopMessage;
 
@@ -25,4 +25,14 @@ describe("heldTurn", () => {
     for (const rows of [undefined, [], waiting(), waiting("approval"), waiting("turn", "input")])
       expect(heldTurn(rows, "w", "r")).toBe(false);
   });
+});
+
+it("Stop targets only the current reply and leaves earlier requests open", () => {
+  const waiting = (run: string) => ({ ...said("2026-11-22T10:00:00Z", run), answer: { as: "answering", run, loop: "runx" } }) as LoopMessage;
+  const messages = [waiting("earlier"), waiting("newer")];
+  expect(answeringRun(messages, "newer")).toBe("newer");
+  expect(answeringRun(messages.toReversed(), "newer")).toBe("newer");
+  expect(answeringRun(messages, undefined)).toBeUndefined();
+  expect(answeringRun(messages, "another")).toBeUndefined();
+  expect(answeringRun([said("2026-11-22T10:02:00Z", "ok", "done")], "done")).toBeUndefined();
 });

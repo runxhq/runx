@@ -289,6 +289,18 @@ impl Loops {
     /// Returns why `loops/` or a record couldn't be read.
     pub fn names(&self, read: &Read<'_>) -> Result<Vec<LoopName>, LoopError> {
         let mut names = written_names(&self.cwd)?;
+        for name in self.recorded_names(read)? {
+            if !names.contains(&name) && !self.state(read, &name)?.removed {
+                names.insert(name);
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+
+    // An explicitly removed loop leaves the listing, but its admitted
+    // runs still belong to its record and cannot become standalone work.
+    fn recorded_names(&self, read: &Read<'_>) -> Result<Vec<LoopName>, LoopError> {
+        let mut names = Vec::new();
         let mut after: Option<String> = None;
         loop {
             let keys = self
@@ -299,19 +311,15 @@ impl Loops {
             };
             after = Some(last.clone());
             for key in &keys {
-                // A loop whose file has gone still lists, its trouble shown,
-                // unless the person removed it.
                 if let Some(name) = key
                     .strip_suffix("/record")
                     .and_then(|name| LoopName::new(name).ok())
-                    && !names.contains(&name)
-                    && !self.state(read, &name)?.removed
                 {
-                    names.insert(name);
+                    names.push(name);
                 }
             }
         }
-        Ok(names.into_iter().collect())
+        Ok(names)
     }
 
     /// The store the loops are kept in, by its key, and its position where

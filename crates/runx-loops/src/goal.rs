@@ -33,14 +33,6 @@ const VERDICT: &str = "verdict";
 /// The output a check reads the verdict's criteria set from.
 const CRITERIA: &str = "criteria";
 
-/// A goal's evaluator as a check starts it.
-pub(crate) struct Evaluator {
-    bound: Bound,
-    /// Whether it returns its criteria set as a packet, held in its
-    /// envelope: which outputs are packets is declared, never guessed.
-    criteria_packet: bool,
-}
-
 /// How a check that ended came out: its verdict and what the one rule
 /// decided, or why it couldn't check.
 type Outcome = Result<(Verdict, VerdictAnswer), String>;
@@ -58,7 +50,7 @@ impl Loops {
     /// `verdict`, a `runx.verdict.v1`, with the criteria set it answers as
     /// `criteria`; and the goal's `revise`, when it names one, an action on
     /// the loop. Why not, otherwise: the loop isn't ready until it can.
-    pub(crate) fn evaluator(&self, file: &LoopFile, goal: &Goal) -> Result<Evaluator, String> {
+    pub(crate) fn evaluator(&self, file: &LoopFile, goal: &Goal) -> Result<Bound, String> {
         let named = goal.evaluator.to_string();
         let refuse = |why: String| format!("its goal's evaluator {named}: {why}");
         let bound = self.bind(&goal.evaluator).map_err(refuse)?;
@@ -162,10 +154,7 @@ impl Loops {
             self.revise_ready(file, revise)
                 .map_err(|why| format!("its goal's revise {}#{revise}: {why}", file.calls.skill))?;
         }
-        Ok(Evaluator {
-            bound,
-            criteria_packet,
-        })
+        Ok(bound)
     }
 
     /// Whether the goal's `revise`, a method of the loop's skill, can start
@@ -370,12 +359,19 @@ impl Loops {
         state: &mut LoopState,
         file: &LoopFile,
         goal: &Goal,
-        evaluator: &Evaluator,
+        evaluator: &Bound,
         by: &Actor,
         now: DateTime<Utc>,
         passed: &mut Passed,
     ) -> Result<bool, LoopError> {
+        let expected = state.active_token();
         let (started, _) = self.decide(name, state, |state| {
+            if expected.is_none()
+                || state.active_token() != expected
+                || (!by.is_person() && Self::check_due(state, file).is_none_or(|due| due > now))
+            {
+                return Ok(Decision::answer(false));
+            }
             // None starts while one is under way, or on a loop running no
             // revision; and runx's own starts none on a loop stopped or
             // paused meanwhile, as a person's may.
@@ -398,8 +394,8 @@ impl Loops {
             // authority alone. Either way it changes nothing, and, where the
             // loop's day limit meters its runs, it's held to what's left of
             // the day as they are.
-            let owner = (goal.evaluator.skill == file.calls.skill)
-                .then_some(evaluator.bound.owner.as_str());
+            let owner =
+                (goal.evaluator.skill == file.calls.skill).then_some(evaluator.owner.as_str());
             let reserved = file
                 .policy
                 .spend
@@ -446,7 +442,7 @@ impl Loops {
                 (subject.reference.as_str(), subject.revision.as_str()),
             ));
             let request = self.request(
-                &evaluator.bound,
+                &evaluator.skill_path,
                 &run,
                 &inputs,
                 current_context,
@@ -522,29 +518,21 @@ impl Loops {
                 "loop {name}'s check names a revision with no goal"
             )));
         };
-        let evaluator = self.evaluator(&file, &goal);
         let mut judged = self.judge(&checking.run)?;
         let mut ended = now;
-        if let (Judged::Open(waiting), Ok(evaluator)) = (&judged, &evaluator)
+        if let Judged::Open(waiting) = &judged
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&checking.run, &evaluator.bound, waiting)?;
+            self.drive_on(&checking.run, waiting)?;
             ended += chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
             judged = self.judge(&checking.run)?;
         }
         // A check never waits on anyone, and one that can't be taken on
         // would hold every check after it: either is closed where it stands,
         // and couldn't check, saying why.
-        let stuck = match (&judged, &evaluator) {
-            (Judged::Open(RunWaits::Person | RunWaits::Stranded), _) => {
-                Some("it waited on a person, and a check runs with nobody watching".to_owned())
-            }
-            (Judged::Open(waiting), Err(why)) if self.drives_on(waiting, now) => {
-                Some(format!("it couldn't be taken on: {why}"))
-            }
-            _ => None,
-        };
+        let stuck = matches!(judged, Judged::Open(RunWaits::Person | RunWaits::Stranded))
+            .then(|| "it waited on a person, and a check runs with nobody watching".to_owned());
         if stuck.is_some() {
             self.close_check(&checking.run)?;
             judged = self.judge(&checking.run)?;
@@ -558,13 +546,10 @@ impl Loops {
             }
             Judged::Ended { ending, spent, .. } => (ending, spent),
         };
-        let outcome: Outcome = match (&ending, &evaluator) {
-            (_, _) if stuck.is_some() => Err(stuck.clone().unwrap_or_default()),
-            (_, Err(why)) => Err(why.clone()),
-            (Ending::Answered { .. }, Ok(evaluator)) => {
-                self.decide_verdict(&checking.run, evaluator, state, &checking)
-            }
-            (ending, Ok(_)) => Err(format!("its evaluator's run {}", ended_why(ending))),
+        let outcome: Outcome = match (&ending, stuck) {
+            (_, Some(why)) => Err(why),
+            (Ending::Answered { .. }, None) => self.decide_verdict(state, &checking),
+            (ending, None) => Err(format!("its evaluator's run {}", ended_why(ending))),
         };
         let at = stamp(ended);
         let settled = self
@@ -577,6 +562,22 @@ impl Loops {
                     .is_none_or(|now| now.run != checking.run)
                 {
                     return Ok(Decision::answer(false));
+                }
+                let settlement = RecordEvent::Settled {
+                    run: checking.run.clone(),
+                    ending: ending.clone(),
+                    through: None,
+                    changed: false,
+                    spent_micro_usd: spent,
+                    retry_at: None,
+                    at: at.clone(),
+                };
+                // Accounting belongs to this run. Its decision belongs only
+                // to the revision that commissioned the check.
+                if state.active.as_ref() != Some(&checking.revision)
+                    || state.active_token().is_none()
+                {
+                    return Ok(Decision::commit(vec![settlement], true));
                 }
                 let (verdict, decided, couldnt) = match outcome.clone() {
                     Ok((verdict, decided)) => (Some(verdict), Some(decided), None),
@@ -619,18 +620,7 @@ impl Loops {
                     told,
                     at: at.clone(),
                 };
-                let mut record = vec![
-                    RecordEvent::Settled {
-                        run: checking.run.clone(),
-                        ending: ending.clone(),
-                        through: None,
-                        changed: false,
-                        spent_micro_usd: spent,
-                        retry_at: None,
-                        at: at.clone(),
-                    },
-                    checked.clone(),
-                ];
+                let mut record = vec![settlement, checked.clone()];
                 let mut after = state.clone();
                 after.apply(state.version + 1, &record[0]);
                 after.apply(state.version + 1, &checked);
@@ -683,13 +673,15 @@ impl Loops {
     /// The verdict check run `run` returned, decided by the one rule against
     /// the subject it was given and the criteria set its revision answers:
     /// the one its first check fixed, else this one's.
-    fn decide_verdict(
-        &self,
-        run: &str,
-        evaluator: &Evaluator,
-        state: &LoopState,
-        checking: &crate::state::Checking,
-    ) -> Outcome {
+    fn decide_verdict(&self, state: &LoopState, checking: &crate::state::Checking) -> Outcome {
+        let run = &checking.run;
+        let method = runx_runtime::skill_front::admitted_method(&self.env, &self.cwd, run)
+            .map_err(|error| error.to_string())?;
+        let criteria_packet = method.workflow.steps.iter().any(|step| {
+            step.artifacts
+                .as_ref()
+                .is_some_and(|artifacts| artifacts.packets.contains_key(CRITERIA))
+        });
         let read = |output: &str, packet: bool| -> Result<Value, String> {
             let value = self
                 .last_output(run, output)
@@ -704,8 +696,8 @@ impl Loops {
         let verdict: Verdict = serde_json::from_value(read(VERDICT, true)?).map_err(|error| {
             format!("its evaluator's verdict isn't a {VERDICT_SCHEMA}: {error}")
         })?;
-        let criteria: Criteria = serde_json::from_value(read(CRITERIA, evaluator.criteria_packet)?)
-            .map_err(|error| {
+        let criteria: Criteria =
+            serde_json::from_value(read(CRITERIA, criteria_packet)?).map_err(|error| {
                 format!("its evaluator's criteria aren't a runx.criteria.v1 set: {error}")
             })?;
         let fixed = state
@@ -751,6 +743,9 @@ impl Loops {
         if state.people.contains_key(method) {
             return Ok(());
         }
+        let Some(revision) = state.active_token() else {
+            return Ok(());
+        };
         let failures = state
             .goal
             .last
@@ -793,12 +788,7 @@ impl Loops {
                     &Actor::Runx,
                     now,
                     Driven::ByItsHost,
-                    (
-                        told,
-                        Some(GoalRun::Revise {
-                            window: owed.window.clone(),
-                        }),
-                    ),
+                    (told, Some((&revision, &owed))),
                 )
             });
         match started {
@@ -813,11 +803,8 @@ impl Loops {
                 let why = error.to_string();
                 self.decide(name, state, |state| {
                     // Owed once: one another writer settled is owed no longer.
-                    if state
-                        .goal
-                        .revise_owed
-                        .as_ref()
-                        .is_none_or(|now| now.run != owed.run)
+                    if state.active_token().as_ref() != Some(&revision)
+                        || state.goal.revise_owed.as_ref() != Some(&owed)
                     {
                         return Ok(Decision::answer(()));
                     }

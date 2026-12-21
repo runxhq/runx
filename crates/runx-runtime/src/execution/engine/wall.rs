@@ -483,14 +483,14 @@ impl<A> Wall<'_, A> {
         if let Some(scope) = self.scopes.get(&directory) {
             return Ok(Arc::clone(scope));
         }
-        let scope = Arc::new(
-            ConnectorScope::in_project(&directory, &paths).map_err(|error| {
-                RuntimeError::effect_state(
-                    "reading the connectors a step reaches",
-                    error.to_string(),
-                )
-            })?,
-        );
+        let scoped = if loaded {
+            ConnectorScope::in_project(&directory, &paths)
+        } else {
+            ConnectorScope::for_workflow(&directory, &paths, None)
+        };
+        let scope = Arc::new(scoped.map_err(|error| {
+            RuntimeError::effect_state("reading the connectors a step reaches", error.to_string())
+        })?);
         self.scopes.insert(directory, Arc::clone(&scope));
         Ok(scope)
     }
