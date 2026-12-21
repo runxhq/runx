@@ -34,6 +34,24 @@ const PENDING_MOST: usize = 128;
 const FRESH_FOR: i64 = 300;
 const FLOW_FOR: i64 = 300;
 const SESSION_FOR: i64 = 28_800;
+const BROWSER_FOR: i64 = 2 * SESSION_FOR + FLOW_FOR;
+
+fn new_browser() -> Result<String, Response> {
+    Ok(format!(
+        "{}_{}",
+        mint("oidc").map_err(|_| unavailable())?,
+        now() + BROWSER_FOR
+    ))
+}
+
+fn browser_expiry(value: &str) -> Option<i64> {
+    value
+        .rsplit_once('_')?
+        .1
+        .parse::<i64>()
+        .ok()
+        .filter(|until| *until > now())
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -71,8 +89,7 @@ impl BrowserPolicy {
                     &home.paths().home().join("browser-access.json"),
                     &configured.config.issuer,
                 )?;
-                let _saved: Option<BTreeMap<String, Login>> =
-                    read(&home.paths().home().join("browser-sessions.json"))?;
+                let _saved: Option<BTreeMap<String, Login>> = read(&SignIn::saved(home))?;
             }
             Ok(loaded)
         }))
@@ -91,12 +108,20 @@ impl BrowserPolicy {
         }
     }
 
+    pub(super) fn projection(
+        &self,
+        home: &WorkspaceEnv,
+        link: &super::Link,
+    ) -> Result<Option<SignIn>, String> {
+        SignIn::from_policy(home, link, self.0.clone()?)
+    }
+
     pub(super) fn serve(
         &self,
         home: &WorkspaceEnv,
         link: &super::Link,
     ) -> Result<Option<SignIn>, String> {
-        let result = SignIn::from_policy(home, link, self.0.clone()?)?;
+        let result = self.projection(home, link)?;
         if let Some(access) = &result {
             // Outstanding verification at process exit makes the old grants
             // unsuitable for restart. A read-only listing never admits them.
@@ -289,8 +314,8 @@ impl SignIn {
         std::env::var_os(SIGN_IN).is_some()
     }
 
-    pub fn forget(home: &WorkspaceEnv) -> Result<(), String> {
-        super::remove(&home.paths().home().join("browser-sessions.json"))
+    pub(super) fn saved(home: &WorkspaceEnv) -> PathBuf {
+        home.paths().home().join("browser-sessions.json")
     }
 
     #[expect(
@@ -376,7 +401,7 @@ impl SignIn {
         };
         let issuer = config.issuer.clone();
         let grants = home.paths().home().join("browser-access.json");
-        let saved = home.paths().home().join("browser-sessions.json");
+        let saved = Self::saved(home);
         let claim_bytes =
             |claim: Option<&Claim>| claim.map(|claim| [claim.key.clone(), claim.value.clone()]);
         let binding = runx_contracts::canonical_digest(&json!([
@@ -449,8 +474,12 @@ impl SignIn {
         Some((login, role))
     }
 
-    pub fn ticket(headers: &HeaderMap) -> Option<String> {
-        cookie(headers, LOGIN_COOKIE).map(|value| digest(&value))
+    pub fn ticket(&self, headers: &HeaderMap) -> Option<String> {
+        // A delayed response can replace the login cookie after logout. It
+        // cannot replace the browser generation that logout rotated.
+        let ticket = digest(&cookie(headers, LOGIN_COOKIE)?);
+        let binding = digest(&cookie(headers, PENDING_COOKIE)?);
+        (lock(&self.logins).get(&ticket)?.flow.as_ref() == Some(&binding)).then_some(ticket)
     }
 
     pub fn current_client(&self, ticket: &str) -> Option<Client> {
@@ -514,7 +543,9 @@ impl SignIn {
     ) -> ResponseResult {
         match (&method, uri.path()) {
             (&Method::GET, LOGIN) => {
-                let login = Self::ticket(&headers).and_then(|ticket| self.admission(&ticket));
+                let login = self
+                    .ticket(&headers)
+                    .and_then(|ticket| self.admission(&ticket));
                 let role = login.as_ref().map(|(_, role)| match role {
                     Role::Staff => "staff",
                     Role::Superadmin => "superadmin",
@@ -526,11 +557,15 @@ impl SignIn {
                     StatusCode::OK,
                     &json!({ "label": self.label, "role": role, "client": client, "home": home }),
                 );
-                if cookie(&headers, PENDING_COOKIE).is_none() {
-                    let browser = mint("oidc").map_err(|_| unavailable())?;
+                if role.is_none()
+                    && cookie(&headers, PENDING_COOKIE)
+                        .and_then(|value| browser_expiry(&value))
+                        .is_none_or(|expires| expires < now() + SESSION_FOR + FLOW_FOR)
+                {
+                    let browser = new_browser()?;
                     response.headers_mut().insert(
                         http::header::SET_COOKIE,
-                        cookie_value(PENDING_COOKIE, &browser, SESSION_FOR),
+                        cookie_value(PENDING_COOKIE, &browser, BROWSER_FOR),
                     );
                 }
                 Ok(response)
@@ -538,16 +573,18 @@ impl SignIn {
             (&Method::GET, "/link/sign-in/start") => {
                 let back = query(&uri, "return")
                     .map_or_else(|| "/app/".to_owned(), |hash| destination(&hash));
-                let Some(browser) = cookie(&headers, PENDING_COOKIE) else {
+                let Some(browser) =
+                    cookie(&headers, PENDING_COOKIE).filter(|v| browser_expiry(v).is_some())
+                else {
                     // An old tab can outlive the browser cookie. Return to the
                     // app to establish it before starting authorization.
                     return Ok(redirect(&back));
                 };
-                self.start(back, None, Self::ticket(&headers), Some(browser))
+                self.start(back, None, self.ticket(&headers), Some(browser))
                     .await
             }
             (&Method::GET, "/link/sign-in/admin/start") => {
-                let ticket = Self::ticket(&headers).ok_or_else(required)?;
+                let ticket = self.ticket(&headers).ok_or_else(required)?;
                 let (_, role) = self.admission(&ticket).ok_or_else(required)?;
                 if role != Role::Superadmin {
                     return Err(admin_required());
@@ -567,7 +604,7 @@ impl SignIn {
                     query(&uri, "code"),
                     query(&uri, "iss"),
                     cookie(&headers, PENDING_COOKIE),
-                    Self::ticket(&headers),
+                    self.ticket(&headers),
                 )
                 .await
             }
@@ -754,7 +791,9 @@ impl SignIn {
             flow: Some(key),
             issued: identity.issued,
             pending_verification: false,
-            expires: (at + SESSION_FOR).min(identity.expires),
+            expires: (at + SESSION_FOR)
+                .min(identity.expires)
+                .min(browser_expiry(&browser).unwrap_or(at)),
             authenticated: identity.authenticated,
             staff_claim: latest.staff,
             admin_claim: latest.admin,
@@ -825,7 +864,7 @@ impl SignIn {
         home: &str,
         runx: Option<String>,
     ) -> ResponseResult {
-        let ticket = Self::ticket(headers).ok_or_else(required)?;
+        let ticket = self.ticket(headers).ok_or_else(required)?;
         let (login, _) = self.admission(&ticket).ok_or_else(required)?;
         let runx = runx.ok_or_else(unavailable)?;
         let enrollment: Enrollment = serde_json::from_slice(body).map_err(|_| invalid_key())?;
@@ -880,7 +919,7 @@ impl SignIn {
     }
 
     fn logout(&self, headers: &HeaderMap) -> ResponseResult {
-        let ticket = Self::ticket(headers);
+        let ticket = self.ticket(headers);
         let pending = cookie(headers, PENDING_COOKIE).map(|value| digest(&value));
         let mut flows = lock(&self.flows);
         flows.retain(|key, flow| {
@@ -900,10 +939,10 @@ impl SignIn {
             .append(http::header::SET_COOKIE, cookie_value(LOGIN_COOKIE, "", 0));
         // The app offers the next sign-in without a page reload. Rotate the
         // browser generation now, after all its previous authority is gone.
-        let next = mint("oidc").map_err(|_| unavailable())?;
+        let next = new_browser()?;
         response.headers_mut().append(
             http::header::SET_COOKIE,
-            cookie_value(PENDING_COOKIE, &next, SESSION_FOR),
+            cookie_value(PENDING_COOKIE, &next, BROWSER_FOR),
         );
         Ok(response)
     }
@@ -920,7 +959,7 @@ impl SignIn {
         home: &str,
         key: Option<&seal::SigningKey>,
     ) -> ResponseResult {
-        let ticket = Self::ticket(headers).ok_or_else(required)?;
+        let ticket = self.ticket(headers).ok_or_else(required)?;
         let (login, role) = self.admission(&ticket).ok_or_else(required)?;
         if role != Role::Superadmin {
             return Err(admin_required());
@@ -1172,7 +1211,7 @@ mod tests {
             lock(&sign_in.logins).insert(
                 digest(&id),
                 Login {
-                    flow: None,
+                    flow: Some(digest("test_binding")),
                     issued: 0,
                     pending_verification: false,
                     binding: sign_in.binding.clone(),
@@ -1202,7 +1241,8 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert(
                 http::header::COOKIE,
-                format!("{LOGIN_COOKIE}=browser_{subject}").parse()?,
+                format!("{LOGIN_COOKIE}=browser_{subject}; {PENDING_COOKIE}=test_binding")
+                    .parse()?,
             );
             let response =
                 match sign_in.admin(&headers, Some(seal::encode(&[7; 32])), "home", Some(&key)) {
@@ -1521,13 +1561,14 @@ mod tests {
                 }
                 sign_in.provider.send = original;
             }
+            let browser = new_browser().map_err(|_| "browser")?;
             let back = if upgrade { ADMIN } else { "/app/#talk" };
             let start = sign_in
                 .start(
                     back.to_owned(),
                     upgrade.then(|| prior.clone()),
                     upgrade.then(|| prior.clone()),
-                    Some("browser".to_owned()),
+                    Some(browser.clone()),
                 )
                 .await
                 .map_err(|_| "start refused")?;
@@ -1545,7 +1586,7 @@ mod tests {
                     query(&authorization, "state"),
                     Some("test-code".to_owned()),
                     None,
-                    Some("browser".to_owned()),
+                    Some(browser.clone()),
                     previous,
                 )
                 .await
@@ -1562,6 +1603,21 @@ mod tests {
                     read(&sign_in.saved)?.ok_or("missing persisted login")?;
                 let admitted = &saved[&digest(&ticket)];
                 assert_eq!(admitted.subject, subject);
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    http::header::COOKIE,
+                    format!("{LOGIN_COOKIE}={ticket}; {PENDING_COOKIE}={browser}").parse()?,
+                );
+                assert!(sign_in.ticket(&headers).is_some());
+                // A competing initial probe set a different binding. Even a
+                // valid late callback cookie must be useless after rotation.
+                let other = new_browser().map_err(|_| "other")?;
+                headers.insert(
+                    http::header::COOKIE,
+                    format!("{LOGIN_COOKIE}={ticket}; {PENDING_COOKIE}={other}").parse()?,
+                );
+                assert!(sign_in.ticket(&headers).is_none());
+                assert!(admitted.expires <= browser_expiry(&browser).ok_or("expiry")?);
                 assert!(
                     admitted.expires >= issued + SESSION_FOR
                         && admitted.expires <= now() + SESSION_FOR

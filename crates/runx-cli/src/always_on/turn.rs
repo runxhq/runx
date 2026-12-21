@@ -294,6 +294,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     // store or its loops' files moved: what a turn serves, and what a
     // webhook's token is looked up in.
     let listings: Listings = Arc::default();
+    let policy = runx_runtime::link::BrowserPolicy::load(workspace);
     let port = serve_port(
         workspace,
         listener,
@@ -301,6 +302,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         &dir,
         Arc::new(watch.answerer()),
         Arc::clone(&listings),
+        policy.clone(),
     )?;
     // Whoever watches a view hears it moved as each run records what it does,
     // in any store this process writes, and as each driver here begins and
@@ -322,9 +324,9 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         let (told, moved, ringer) = (port.teller(), Arc::clone(&stores_moved), Arc::clone(&bell));
         watch.hear(move |heard| heard_from_os(heard, &told, &moved, &ringer));
     }
-    let policy = runx_runtime::link::BrowserPolicy::load(workspace);
     let fingerprint = policy.fingerprint();
     let serving = Serving {
+        draining: false,
         link_policy_error: fingerprint.as_ref().err().cloned(),
         link_policy: fingerprint.ok(),
         pid: std::process::id(),
@@ -490,6 +492,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             bell.1.notify_all();
         }
         if off(&bell) {
+            super::retire_link(&dir)?;
             drain(&bell);
             // Each run that ends rings the bell as it lets go.
             pause(&bell, OFF_GRACE, |state| state.active == 0);
@@ -506,6 +509,9 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         // driven stops before its next step, and it and the waiting runs are
         // records it drives on.
         let upgrading = binary.changed();
+        if upgrading {
+            super::retire_link(&dir)?;
+        }
         if upgrading && drain(&bell) {
             log(
                 "a new runx binary is in place: it starts once each run being driven ends the step it's in",

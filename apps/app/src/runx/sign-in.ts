@@ -11,6 +11,11 @@ export type SignIn = {
 type Pairing = { readonly pairing: true; readonly home: string };
 
 export async function signInMode(): Promise<SignIn | Pairing | null> {
+  return navigator.locks ? navigator.locks.request("runx-browser-identity", readMode) : readMode();
+}
+
+// A second tab must see the cookie established by the first mode check.
+async function readMode(): Promise<SignIn | Pairing | null> {
   const response = await fetch(SIGN_IN, { cache: "no-store", signal: AbortSignal.timeout(8000) });
   if (response.status === 404 || response.status === 405) return null;
   // Vite's local router serves its HTML shell to an unknown path.
@@ -56,6 +61,10 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
 }
 
 export async function signOut() {
+  return navigator.locks ? navigator.locks.request("runx-browser-identity", logout) : logout();
+}
+
+async function logout() {
   const response = await fetch(`${SIGN_IN}/logout`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(8000) });
   if (response.redirected || response.status !== 204) throw new Error("runx couldn't sign this browser out.");
 }

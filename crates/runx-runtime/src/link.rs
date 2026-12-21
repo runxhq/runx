@@ -268,30 +268,37 @@ fn read_clients(home: &WorkspaceEnv) -> Result<Vec<Client>, String> {
 ///
 /// Returns why its clients couldn't be read.
 pub fn linked_clients(home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> {
-    let sign_in = if sign_in::SignIn::configured()
-        && let Some(
-            link @ Link {
-                carried: Carried::Served { .. },
-                ..
-            },
-        ) = read_link(home)?
-    {
-        sign_in::SignIn::open(home, &link)?
-    } else {
-        None
-    };
-    let clients = match sign_in {
-        Some(sign_in) => sign_in.active_clients(),
-        None => read_clients(home)?,
-    };
-    Ok(clients
-        .into_iter()
-        .map(|client| LinkedClient {
-            id: client.id.into(),
-            name: client.name.into(),
-            linked_at: client.linked_at.into(),
-        })
-        .collect())
+    BrowserPolicy::load(home).linked_clients(home)
+}
+
+impl BrowserPolicy {
+    /// Project clients using this service's immutable policy and live grants.
+    ///
+    /// # Errors
+    /// Returns any error reading the link or saved enrollments.
+    pub fn linked_clients(&self, home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> {
+        let sign_in = match read_link(home)? {
+            Some(
+                link @ Link {
+                    carried: Carried::Served { .. },
+                    ..
+                },
+            ) => self.projection(home, &link)?,
+            _ => None,
+        };
+        let clients = match sign_in {
+            Some(sign_in) => sign_in.active_clients(),
+            None => read_clients(home)?,
+        };
+        Ok(clients
+            .into_iter()
+            .map(|client| LinkedClient {
+                id: client.id.into(),
+                name: client.name.into(),
+                linked_at: client.linked_at.into(),
+            })
+            .collect())
+    }
 }
 
 /// How this home's clients reach it, when it's linked.
@@ -418,18 +425,12 @@ pub fn issue_code<P: FnOnce() -> Result<(), String>>(
             });
             Some(code)
         };
-        verify()?;
-        if left {
-            unlink_locked(home)?;
-        }
-        write(&link_path(home), &link)?;
-        Ok((code, publish))
+        let retired = before.as_ref().filter(|_| left);
+        commit_link(home, &link, retired, verify, publish)?;
+        Ok(code)
     })();
     let code = match result {
-        Ok((code, publish)) => {
-            publish()?;
-            code
-        }
+        Ok(code) => code,
         Err(why) => {
             if registering {
                 remember(home, link)?;
@@ -446,6 +447,89 @@ pub fn issue_code<P: FnOnce() -> Result<(), String>>(
         reach: wanted,
         untold,
     })
+}
+
+/// Commit the two prepared files under link.lock. A failure publishing the
+/// workspace restores the prior authority, including the retry store, before
+/// another writer or a waiting handler can take ownership.
+fn commit_link(
+    home: &WorkspaceEnv,
+    link: &Link,
+    retired: Option<&Link>,
+    verify: impl FnOnce() -> Result<(), String>,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let path = link_path(home);
+    let stage = crate::private_file::staged_path(&path).map_err(|e| e.to_string())?;
+    let mut paths = vec![path.clone()];
+    if retired.is_some() {
+        paths.extend(dependent_files(home));
+    }
+    let mut pending = match retired {
+        Some(old) if matches!(old.carried, Carried::Relay { .. }) => {
+            paths.push(forgetting_path(home));
+            let mut queue = read::<Vec<Link>>(&forgetting_path(home))?.unwrap_or_default();
+            if !queue.iter().any(|item| item.same(old)) {
+                queue.push(old.clone());
+            }
+            Some(queue)
+        }
+        _ => None,
+    };
+    let mut saved = Vec::new();
+    let mut installed = false;
+    let mut queued = false;
+    let result = (|| {
+        write(&stage, link)?;
+        verify()?;
+        // Set aside the previous link first and restore it last. Never
+        // expose credentials from the old home under the new home id.
+        for file in paths {
+            match std::fs::symlink_metadata(&file) {
+                Ok(info) if info.is_file() => {}
+                Ok(_) => return Err(format!("{} is not a link file", file.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+            let backup = crate::private_file::staged_path(&file).map_err(|e| e.to_string())?;
+            std::fs::rename(&file, &backup).map_err(|e| e.to_string())?;
+            saved.push((file, backup));
+        }
+        if let Some(queue) = pending.take() {
+            queued = true;
+            write(&forgetting_path(home), &queue)?;
+        }
+        std::fs::rename(&stage, &path).map_err(|e| e.to_string())?;
+        installed = true;
+        crate::durable::sync_directory(home.paths().home()).map_err(|e| e.to_string())?;
+        publish()
+    })();
+    if let Err(why) = result {
+        let _ = remove(&stage);
+        if installed {
+            remove(&path)?;
+        }
+        if queued {
+            remove(&forgetting_path(home))?;
+        }
+        for (file, backup) in saved.into_iter().rev() {
+            std::fs::rename(backup, &file)
+                .map_err(|e| format!("{why}. Restoring {}: {e}", file.display()))?;
+        }
+        return Err(why);
+    }
+    for (_, backup) in saved {
+        let _ = remove(&backup);
+    }
+    Ok(())
+}
+
+fn dependent_files(home: &WorkspaceEnv) -> [PathBuf; 3] {
+    [
+        clients_path(home),
+        sign_in::SignIn::saved(home),
+        notify_path(home),
+    ]
 }
 
 /// Register this home with the relay at `relay`.
@@ -511,9 +595,9 @@ fn unlink_locked(home: &WorkspaceEnv) -> Result<(), String> {
         remove(&link_path(home))?;
     }
     // Its clients, and what a served link told their browsers.
-    remove(&clients_path(home))?;
-    sign_in::SignIn::forget(home)?;
-    remove(&notify_path(home))?;
+    for path in dependent_files(home) {
+        remove(&path)?;
+    }
     Ok(())
 }
 
@@ -521,7 +605,10 @@ fn unlink_locked(home: &WorkspaceEnv) -> Result<(), String> {
 /// be told set aside: why not, if any couldn't.
 fn tell(home: &WorkspaceEnv) -> Result<Option<String>, String> {
     let path = forgetting_path(home);
-    let pending: Vec<Link> = read(&path)?.unwrap_or_default();
+    let pending: Vec<Link> = {
+        let _guard = lock_link(home.paths().home())?;
+        read(&path)?.unwrap_or_default()
+    };
     let mut untold = Vec::new();
     let mut forgotten = Vec::new();
     for link in pending {
@@ -756,7 +843,9 @@ pub fn hold(
         let mut wait = Duration::from_secs(1);
         let mut notifier: Option<Arc<Notifier>> = None;
         loop {
-            let held = match read_link(&link.home) {
+            let held = match lock_link(link.home.paths().home())
+                .and_then(|_guard| read_link(&link.home))
+            {
                 Ok(Some(held)) => held,
                 Ok(None) => {
                     let _ = std::fs::remove_file(&link.standing);
@@ -880,7 +969,8 @@ impl Linked {
         handler: &Handler,
         announced: &mut Option<Vec<Attention>>,
     ) -> bool {
-        if !matches!(read_link(&self.home), Ok(Some(now)) if now.same(link)) {
+        let current = lock_link(self.home.paths().home()).and_then(|_guard| read_link(&self.home));
+        if !matches!(current, Ok(Some(now)) if now.same(link)) {
             return false;
         }
         let waiting = self
@@ -1300,6 +1390,44 @@ mod tests {
         );
         assert!(!published.get());
         assert_eq!(super::read_link(&home)?, Some(new));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_workspace_commit_restores_transport_and_enrollments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let home = crate::WorkspaceEnv::from_admitted(BTreeMap::from([
+            (
+                "RUNX_HOME".into(),
+                root.path().join("home").display().to_string(),
+            ),
+            ("RUNX_CWD".into(), root.path().display().to_string()),
+        ]))?;
+        let old = relayed("http://127.0.0.1:9", "original");
+        let _guard = super::lock_link(home.paths().home())?;
+        super::write(&super::link_path(&home), &old)?;
+        for file in super::dependent_files(&home) {
+            super::write(&file, &"enrollment")?;
+        }
+        let new = relayed("http://127.0.0.1:10", "replacement");
+        let result = super::commit_link(
+            &home,
+            &new,
+            Some(&old),
+            || Ok(()),
+            || {
+                assert_eq!(super::read_link(&home)?, Some(new.clone()));
+                assert!(super::dependent_files(&home).iter().all(|f| !f.exists()));
+                Err("workspace unavailable".into())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(super::read_link(&home)?, Some(old));
+        assert!(!super::forgetting_path(&home).exists());
+        for file in super::dependent_files(&home) {
+            assert_eq!(super::read::<String>(&file)?.as_deref(), Some("enrollment"));
+        }
         Ok(())
     }
 

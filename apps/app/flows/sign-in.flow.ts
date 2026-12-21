@@ -26,6 +26,31 @@ test("the app checks the home before offering a sign-in start", async ({ page })
   await expect(page.getByRole("link", { name: "Continue with Work account" })).toBeVisible();
 });
 
+test("a second tab waits for the first browser identity check", async ({ context, page }) => {
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => { release = resolve; });
+  let requests = 0;
+  await context.route("**/link/sign-in", async (route) => {
+    if (++requests === 1) await first;
+    await route.fulfill({ json: { label: "Work account", home: "home", role: null, client: null } });
+  });
+  const started = page.waitForRequest("**/link/sign-in");
+  await page.goto("./#talk", { waitUntil: "domcontentloaded" });
+  await started;
+  const other = await context.newPage();
+  try {
+    await other.goto("./#talk", { waitUntil: "domcontentloaded" });
+    await expect.poll(() => other.evaluate(async () =>
+      (await navigator.locks.query()).pending?.some((lock) => lock.name === "runx-browser-identity")
+    )).toBe(true);
+    expect(requests).toBe(1);
+  } finally {
+    release();
+  }
+  for (const tab of [page, other]) await expect(tab.getByRole("link", { name: "Continue with Work account" })).toBeVisible();
+  expect(requests).toBe(2);
+});
+
 test("a signed-in browser enrolls once across two tabs and reopens Talk", async ({ context, page }) => {
   let client: string | null = null;
   const enrollments: string[] = [];

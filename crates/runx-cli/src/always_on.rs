@@ -111,11 +111,31 @@ struct Serving {
     link_policy: Option<String>,
     #[serde(default)]
     link_policy_error: Option<String>,
+    #[serde(default)]
+    draining: bool,
     pid: u32,
     port: u16,
     started_at: String,
     #[serde(default)]
     sim: bool,
+}
+
+fn retire_link(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let _guard = runx_runtime::link::lock_link(dir.parent().ok_or("missing runx home")?)?;
+    if let Some(mut record) = read_serving(dir)
+        && record.pid == std::process::id()
+        && !record.draining
+    {
+        record.draining = true;
+        write_atomic(
+            &dir.join("state.json"),
+            &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(())
 }
 
 fn read_serving(dir: &Path) -> Option<Serving> {
@@ -214,10 +234,15 @@ pub(crate) fn served(workspace: &WorkspaceEnv) -> Result<Vec<WorkspaceEnv>, Stri
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let staged = stage_write(path, bytes)?;
+    std::fs::rename(&staged, path).map_err(|error| format!("writing {}: {error}", path.display()))
+}
+
+fn stage_write(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let staged = path.with_extension("tmp");
     std::fs::write(&staged, bytes)
         .map_err(|error| format!("writing {}: {error}", staged.display()))?;
-    std::fs::rename(&staged, path).map_err(|error| format!("writing {}: {error}", path.display()))
+    Ok(staged)
 }
 
 /// Where `workspace` lies as the always-on serves it: its directory, made
@@ -332,15 +357,24 @@ fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, Strin
 struct Registration {
     _lock: std::fs::File,
     dir: PathBuf,
-    change: Option<Vec<WorkspaceLocation>>,
+    change: Option<PathBuf>,
 }
 
 impl Registration {
     fn publish(self) -> Result<(), String> {
-        if let Some(served) = self.change {
-            write_list(&self.dir, &served)?;
+        if let Some(staged) = &self.change {
+            std::fs::rename(staged, self.dir.join("workspaces.json"))
+                .map_err(|e| format!("publishing workspaces: {e}"))?;
         }
         Ok(())
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(staged) = &self.change {
+            let _ = std::fs::remove_file(staged);
+        }
     }
 }
 
@@ -399,7 +433,8 @@ fn prepare_registration(
         // receipts named anew replace what it was served with.
         served.retain(|held| held.workspace != location.workspace);
         served.push(location);
-        Some(served)
+        let bytes = serde_json::to_vec_pretty(&served).map_err(|e| e.to_string())?;
+        Some(stage_write(&dir.join("workspaces.json"), &bytes)?)
     } else {
         None
     };
@@ -664,7 +699,7 @@ pub(crate) fn prepare_link(
     }
     let why = "Check browser sign-in configuration and restart the serving process before linking.";
     let service = read_serving(&dir)
-        .filter(|s| running(&dir) && s.link_policy.as_ref() == Some(&policy))
+        .filter(|s| running(&dir) && !s.draining && s.link_policy.as_ref() == Some(&policy))
         .ok_or(why)?;
     Ok(move || {
         if !running(&dir)

@@ -260,7 +260,7 @@ impl Handler {
             if path == "/link/clients" {
                 return sign_in::required();
             }
-            let Some(login) = SignIn::ticket(&parts.headers) else {
+            let Some(login) = sign_in.ticket(&parts.headers) else {
                 return sign_in::required();
             };
             let Some(enrolled) = sign_in.current_client(&login) else {
@@ -701,11 +701,13 @@ impl Handler {
         // reply. Recheck after waiting for the session map and seal under it.
         let mut open = self.open();
         let Some(held) = open.get_mut(session) else {
-            return if ticket.is_some() {
-                sign_in::required()
-            } else {
-                session_closed()
-            };
+            // A transport closure or eviction does not invalidate identity.
+            if let Some(ticket) = ticket
+                && !matches!(&self.sign_in, Ok(Some(access)) if access.current_client(ticket).is_some())
+            {
+                return sign_in::required();
+            }
+            return session_closed();
         };
         if !self.admitted(ticket, &held.client.id) {
             drop(open);
@@ -746,13 +748,13 @@ impl Handler {
         // Notification writes serialize with background delivery. Check the
         // requester only after this wait, at the point of dispatch.
         let _working = self.notifier.working().await;
-        if !self.session_admitted(session, ticket) {
-            return rpc_value(message, -32000, "runx closed the session", None);
-        }
+        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
         let Some(client) = self.open().get(session).map(|held| held.client.id.clone()) else {
             return rpc_value(message, -32000, "runx closed the session", None);
         };
-        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+        if !self.admitted(ticket, &client) {
+            return rpc_value(message, -32000, "runx closed the session", None);
+        }
         let notifier = &self.notifier;
         let answered = match method {
             "runx/notify/read" => {

@@ -2066,7 +2066,7 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
     let now = chrono::Utc::now().timestamp();
     let saved_login = |subject: &str, authenticated: i64| {
         json!({
-            "binding": binding, "subject": subject, "authenticated": authenticated,
+            "binding": binding, "flow":code_digest("test_binding"), "subject": subject, "authenticated": authenticated,
             "expires": now + 600, "staff_claim": false, "admin_claim": true, "client": null
         })
     };
@@ -2095,7 +2095,7 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
                 format!("http://{}", registry.local_addr()?),
             )
             .env("RUNX_PUBLIC_API_ALLOW_PRIVATE_NETWORK", "1")
-            .env("RUNX_BROWSER_SIGN_IN", config)
+            .env("RUNX_BROWSER_SIGN_IN", &config)
             .stdout(std::process::Stdio::piped())
             .spawn()?,
     );
@@ -2108,6 +2108,10 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         }
     }
     assert!(ready, "runx serves its link");
+
+    // Both Settings and the browser handler must keep the same startup
+    // policy even if its backing file is removed before a service restart.
+    fs::remove_file(&config)?;
 
     // An unconfigured shell may neither switch this service to a relay
     // nor provision a legacy pairing code in its managed home.
@@ -2136,12 +2140,14 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
         401
     );
-    browser.cookie = Some("__Host-runx_login=browser_stale".to_owned());
+    browser.cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_stale".to_owned());
     assert_eq!(
         browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
         403
     );
-    browser.cookie = Some("__Host-runx_login=browser_admin".to_owned());
+    browser.cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_admin".to_owned());
     let challenge = seal::encode(&[7; 32]);
     let admin = format!("/link/sign-in/admin?challenge={challenge}");
     let proof = browser.ask("GET", &admin, &[], b"")?;
@@ -2169,7 +2175,8 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         proof.headers.get("cache-control").map(String::as_str),
         Some("no-store")
     );
-    browser.cookie = Some("__Host-runx_login=browser_staff".to_owned());
+    browser.cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_staff".to_owned());
     assert_eq!(
         browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
         403
@@ -2215,7 +2222,8 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
             .status,
         401
     );
-    wire.borrow_mut().cookie = Some("__Host-runx_login=browser_staff".to_owned());
+    wire.borrow_mut().cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_staff".to_owned());
     // A registry read has reached the real control server when its request
     // reaches this listener. Revoke the requester before releasing the reply.
     let held = json!({"id": 52, "jsonrpc": "2.0", "method": "resources/read",
@@ -2250,6 +2258,8 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
             Err(error) => return Err(error.into()),
         }
     };
+    // A socket accepted from a nonblocking listener inherits that mode on macOS.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
@@ -2269,7 +2279,8 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         401
     );
     assert!(session.unasked()?.is_none(), "revoked event stream closes");
-    wire.borrow_mut().cookie = Some("__Host-runx_login=browser_admin".to_owned());
+    wire.borrow_mut().cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_admin".to_owned());
     assert_eq!(
         wire.borrow_mut()
             .ask("GET", "/link/sign-in/admin", &[], b"")?

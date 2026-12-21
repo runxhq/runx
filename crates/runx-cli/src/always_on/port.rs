@@ -25,6 +25,7 @@ pub(super) fn serve_port(
     dir: &Path,
     answered: crate::control::Answered,
     listings: Listings,
+    policy: runx_runtime::link::BrowserPolicy,
 ) -> Result<runx_runtime::adapters::mcp::ControlPort, String> {
     let token = token(dir)?;
     let drives = Arc::clone(bell);
@@ -39,6 +40,7 @@ pub(super) fn serve_port(
             workspace.clone(),
             drive,
             answered,
+            policy,
         )),
     );
     let (ringer, home_dir) = (Arc::clone(bell), dir.to_path_buf());
@@ -120,6 +122,11 @@ fn route(
         return (401, "control authorization required\n".to_owned());
     }
     if path == "/ring" || path == "/off" {
+        if path == "/off"
+            && let Err(why) = super::retire_link(dir)
+        {
+            return (503, why);
+        }
         if let Ok(mut state) = state.lock() {
             state.rung = true;
             state.off |= path == "/off";
@@ -318,6 +325,7 @@ mod tests {
             dir,
             Arc::new(|| {}),
             Arc::default(),
+            runx_runtime::link::BrowserPolicy::load(&workspace),
         )?;
         Ok(port)
     }
