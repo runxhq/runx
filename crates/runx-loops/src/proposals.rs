@@ -419,25 +419,35 @@ impl Loops {
     ///
     /// Returns why a loop's record couldn't be read.
     pub fn loop_of(&self, run: &str) -> Result<Option<(LoopName, String)>, LoopError> {
-        for name in self.names_now()? {
-            let state = self.state_now(&name)?;
-            let revision = state
-                .open_wakes()
-                .filter(|live| live.run == run)
-                .map(|live| live.revision.clone())
-                .chain(
-                    state
-                        .people
-                        .values()
-                        .filter(|person| person.run == run)
-                        .map(|person| person.revision.clone()),
-                )
-                .next();
-            if let Some(revision) = revision {
-                return Ok(Some((name, revision)));
+        self.moment(|read| {
+            for name in self.recorded_names(read)? {
+                let state = self.state(read, &name)?;
+                let revision = state
+                    .open_wakes()
+                    .filter(|live| live.run == run)
+                    .map(|live| live.revision.clone())
+                    .chain(
+                        state
+                            .people
+                            .values()
+                            .filter(|person| person.run == run)
+                            .map(|person| person.revision.clone()),
+                    )
+                    .chain(
+                        state
+                            .goal
+                            .checking
+                            .iter()
+                            .filter(|check| check.run == run)
+                            .map(|check| check.revision.clone()),
+                    )
+                    .next();
+                if let Some(revision) = revision {
+                    return Ok(Some((name, revision)));
+                }
             }
-        }
-        Ok(None)
+            Ok(None)
+        })
     }
 
     /// Whether `pending`, a proposal of the loop `state` is, was made against

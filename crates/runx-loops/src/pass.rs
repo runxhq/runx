@@ -53,6 +53,18 @@ pub struct Passed {
     pub(crate) people_until: Option<DateTime<Utc>>,
 }
 
+impl Passed {
+    fn finish(mut self, trouble: Option<LoopError>) -> Result<Self, LoopError> {
+        if let Some(RunWaits::Until(at)) = self.waiting {
+            self.next = Some(self.next.map_or(at, |next| next.min(at)));
+        }
+        if let Some(at) = self.people_until {
+            self.next = Some(self.next.map_or(at, |next| next.min(at)));
+        }
+        trouble.map_or(Ok(self), Err)
+    }
+}
+
 /// Whether a named action admitted new work or opened its matching live run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PersonRunStart {
@@ -174,6 +186,19 @@ pub(crate) fn since(began: std::time::Instant) -> chrono::Duration {
     chrono::Duration::from_std(began.elapsed()).unwrap_or(chrono::Duration::zero())
 }
 
+// Keep the claim valid only through this billing day and any applicable
+// loop end. Anchor the supplied clock before preparation, including for
+// simulations, and let the store enforce the limit under its writer lock.
+pub(crate) fn claim_limit(
+    began: std::time::Instant,
+    at: DateTime<Utc>,
+    day_end: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+) -> std::time::Instant {
+    let until = end.map_or(day_end, |time| day_end.min(time));
+    began + (until - at).to_std().unwrap_or_default()
+}
+
 fn to_store(value: Value) -> Result<JsonValue, LoopError> {
     serde_json::from_value(value).map_err(|error| LoopError::json("a loop's inputs", &error))
 }
@@ -209,7 +234,9 @@ impl Loops {
             self.finish_removed_check(name, &mut state, clock())?;
         }
         // What an accepted proposal writes is on disk before the file is read.
-        self.write_accepted(name, &mut state, clock())?;
+        if !state.removed {
+            self.write_accepted(name, &mut state, clock())?;
+        }
         let valid = self.take_revision(name, &mut state, clock())?;
         // A stopped or paused loop still settles what its runs finish with.
         let mut errors = Vec::new();
@@ -247,7 +274,7 @@ impl Loops {
         // runs on the revision before it as if nothing were wrong.
         if !valid || state.invalid_file || state.removed {
             passed.couldnt = state.couldnt.clone();
-            return trouble.map_or(Ok(passed), Err);
+            return passed.finish(trouble);
         }
         let revision = state.active_token();
         let stale = |state: &LoopState| state.active_token() != revision;
@@ -261,7 +288,7 @@ impl Loops {
             {
                 self.reach_end(name, &mut state, &file, end)?;
                 if stale(&state) {
-                    return trouble.map_or(Ok(passed), Err);
+                    return passed.finish(trouble);
                 }
             }
             let running = state.status == Status::Running;
@@ -269,7 +296,7 @@ impl Loops {
             if running {
                 self.fire(name, &mut state, &file, now)?;
                 if stale(&state) {
-                    return trouble.map_or(Ok(passed), Err);
+                    return passed.finish(trouble);
                 }
             }
             // The person's "run now" or message wakes the loop whatever its
@@ -282,7 +309,7 @@ impl Loops {
             {
                 self.wake(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
-                    return trouble.map_or(Ok(passed), Err);
+                    return passed.finish(trouble);
                 }
             }
             // A wake or evaluator may have run inline across a deadline
@@ -299,19 +326,19 @@ impl Loops {
             let mut now = clock();
             after(&mut state, now)?;
             if stale(&state) {
-                return trouble.map_or(Ok(passed), Err);
+                return passed.finish(trouble);
             }
             if state.status == Status::Running && !self.giving_way() {
                 self.check_when_due(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
-                    return trouble.map_or(Ok(passed), Err);
+                    return passed.finish(trouble);
                 }
                 if file.goal.is_some() {
                     now = clock();
                     after(&mut state, now)?;
                 }
                 if stale(&state) {
-                    return trouble.map_or(Ok(passed), Err);
+                    return passed.finish(trouble);
                 }
                 if state.status == Status::Running && !self.giving_way() {
                     self.revise_when_owed(name, &mut state, &file, clock())?;
@@ -320,7 +347,7 @@ impl Loops {
                         after(&mut state, now)?;
                     }
                     if stale(&state) {
-                        return trouble.map_or(Ok(passed), Err);
+                        return passed.finish(trouble);
                     }
                 }
             }
@@ -342,13 +369,7 @@ impl Loops {
                 passed.next = Some(passed.next.map_or(end, |next| next.min(end)));
             }
         }
-        if let Some(RunWaits::Until(at)) = passed.waiting {
-            passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
-        }
-        if let Some(at) = passed.people_until {
-            passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
-        }
-        trouble.map_or(Ok(passed), Err)
+        passed.finish(trouble)
     }
 
     /// Stop loop `name`, whose job was over at `end`, by its file's `ends`,
@@ -615,10 +636,8 @@ impl Loops {
     /// any batch that failed.
     fn person_waiting(&self, name: &LoopName, state: &LoopState) -> Result<bool, LoopError> {
         if state.unassigned()
-            || !state.batches.is_empty()
-            || (state.retry.is_some()
-                && (self.conversation() == Some(name)
-                    || matches!(state.status, Status::Paused { .. })))
+            || state.decision().is_some()
+            || (self.conversation() == Some(name) && state.next_batch().is_some())
         {
             return Ok(false);
         }
@@ -627,7 +646,9 @@ impl Loops {
         Ok(self
             .inbox_after(self.store(), name, state.position, limit, u64::MAX)?
             .iter()
-            .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through()))
+            .any(|(version, event)| {
+                is_persons(event) && Some(*version) > state.serial_retry_through()
+            }))
     }
 
     // Only a person asking the workspace conversation a new question can
@@ -641,14 +662,14 @@ impl Loops {
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
         if self.conversation() != Some(name)
             || state.status != Status::Running
-            || state.retry_through().is_some()
+            || state.serial_retry_through().is_some()
         {
             return Ok(Vec::new());
         }
         let after = state
             .live
             .as_ref()
-            .map_or(state.position, |live| live.through);
+            .map_or(state.position, |live| state.position.max(live.through));
         let events: Vec<_> = self
             .inbox_after(
                 read,
@@ -678,7 +699,7 @@ impl Loops {
     ) -> Result<bool, LoopError> {
         if self.conversation() != Some(name)
             || state.status != Status::Running
-            || state.retry_through().is_some()
+            || state.serial_retry_through().is_some()
         {
             return Ok(false);
         }
@@ -760,12 +781,11 @@ impl Loops {
         state: &LoopState,
         file: &LoopFile,
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
-        if let Some(wake) = state.next_batch().map(|batch| &batch.wake).or_else(|| {
-            state
-                .retry
-                .as_ref()
-                .filter(|_| self.conversation() == Some(name))
-        }) {
+        if let Some(wake) = state
+            .next_batch()
+            .map(|b| &b.wake)
+            .filter(|w| w.overlapping || self.conversation() == Some(name))
+        {
             if state.live.is_some()
                 || state.status != Status::Running
                 || state.decision().is_some()
@@ -814,17 +834,15 @@ impl Loops {
         events: &[(u64, InboxEvent)],
         now: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
-        let asked = events
-            .iter()
-            .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through());
+        let asked = events.iter().any(|(version, event)| {
+            is_persons(event) && Some(*version) > state.serial_retry_through()
+        });
         let delay = self.admission_delay(name, state, file, events, now)?;
-        let retry = if let Some(batch) = state.next_batch() {
-            batch.retry_at
-        } else if asked {
-            None
-        } else {
-            state.retry_at
-        };
+        let retry = state
+            .next_batch()
+            .filter(|b| events.first().is_none_or(|(from, _)| *from == b.wake.from))
+            .filter(|b| b.wake.overlapping || self.conversation() == Some(name) || !asked)
+            .and_then(|b| b.retry_at);
         Ok(delay.max(retry))
     }
 
@@ -835,7 +853,10 @@ impl Loops {
         state: &LoopState,
         now: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
-        if state.decision().is_some() || (state.retry_at.is_none() && state.admission().is_none()) {
+        if matches!(state.status, Status::Paused { .. })
+            || state.decision().is_some()
+            || (state.retry_at.is_none() && state.admission().is_none())
+        {
             return Ok(None);
         }
         let Some(file) = state.active_file().transpose()? else {
@@ -870,7 +891,7 @@ impl Loops {
         let after = state
             .live
             .as_ref()
-            .map_or(state.position, |live| live.through);
+            .map_or(state.position, |live| state.position.max(live.through));
         if !state.batches.is_empty() || self.inbox_version(at, name)? > after {
             let events = self.pending_batch(at, name, state, file)?;
             if !events.is_empty() {
@@ -906,17 +927,10 @@ impl Loops {
         passed: &mut Passed,
     ) -> Result<(), LoopError> {
         let revision = state.active_token();
-        let original = state.version;
         let began = std::time::Instant::now();
         match self
             .decide(name, state, |state| {
-                // The first claim uses the supplied event time. A conflict
-                // starts its replacement on the refreshed clock.
-                let now = if state.version == original {
-                    now
-                } else {
-                    now + since(began)
-                };
+                let now = now + since(began);
                 if revision.is_none()
                     || state.active_token() != revision
                     || (state.status == Status::Running
@@ -958,6 +972,7 @@ impl Loops {
         file: &LoopFile,
         now: DateTime<Utc>,
     ) -> Result<Decision<Waking>, LoopError> {
+        let preparing = std::time::Instant::now();
         // What decided a wake is decided again on the record as it stands:
         // a wake under way, or a loop that stopped and nothing the person
         // asked, starts none. A host giving way claims none, which its pass
@@ -978,7 +993,6 @@ impl Loops {
         let (Some((from, _)), Some((through, _))) = (events.first(), events.last()) else {
             return Ok(Decision::answer(Waking::Not));
         };
-        let preparing = std::time::Instant::now();
         let (from, through) = (*from, *through);
         let couldnt = |why: String| {
             Decision::commit(
@@ -1175,7 +1189,14 @@ impl Loops {
             authority,
             DrivePolicy::Inline { max_rounds: None },
         )?;
+        let limit = claim_limit(
+            preparing,
+            now,
+            end,
+            if running { file.end()? } else { None },
+        );
         let claim = HostEvents {
+            valid_before: Some(limit),
             host: HostName::new(crate::records::HOST)?,
             appends: Self::record_append(name, state, &claimed)?
                 .into_iter()
@@ -1202,6 +1223,7 @@ impl Loops {
                 // A wake the host's giving way stopped is decided afresh by
                 // whoever runs next. No run started.
                 (Claim::Failed(_), _) if self.giving_way() => Decision::answer(Waking::Not),
+                (Claim::Failed(_), _) if std::time::Instant::now() >= limit => Decision::Overtaken,
                 (Claim::Failed(why), _) => couldnt(why),
             },
         )
@@ -1374,7 +1396,7 @@ impl Loops {
                     };
                     // Preserve an overlapping batch's decision across a stop.
                     // The stop outranks the pause until the next start.
-                    let can_pause = !moved && (live.overlapping || !matches!(state.status, Status::Stopped { .. }));
+                    let can_pause = !moved && (self.conversation()==Some(name) || live.overlapping || !matches!(state.status, Status::Stopped { .. }));
                     if let Some(why) = pause.filter(|_| can_pause) {
                         record.push(RecordEvent::Paused {
                             why,
@@ -2393,7 +2415,6 @@ impl Loops {
                 state
                     .decision()
                     .map(|batch| &batch.wake)
-                    .or(state.retry.as_ref())
                     .map(|wake| wake.run.clone()),
                 state.admission_for(0).cloned(),
             )
@@ -2421,7 +2442,7 @@ impl Loops {
                     "loop {name} has no identified batch to skip"
                 )));
             }
-            if (state.unassigned() || state.decision().is_some() || state.retry.is_some()) && !by.is_person() {
+            if (state.unassigned() || state.decision().is_some()) && !by.is_person() {
                 return Err(LoopError::Refused(format!(
                     "loop {name}'s failed batch needs a person to {action} it"
                 )));
@@ -2433,7 +2454,7 @@ impl Loops {
             if skip {
                 record.push(RecordEvent::Skipped {
                     through: state.decision().map_or_else(
-                        || state.retry_through().unwrap_or(state.position),
+                        || state.serial_retry_through().unwrap_or(state.position),
                         |batch| batch.wake.through,
                     ),
                     by: by.clone(),
@@ -2441,7 +2462,7 @@ impl Loops {
                 });
             }
             let batch = state.decision().map(|batch| batch.wake.from)
-                .or_else(|| state.retry.as_ref().map(|wake|wake.from)).or_else(||state.unassigned().then_some(0));
+                .or_else(||state.unassigned().then_some(0));
             record.push(RecordEvent::Resumed {
                 by: by.clone(),
                 at: stamp(now),
@@ -2559,11 +2580,7 @@ impl Loops {
             } else {
                 None
             };
-            let now = if revise.is_some() {
-                now + since(began)
-            } else {
-                now
-            };
+            let now = now + since(began);
             self.person_run_at(name, state, method, given, by, now, driven, (&told, &goal))
         })?;
         match started {
@@ -2701,11 +2718,8 @@ impl Loops {
                 "loop {name} runs no revision of its file now"
             )));
         };
-        let now = if goal.is_some() {
-            now + since(preparing)
-        } else {
-            now
-        };
+        let origin = now;
+        let now = now + since(preparing);
         if goal.is_some() && file.end()?.is_some_and(|end| end <= now) {
             return Ok(Decision::answer(PersonRun::Held));
         }
@@ -2768,7 +2782,14 @@ impl Loops {
             authority,
             DrivePolicy::Inline { max_rounds: None },
         )?;
+        let limit = claim_limit(
+            preparing,
+            origin,
+            end,
+            if goal.is_some() { file.end()? } else { None },
+        );
         let claim = HostEvents {
+            valid_before: Some(limit),
             host: HostName::new(crate::records::HOST)?,
             appends: Self::record_append(name, state, &[ran])?
                 .into_iter()
@@ -2792,6 +2813,7 @@ impl Loops {
                     answer: PersonRun::Started { run, result },
                 },
                 (Claim::Overtaken, _) => Decision::Overtaken,
+                (Claim::Failed(_), _) if std::time::Instant::now() >= limit => Decision::Overtaken,
                 (Claim::Failed(why), _) => return Err(LoopError::Runtime(why)),
             },
         )
@@ -3290,6 +3312,24 @@ methods:
         if reference.is_some() {
             std::fs::rename(root.join("skills"), root.join("unavailable"))?;
         }
+        if reference == Some("./mid/child") {
+            // Strip new resolution metadata to exercise a pre-upgrade
+            // retained record after its package tree has gone away.
+            let dir = runx_runtime::RunxPaths::resolve(&loops.env, root)
+                .project()
+                .join("kept/closures");
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                for package in doc["packages"].as_array_mut().ok_or("missing packages")? {
+                    package
+                        .as_object_mut()
+                        .ok_or("not a package")?
+                        .shift_remove("packets");
+                }
+                std::fs::write(path, serde_json::to_vec(&doc)?)?;
+            }
+        }
         let next = reopened.pass(&name, now)?;
         assert!(
             matches!(next.settled.as_slice(), [(settled, Ending::Answered { .. })] if *settled == run),
@@ -3325,6 +3365,8 @@ methods:
             matches!(&pass.settled[..],[(_,Ending::Refused{outcome,..})] if outcome=="blocked"),
             "{pass:?}"
         );
+        loops.stop(&name, &kam(), "end elapsed", now)?;
+        loops.start(&name, &kam(), now)?;
         loops.message(&name, &kam(), "two")?;
         assert!(loops.pass(&name, now)?.woke.is_none());
         let state = loops.state_now(&name)?;
@@ -3370,6 +3412,34 @@ methods:
             Status::Running,
             "old end stopped a newer revision"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_loop_keeps_its_claim_until_the_run_settles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let giving_way = crate::GivingWay::default();
+        let loops = counter_loops(root)?.served(std::sync::Arc::clone(&giving_way));
+        let now = crate::now();
+        let name = LoopName::new("acme")?;
+        loops.start(&name, &kam(), now)?;
+        loops.run_now(&name, &kam())?;
+        let mut state = loops.state_now(&name)?;
+        let file = state.active_file().ok_or("missing file")??;
+        giving_way.store(true, std::sync::atomic::Ordering::Release);
+        let mut passed = Passed::default();
+        loops.wake(&name, &mut state, &file, now, &mut passed)?;
+        let run = passed.woke.ok_or("missing interrupted run")?;
+        loops.remove(&name, &kam(), now)?;
+        assert!(loops.loop_of(&run)?.is_some());
+        assert!(!loops.names_now()?.contains(&name));
+        assert!(loops.host_names_now()?.contains(&name));
+        giving_way.store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(loops.pass(&name, now)?.settled.len(), 1);
+        assert!(!loops.host_names_now()?.contains(&name));
+        assert!(!root.join("loops/acme.yaml").exists());
         Ok(())
     }
 
@@ -3421,9 +3491,17 @@ methods:
         let pass = loops.pass(&name, restored)?;
         assert!(pass.woke.is_none());
         assert_eq!(loops.inbox_version(loops.store(), &name)?, initial);
+        let anchor = loops
+            .state_now(&name)?
+            .frontiers
+            .values()
+            .next()
+            .ok_or("no timer")?
+            .anchor;
+        assert!(anchor >= restored - chrono::Duration::milliseconds(1));
         assert_eq!(
             pass.next.map(stamp),
-            Some(stamp(restored + chrono::Duration::hours(1)))
+            Some(stamp(anchor + chrono::Duration::hours(1)))
         );
         Ok(())
     }
@@ -3958,13 +4036,55 @@ methods:
             Some(stamp(retry))
         );
         assert_eq!(
-            serial.retry.as_ref().map(|wake| wake.run.as_str()),
+            serial.next_batch().map(|b| b.wake.run.as_str()),
             Some("first")
         );
-        serial.apply(3, &claim("replacement", 1));
-        serial.apply(4, &finish("replacement", None));
+        serial.apply(
+            3,
+            &RecordEvent::Started {
+                revision: "v".into(),
+                at: stamp(now),
+                by: kam(),
+            },
+        );
+        assert_eq!(serial.retry_at.map(stamp), Some(stamp(retry)));
+        let mut paused = serial.clone();
+        paused.apply(
+            4,
+            &RecordEvent::Paused {
+                run: Some("first".into()),
+                asks: None,
+                why: "decide".into(),
+                at: stamp(now),
+            },
+        );
         assert_eq!(
-            serial.retry.as_ref().map(|wake| wake.run.as_str()),
+            loops.moment(|read| loops.retry_at(read, &name, &paused, now))?,
+            None
+        );
+        serial.apply(4, &claim("replacement", 1));
+        assert!(serial.next_batch().is_none());
+        for newer_first in [false, true] {
+            let mut overlap = serial.clone();
+            overlap.apply(5, &claim("newer", 2));
+            let parked = overlap
+                .parked
+                .get("replacement")
+                .ok_or("retry not parked")?;
+            assert_eq!(overlap.attempts(parked), (1, 0));
+            let a = finish("replacement", None);
+            let b = finish("newer", Some(2));
+            let (one, two) = if newer_first { (&b, &a) } else { (&a, &b) };
+            overlap.apply(6, one);
+            overlap.apply(7, two);
+            let batch = overlap.next_batch().ok_or("lost range")?;
+            assert_eq!(batch.failures, 2);
+            assert_eq!(batch.since, stamp(now));
+            assert_eq!(overlap.answered_through(), 0);
+        }
+        serial.apply(5, &finish("replacement", None));
+        assert_eq!(
+            serial.next_batch().map(|b| b.wake.run.as_str()),
             Some("replacement")
         );
         failed.apply(
@@ -4008,7 +4128,7 @@ methods:
         }
         declined.apply(3, &event);
         assert_eq!(declined.position, 1);
-        assert_eq!(declined.retry_through(), None);
+        assert_eq!(declined.serial_retry_through(), None);
         assert_eq!(
             declined.admission().map(|delay| stamp(delay.retry_at)),
             Some(stamp(retry))
@@ -4035,7 +4155,7 @@ methods:
         assert!(state.parked.is_empty());
         assert_eq!(state.failures, 1);
         assert_eq!(state.answered_through(), 0);
-        assert_eq!(state.retry_through(), None);
+        assert_eq!(state.serial_retry_through(), None);
         Ok(())
     }
 

@@ -964,11 +964,12 @@ fn resolve_step_skill_directory(
         }
         if let Some(child) = options
             .packages
-            .and_then(|packages| packages.child(workflow_dir, skill))
+            .and_then(|packages| packages.child(workflow_dir, skill, false))
         {
             return Ok(ResolvedStepSkillDirectory {
                 directory: child.directory.clone(),
-                registry_ref: child.installed.then(|| skill.to_owned()),
+                registry_ref: (child.kind == crate::skill_package::ChildKind::Installed)
+                    .then(|| skill.to_owned()),
             });
         }
         if runx_parser::registry_ref(skill).is_some() {

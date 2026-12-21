@@ -442,11 +442,8 @@ impl Loops {
         let expected = state.active_token();
         let began = std::time::Instant::now();
         let (started, _) = self.decide(name, state, |state| {
-            let now = if by.is_person() {
-                now
-            } else {
-                now + crate::pass::since(began)
-            };
+            let origin = now;
+            let now = origin + crate::pass::since(began);
             if expected.is_none()
                 || state.active_token() != expected
                 || (!by.is_person()
@@ -471,7 +468,7 @@ impl Loops {
                 until: stamp(now),
             };
             let subject = subject(name, state.version, &window)?;
-            let (day, _, _) = file.day_zone().day_bounds(now)?;
+            let (day, _, day_end) = file.day_zone().day_bounds(now)?;
             // A run of the loop's own skill reads the memory its file
             // declares; another skill's evaluator acts under the loop's
             // authority alone. Either way it changes nothing, and, where the
@@ -532,7 +529,14 @@ impl Loops {
                 authority,
                 DrivePolicy::Inline { max_rounds: None },
             )?;
+            let limit = crate::pass::claim_limit(
+                began,
+                origin,
+                day_end,
+                if by.is_person() { None } else { file.end()? },
+            );
             let claim = HostEvents {
+                valid_before: Some(limit),
                 host: HostName::new(crate::records::HOST)?,
                 appends: Self::record_append(name, state, &[ran])?
                     .into_iter()
@@ -556,6 +560,9 @@ impl Loops {
                         answer: Some(run),
                     },
                     (Claim::Overtaken, _) => Decision::Overtaken,
+                    (Claim::Failed(_), _) if std::time::Instant::now() >= limit => {
+                        Decision::Overtaken
+                    }
                     (Claim::Failed(why), _) => {
                         return Err(LoopError::Refused(format!(
                             "its goal's check couldn't start: {why}"

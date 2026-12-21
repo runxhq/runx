@@ -22,7 +22,7 @@ pub fn load_context_skills(
     env: &BTreeMap<String, String>,
     created_at: &str,
 ) -> Result<Vec<ContextEntry>, RuntimeError> {
-    load_context_skills_for(step_id, workflow_dir, refs, env, created_at, None)
+    load_context_skills_for(step_id, workflow_dir, refs, env, created_at, None, None)
 }
 
 pub(crate) fn load_context_skills_for(
@@ -32,6 +32,7 @@ pub(crate) fn load_context_skills_for(
     env: &BTreeMap<String, String>,
     created_at: &str,
     owner: Option<&crate::LoadedSkillPackage>,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<Vec<ContextEntry>, RuntimeError> {
     if refs.len() > MAX_CONTEXT_SKILLS {
         return Err(RuntimeError::step_failed(
@@ -50,7 +51,7 @@ pub(crate) fn load_context_skills_for(
             if !seen.insert(reference.as_str()) {
                 return Err(RuntimeError::step_failed(step_id.to_owned(), format!("context skill '{reference}' is declared more than once")));
             }
-            let entry = load_context_skill(step_id, workflow_dir, reference, env, created_at,owner)?;
+            let entry=load_context_skill(step_id,workflow_dir,reference,env,created_at,owner,packages)?;
             let entry_bytes =
                 usize::try_from(entry.origin.size_bytes).map_err(|_| RuntimeError::step_failed(step_id.to_owned(), format!(
                         "context skill '{reference}' size exceeds this platform's address space"
@@ -76,22 +77,19 @@ fn load_context_skill(
     env: &BTreeMap<String, String>,
     created_at: &str,
     owner: Option<&crate::LoadedSkillPackage>,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<ContextEntry, RuntimeError> {
     if runx_parser::registry_ref(reference).is_some() {
-        let paths = crate::paths::RunxPaths::resolve(env, workflow_dir);
-        if let Some(directory) =
-            crate::execution::workflow::installed_registry_skill(reference, &paths)?
-        {
-            return load_context_skill_directory(
-                step_id, reference, &directory, true, env, created_at, None,
-            );
-        }
-        return Err(RuntimeError::step_failed(
-            step_id.to_owned(),
-            format!(
-                "context skill '{reference}' is not installed in this project; `runx skill` fetches it before the run"
-            ),
-        ));
+        let loaded = registry_guidance(step_id, workflow_dir, reference, env, packages)?;
+        return load_context_skill_directory(
+            step_id,
+            reference,
+            &loaded.package_root,
+            true,
+            env,
+            created_at,
+            Some(&loaded),
+        );
     }
     validate_local_context_ref(step_id, reference)?;
     load_context_skill_directory(
@@ -103,6 +101,34 @@ fn load_context_skill(
         created_at,
         owner,
     )
+}
+
+/// Registry guidance always comes from the signed installation. A
+/// workspace override of an executable reference is a different edge.
+pub(crate) fn registry_guidance(
+    step_id: &str,
+    workflow_dir: &Path,
+    reference: &str,
+    env: &BTreeMap<String, String>,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
+) -> Result<std::sync::Arc<crate::LoadedSkillPackage>, RuntimeError> {
+    if let Some(packages) = packages {
+        let child = packages
+            .child(workflow_dir, reference, true)
+            .ok_or_else(|| {
+                RuntimeError::step_failed(
+                    step_id.to_owned(),
+                    format!("context skill '{reference}' was not admitted"),
+                )
+            })?;
+        return packages.get(&child.directory);
+    }
+    let paths = crate::paths::RunxPaths::resolve(env, workflow_dir);
+    let directory=crate::execution::workflow::installed_registry_skill(reference,&paths)?.ok_or_else(||RuntimeError::step_failed(
+        step_id.to_owned(),
+        format!("context skill '{reference}' is not installed in this project; `runx skill` fetches it before the run")
+    ))?;
+    crate::load_validated_skill_package(&directory).map(std::sync::Arc::new)
 }
 
 /// A plain skill's manual, read from its directory, as the guidance a turn

@@ -103,6 +103,7 @@ impl Blob {
 
 /// One append in a batch.
 pub struct Append {
+    valid_before: Option<std::time::Instant>,
     kind: String,
     key: String,
     expected: Expected,
@@ -148,6 +149,7 @@ impl Append {
         expected: Expected,
         event_type: String,
         data: &serde_json::Value,
+        valid_before: Option<std::time::Instant>,
     ) -> Result<Self, KernelStoreError> {
         if key.is_empty() || key.len() > MAX_KEY_BYTES || key.chars().any(char::is_control) {
             return Err(KernelStoreError::InvalidKey { kind, key });
@@ -157,6 +159,7 @@ impl Append {
             kind,
             key,
             expected,
+            valid_before,
             event_type: std::borrow::Cow::Owned(event_type),
             data,
             blobs: Vec::new(),
@@ -187,6 +190,7 @@ impl Append {
             kind,
             key,
             expected,
+            valid_before: None,
             event_type: std::borrow::Cow::Borrowed(event.event_type()),
             data,
             blobs: Vec::new(),
@@ -261,6 +265,8 @@ pub enum KernelStoreError {
     BlobIntegrity { digest: String },
     #[error("kernel store batch must hold one to {MAX_BATCH} appends to distinct streams")]
     InvalidBatch,
+    #[error("the admission decision expired before commit")]
+    Expired,
     #[error("kernel store stream {kind}/{key} failed its integrity chain at version {version}")]
     Integrity {
         kind: String,
@@ -816,6 +822,16 @@ impl KernelStore {
                     .map_err(|source| self.database("indexing a receipt", source))?;
             }
             versions.push(version);
+        }
+        // Startup, the writer lock and serializing the batch may have
+        // outlasted the host's decision. Dropping the transaction here
+        // rolls back both the claim and the run, including their blobs.
+        let now = std::time::Instant::now();
+        if batch
+            .iter()
+            .any(|append| append.valid_before.is_some_and(|limit| now >= limit))
+        {
+            return Err(KernelStoreError::Expired);
         }
         transaction
             .commit()

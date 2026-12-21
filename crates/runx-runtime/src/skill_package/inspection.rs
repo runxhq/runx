@@ -968,7 +968,7 @@ pub(crate) struct InspectedClosureBinding {
     /// Every package the closure binds, as it was loaded, by canonical
     /// directory.
     pub(crate) packages: BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
-    pub(crate) children: BTreeMap<PathBuf, BTreeMap<String, crate::skill_package::Child>>,
+    pub(crate) children: BTreeMap<PathBuf, Vec<crate::skill_package::Child>>,
     /// Who each package is, by its package root.
     pub(crate) identities: BTreeMap<PathBuf, crate::identity::PackageIdentity>,
     /// The root of each `project:<name>` it binds as itself.

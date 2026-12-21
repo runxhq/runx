@@ -213,7 +213,7 @@ impl History {
 #[derive(Clone, Debug, Default)]
 struct Retried {
     batches: BTreeMap<u64, Actor>,
-    paired: bool,
+    paired: Option<u64>,
     // Older serial records carried no batch on Resumed.
     serial: Option<(String, u64)>,
     failed: Option<u64>,
@@ -225,8 +225,8 @@ impl Retried {
         self.batches.remove(&from)
     }
 
-    fn see(&mut self, event: &RecordEvent) {
-        let paired = std::mem::take(&mut self.paired);
+    fn see(&mut self, version: u64, event: &RecordEvent) {
+        let paired = self.paired == Some(version);
         match event {
             RecordEvent::Woke { from, run, .. } => {
                 self.serial = Some((run.clone(), *from));
@@ -249,9 +249,9 @@ impl Retried {
             RecordEvent::Skipped { .. } => {
                 self.failed = None;
                 self.paused = None;
-                self.paired = true;
+                self.paired = Some(version);
             }
-            RecordEvent::Answered { .. } => self.paired = true,
+            RecordEvent::Answered { .. } => self.paired = Some(version),
             RecordEvent::Started { .. } | RecordEvent::Stopped { .. } => {
                 self.paused = None;
                 self.failed = None;
@@ -354,7 +354,7 @@ fn fold(
     })?;
     loops.each_fact_after(at, name, history.record_at, |placed, event| {
         history.record_at = history.record_at.max(placed.version);
-        history.retried.see(&event);
+        history.retried.see(placed.version, &event);
         match event {
             RecordEvent::Proposed {
                 run,
@@ -631,7 +631,7 @@ mod tests {
             at: at.clone(),
         };
         let mut retried = Retried::default();
-        retried.see(&resumed);
+        retried.see(1, &resumed);
         assert_eq!(retried.take(1), None);
         assert_eq!(retried.take(1), None, "the wake after it isn't the retry");
         let failure = [
@@ -664,21 +664,24 @@ mod tests {
             },
         ];
         for event in &failure {
-            retried.see(event);
+            retried.see(1, event);
         }
-        retried.see(&resumed);
+        retried.see(1, &resumed);
         assert_eq!(retried.take(3), None);
         assert_eq!(retried.take(4), Some(kam.clone()));
         assert_eq!(retried.take(4), None);
         for event in &failure {
-            retried.see(event);
+            retried.see(1, event);
         }
-        retried.see(&RecordEvent::Skipped {
-            through: 3,
-            by: kam,
-            at,
-        });
-        retried.see(&resumed);
+        retried.see(
+            1,
+            &RecordEvent::Skipped {
+                through: 3,
+                by: kam,
+                at,
+            },
+        );
+        retried.see(1, &resumed);
         assert_eq!(retried.take(1), None);
         assert_eq!(retried.take(4), None);
         let a = Actor::person_at_terminal("a".into());
@@ -688,8 +691,20 @@ mod tests {
             batch: Some(from),
             at: String::new(),
         };
-        retried.see(&retry(1, a.clone()));
-        retried.see(&retry(2, b.clone()));
+        retried.see(
+            1,
+            &RecordEvent::Answered {
+                id: "unrelated".into(),
+                accepted: false,
+                by: a.clone(),
+                words: None,
+                changes: false,
+                writes: None,
+                at: String::new(),
+            },
+        );
+        retried.see(2, &retry(1, a.clone()));
+        retried.see(2, &retry(2, b.clone()));
         assert_eq!(retried.take(3), None);
         assert_eq!(retried.take(2), Some(b));
         assert_eq!(retried.take(1), Some(a));

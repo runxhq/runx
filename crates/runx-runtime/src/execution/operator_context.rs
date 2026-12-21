@@ -487,6 +487,7 @@ impl<'a> ExpansionState<'a> {
             env,
             OPERATOR_CONTEXT_CREATED_AT,
             owner.as_deref(),
+            self.packages,
         )?;
         step.context_skills
             .iter()
@@ -1159,6 +1160,85 @@ methods:
     /// A registry child the project holds keeps its registry provenance:
     /// its identity as its signature states it, and the digests of its
     /// installed files.
+    #[test]
+    fn registry_guidance_reopens_from_its_signed_package() -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let project = temp.path().join(".runx");
+        let rubric = project.join("added-skills/acme/rubric/1.0.0");
+        write_skill(&rubric, "rubric", "Original guidance")?;
+        crate::registry::signature::testing::sign(
+            &rubric,
+            runx_contracts::RegistrySubjectKind::Skill,
+            "acme/rubric",
+            "1.0.0",
+        )?;
+        let entry = temp.path().join("entry");
+        write_skill(&entry, "entry", "# Entry\n\n## Agent task: judge\n\nJudge.")?;
+        write_file(
+            &entry.join("run.yaml"),
+            r#"minimum_runx: 0.12.0
+methods:
+  main:
+    steps:
+      - id: judge
+        agent: judge
+        context:
+          skills: [registry:acme/rubric@1.0.0]
+        outputs:
+          judgment: {}
+        result_as: judgment
+"#,
+        )?;
+        let mut env = crate::registry::signature::testing::trusting("acme")?;
+        env.insert(
+            crate::paths::RUNX_CWD_ENV.to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+        );
+        env.insert(
+            crate::paths::RUNX_HOME_ENV.to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        );
+        let paths = crate::RunxPaths::resolve(&env, temp.path());
+        let first = package(&entry, &project, Pins::default()).map_err(|e| e.to_string())?;
+        let binding = first
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let pins = Pins {
+            closure_digest: Some(binding.closure_digest.as_deref().ok_or("missing digest")?),
+            continuation: true,
+            ..Pins::default()
+        };
+        fs::rename(&rubric, temp.path().join("retired"))?;
+        fs::rename(&entry, temp.path().join("moved"))?;
+        // The old root was unsigned. Replacement files cannot sign it.
+        fs::create_dir_all(&entry)?;
+        fs::write(
+            entry.join(crate::registry::SIGNATURE_FILE),
+            "invalid replacement signature",
+        )?;
+        let loaded = package(&entry, &project, pins).map_err(|e| e.to_string())?;
+        let binding = loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        let chain = super::load_skill_operator_context_chain_from_package(
+            &loaded.loaded,
+            Some(&binding.packages),
+            None,
+            SkillOperatorContextOptions::new(env, temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        let context = &chain.entry.steps[0].context_skills[0];
+        assert!(
+            context
+                .artifact
+                .get("content")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|text| text.contains("Original guidance"))
+        );
+        Ok(())
+    }
+
     #[test]
     fn operator_context_reads_an_installed_registry_childs_provenance_from_its_signature()
     -> Result<(), Box<dyn Error>> {

@@ -25,7 +25,7 @@ use crate::filesystem::{read_dir_sorted, read_to_string};
 mod input_contracts;
 
 pub(crate) use input_contracts::{
-    hydrate_packet_contracts, hydrate_standalone_tool_input_contracts,
+    hydrate_packet_contracts, hydrate_standalone_tool_input_contracts, package_packet_ids,
 };
 
 /// The packet owner at the execution boundary. A bound run sees only
@@ -718,23 +718,31 @@ pub(crate) fn enclosing_bindings(
     package: &ValidatedSkillPackage,
     root: &Path,
     sources: &BTreeMap<PathBuf, String>,
-) -> BTreeMap<PathBuf, String> {
+    mut load: impl FnMut(&Path, &str) -> Result<PacketSchemaEntry, RuntimeError>,
+) -> Result<BTreeMap<PathBuf, PacketSchemaEntry>, RuntimeError> {
     let owners = enclosing_packages(
         root,
         |p| sources.contains_key(p),
         |p| sources.keys().any(|path| path.starts_with(p)),
     );
-    input_contracts::package_packet_ids(package)
+    let mut packets = BTreeMap::new();
+    for id in package_packet_ids(package)
         .into_iter()
         .filter(|id| !package.packets.contains_key(id))
-        .filter_map(|id| {
-            let name = id.file_name()?;
-            owners.iter().find_map(|owner| {
-                let path = owner.join("packets").join(&name);
-                sources.get(&path).map(|digest| (path, digest.clone()))
-            })
-        })
-        .collect()
+    {
+        let Some(name) = id.file_name() else { continue };
+        for owner in &owners {
+            let path = owner.join("packets").join(&name);
+            if let Some(digest) = sources.get(&path) {
+                let entry = load(&path, digest)?;
+                if entry.schema.packet_id == id {
+                    packets.insert(path, entry);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(packets)
 }
 
 pub(crate) fn read_packet_schema(

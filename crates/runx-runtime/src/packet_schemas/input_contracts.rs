@@ -89,7 +89,7 @@ fn inputs_use_packets(inputs: &runx_contracts::DeclaredInputs) -> bool {
     inputs.values().any(|input| input.packet.is_some())
 }
 
-pub(super) fn package_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<PacketId> {
+pub(crate) fn package_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<PacketId> {
     let mut packet_ids = BTreeSet::new();
     for manifest in package.profiles.values() {
         packet_ids.extend(declared_input_packet_ids(&manifest.shared_inputs));

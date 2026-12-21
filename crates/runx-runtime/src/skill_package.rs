@@ -39,6 +39,12 @@ pub use resolve::resolve_local_skill_reference;
 pub use shipped_loop::{OWN_PACKAGE, ShippedLoop, method_commands, shipped_loop};
 
 #[derive(Clone, Debug)]
+pub(crate) enum Signature {
+    Discover,
+    Retained(Option<Arc<str>>),
+}
+
+#[derive(Clone, Debug)]
 pub struct LoadedSkillPackage {
     /// Canonical absolute directory selected by the caller. For an internal
     /// profile this is the profile directory; for a public package it is the
@@ -56,7 +62,7 @@ pub struct LoadedSkillPackage {
     /// For a package a kept closure gives, the signature kept with its bytes,
     /// when it carried one: its identity is verified against these bytes,
     /// never against what's on disk now (E5).
-    pub(crate) kept_signature: Option<Arc<str>>,
+    pub(crate) signature: Signature,
 }
 
 impl LoadedSkillPackage {
@@ -96,7 +102,7 @@ impl LoadedSkillPackage {
             profile_path,
             package: Arc::new(package),
             resolved_packet_schemas: Arc::default(),
-            kept_signature: None,
+            signature: Signature::Discover,
         })
     }
 
@@ -144,9 +150,18 @@ pub(crate) fn method_inputs(
 /// A reference and whether its resolved installation must verify as the
 /// named registry package. A workspace override has project identity.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ChildKind {
+    Local,
+    Installed,
+    Guidance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Child {
+    pub(crate) reference: String,
     pub(crate) directory: PathBuf,
-    pub(crate) installed: bool,
+    pub(crate) kind: ChildKind,
 }
 
 /// The packages a run admitted, by canonical directory: its skill and every
@@ -162,7 +177,7 @@ pub(crate) struct AdmittedPackages {
     packages: Arc<BTreeMap<PathBuf, Arc<LoadedSkillPackage>>>,
     /// Dependency names resolve at admission, including references
     /// found through configured skill roots outside the calling package.
-    children: Arc<BTreeMap<PathBuf, BTreeMap<String, Child>>>,
+    children: Arc<BTreeMap<PathBuf, Vec<Child>>>,
     /// Who each package is, by its package root, as the binding set it.
     identities: Arc<BTreeMap<PathBuf, crate::identity::PackageIdentity>>,
     /// The root of each `project:<name>` the binding binds as itself, which
@@ -192,8 +207,11 @@ impl AdmittedPackages {
         self.packages.contains_key(directory)
     }
 
-    pub(crate) fn child(&self, parent: &Path, reference: &str) -> Option<&Child> {
-        self.children.get(parent)?.get(reference)
+    pub(crate) fn child(&self, parent: &Path, reference: &str, guidance: bool) -> Option<&Child> {
+        self.children
+            .get(parent)?
+            .iter()
+            .find(|c| c.reference == reference && (c.kind == ChildKind::Guidance) == guidance)
     }
 
     /// Older records can still resolve direct relative edges inside the
@@ -362,13 +380,14 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         profile_path,
         package: Arc::new(package),
         resolved_packet_schemas: Arc::new(resolved_packet_schemas),
-        kept_signature: None,
+        signature: Signature::Discover,
     };
     // Kept only when nothing moved while it was read: a file written between
     // the stamp and its read would otherwise stand for bytes it isn't.
     if let Some(stamp) = stamp
         // A package stamp alone cannot vouch for an enclosing owner's bytes.
-        && loaded.resolved_packet_schemas.iter().all(|(id,entry)|id.owner().is_none()||entry.path.starts_with(&loaded.package_root))
+        && crate::packet_schemas::package_packet_ids(&loaded.package).iter().all(|id|
+            loaded.resolved_packet_schemas.contains_key(id) && (id.owner().is_none()||loaded.package.packets.contains_key(id)))
         && package_stamp(&loaded.package_root)?.as_ref() == Some(&stamp)
     {
         loads().keep(&loaded.directory, stamp, &loaded);
@@ -426,7 +445,7 @@ pub(crate) fn own_loaded(
         profile_path,
         package: Arc::new(package),
         resolved_packet_schemas: Arc::new(resolved_packet_schemas),
-        kept_signature: None,
+        signature: Signature::Discover,
     })
 }
 

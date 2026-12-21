@@ -18,6 +18,7 @@ use crate::registry::SignedPackage;
 
 #[derive(Default)]
 struct ClosureAccumulator {
+    children: BTreeMap<PathBuf, Vec<crate::skill_package::Child>>,
     components: BTreeSet<String>,
     skill_edges: BTreeSet<String>,
     direct_external_skill_edges: BTreeSet<DirectExternalSkillEdge>,
@@ -147,6 +148,8 @@ struct ExecutionPackageBinding {
     input_packet_schemas: Vec<PacketSchemaBinding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     external_output_schemas: Vec<PacketSchemaBinding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    guidance: BTreeMap<String, String>,
     source_path: String,
     source_files: Vec<String>,
 }
@@ -225,7 +228,7 @@ pub(super) fn inspect_closures(
 pub(super) type AdmittedClosure = (
     JsonValue,
     BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
-    BTreeMap<PathBuf, BTreeMap<String, crate::skill_package::Child>>,
+    BTreeMap<PathBuf, Vec<crate::skill_package::Child>>,
     BTreeMap<PathBuf, PackageIdentity>,
     BTreeMap<String, PathBuf>,
     bool,
@@ -244,19 +247,24 @@ pub(super) fn inspect_method_closure(
     inspector.started = started;
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
     let packages = std::mem::take(&mut closure.packages);
-    let mut children = BTreeMap::new();
+    let mut children = std::mem::take(&mut closure.children);
     for ((parent, reference), (child, signed)) in inspector.reached {
         if packages.contains_key(&parent)
             && packages.contains_key(&child.directory)
             && !crate::registry::is_bundled_reference(&reference)
         {
-            children.entry(parent).or_insert_with(BTreeMap::new).insert(
-                reference,
-                crate::skill_package::Child {
+            children
+                .entry(parent)
+                .or_default()
+                .push(crate::skill_package::Child {
+                    reference,
                     directory: child.directory.clone(),
-                    installed: signed.is_some(),
-                },
-            );
+                    kind: if signed.is_some() {
+                        crate::skill_package::ChildKind::Installed
+                    } else {
+                        crate::skill_package::ChildKind::Local
+                    },
+                });
         }
     }
     let identities = std::mem::take(&mut closure.identities)
@@ -1004,9 +1012,66 @@ impl<'a> ClosureInspector<'a> {
                 })
             })
             .collect::<Result<Vec<_>, SkillInspectionError>>()?;
+        let mut guidance = BTreeMap::new();
+        if let Some(env) = self.env {
+            for step in &method.workflow.steps {
+                for reference in step
+                    .context_skills
+                    .iter()
+                    .filter(|r| runx_parser::registry_ref(r).is_some())
+                {
+                    if guidance.contains_key(reference) {
+                        continue;
+                    }
+                    if self.unheld_registry_refs == UnheldRegistryRefs::Report
+                        && !crate::execution::skill_context::registry_holds_context_skill(
+                            reference, env,
+                        )?
+                    {
+                        continue;
+                    }
+                    let nested = crate::execution::skill_context::registry_guidance(
+                        &step.id,
+                        &skill_directory,
+                        reference,
+                        env,
+                        self.kept.filter(|kept| kept.holds(&skill_directory)),
+                    )?;
+                    let signed = crate::identity::registry_copy_identity(reference, &nested, env)
+                        .map_err(SkillInspectionError::Identity)?;
+                    self.record_identity(
+                        &nested,
+                        &nested.package_root,
+                        Reach::Registry(Some(signed)),
+                        walk,
+                    )?;
+                    let children = walk
+                        .closure
+                        .children
+                        .entry(skill_directory.clone())
+                        .or_default();
+                    if !children.iter().any(|edge| {
+                        edge.reference == *reference
+                            && edge.kind == crate::skill_package::ChildKind::Guidance
+                    }) {
+                        children.push(crate::skill_package::Child {
+                            reference: reference.clone(),
+                            directory: nested.directory.clone(),
+                            kind: crate::skill_package::ChildKind::Guidance,
+                        });
+                    }
+                    guidance.insert(reference.clone(), nested.package.package_digest.clone());
+                    walk.closure
+                        .packages
+                        .entry(nested.directory.clone())
+                        .or_insert(nested);
+                }
+            }
+        }
         walk.closure
             .package_bindings
             .insert(ExecutionPackageBinding {
+                guidance,
                 skill: loaded.package.skill.name.clone(),
                 method: method_name.clone(),
                 package_digest: loaded.package.package_digest.clone(),
@@ -1576,6 +1641,11 @@ fn closure_digest(
         append_digest_field(&mut canonical, binding.skill.as_bytes());
         append_digest_field(&mut canonical, binding.method.as_bytes());
         append_digest_field(&mut canonical, binding.package_digest.as_bytes());
+        for (reference, digest) in &binding.guidance {
+            append_digest_field(&mut canonical, b"guidance");
+            append_digest_field(&mut canonical, reference.as_bytes());
+            append_digest_field(&mut canonical, digest.as_bytes());
+        }
         for packet in &binding.external_output_schemas {
             append_digest_field(&mut canonical, b"output");
             append_digest_field(&mut canonical, packet.packet.as_str().as_bytes());
@@ -1694,6 +1764,7 @@ mod tests {
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),
             external_output_schemas: Vec::new(),
+            guidance: BTreeMap::new(),
             source_path: "skills/notes".to_owned(),
             source_files: vec!["SKILL.md".to_owned(), "run.yaml".to_owned()],
         }];

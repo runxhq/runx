@@ -58,6 +58,9 @@ pub struct HostAppend {
 /// starts it: a loop's claim and the run it starts are one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostEvents {
+    /// Exclusive monotonic limit of the decision that authorized this
+    /// start. Re-evaluate a claim that expires before the atomic commit.
+    pub valid_before: Option<std::time::Instant>,
     pub host: HostName,
     pub appends: Vec<HostAppend>,
 }
@@ -67,13 +70,17 @@ impl HostEvents {
         let kind = self.host.kind();
         self.appends
             .into_iter()
-            .map(|append| append.into_store(kind.clone()))
+            .map(|append| append.into_store(kind.clone(), self.valid_before))
             .collect()
     }
 }
 
 impl HostAppend {
-    fn into_store(self, kind: String) -> Result<super::store::Append, KernelStoreError> {
+    fn into_store(
+        self,
+        kind: String,
+        valid_before: Option<std::time::Instant>,
+    ) -> Result<super::store::Append, KernelStoreError> {
         let data = serde_json::to_value(&self.data).map_err(KernelStoreError::encode)?;
         super::store::Append::host(
             kind,
@@ -81,6 +88,7 @@ impl HostAppend {
             self.expected.map_or(Expected::Absent, Expected::Version),
             self.event_type,
             &data,
+            valid_before,
         )
     }
 }
@@ -201,6 +209,7 @@ impl HostStreams {
     /// read. One stream that moved refuses the whole batch, naming it.
     pub fn append(&self, appends: Vec<HostAppend>) -> Result<Vec<u64>, HostStreamError> {
         let batch = HostEvents {
+            valid_before: None,
             host: self.host.clone(),
             appends,
         }

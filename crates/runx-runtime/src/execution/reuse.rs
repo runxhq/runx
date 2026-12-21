@@ -535,6 +535,11 @@ fn turn_unchanged(
         goal: today.options.goal.as_ref(),
         admitted_at: &today.options.clock.now(),
         package: &package,
+        packages: today
+            .skill
+            .admitted
+            .as_ref()
+            .or(today.options.packages.as_ref()),
         act: today.act,
         address: format!("{}/{}", today.run_id, step.id),
         inputs: step.inputs.clone(),

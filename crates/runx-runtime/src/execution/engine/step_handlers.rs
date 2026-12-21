@@ -1517,6 +1517,7 @@ pub(crate) struct TurnAsk<'a> {
     pub admitted_at: &'a str,
     /// The package its run admitted, whose manual instructs the act.
     pub package: &'a crate::LoadedSkillPackage,
+    pub packages: Option<&'a crate::skill_package::AdmittedPackages>,
     /// The act its run was stated, which carries why the run exists.
     pub act: Option<&'a CallAct>,
     /// Where the request is addressed in its run.
@@ -1548,6 +1549,7 @@ pub(crate) fn ask_turn(
         goal,
         admitted_at,
         package,
+        packages,
         act,
         address,
         inputs,
@@ -1582,6 +1584,7 @@ pub(crate) fn ask_turn(
             env,
             admitted_at,
             Some(package),
+            packages,
         )?,
         provenance,
         skill_directory: workflow_dir.to_path_buf(),
@@ -1750,6 +1753,7 @@ where
         goal: runtime.options.goal.as_ref(),
         admitted_at: &admitted_at,
         package: &package,
+        packages: runtime.options.packages.as_ref(),
         act: act.as_ref(),
         address: request_id.clone(),
         inputs,

@@ -329,7 +329,10 @@ fn signed_skill(
 ) -> Result<Option<SignedPackage>, String> {
     // A kept package is verified against the bytes it was kept with, and
     // carries a signature exactly when it was kept with one (E5).
-    if let Some(document) = &loaded.kept_signature {
+    if let crate::skill_package::Signature::Retained(kept) = &loaded.signature {
+        let Some(document) = kept else {
+            return Ok(None);
+        };
         let keys = crate::registry::registry_keys(env, paths).map_err(|error| error.to_string())?;
         return crate::registry::verify_package_signature_files(
             document,
@@ -356,7 +359,10 @@ fn signed_skill(
 /// Whether `loaded` carries a signature: the one it was kept with, or one at
 /// its package root.
 pub(crate) fn carries_skill_signature(loaded: &LoadedSkillPackage) -> bool {
-    loaded.kept_signature.is_some() || carries_signature(&loaded.package_root)
+    match &loaded.signature {
+        crate::skill_package::Signature::Retained(kept) => kept.is_some(),
+        crate::skill_package::Signature::Discover => carries_signature(&loaded.package_root),
+    }
 }
 
 /// The package whose signature covers `connector`'s bytes, when a package

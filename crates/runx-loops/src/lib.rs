@@ -307,7 +307,12 @@ impl Loops {
                 continue;
             }
             let state = self.state(read, &name)?;
-            if !state.removed || (host && state.goal.checking.is_some()) {
+            if !state.removed
+                || (host
+                    && (state.open_wakes().next().is_some()
+                        || !state.people.is_empty()
+                        || state.goal.checking.is_some()))
+            {
                 names.insert(name);
             }
         }

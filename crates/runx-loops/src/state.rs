@@ -66,7 +66,7 @@ pub(crate) struct CheckDelay {
     pub attempts: u32,
 }
 
-/// An overlapping batch that needs another attempt. Its range, failure
+/// A failed batch that needs another attempt. Its range, failure
 /// count and permission to try again belong to this batch alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FailedBatch {
@@ -307,7 +307,7 @@ pub struct LoopState {
     pub live: Option<Live>,
     /// Earlier conversation batches still owned by their original runs.
     pub parked: BTreeMap<String, Live>,
-    /// Failed concurrent batches, ordered by their first inbox event.
+    /// All unresolved failures, ordered by their first inbox event.
     pub(crate) batches: BTreeMap<u64, FailedBatch>,
     pub people: BTreeMap<String, PersonRun>,
     /// Failures in a row, and when the wake is tried again.
@@ -334,9 +334,6 @@ pub struct LoopState {
     /// Wakes in a row whose model was unavailable, which space the next try;
     /// a wake that answers or is closed clears them.
     pub outages: u32,
-    /// The exact batch the next try takes up: a wake that didn't move
-    /// the loop leaves it, and a person's skip moves past it.
-    pub retry: Option<Live>,
     /// How its latest runs settled, oldest first: the latest `SETTLED`.
     pub settled: VecDeque<Last>,
     /// When a run last settled with an answer of its own.
@@ -379,8 +376,10 @@ impl LoopState {
             .map(|digest| format!("{}:{}", self.activation, self.revision_token(digest)))
     }
 
-    pub(crate) fn retry_through(&self) -> Option<u64> {
-        self.retry.as_ref().map(|wake| wake.through)
+    pub(crate) fn serial_retry_through(&self) -> Option<u64> {
+        self.next_batch()
+            .filter(|batch| !batch.wake.overlapping)
+            .map(|batch| batch.wake.through)
     }
 
     fn admitted(&mut self, owner: Admitted) {
@@ -435,12 +434,8 @@ impl LoopState {
             })
     }
 
-    /// Once wakes overlap, only an earlier attempt on this exact batch
-    /// contributes to its failure ladder.
+    /// A failed range carries its ladder across retries and handovers.
     pub(crate) fn attempts(&self, wake: &Live) -> (u32, u32) {
-        if !wake.overlapping {
-            return (self.failures, self.outages);
-        }
         self.batches
             .get(&wake.from)
             .map_or((0, 0), |batch| (batch.failures, batch.outages))
@@ -449,11 +444,12 @@ impl LoopState {
     pub(crate) fn can_skip(&self) -> bool {
         matches!(self.status, Status::Paused { .. })
             && !self.unassigned()
-            && (self.decision().is_some() || (self.live.is_none() && self.retry.is_some()))
+            && self.decision().is_some()
     }
 
     fn show_batch(&mut self) {
         let selected = self.decision().or_else(|| self.next_batch());
+        let since = selected.map(|batch| batch.since.clone());
         let (failures, outages, retry, last) = selected.map_or((0, 0, None, None), |batch| {
             (
                 batch.failures,
@@ -462,6 +458,7 @@ impl LoopState {
                 Some(batch.last.clone()),
             )
         });
+        self.troubled_since = since;
         self.failures = failures;
         self.outages = outages;
         self.retry_at = retry;
@@ -493,7 +490,11 @@ impl LoopState {
     }
 
     pub(crate) fn next_batch(&self) -> Option<&FailedBatch> {
-        self.batches.values().next()
+        // An admitted replacement already owns this exact range. Keep
+        // its ladder until it settles without offering another claim.
+        self.batches
+            .values()
+            .find(|batch| !self.open_wakes().any(|wake| wake.from == batch.wake.from))
     }
 
     pub(crate) fn open_wakes(&self) -> impl Iterator<Item = &Live> {
@@ -517,7 +518,8 @@ impl LoopState {
         if !self.batches.is_empty()
             && matches!(
                 event,
-                RecordEvent::Resumed { .. }
+                RecordEvent::Woke { .. }
+                    | RecordEvent::Resumed { .. }
                     | RecordEvent::Paused { .. }
                     | RecordEvent::Started { .. }
             )
@@ -675,7 +677,7 @@ impl LoopState {
                 self.outage = None;
                 self.retry_at = None;
                 self.failed = None;
-                self.admissions.clear();
+                // A new start grants no permission to shorten a pending delay.
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
             }
@@ -702,40 +704,37 @@ impl LoopState {
                 self.setup.clear();
                 self.connections.clear();
             }
-            RecordEvent::Resumed {
-                batch: Some(from), ..
-            } if self.retry.is_none() => {
-                // A targeted retry, or a skip whose range was just removed.
-                // Keep other requests, including Done and refused admissions.
-                if let Some(batch) = self.batches.get_mut(from) {
-                    batch.pause = None;
-                    batch.failures = 0;
-                    batch.outages = 0;
-                    batch.retry_at = None;
+            RecordEvent::Resumed { batch, .. } => {
+                // A legacy explicit retry carried no position. It could
+                // only address the solitary serial pause still in force.
+                let target = batch.or_else(|| {
+                    self.decision()
+                        .filter(|b| {
+                            !b.wake.overlapping
+                                && matches!(self.status, Status::Paused { asks: None, .. })
+                        })
+                        .map(|b| b.wake.from)
+                });
+                if let Some(from) = target {
+                    if let Some(batch) = self.batches.get_mut(&from) {
+                        batch.pause = None;
+                        batch.failures = 0;
+                        batch.outages = 0;
+                        batch.retry_at = None;
+                    }
+                    self.admissions.remove(&from);
+                } else {
+                    self.goal.missed_in_a_row = 0;
                 }
-                self.admissions.remove(from);
                 self.show_batch();
                 self.resume_after_decision();
             }
-            RecordEvent::Resumed { batch, .. } => {
-                self.status = Status::Running;
-                self.failures = 0;
-                self.outages = 0;
-                self.outage = None;
-                self.retry_at = None;
-                self.failed = None;
-                if let Some(from) = batch {
-                    self.admissions.remove(from);
-                }
-                self.goal.missed_in_a_row = 0;
-                self.resume_after_decision();
-            }
             RecordEvent::Paused { why, asks, run, .. } => {
-                if let Some(run) = run
-                    && let Some(batch) = self
-                        .batches
-                        .values_mut()
-                        .find(|batch| batch.wake.run == *run)
+                if asks.is_none()
+                    && let Some(batch) = self.batches.values_mut().find(|batch| {
+                        run.as_ref()
+                            .map_or(!batch.wake.overlapping, |r| batch.wake.run == *r)
+                    })
                 {
                     batch.pause = Some(why.clone());
                     if matches!(self.status, Status::Stopped { .. }) {
@@ -764,11 +763,9 @@ impl LoopState {
                     self.position = self.position.max(previous.through);
                     self.parked.insert(previous.run.clone(), previous);
                 }
-                // The replacement owns this range now. If it needs a
-                // person, independent questions may pass it as usual.
-                self.retry = None;
                 self.live = Some(Live {
-                    overlapping: !self.parked.is_empty() || self.batches.contains_key(from),
+                    overlapping: !self.parked.is_empty()
+                        || self.batches.get(from).is_some_and(|b| b.wake.overlapping),
                     run: run.clone(),
                     from: *from,
                     through: *through,
@@ -859,19 +856,26 @@ impl LoopState {
                     .parked
                     .remove(run)
                     .or_else(|| self.live.take_if(|live| live.run == *run));
-                if let Some(wake) = wake.as_ref().filter(|wake| wake.overlapping) {
-                    // Assignment may already have passed this wake. Keep the
-                    // exact gap until this batch moves or the person skips it.
-                    self.position = self.position.max(wake.through);
+                if let Some(wake) = wake {
+                    // Only concurrent claims advance assignment ahead of
+                    // settlement. A serial failure owns the same ladder
+                    // without moving the ordinary inbox cursor.
+                    if wake.overlapping || through.is_some() {
+                        self.position = self.position.max(through.unwrap_or(wake.through));
+                    }
                     let prior = self.batches.remove(&wake.from);
                     if through.is_none() && !ending.moves() {
                         let failures = if !matches!(ending, Ending::Unavailable { .. }) {
-                            prior.as_ref().map_or(1, |batch| batch.failures + 1)
+                            prior
+                                .as_ref()
+                                .map_or(1, |batch| batch.failures.saturating_add(1))
                         } else {
                             0
                         };
                         let outages = if matches!(ending, Ending::Unavailable { .. }) {
-                            prior.as_ref().map_or(1, |batch| batch.outages + 1)
+                            prior
+                                .as_ref()
+                                .map_or(1, |batch| batch.outages.saturating_add(1))
                         } else {
                             0
                         };
@@ -897,58 +901,8 @@ impl LoopState {
                                 retry_at: retry_at.as_deref().and_then(instant),
                             },
                         );
-                        self.troubled_since.get_or_insert_with(|| at.clone());
                     }
                     self.show_batch();
-                } else if let Some(live) = wake {
-                    // The loop moves past what its settlement says it moved
-                    // past: an ending that moves, or a failure the person's no
-                    // came before, which its retry would only ask again.
-                    if let Some(through) = through {
-                        self.position = self.position.max(*through);
-                    }
-                    if matches!(ending, Ending::Unavailable { .. }) {
-                        if self.outages == 0 {
-                            self.troubled_since = None;
-                        }
-                        self.failures = 0;
-                        self.failed = None;
-                    } else {
-                        if self.outages > 0 {
-                            self.troubled_since = None;
-                        }
-                        self.outage = None;
-                        self.outages = 0;
-                    }
-                    if ending.moves() {
-                        self.failed = None;
-                        self.failures = 0;
-                        self.retry_at = None;
-                        self.retry = None;
-                    } else {
-                        self.retry = through.is_none().then(|| live.clone());
-                        match ending {
-                            Ending::Failed { .. }
-                            | Ending::FailedAfterChange { .. }
-                            | Ending::Refused { .. } => {
-                                self.failures = self.failures.saturating_add(1);
-                                self.failed = Some(ending.clone());
-                                self.troubled_since.get_or_insert_with(|| at.clone());
-                                self.retry_at = retry_at.as_deref().and_then(instant);
-                            }
-                            Ending::Unavailable { .. } => {
-                                self.outages = self.outages.saturating_add(1);
-                                self.outage = Some(Last {
-                                    run: run.clone(),
-                                    ending: ending.clone(),
-                                    at: at.clone(),
-                                });
-                                self.troubled_since.get_or_insert_with(|| at.clone());
-                                self.retry_at = retry_at.as_deref().and_then(instant);
-                            }
-                            _ => {}
-                        }
-                    }
                 }
                 if matches!(ending, Ending::Answered { .. }) {
                     self.last_answered_at = Some(at.clone());
@@ -1079,13 +1033,15 @@ impl LoopState {
                     .map(|batch| batch.wake.from)
                 {
                     self.batches.remove(&from);
+                    self.admissions.remove(&from);
+                    self.show_batch();
                     // The paired Resumed restores any independent decision.
                     self.position = self.position.max(*through);
                     return;
                 }
                 self.admissions.remove(&self.position.saturating_add(1));
                 self.position = self.position.max(*through);
-                self.retry = None;
+                self.batches.retain(|_, b| b.wake.through != *through);
                 self.failures = 0;
                 self.retry_at = None;
             }

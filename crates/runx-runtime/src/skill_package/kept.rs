@@ -170,8 +170,8 @@ struct Record {
 #[serde(deny_unknown_fields)]
 struct Package {
     directory: PathBuf,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    children: BTreeMap<String, super::Child>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    children: Vec<super::Child>,
     // The exact external documents selected for this package. Older
     // closures can recover enclosing owners from their verified sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,23 +263,6 @@ fn keep(
     if bundled(&root.package_root) {
         return Ok(());
     }
-    let children_of = |directory: &Path| {
-        packages
-            .children
-            .get(directory)
-            .into_iter()
-            .flatten()
-            .map(|(name, child)| {
-                (
-                    name.clone(),
-                    super::Child {
-                        directory: recorded(project, &child.directory),
-                        installed: child.installed,
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>()
-    };
     let previous = match std::fs::read(&record_path) {
         Ok(bytes) => Some(
             serde_json::from_slice::<Record>(&bytes)
@@ -288,47 +271,79 @@ fn keep(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(io(format!("reading {}", record_path.display()))(error)),
     };
-    // Many runs can share a closure. Add newly known relationships to
-    // an old record only when the original packages still agree.
-    if let Some(record) = &previous {
-        if record.schema != SCHEMA
-            || record.root != recorded(project, &root.directory)
-            || record.packages.len()
-                != packages
-                    .packages
-                    .values()
-                    .filter(|p| !bundled(&p.package_root))
-                    .count()
-        {
-            return Ok(());
-        }
-        let mut complete = true;
-        for kept in &record.packages {
-            let directory = placed(project, kept.directory.clone());
-            let Some(bound) = packages.packages.get(&directory) else {
-                return Ok(());
+    // The digest binds bytes, not installation paths. Reconcile each
+    // directory to exactly one old package and retain the original paths
+    // for outstanding runs. Ambiguous matches cannot authorize a start.
+    let incompatible = || {
+        RuntimeError::failed(
+            "keeping a closure",
+            "the retained package identities or bindings do not match",
+        )
+    };
+    let mut paths = BTreeMap::new();
+    let mut remaining = previous
+        .as_ref()
+        .map(|record| record.packages.iter().collect::<Vec<_>>())
+        .unwrap_or_default();
+    if let Some(old) = &previous
+        && old.schema != SCHEMA
+    {
+        return Err(incompatible());
+    }
+    for (directory, package) in packages
+        .packages
+        .iter()
+        .filter(|(_, p)| !bundled(&p.package_root))
+    {
+        let mut path = recorded(project, directory);
+        if let Some(record) = &previous {
+            let fits = |item: &&Package| {
+                item.package_digest == package.package.package_digest
+                    && item.profile_path == package.profile_path
+                    && (item.directory == record.root) == (directory == &root.directory)
             };
-            if kept.package_digest != bound.package.package_digest
-                || kept.package_root != recorded(project, &bound.package_root)
-                || kept.profile_path != bound.profile_path
-            {
-                return Err(RuntimeError::failed(
-                    "keeping a closure",
-                    "the retained package identity changed",
-                ));
-            }
-            let children = children_of(&directory);
-            if kept
-                .children
+            let at = remaining
                 .iter()
-                .any(|(name, child)| children.get(name) != Some(child))
-            {
-                return Err(RuntimeError::failed(
-                    "keeping a closure",
-                    "the retained dependency changed",
-                ));
+                .position(|item| fits(item) && item.directory == path)
+                .or_else(|| {
+                    let mut matches = remaining.iter().enumerate().filter(|(_, item)| fits(item));
+                    let (index, _) = matches.next()?;
+                    matches.next().is_none().then_some(index)
+                })
+                .ok_or_else(incompatible)?;
+            path = remaining.remove(at).directory.clone();
+        }
+        paths.insert(directory.clone(), path);
+    }
+    if !remaining.is_empty() {
+        return Err(incompatible());
+    }
+    let children_of = |directory: &Path| {
+        packages
+            .children
+            .get(directory)
+            .into_iter()
+            .flatten()
+            .filter(|child| paths.contains_key(&child.directory))
+            .map(|child| super::Child {
+                directory: paths[&child.directory].clone(),
+                ..child.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    if let Some(record) = &previous {
+        let mut complete = true;
+        for (directory, path) in &paths {
+            let kept = record
+                .packages
+                .iter()
+                .find(|item| item.directory == *path)
+                .ok_or_else(incompatible)?;
+            let children = children_of(directory);
+            if kept.children.iter().any(|edge| !children.contains(edge)) {
+                return Err(incompatible());
             }
-            complete &= kept.children == children && kept.packets.is_some();
+            complete &= children.len() == kept.children.len() && kept.packets.is_some();
         }
         if complete {
             return Ok(());
@@ -354,9 +369,10 @@ fn keep(
         for (path, bytes) in &package.package.source.files {
             files.insert(path.clone(), kept_file(bytes)?);
         }
-        let signature = match &package.kept_signature {
-            Some(document) => Some(kept_file(document.as_bytes())?),
-            None => {
+        let signature = match &package.signature {
+            super::Signature::Retained(Some(document)) => Some(kept_file(document.as_bytes())?),
+            super::Signature::Retained(None) => None,
+            super::Signature::Discover => {
                 let at = package.package_root.join(crate::registry::SIGNATURE_FILE);
                 match std::fs::read(&at) {
                     Ok(bytes) => Some(kept_file(&bytes)?),
@@ -378,7 +394,7 @@ fn keep(
             .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?;
         kept.push(Package {
             packets: Some(packets),
-            directory: recorded(project, directory),
+            directory: paths[directory].clone(),
             children: children_of(directory),
             package_root: recorded(project, &package.package_root),
             profile_path: package.profile_path.clone(),
@@ -390,9 +406,16 @@ fn keep(
     }
     if let Some(mut record) = previous {
         for old in &mut record.packages {
-            let Some(fresh) = kept.iter().find(|item| item.directory == old.directory) else {
-                return Ok(());
-            };
+            let fresh = kept
+                .iter()
+                .find(|item| item.directory == old.directory)
+                .ok_or_else(incompatible)?;
+            if old.files != fresh.files
+                || old.signature != fresh.signature
+                || old.symlinks != fresh.symlinks
+            {
+                return Err(incompatible());
+            }
             old.children.clone_from(&fresh.children);
             if old.packets.is_none() {
                 old.packets.clone_from(&fresh.packets);
@@ -402,7 +425,10 @@ fn keep(
     }
     let record = Record {
         schema: SCHEMA.to_owned(),
-        root: recorded(project, &root.directory),
+        root: paths
+            .get(&root.directory)
+            .cloned()
+            .ok_or_else(incompatible)?,
         packages: kept,
     };
     let bytes = serde_json::to_vec_pretty(&record).map_err(|error| {
@@ -440,7 +466,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
         )));
     }
     let mut verified = Vec::new();
-    let mut children: BTreeMap<PathBuf, BTreeMap<String, super::Child>> = BTreeMap::new();
+    let mut children: BTreeMap<PathBuf, Vec<super::Child>> = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for mut kept in record.packages {
         kept.directory = placed(project, kept.directory);
@@ -489,9 +515,9 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 kept.directory.clone(),
                 kept.children
                     .into_iter()
-                    .map(|(name, mut child)| {
+                    .map(|mut child| {
                         child.directory = placed(project, child.directory);
-                        (name, child)
+                        child
                     })
                     .collect(),
             );
@@ -507,32 +533,39 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
     }
     let mut packages = BTreeMap::new();
     for (directory, package_root, profile_path, bindings, mut package, kept_signature) in verified {
-        let bound = match bindings {
-            Some(bindings) => bindings
-                .into_iter()
-                .map(|(path, digest)| (placed(project, path), digest))
-                .collect(),
-            None => crate::packet_schemas::enclosing_bindings(&package, &package_root, &sources),
-        };
-        let mut packets = BTreeMap::new();
-        for (path, digest) in bound {
-            if sources.get(&path).is_some_and(|source| source != &digest) {
+        let load = |path: &Path,
+                    digest: &str|
+         -> Result<crate::packet_schemas::PacketSchemaEntry, RuntimeError> {
+            if sources.get(path).is_some_and(|source| source != digest) {
                 return Err(invalid(format!(
                     "packet at {} disagrees with its owning package",
                     path.display()
                 )));
             }
-            let bytes = std::fs::read(file_path(project, &digest))
+            let bytes = std::fs::read(file_path(project, digest))
                 .map_err(io(format!("reading packet {}", path.display())))?;
             if file_digest(&bytes) != digest {
                 return Err(invalid("packet doesn't match its digest".into()));
             }
             let source = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
-            let entry = crate::packet_schemas::packet_schema_entry(path.clone(), source)
+            let entry = crate::packet_schemas::packet_schema_entry(path.to_path_buf(), source)
                 .map_err(|e| invalid(e.to_string()))?
                 .ok_or_else(|| invalid("invalid retained packet".into()))?;
-            packets.insert(path, entry);
-        }
+            Ok(entry)
+        };
+        let packets = match bindings {
+            Some(entries) => entries
+                .into_iter()
+                .map(|(path, digest)| {
+                    let path = placed(project, path);
+                    let entry = load(&path, &digest)?;
+                    Ok((path, entry))
+                })
+                .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?,
+            None => {
+                crate::packet_schemas::enclosing_bindings(&package, &package_root, &sources, load)?
+            }
+        };
         let resolved_packet_schemas = crate::packet_schemas::hydrate_packet_contracts(
             &mut package,
             &package_root,
@@ -546,14 +579,18 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 profile_path,
                 package: Arc::new(package),
                 resolved_packet_schemas: Arc::new(resolved_packet_schemas),
-                kept_signature,
+                signature: super::Signature::Retained(kept_signature),
             }),
         );
     }
     for edges in children.values() {
-        for (name, child) in edges {
+        let mut seen = std::collections::BTreeSet::new();
+        for child in edges {
+            let name = &child.reference;
             if !packages.contains_key(&child.directory)
-                || (child.installed && runx_parser::registry_ref(name).is_none())
+                || !seen.insert((name, child.kind == super::ChildKind::Guidance))
+                || (child.kind != super::ChildKind::Local
+                    && runx_parser::registry_ref(name).is_none())
             {
                 return Err(invalid(format!("invalid dependency {name}")));
             }

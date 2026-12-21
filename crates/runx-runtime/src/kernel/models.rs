@@ -438,6 +438,7 @@ mod tests {
             expected,
             "said".to_owned(),
             &json!({"n": version + 1}),
+            None,
         )?])?;
         Ok(())
     }
