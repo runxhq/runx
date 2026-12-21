@@ -116,33 +116,41 @@ impl Loops {
         name: &LoopName,
     ) -> Result<std::sync::Arc<LoopState>, LoopError> {
         let host = self.streams.kind();
-        read.model(
+        let mut state = read.model(
             "loops.state",
             (&[host.as_str()], name.as_str()),
             &format!("{host}/{}", name.as_str()),
             |read, state: &mut LoopState| {
                 let from = state.version;
                 self.each_fact_after(read, name, from, |placed, mut event| {
-                    if let RecordEvent::Couldnt { file: false, through, check, at, .. } = &mut event
+                    if let RecordEvent::Couldnt {
+                        file: false,
+                        through,
+                        check,
+                        at,
+                        ..
+                    } = &mut event
                         && through.is_none()
                         && !*check
                     {
-                        (*check, *through) = self.refusal_origin(read, name, state, placed.sequence, at)?;
+                        (*check, *through) =
+                            self.refusal_origin(read, name, state, placed.sequence, at)?;
                     }
                     state.apply(placed.version, &event);
                     Ok(())
                 })?;
-                // Do not hold on historical failures cleared by later facts.
-                // A still ambiguous refusal needs a person to reconcile it.
-                if state.unassigned() && state.status == crate::Status::Running {
-                    state.status = crate::Status::Paused {
-                        why: "A previous refusal could belong to a wake or a goal check. Review both before retrying.".into(),
-                        asks: None,
-                    };
-                }
-                Ok(())
+                Ok::<_, LoopError>(())
             },
-        )
+        )?;
+        // This hold is a projection, never a cached fact. New evidence
+        // must see the underlying status, just as a cold replay would.
+        if state.unassigned() && state.status == crate::Status::Running {
+            std::sync::Arc::make_mut(&mut state).status = crate::Status::Paused {
+                why: "A previous refusal could belong to a wake or a goal check. Review both before retrying.".into(),
+                asks: None,
+            };
+        }
+        Ok(state)
     }
 
     /// Reconcile an unscoped refusal at the record boundary. Only the

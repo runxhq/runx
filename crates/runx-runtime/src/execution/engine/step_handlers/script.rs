@@ -198,7 +198,7 @@ where
             &output,
             None,
             None,
-            workflow_dir,
+            runtime.options.packets(workflow_dir),
             &super::verdict::Evaluating::Step(&|| {
                 super::verdict::evaluator(runtime, workflow_dir, step)
             }),
@@ -211,7 +211,7 @@ where
             &output.value,
             step.outputs.as_ref(),
             step.artifacts.as_ref(),
-            workflow_dir,
+            runtime.options.packets(workflow_dir),
         )?;
     }
     seal_regular_skill_step(

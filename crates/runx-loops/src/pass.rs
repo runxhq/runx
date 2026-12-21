@@ -199,19 +199,19 @@ fn names_absolute_path(value: &Value) -> bool {
 impl Loops {
     /// One pass over loop `name` at `now`.
     pub fn pass(&self, name: &LoopName, now: DateTime<Utc>) -> Result<Passed, LoopError> {
+        let entered = std::time::Instant::now();
+        let clock = || now + since(entered);
         let mut passed = Passed::default();
         // The record is read once: each act after decides on it as the one
         // before left it.
         let mut state = self.state_now(name)?;
+        if state.removed && state.goal.checking.is_some() {
+            self.finish_removed_check(name, &mut state, clock())?;
+        }
         // What an accepted proposal writes is on disk before the file is read.
-        self.write_accepted(name, &mut state, now)?;
-        let valid = self.take_revision(name, &mut state, now)?;
+        self.write_accepted(name, &mut state, clock())?;
+        let valid = self.take_revision(name, &mut state, clock())?;
         // A stopped or paused loop still settles what its runs finish with.
-        let started = (state.open_wakes().next().is_some()
-            || !state.people.is_empty()
-            || state.goal.checking.is_some())
-        .then(std::time::Instant::now);
-        let clock = || now + started.map(since).unwrap_or_default();
         let mut errors = Vec::new();
         // One missing continuation must not strand another. Each attempt
         // sees the time spent driving those before it.
@@ -272,7 +272,6 @@ impl Loops {
                     return trouble.map_or(Ok(passed), Err);
                 }
             }
-            let began = std::time::Instant::now();
             // The person's "run now" or message wakes the loop whatever its
             // state: their explicit act. The loop stays as it was. A host
             // giving way claims no new wake, however long settling took.
@@ -281,7 +280,7 @@ impl Loops {
                 && !self.giving_way()
                 && should_wake
             {
-                self.wake(name, &mut state, &file, now, &mut passed)?;
+                self.wake(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
                     return trouble.map_or(Ok(passed), Err);
                 }
@@ -297,28 +296,26 @@ impl Loops {
                 }
                 Ok(())
             };
-            let mut now = now + since(began);
+            let mut now = clock();
             after(&mut state, now)?;
             if stale(&state) {
                 return trouble.map_or(Ok(passed), Err);
             }
             if state.status == Status::Running && !self.giving_way() {
-                let check = std::time::Instant::now();
-                self.check_when_due(name, &mut state, &file, now, &mut passed)?;
+                self.check_when_due(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
                     return trouble.map_or(Ok(passed), Err);
                 }
                 if file.goal.is_some() {
-                    now += since(check);
+                    now = clock();
                     after(&mut state, now)?;
                 }
                 if stale(&state) {
                     return trouble.map_or(Ok(passed), Err);
                 }
                 if state.status == Status::Running && !self.giving_way() {
-                    let before = std::time::Instant::now();
-                    self.revise_when_owed(name, &mut state, &file, now)?;
-                    now += since(before);
+                    self.revise_when_owed(name, &mut state, &file, clock())?;
+                    now = clock();
                     if !stale(&state) {
                         after(&mut state, now)?;
                     }
@@ -619,7 +616,9 @@ impl Loops {
     fn person_waiting(&self, name: &LoopName, state: &LoopState) -> Result<bool, LoopError> {
         if state.unassigned()
             || !state.batches.is_empty()
-            || (state.retry_through.is_some() && matches!(state.status, Status::Paused { .. }))
+            || (state.retry.is_some()
+                && (self.conversation() == Some(name)
+                    || matches!(state.status, Status::Paused { .. })))
         {
             return Ok(false);
         }
@@ -628,7 +627,7 @@ impl Loops {
         Ok(self
             .inbox_after(self.store(), name, state.position, limit, u64::MAX)?
             .iter()
-            .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through))
+            .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through()))
     }
 
     // Only a person asking the workspace conversation a new question can
@@ -642,7 +641,7 @@ impl Loops {
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
         if self.conversation() != Some(name)
             || state.status != Status::Running
-            || state.retry_through.is_some()
+            || state.retry_through().is_some()
         {
             return Ok(Vec::new());
         }
@@ -679,7 +678,7 @@ impl Loops {
     ) -> Result<bool, LoopError> {
         if self.conversation() != Some(name)
             || state.status != Status::Running
-            || state.retry_through.is_some()
+            || state.retry_through().is_some()
         {
             return Ok(false);
         }
@@ -761,7 +760,12 @@ impl Loops {
         state: &LoopState,
         file: &LoopFile,
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
-        if let Some(batch) = state.next_batch() {
+        if let Some(wake) = state.next_batch().map(|batch| &batch.wake).or_else(|| {
+            state
+                .retry
+                .as_ref()
+                .filter(|_| self.conversation() == Some(name))
+        }) {
             if state.live.is_some()
                 || state.status != Status::Running
                 || state.decision().is_some()
@@ -769,7 +773,6 @@ impl Loops {
             {
                 return Ok(Vec::new());
             }
-            let wake = &batch.wake;
             let count = u32::try_from(wake.through - wake.from + 1).unwrap_or(u32::MAX);
             let events = self.inbox_after(read, name, wake.from - 1, count, u64::MAX)?;
             if events.last().map(|(at, _)| *at) != Some(wake.through) {
@@ -813,7 +816,7 @@ impl Loops {
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
         let asked = events
             .iter()
-            .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through);
+            .any(|(version, event)| is_persons(event) && Some(*version) > state.retry_through());
         let delay = self.admission_delay(name, state, file, events, now)?;
         let retry = if let Some(batch) = state.next_batch() {
             batch.retry_at
@@ -1640,6 +1643,12 @@ impl Loops {
             let label = outcome.label().to_owned();
             let ending = match (outcome, reason.as_deref()) {
                 (_, Some("host_closed" | "approval_declined")) => Ending::Closed { outcome: label },
+                (RunOutcome::Blocked, reason) => Ending::Refused {
+                    outcome: label,
+                    reason: why
+                        .clone()
+                        .unwrap_or_else(|| reason.unwrap_or("blocked").replace('_', " ")),
+                },
                 (
                     _,
                     Some(
@@ -2381,8 +2390,12 @@ impl Loops {
         let selected = |state: &LoopState| {
             (
                 state.active_token(),
-                state.decision().map(|batch| batch.wake.run.clone()),
-                state.retry_through,
+                state
+                    .decision()
+                    .map(|batch| &batch.wake)
+                    .or(state.retry.as_ref())
+                    .map(|wake| wake.run.clone()),
+                state.admission_for(0).cloned(),
             )
         };
         let target = selected(&current);
@@ -2408,7 +2421,7 @@ impl Loops {
                     "loop {name} has no identified batch to skip"
                 )));
             }
-            if (state.unassigned() || state.decision().is_some()) && !by.is_person() {
+            if (state.unassigned() || state.decision().is_some() || state.retry.is_some()) && !by.is_person() {
                 return Err(LoopError::Refused(format!(
                     "loop {name}'s failed batch needs a person to {action} it"
                 )));
@@ -2420,7 +2433,7 @@ impl Loops {
             if skip {
                 record.push(RecordEvent::Skipped {
                     through: state.decision().map_or_else(
-                        || state.retry_through.unwrap_or(state.position),
+                        || state.retry_through().unwrap_or(state.position),
                         |batch| batch.wake.through,
                     ),
                     by: by.clone(),
@@ -2428,7 +2441,7 @@ impl Loops {
                 });
             }
             let batch = state.decision().map(|batch| batch.wake.from)
-                .or_else(|| state.retry_through.map(|_| state.position.saturating_add(1)));
+                .or_else(|| state.retry.as_ref().map(|wake|wake.from)).or_else(||state.unassigned().then_some(0));
             record.push(RecordEvent::Resumed {
                 by: by.clone(),
                 at: stamp(now),
@@ -3134,6 +3147,16 @@ mod tests {
         handover(Some("./child"))
     }
 
+    #[test]
+    fn handover_keeps_registry_overrides() -> Result<(), Box<dyn std::error::Error>> {
+        handover(Some("registry:acme/child@0.1.0"))
+    }
+
+    #[test]
+    fn handover_keeps_uninvoked_packet_owners() -> Result<(), Box<dyn std::error::Error>> {
+        handover(Some("./mid/child"))
+    }
+
     fn handover(reference: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -3141,9 +3164,11 @@ mod tests {
         let loops = counter_loops(root)?.served(std::sync::Arc::clone(&giving_way));
         if let Some(reference) = reference {
             let dir = root.join("skills/counter");
-            let nested = reference == "./child";
+            let nested = reference.starts_with("./");
             let child = if nested {
-                dir.join("child")
+                dir.join(reference)
+            } else if reference.starts_with("registry:") {
+                root.join("skills/acme/child")
             } else {
                 root.join("skills/child")
             };
@@ -3153,12 +3178,24 @@ mod tests {
                 "---\nname: child\ndescription: Digest a value.\n---\n\nDigest.\n",
             )?;
             if nested {
-                let id = runx_contracts::PacketId::new("acme/counter.item.v1").ok_or("bad id")?;
+                let dir = child.parent().ok_or("no packet owner")?;
+                if reference == "./mid/child" {
+                    std::fs::write(
+                        dir.join("SKILL.md"),
+                        "---\nname: mid\ndescription: Own packets.\n---\n\nPackets.\n",
+                    )?;
+                }
+                let packet = if reference == "./mid/child" {
+                    "acme/mid.item.v1"
+                } else {
+                    "acme/counter.item.v1"
+                };
+                let id = runx_contracts::PacketId::new(packet).ok_or("bad id")?;
                 std::fs::create_dir_all(dir.join("packets"))?;
                 std::fs::write(
                     dir.join("packets/item.v1.schema.json"),
                     serde_json::to_vec(
-                        &json!({"$id":id.schema_url(),"x-runx-packet-id":"acme/counter.item.v1","type":"object"}),
+                        &json!({"$id":id.schema_url(),"x-runx-packet-id":packet,"type":"object"}),
                     )?,
                 )?;
                 std::fs::write(
@@ -3174,7 +3211,11 @@ methods:
         tool: data.digest
         inputs:
           value: $input.item
-"#,
+        outputs:
+          item_result: {packet: acme/counter.item.v1}
+        result_as: item_result
+"#
+                    .replace("acme/counter.item.v1", packet),
                 )?;
             } else {
                 std::fs::copy(dir.join("run.yaml"), child.join("run.yaml"))?;
@@ -3205,8 +3246,30 @@ methods:
         let now = Utc::now();
         loops.start(&name, &kam(), now)?;
         loops.run_now(&name, &kam())?;
+        if reference == Some("child") {
+            // A prior host already kept this closure, without named edges.
+            let first = loops.pass(&name, now)?;
+            assert!(matches!(&first.settled[..], [(_, Ending::Answered { .. })]));
+            let dir = runx_runtime::RunxPaths::resolve(&loops.env, root)
+                .project()
+                .join("kept/closures");
+            let mut changed = false;
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                for package in doc["packages"].as_array_mut().ok_or("no packages")? {
+                    let fields = package.as_object_mut().ok_or("not a package")?;
+                    changed |= fields.shift_remove("children").is_some();
+                    fields.shift_remove("packets");
+                }
+                std::fs::write(path, serde_json::to_vec(&doc)?)?;
+            }
+            assert!(changed);
+            loops.run_now(&name, &kam())?;
+        }
         let mut state = loops.state_now(&name)?;
         let file = state.active_file().ok_or("no active file")??;
+        let prior = state.position;
         giving_way.store(true, std::sync::atomic::Ordering::Release);
         let mut passed = Passed::default();
         loops.wake(&name, &mut state, &file, now, &mut passed)?;
@@ -3217,7 +3280,7 @@ methods:
         assert!(passed.settled.is_empty(), "{passed:?}");
         assert_eq!(
             (state.couldnt.as_deref(), state.failures, state.position),
-            (None, 0, 0)
+            (None, 0, prior)
         );
         // Giving way, a pass drives nothing on.
         let given = loops.pass(&name, now)?;
@@ -3232,7 +3295,42 @@ methods:
             matches!(next.settled.as_slice(), [(settled, Ending::Answered { .. })] if *settled == run),
             "{next:?}"
         );
-        assert_eq!(loops.state_now(&name)?.position, 1);
+        assert_eq!(loops.state_now(&name)?.position, prior + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_blocked_workflow_keeps_its_batch_until_a_decision()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(root)?.conversing(name.clone());
+        let profile = root.join("skills/counter/run.yaml");
+        let mut body = std::fs::read_to_string(&profile)?;
+        body.push_str(
+            r#"      - id: gated
+        guard:
+          - {value: $steps.value.digest, equals: impossible}
+        tool: data.digest
+        inputs: {value: gated}
+"#,
+        );
+        std::fs::write(profile, body)?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        loops.message(&name, &kam(), "one")?;
+        let pass = loops.pass(&name, now)?;
+        assert!(
+            matches!(&pass.settled[..],[(_,Ending::Refused{outcome,..})] if outcome=="blocked"),
+            "{pass:?}"
+        );
+        loops.message(&name, &kam(), "two")?;
+        assert!(loops.pass(&name, now)?.woke.is_none());
+        let state = loops.state_now(&name)?;
+        assert!(state.can_skip());
+        assert_eq!(state.answered_through(), 0);
+        assert_eq!(loops.skip(&name, &kam(), now)?.answered_through(), 1);
         Ok(())
     }
 
@@ -3461,6 +3559,41 @@ methods:
                         .is_none()
                 );
                 assert!(loops.retry(&name, &Actor::run("other"), at).is_err());
+                let mut projected = state.clone();
+                let revision = state.active.clone().ok_or("missing active")?;
+                let woke = RecordEvent::Woke {
+                    run: "wake".into(),
+                    from: 1,
+                    through: 1,
+                    revision: revision.clone(),
+                    reserved_micro_usd: 0,
+                    day: "today".into(),
+                    at: stamp(at),
+                };
+                let checked = RecordEvent::Ran {
+                    run: "check".into(),
+                    revision,
+                    method: "measure".into(),
+                    by: Actor::Runx,
+                    day: "today".into(),
+                    reserved_micro_usd: 0,
+                    at: stamp(at),
+                    goal: Some(crate::GoalRun::Check {
+                        window: crate::Window {
+                            from: stamp(now),
+                            until: stamp(at),
+                        },
+                        subject: serde_json::from_value(
+                            json!({"ref":"runx:loop:acme","revision":"earlier"}),
+                        )?,
+                    }),
+                };
+                projected.apply(state.version + 1, &checked);
+                assert!(projected.unassigned());
+                projected.apply(state.version + 2, &woke);
+                assert!(!projected.unassigned());
+                assert!(!loops.retry(&name, &kam(), at)?.unassigned());
+                assert_eq!(loops.state_now(&name)?.status, Status::Running);
                 continue;
             }
             if due {
@@ -3805,6 +3938,35 @@ methods:
 
         let mut failed = state.clone();
         let retry = now + chrono::Duration::seconds(30);
+        let mut serial = state.clone();
+        serial.status = Status::Running;
+        let mut first_failure = finish("first", None);
+        if let RecordEvent::Settled { retry_at, .. } = &mut first_failure {
+            *retry_at = Some(stamp(retry));
+        }
+        serial.apply(2, &first_failure);
+        loops.start(&name, &kam(), now)?;
+        loops.message(&name, &kam(), "one")?;
+        loops.message(&name, &kam(), "two")?;
+        let pending = loops.moment(|read| loops.pending_batch(read, &name, &serial, &file))?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, 1);
+        assert_eq!(
+            loops
+                .retry_deadline(&name, &serial, &file, &pending, now)?
+                .map(stamp),
+            Some(stamp(retry))
+        );
+        assert_eq!(
+            serial.retry.as_ref().map(|wake| wake.run.as_str()),
+            Some("first")
+        );
+        serial.apply(3, &claim("replacement", 1));
+        serial.apply(4, &finish("replacement", None));
+        assert_eq!(
+            serial.retry.as_ref().map(|wake| wake.run.as_str()),
+            Some("replacement")
+        );
         failed.apply(
             2,
             &RecordEvent::Couldnt {
@@ -3846,7 +4008,7 @@ methods:
         }
         declined.apply(3, &event);
         assert_eq!(declined.position, 1);
-        assert_eq!(declined.retry_through, None);
+        assert_eq!(declined.retry_through(), None);
         assert_eq!(
             declined.admission().map(|delay| stamp(delay.retry_at)),
             Some(stamp(retry))
@@ -3873,7 +4035,7 @@ methods:
         assert!(state.parked.is_empty());
         assert_eq!(state.failures, 1);
         assert_eq!(state.answered_through(), 0);
-        assert_eq!(state.retry_through, None);
+        assert_eq!(state.retry_through(), None);
         Ok(())
     }
 

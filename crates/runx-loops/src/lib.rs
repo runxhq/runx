@@ -288,9 +288,26 @@ impl Loops {
     ///
     /// Returns why `loops/` or a record couldn't be read.
     pub fn names(&self, read: &Read<'_>) -> Result<Vec<LoopName>, LoopError> {
+        self.listed_names(read, false)
+    }
+
+    /// Include interrupted removals in normal host retry until settled.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the loop directory or a record could not be read.
+    pub fn host_names_now(&self) -> Result<Vec<LoopName>, LoopError> {
+        self.moment(|read| self.listed_names(read, true))
+    }
+
+    fn listed_names(&self, read: &Read<'_>, host: bool) -> Result<Vec<LoopName>, LoopError> {
         let mut names = written_names(&self.cwd)?;
         for name in self.recorded_names(read)? {
-            if !names.contains(&name) && !self.state(read, &name)?.removed {
+            if names.contains(&name) {
+                continue;
+            }
+            let state = self.state(read, &name)?;
+            if !state.removed || (host && state.goal.checking.is_some()) {
                 names.insert(name);
             }
         }

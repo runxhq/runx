@@ -171,7 +171,11 @@ struct Record {
 struct Package {
     directory: PathBuf,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    children: BTreeMap<String, PathBuf>,
+    children: BTreeMap<String, super::Child>,
+    // The exact external documents selected for this package. Older
+    // closures can recover enclosing owners from their verified sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packets: Option<BTreeMap<PathBuf, String>>,
     package_root: PathBuf,
     profile_path: Option<String>,
     package_digest: String,
@@ -256,8 +260,79 @@ fn keep(
             Some(crate::identity::PackageIdentity::Bundled { .. })
         )
     };
-    if record_path.is_file() || bundled(&root.package_root) {
+    if bundled(&root.package_root) {
         return Ok(());
+    }
+    let children_of = |directory: &Path| {
+        packages
+            .children
+            .get(directory)
+            .into_iter()
+            .flatten()
+            .map(|(name, child)| {
+                (
+                    name.clone(),
+                    super::Child {
+                        directory: recorded(project, &child.directory),
+                        installed: child.installed,
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let previous = match std::fs::read(&record_path) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<Record>(&bytes)
+                .map_err(|error| RuntimeError::failed("keeping a closure", error.to_string()))?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io(format!("reading {}", record_path.display()))(error)),
+    };
+    // Many runs can share a closure. Add newly known relationships to
+    // an old record only when the original packages still agree.
+    if let Some(record) = &previous {
+        if record.schema != SCHEMA
+            || record.root != recorded(project, &root.directory)
+            || record.packages.len()
+                != packages
+                    .packages
+                    .values()
+                    .filter(|p| !bundled(&p.package_root))
+                    .count()
+        {
+            return Ok(());
+        }
+        let mut complete = true;
+        for kept in &record.packages {
+            let directory = placed(project, kept.directory.clone());
+            let Some(bound) = packages.packages.get(&directory) else {
+                return Ok(());
+            };
+            if kept.package_digest != bound.package.package_digest
+                || kept.package_root != recorded(project, &bound.package_root)
+                || kept.profile_path != bound.profile_path
+            {
+                return Err(RuntimeError::failed(
+                    "keeping a closure",
+                    "the retained package identity changed",
+                ));
+            }
+            let children = children_of(&directory);
+            if kept
+                .children
+                .iter()
+                .any(|(name, child)| children.get(name) != Some(child))
+            {
+                return Err(RuntimeError::failed(
+                    "keeping a closure",
+                    "the retained dependency changed",
+                ));
+            }
+            complete &= kept.children == children && kept.packets.is_some();
+        }
+        if complete {
+            return Ok(());
+        }
     }
     let files_dir = project.join(KEPT_DIR).join("files");
     std::fs::create_dir_all(&files_dir).map_err(io(format!("making {}", files_dir.display())))?;
@@ -290,15 +365,21 @@ fn keep(
                 }
             }
         };
+        let packets = package
+            .resolved_packet_schemas
+            .iter()
+            .filter(|(id, _)| id.owner().is_some() && !package.package.packets.contains_key(*id))
+            .map(|(_, entry)| {
+                Ok((
+                    recorded(project, &entry.path),
+                    kept_file(entry.source.as_bytes())?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?;
         kept.push(Package {
+            packets: Some(packets),
             directory: recorded(project, directory),
-            children: packages
-                .children
-                .get(directory)
-                .into_iter()
-                .flatten()
-                .map(|(name, path)| (name.clone(), recorded(project, path)))
-                .collect(),
+            children: children_of(directory),
             package_root: recorded(project, &package.package_root),
             profile_path: package.profile_path.clone(),
             package_digest: package.package.package_digest.clone(),
@@ -306,6 +387,18 @@ fn keep(
             symlinks: package.package.source.symlinks.iter().cloned().collect(),
             signature,
         });
+    }
+    if let Some(mut record) = previous {
+        for old in &mut record.packages {
+            let Some(fresh) = kept.iter().find(|item| item.directory == old.directory) else {
+                return Ok(());
+            };
+            old.children.clone_from(&fresh.children);
+            if old.packets.is_none() {
+                old.packets.clone_from(&fresh.packets);
+            }
+        }
+        kept = record.packages;
     }
     let record = Record {
         schema: SCHEMA.to_owned(),
@@ -347,8 +440,8 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
         )));
     }
     let mut verified = Vec::new();
-    let mut children = BTreeMap::new();
-    let mut packets = BTreeMap::new();
+    let mut children: BTreeMap<PathBuf, BTreeMap<String, super::Child>> = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     for mut kept in record.packages {
         kept.directory = placed(project, kept.directory);
         kept.package_root = placed(project, kept.package_root);
@@ -384,18 +477,22 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 kept.package_digest
             )));
         }
-        for entry in
-            crate::packet_schemas::PacketSchemas::package_entries(&package, &kept.package_root)
-                .map_err(|error| invalid(error.to_string()))?
-        {
-            packets.insert(entry.path.clone(), entry);
+        for (path, digest) in &kept.files {
+            if let Some(previous) = sources.insert(kept.package_root.join(path), digest.clone())
+                && previous != *digest
+            {
+                return Err(invalid(format!("conflicting evidence for {path}")));
+            }
         }
         if !kept.children.is_empty() {
             children.insert(
                 kept.directory.clone(),
                 kept.children
                     .into_iter()
-                    .map(|(name, path)| (name, placed(project, path)))
+                    .map(|(name, mut child)| {
+                        child.directory = placed(project, child.directory);
+                        (name, child)
+                    })
                     .collect(),
             );
         }
@@ -403,13 +500,40 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
             kept.directory,
             kept.package_root,
             kept.profile_path,
+            kept.packets,
             package,
             kept_signature,
         ));
     }
     let mut packages = BTreeMap::new();
-    for (directory, package_root, profile_path, mut package, kept_signature) in verified {
-        let resolved_input_packet_schemas = crate::packet_schemas::hydrate_packet_input_contracts(
+    for (directory, package_root, profile_path, bindings, mut package, kept_signature) in verified {
+        let bound = match bindings {
+            Some(bindings) => bindings
+                .into_iter()
+                .map(|(path, digest)| (placed(project, path), digest))
+                .collect(),
+            None => crate::packet_schemas::enclosing_bindings(&package, &package_root, &sources),
+        };
+        let mut packets = BTreeMap::new();
+        for (path, digest) in bound {
+            if sources.get(&path).is_some_and(|source| source != &digest) {
+                return Err(invalid(format!(
+                    "packet at {} disagrees with its owning package",
+                    path.display()
+                )));
+            }
+            let bytes = std::fs::read(file_path(project, &digest))
+                .map_err(io(format!("reading packet {}", path.display())))?;
+            if file_digest(&bytes) != digest {
+                return Err(invalid("packet doesn't match its digest".into()));
+            }
+            let source = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
+            let entry = crate::packet_schemas::packet_schema_entry(path.clone(), source)
+                .map_err(|e| invalid(e.to_string()))?
+                .ok_or_else(|| invalid("invalid retained packet".into()))?;
+            packets.insert(path, entry);
+        }
+        let resolved_packet_schemas = crate::packet_schemas::hydrate_packet_contracts(
             &mut package,
             &package_root,
             Some(&packets),
@@ -421,10 +545,19 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 package_root,
                 profile_path,
                 package: Arc::new(package),
-                resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
+                resolved_packet_schemas: Arc::new(resolved_packet_schemas),
                 kept_signature,
             }),
         );
+    }
+    for edges in children.values() {
+        for (name, child) in edges {
+            if !packages.contains_key(&child.directory)
+                || (child.installed && runx_parser::registry_ref(name).is_none())
+            {
+                return Err(invalid(format!("invalid dependency {name}")));
+            }
+        }
     }
     let root = packages
         .get(&placed(project, record.root))

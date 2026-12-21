@@ -64,7 +64,7 @@ impl Listing {
             loops: Vec::new(),
             tokens: BTreeMap::new(),
         };
-        for name in loops.names_now().map_err(|error| error.to_string())? {
+        for name in loops.host_names_now().map_err(|error| error.to_string())? {
             let sources = loops.sources(&name).map_err(|error| error.to_string())?;
             for (webhook, digest) in sources.webhooks {
                 listing.tokens.insert(digest, (name.clone(), webhook));

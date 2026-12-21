@@ -42,7 +42,15 @@ pub struct Live {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum Admitted {
+    Wake,
+    Check,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WakeDelay {
+    // Only an ambiguous legacy delay needs evidence of both admissions.
+    seen: Option<Admitted>,
     pub why: String,
     pub attempts: u32,
     pub since: DateTime<Utc>,
@@ -326,9 +334,9 @@ pub struct LoopState {
     /// Wakes in a row whose model was unavailable, which space the next try;
     /// a wake that answers or is closed clears them.
     pub outages: u32,
-    /// The end of the batch the next try takes up: a wake that didn't move
+    /// The exact batch the next try takes up: a wake that didn't move
     /// the loop leaves it, and a person's skip moves past it.
-    pub retry_through: Option<u64>,
+    pub retry: Option<Live>,
     /// How its latest runs settled, oldest first: the latest `SETTLED`.
     pub settled: VecDeque<Last>,
     /// When a run last settled with an answer of its own.
@@ -369,6 +377,20 @@ impl LoopState {
             .as_deref()
             .filter(|_| !self.invalid_file && !self.removed)
             .map(|digest| format!("{}:{}", self.activation, self.revision_token(digest)))
+    }
+
+    pub(crate) fn retry_through(&self) -> Option<u64> {
+        self.retry.as_ref().map(|wake| wake.through)
+    }
+
+    fn admitted(&mut self, owner: Admitted) {
+        if let Some(delay) = self.admissions.get_mut(&0) {
+            if delay.seen.as_ref().is_some_and(|seen| *seen != owner) {
+                self.admissions.remove(&0);
+            } else {
+                delay.seen = Some(owner);
+            }
+        }
     }
 
     pub(crate) fn unassigned(&self) -> bool {
@@ -427,7 +449,7 @@ impl LoopState {
     pub(crate) fn can_skip(&self) -> bool {
         matches!(self.status, Status::Paused { .. })
             && !self.unassigned()
-            && (self.decision().is_some() || (self.live.is_none() && self.retry_through.is_some()))
+            && (self.decision().is_some() || (self.live.is_none() && self.retry.is_some()))
     }
 
     fn show_batch(&mut self) {
@@ -488,6 +510,9 @@ impl LoopState {
 
     /// Fold `event`, the record's `version`th.
     pub fn apply(&mut self, version: u64, event: &RecordEvent) {
+        if matches!(event, RecordEvent::Resumed {by, batch:Some(_), ..} if by.is_person()) {
+            self.admissions.remove(&0);
+        }
         self.fold(version, event);
         if !self.batches.is_empty()
             && matches!(
@@ -679,7 +704,7 @@ impl LoopState {
             }
             RecordEvent::Resumed {
                 batch: Some(from), ..
-            } if self.retry_through.is_none() => {
+            } if self.retry.is_none() => {
                 // A targeted retry, or a skip whose range was just removed.
                 // Keep other requests, including Done and refused admissions.
                 if let Some(batch) = self.batches.get_mut(from) {
@@ -699,7 +724,9 @@ impl LoopState {
                 self.outage = None;
                 self.retry_at = None;
                 self.failed = None;
-                self.admissions.remove(&batch.unwrap_or(0));
+                if let Some(from) = batch {
+                    self.admissions.remove(from);
+                }
                 self.goal.missed_in_a_row = 0;
                 self.resume_after_decision();
             }
@@ -729,14 +756,17 @@ impl LoopState {
                 day,
                 at,
             } => {
+                self.admitted(Admitted::Wake);
                 // Only a successfully admitted conversation message can
                 // claim the next batch while the previous one is open.
                 if let Some(mut previous) = self.live.take() {
                     previous.overlapping = true;
                     self.position = self.position.max(previous.through);
                     self.parked.insert(previous.run.clone(), previous);
-                    self.retry_through = None;
                 }
+                // The replacement owns this range now. If it needs a
+                // person, independent questions may pass it as usual.
+                self.retry = None;
                 self.live = Some(Live {
                     overlapping: !self.parked.is_empty() || self.batches.contains_key(from),
                     run: run.clone(),
@@ -763,6 +793,7 @@ impl LoopState {
                 goal: Some(GoalRun::Check { window, subject }),
                 ..
             } => {
+                self.admitted(Admitted::Check);
                 // A check sits beside the wakes and the person's runs, and
                 // takes nothing of theirs.
                 self.goal.admission = None;
@@ -893,9 +924,9 @@ impl LoopState {
                         self.failed = None;
                         self.failures = 0;
                         self.retry_at = None;
-                        self.retry_through = None;
+                        self.retry = None;
                     } else {
-                        self.retry_through = through.is_none().then_some(live.through);
+                        self.retry = through.is_none().then(|| live.clone());
                         match ending {
                             Ending::Failed { .. }
                             | Ending::FailedAfterChange { .. }
@@ -1054,7 +1085,7 @@ impl LoopState {
                 }
                 self.admissions.remove(&self.position.saturating_add(1));
                 self.position = self.position.max(*through);
-                self.retry_through = None;
+                self.retry = None;
                 self.failures = 0;
                 self.retry_at = None;
             }
@@ -1133,6 +1164,7 @@ impl LoopState {
                 self.admissions.insert(
                     from,
                     WakeDelay {
+                        seen: None,
                         attempts: prior.map_or(1, |delay| delay.attempts.saturating_add(1)),
                         since: prior
                             .map(|delay| delay.since)

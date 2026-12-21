@@ -621,7 +621,7 @@ where
         &output,
         None,
         None,
-        request.workflow_dir,
+        request.runtime.options.packets(request.workflow_dir),
         &Evaluating::Child,
     )?;
     adopt_nested_workflow_result(
@@ -648,7 +648,7 @@ where
         output.observations.contract = crate::output_contract::artifact_contract_checks(
             &projection.outputs,
             request.step.artifacts.as_ref(),
-            request.workflow_dir,
+            request.runtime.options.packets(request.workflow_dir),
         )?;
     }
     let refusal = run.refusal.clone();
@@ -1096,7 +1096,7 @@ where
         &output,
         raw_output.as_ref(),
         extra_artifacts,
-        &skill_directory,
+        runtime.options.packets(&skill_directory),
         &evaluating,
     )?;
     let effect_claim = contract_output_claim(&provisional_projection);
@@ -1115,7 +1115,7 @@ where
         &output,
         raw_output.as_ref(),
         extra_artifacts,
-        &skill_directory,
+        runtime.options.packets(&skill_directory),
         &evaluating,
     )?;
     let ephemeral_contract =
@@ -1126,7 +1126,7 @@ where
             &output.value,
             raw_output.as_ref(),
             step.artifacts.as_ref().or(extra_artifacts),
-            &skill_directory,
+            runtime.options.packets(&skill_directory),
         )?;
     }
     Ok(RegularSkillStepOutput {
@@ -1445,7 +1445,7 @@ fn seal_turn_step<A>(
             &answer,
             extra_outputs,
             extra_artifacts,
-            workflow_dir,
+            runtime.options.packets(workflow_dir),
             &Evaluating::Step(&|| verdict::evaluator(runtime, workflow_dir, step)),
         )?
     };
@@ -1797,7 +1797,7 @@ where
         &request,
         &mut response.payload,
         step.artifacts.as_ref(),
-        workflow_dir,
+        runtime.options.packets(workflow_dir),
     )?;
     crate::agent_contract::in_written_order(&request, &mut response.payload);
     // A turn ends only once each of its calls has settled.
@@ -1819,7 +1819,7 @@ where
                 &request,
                 &response.payload,
                 step.artifacts.as_ref(),
-                workflow_dir,
+                runtime.options.packets(workflow_dir),
             )
             .map_err(|error| match error {
                 RuntimeError::Failed(failure) => RuntimeError::ContinuationRejected {
@@ -2033,7 +2033,7 @@ pub(crate) fn read_now(
         &output,
         tool_result.outputs.as_ref(),
         tool_result.artifacts.as_ref(),
-        workflow_dir,
+        options.packets(workflow_dir),
         &Evaluating::Step(&no_verdict),
     )
     .map(|projection| projection.outputs)
@@ -2081,8 +2081,14 @@ where
     } = seal;
     let evaluator = || verdict::evaluator(runtime, workflow_dir, step);
     let evaluating = Evaluating::Step(&evaluator);
-    let provisional_projection =
-        build_step_output_projection(step, &output, outputs, artifacts, workflow_dir, &evaluating)?;
+    let provisional_projection = build_step_output_projection(
+        step,
+        &output,
+        outputs,
+        artifacts,
+        runtime.options.packets(workflow_dir),
+        &evaluating,
+    )?;
     let provisional_claim = contract_output_claim(&provisional_projection);
     prepare_effect_output_before_gate(
         step,
@@ -2091,8 +2097,14 @@ where
         &mut output,
         &runtime.options.effects,
     )?;
-    let projection =
-        build_step_output_projection(step, &output, outputs, artifacts, workflow_dir, &evaluating)?;
+    let projection = build_step_output_projection(
+        step,
+        &output,
+        outputs,
+        artifacts,
+        runtime.options.packets(workflow_dir),
+        &evaluating,
+    )?;
     if output.succeeded() {
         // The packets the step declares, or else its tool's own, are checked
         // against the artifacts it holds, as any step's are.
@@ -2100,7 +2112,7 @@ where
             crate::packet_validation::verify_declared_packets(
                 &projection.outputs,
                 step.artifacts.as_ref().or(artifacts),
-                workflow_dir,
+                runtime.options.packets(workflow_dir),
             )?;
     }
     let ephemeral_contract = build_ephemeral_step_output(step, &output, None, artifacts);

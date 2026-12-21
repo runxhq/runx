@@ -481,6 +481,8 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() 
     assert!(acme_lane.wakes[..3].iter().all(|wake| wake.late.is_none()));
     // Its last run, at five past three, proposed a wake ten minutes on, and
     // its clock comes every hour from four.
+    let proposed = (at(acme_lane.wakes[3].started.as_str())? + Duration::minutes(10))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let coming: Vec<_> = acme_lane
         .coming
         .iter()
@@ -490,7 +492,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() 
     assert_eq!(
         coming,
         [
-            (WakeKind::Proposed, "2026-11-17T03:15:00.000Z"),
+            (WakeKind::Proposed, proposed.as_str()),
             (WakeKind::Clock, "2026-11-17T04:00:00.000Z")
         ]
     );
@@ -3606,7 +3608,13 @@ fn a_verdict_for_another_subject_or_criteria_set_couldnt_check_and_the_wakes_go_
 
     // An evaluator whose criteria move under one revision is refused on its
     // second check: the first fixed the set.
-    write_loop(root, "drift", &counter_loop(", drift: true", "go_on"))?;
+    // The other loop has already written two ticks. Give this test its
+    // own stream key even when their wake timestamps differ.
+    write_loop(
+        root,
+        "drift",
+        &counter_loop(", drift: true", "go_on").replace("label: acme", "label: drift"),
+    )?;
     let drift = LoopName::new("drift")?;
     loops.start(&drift, &kam(), start)?;
     loops.run_now(&drift, &kam())?;

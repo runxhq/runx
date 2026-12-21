@@ -18,7 +18,7 @@ pub(super) fn append_declared_packet_schemas(
 ) -> Result<(), RegistryPublishPackageError> {
     // Bundles retain the full manifest, including methods outside the selected closure.
     let mut required_packet_ids = packet_ids.clone();
-    required_packet_ids.extend(loaded.resolved_input_packet_schemas.keys().cloned());
+    required_packet_ids.extend(loaded.resolved_packet_schemas.keys().cloned());
     for manifest in loaded.package.profiles.values() {
         for method in manifest.methods.values() {
             required_packet_ids.extend(declared_method_packet_ids(method));
@@ -33,7 +33,7 @@ pub(super) fn append_declared_packet_schemas(
     let schemas = PacketSchemas::for_validated_package(
         &loaded.package,
         &loaded.package_root,
-        loaded.resolved_input_packet_schemas.values(),
+        loaded.resolved_packet_schemas.values(),
         &required_packet_ids,
     )
     .map_err(|error| {

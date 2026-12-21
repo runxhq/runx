@@ -273,7 +273,9 @@ runx's loops meet them in code:
   nothing, and any model set up works their turns. A call that quotes a
   charge, such as a priced connector's, still needs a limit that covers it.
 - If a conversation run needs a retry, its attempt covers just its own
-  messages. Later replies stand. If several batches need a decision,
+  messages. A later message cannot shorten the retry delay. A runtime
+  block leaves the messages pending for a decision. Closing or declining
+  the request ends it. If several batches need a decision,
   `runx loop retry` and `runx loop skip` address the earliest such batch
   first, selected when the host reads the command. A conflict that changes
   that selection requires a fresh decision. The conversation's
@@ -302,7 +304,8 @@ on the same snapshot. Leave approvals unanswered.
 Older records can contain a refusal without an inbox position or a goal marker.
 runx checks whether a goal was due and which events were pending at the refusal's
 commit. A refusal with one possible owner keeps that owner's deadline. When
-both were possible, runx holds the loop. Review the outstanding messages, check
+both were possible, runx holds the loop unless the record shows both
+admissions later succeeded. Review the outstanding messages, check
 and any effects in history before a person retries it. A later message cannot
 resolve that ambiguity. A new **Run Now** can retry a known wake after a repair.
 Polling or restoring an invalid file preserves the original deadline.

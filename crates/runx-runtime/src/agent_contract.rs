@@ -7,7 +7,6 @@
 
 use runx_contracts::{JsonValue, ResolutionRequest};
 use runx_parser::OutputArtifacts;
-use std::path::Path;
 
 use crate::RuntimeError;
 use crate::observations::ContractChecks;
@@ -18,14 +17,19 @@ pub(crate) fn agent_contract_checks(
     request: &ResolutionRequest,
     payload: &JsonValue,
 ) -> Result<ContractChecks, RuntimeError> {
-    agent_contract_checks_with_artifacts(request, payload, None, Path::new("."))
+    agent_contract_checks_with_artifacts(
+        request,
+        payload,
+        None,
+        crate::packet_schemas::PacketSource::Live(std::path::Path::new(".")),
+    )
 }
 
 pub(crate) fn agent_contract_checks_with_artifacts(
     request: &ResolutionRequest,
     payload: &JsonValue,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
 ) -> Result<ContractChecks, RuntimeError> {
     let ResolutionRequest::Turn { invocation, .. } = request else {
         return Err(RuntimeError::failed(
@@ -41,7 +45,7 @@ pub(crate) fn agent_contract_checks_with_artifacts(
         &contract_payload,
         Some(output),
         artifacts,
-        skill_directory,
+        packets_at,
     )?;
     checks.voice_profile_digest = invocation
         .envelope
@@ -57,7 +61,7 @@ pub(crate) fn fill_answer(
     request: &ResolutionRequest,
     payload: &mut JsonValue,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
 ) -> Result<(), RuntimeError> {
     let ResolutionRequest::Turn { invocation, .. } = request else {
         return Ok(());
@@ -65,8 +69,7 @@ pub(crate) fn fill_answer(
     let Some(output) = invocation.envelope.output.as_ref() else {
         return Ok(());
     };
-    let full =
-        crate::packet_schemas::agent_output_contract_schema(output, artifacts, skill_directory)?;
+    let full = crate::packet_schemas::agent_output_contract_schema(output, artifacts, packets_at)?;
     crate::answer_schema::fill(payload, &full);
     Ok(())
 }

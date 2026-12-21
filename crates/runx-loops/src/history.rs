@@ -213,7 +213,11 @@ impl History {
 #[derive(Clone, Debug, Default)]
 struct Retried {
     batches: BTreeMap<u64, Actor>,
-    skipped: bool,
+    paired: bool,
+    // Older serial records carried no batch on Resumed.
+    serial: Option<(String, u64)>,
+    failed: Option<u64>,
+    paused: Option<u64>,
 }
 
 impl Retried {
@@ -222,21 +226,47 @@ impl Retried {
     }
 
     fn see(&mut self, event: &RecordEvent) {
+        let paired = std::mem::take(&mut self.paired);
         match event {
-            RecordEvent::Skipped { .. } => self.skipped = true,
-            RecordEvent::Resumed {
-                by,
-                batch: Some(from),
+            RecordEvent::Woke { from, run, .. } => {
+                self.serial = Some((run.clone(), *from));
+                self.failed = None;
+                self.paused = None;
+            }
+            RecordEvent::Settled {
+                run,
+                ending,
+                through,
                 ..
             } => {
-                if self.skipped {
-                    self.batches.remove(from);
-                } else {
-                    self.batches.insert(*from, by.clone());
+                if let Some((_, from)) = self.serial.take_if(|(id, _)| id == run) {
+                    self.failed = (through.is_none() && !ending.moves()).then_some(from);
                 }
-                self.skipped = false;
             }
-            RecordEvent::Resumed { batch: None, .. } => self.skipped = false,
+            RecordEvent::Paused { asks, .. } => {
+                self.paused = self.failed.take().filter(|_| asks.is_none());
+            }
+            RecordEvent::Skipped { .. } => {
+                self.failed = None;
+                self.paused = None;
+                self.paired = true;
+            }
+            RecordEvent::Answered { .. } => self.paired = true,
+            RecordEvent::Started { .. } | RecordEvent::Stopped { .. } => {
+                self.paused = None;
+                self.failed = None;
+            }
+            RecordEvent::Resumed { by, batch, .. } => {
+                let from = batch.or(self.paused.take());
+                self.failed = None;
+                if let Some(from) = from {
+                    if paired {
+                        self.batches.remove(&from);
+                    } else if from > 0 {
+                        self.batches.insert(from, by.clone());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -604,6 +634,45 @@ mod tests {
         retried.see(&resumed);
         assert_eq!(retried.take(1), None);
         assert_eq!(retried.take(1), None, "the wake after it isn't the retry");
+        let failure = [
+            RecordEvent::Woke {
+                run: "old".into(),
+                from: 4,
+                through: 6,
+                revision: String::new(),
+                reserved_micro_usd: 0,
+                day: String::new(),
+                at: at.clone(),
+            },
+            RecordEvent::Settled {
+                run: "old".into(),
+                ending: Ending::Failed {
+                    outcome: "failed".into(),
+                    why: None,
+                },
+                through: None,
+                changed: false,
+                spent_micro_usd: 0,
+                retry_at: None,
+                at: at.clone(),
+            },
+            RecordEvent::Paused {
+                run: None,
+                asks: None,
+                why: "failed".into(),
+                at: at.clone(),
+            },
+        ];
+        for event in &failure {
+            retried.see(event);
+        }
+        retried.see(&resumed);
+        assert_eq!(retried.take(3), None);
+        assert_eq!(retried.take(4), Some(kam.clone()));
+        assert_eq!(retried.take(4), None);
+        for event in &failure {
+            retried.see(event);
+        }
         retried.see(&RecordEvent::Skipped {
             through: 3,
             by: kam,
@@ -611,6 +680,7 @@ mod tests {
         });
         retried.see(&resumed);
         assert_eq!(retried.take(1), None);
+        assert_eq!(retried.take(4), None);
         let a = Actor::person_at_terminal("a".into());
         let b = Actor::person_at_terminal("b".into());
         let retry = |from, by| RecordEvent::Resumed {

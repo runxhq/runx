@@ -96,7 +96,11 @@ pub fn today_part(
                 .or_else(|| state.last().map(|last| last.at.clone()))
                 .unwrap_or_else(|| stamp(now));
             let wake_count = state.failures.max(state.outages);
-            let (since, in_a_row, retry_at) = if summary.state == LoopStateName::Paused {
+            let (since, in_a_row, retry_at) = if summary.state == LoopStateName::Paused
+                && let Some(delay) = state.admission_for(0)
+            {
+                (stamp(delay.since), delay.attempts, None)
+            } else if summary.state == LoopStateName::Paused {
                 (
                     wake_since,
                     if state.decision().is_some() || wake_count > 0 {

@@ -962,6 +962,15 @@ fn resolve_step_skill_directory(
                 registry_ref: None,
             });
         }
+        if let Some(child) = options
+            .packages
+            .and_then(|packages| packages.child(workflow_dir, skill))
+        {
+            return Ok(ResolvedStepSkillDirectory {
+                directory: child.directory.clone(),
+                registry_ref: child.installed.then(|| skill.to_owned()),
+            });
+        }
         if runx_parser::registry_ref(skill).is_some() {
             let paths = crate::RunxPaths::resolve(options.env, workflow_dir);
             // The user's own copy takes precedence over what runx added,

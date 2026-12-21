@@ -49,9 +49,9 @@ pub struct LoadedSkillPackage {
     /// The package as validated, shared by every holder of this load: a
     /// loaded package never changes, so a copy of it is never made.
     pub package: Arc<ValidatedSkillPackage>,
-    /// Exact packet schema documents admitted for packet-valued inputs. Inspection
+    /// Exact packet schema documents admitted for packet inputs and outputs. Inspection
     /// and publication reuse these bytes instead of rereading mutable files.
-    pub(crate) resolved_input_packet_schemas:
+    pub(crate) resolved_packet_schemas:
         Arc<BTreeMap<runx_contracts::PacketId, crate::packet_schemas::PacketSchemaEntry>>,
     /// For a package a kept closure gives, the signature kept with its bytes,
     /// when it carried one: its identity is verified against these bytes,
@@ -95,7 +95,7 @@ impl LoadedSkillPackage {
             package_root: directory.to_owned(),
             profile_path,
             package: Arc::new(package),
-            resolved_input_packet_schemas: Arc::default(),
+            resolved_packet_schemas: Arc::default(),
             kept_signature: None,
         })
     }
@@ -141,6 +141,14 @@ pub(crate) fn method_inputs(
         .collect()
 }
 
+/// A reference and whether its resolved installation must verify as the
+/// named registry package. A workspace override has project identity.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Child {
+    pub(crate) directory: PathBuf,
+    pub(crate) installed: bool,
+}
+
 /// The packages a run admitted, by canonical directory: its skill and every
 /// child skill its closure binds, as they were when the run was
 /// bound, each with who it is (D30). A run reads every package it executes
@@ -152,9 +160,9 @@ pub(crate) fn method_inputs(
 #[derive(Clone, Debug)]
 pub(crate) struct AdmittedPackages {
     packages: Arc<BTreeMap<PathBuf, Arc<LoadedSkillPackage>>>,
-    /// Local dependency names resolve at admission, including references
+    /// Dependency names resolve at admission, including references
     /// found through configured skill roots outside the calling package.
-    children: Arc<BTreeMap<PathBuf, BTreeMap<String, PathBuf>>>,
+    children: Arc<BTreeMap<PathBuf, BTreeMap<String, Child>>>,
     /// Who each package is, by its package root, as the binding set it.
     identities: Arc<BTreeMap<PathBuf, crate::identity::PackageIdentity>>,
     /// The root of each `project:<name>` the binding binds as itself, which
@@ -184,16 +192,13 @@ impl AdmittedPackages {
         self.packages.contains_key(directory)
     }
 
-    /// Local child references can name a sibling. Resolve the reference
-    /// within the admitted set, without following a replacement on disk.
+    pub(crate) fn child(&self, parent: &Path, reference: &str) -> Option<&Child> {
+        self.children.get(parent)?.get(reference)
+    }
+
+    /// Older records can still resolve direct relative edges inside the
+    /// admitted package set without consulting the source tree.
     pub(crate) fn local_child(&self, parent: &Path, reference: &str) -> Option<PathBuf> {
-        if let Some(child) = self
-            .children
-            .get(parent)
-            .and_then(|children| children.get(reference))
-        {
-            return self.holds(child).then(|| child.clone());
-        }
         let mut directory = parent.to_path_buf();
         for part in Path::new(reference).components() {
             match part {
@@ -349,19 +354,21 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     let mut package = validated_package(source)?;
     let profile_path = selected_profile_path(&package_root, &directory)?
         .filter(|path| package.manifest_at(path).is_some());
-    let resolved_input_packet_schemas =
-        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &package_root, None)?;
+    let resolved_packet_schemas =
+        crate::packet_schemas::hydrate_packet_contracts(&mut package, &package_root, None)?;
     let loaded = LoadedSkillPackage {
         directory,
         package_root,
         profile_path,
         package: Arc::new(package),
-        resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
+        resolved_packet_schemas: Arc::new(resolved_packet_schemas),
         kept_signature: None,
     };
     // Kept only when nothing moved while it was read: a file written between
     // the stamp and its read would otherwise stand for bytes it isn't.
     if let Some(stamp) = stamp
+        // A package stamp alone cannot vouch for an enclosing owner's bytes.
+        && loaded.resolved_packet_schemas.iter().all(|(id,entry)|id.owner().is_none()||entry.path.starts_with(&loaded.package_root))
         && package_stamp(&loaded.package_root)?.as_ref() == Some(&stamp)
     {
         loads().keep(&loaded.directory, stamp, &loaded);
@@ -411,14 +418,14 @@ pub(crate) fn own_loaded(
         .manifest_at(runx_parser::PROFILE_FILE)
         .is_some()
         .then(|| runx_parser::PROFILE_FILE.to_owned());
-    let resolved_input_packet_schemas =
-        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &directory, None)?;
+    let resolved_packet_schemas =
+        crate::packet_schemas::hydrate_packet_contracts(&mut package, &directory, None)?;
     Ok(LoadedSkillPackage {
         package_root: directory.clone(),
         directory,
         profile_path,
         package: Arc::new(package),
-        resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
+        resolved_packet_schemas: Arc::new(resolved_packet_schemas),
         kept_signature: None,
     })
 }

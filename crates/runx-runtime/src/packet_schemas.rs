@@ -25,8 +25,43 @@ use crate::filesystem::{read_dir_sorted, read_to_string};
 mod input_contracts;
 
 pub(crate) use input_contracts::{
-    hydrate_packet_input_contracts, hydrate_standalone_tool_input_contracts,
+    hydrate_packet_contracts, hydrate_standalone_tool_input_contracts,
 };
+
+/// The packet owner at the execution boundary. A bound run sees only
+/// its admitted documents, including those owned by enclosing packages.
+#[derive(Clone, Copy)]
+pub(crate) enum PacketSource<'a> {
+    Live(&'a Path),
+    Admitted(&'a crate::LoadedSkillPackage),
+    Bound(&'a crate::skill_package::AdmittedPackages, &'a Path),
+}
+
+impl PacketSource<'_> {
+    pub(crate) fn schemas<'a>(
+        self,
+        ids: impl IntoIterator<Item = &'a PacketId>,
+    ) -> Result<PacketSchemas, PacketSchemasError> {
+        let loaded;
+        let package = match self {
+            Self::Live(directory) => {
+                let root = crate::skill_package::find_owning_package_root(directory)
+                    .unwrap_or_else(|| directory.to_path_buf());
+                return PacketSchemas::for_package(&root, ids);
+            }
+            Self::Admitted(package) => package,
+            Self::Bound(packages, directory) => {
+                loaded = packages.get(directory)?;
+                &loaded
+            }
+        };
+        PacketSchemas::admitted(
+            &package.package,
+            &package.package_root,
+            package.resolved_packet_schemas.values(),
+        )
+    }
+}
 
 /// Build the exact root schema the agent's final-result tool must enforce.
 /// An output with a packet refines its declared field; `result_as`'s packet
@@ -35,7 +70,7 @@ pub(crate) use input_contracts::{
 pub(crate) fn agent_output_contract_schema(
     output: &runx_contracts::DeclaredOutputs,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets: PacketSource<'_>,
 ) -> Result<runx_contracts::JsonValue, RuntimeError> {
     let mut root = runx_contracts::output_value_schema(Some(output));
     let Some(artifacts) = artifacts else {
@@ -53,15 +88,15 @@ pub(crate) fn agent_output_contract_schema(
         return Ok(root);
     }
 
-    let package_root = crate::skill_package::find_owning_package_root(skill_directory)
-        .unwrap_or_else(|| skill_directory.to_path_buf());
-    let schemas = PacketSchemas::for_package(
-        &package_root,
-        named_bindings
-            .values()
-            .chain(wrapped_binding.iter().map(|(_, packet)| packet)),
-    )
-    .map_err(|error| RuntimeError::failed("runx", format!("its packet schemas failed: {error}")))?;
+    let schemas = packets
+        .schemas(
+            named_bindings
+                .values()
+                .chain(wrapped_binding.iter().map(|(_, packet)| packet)),
+        )
+        .map_err(|error| {
+            RuntimeError::failed("runx", format!("its packet schemas failed: {error}"))
+        })?;
 
     for (name, packet) in named_bindings {
         if !output.contains_key(&name) {
@@ -223,7 +258,7 @@ fn produced(
 pub(crate) fn name_packet_ids(
     claim: &mut runx_contracts::JsonObject,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets: PacketSource<'_>,
 ) -> Result<(), String> {
     use runx_contracts::JsonValue;
     let Some(artifacts) = artifacts else {
@@ -237,9 +272,8 @@ pub(crate) fn name_packet_ids(
     if held.is_empty() {
         return Ok(());
     }
-    let package_root = crate::skill_package::find_owning_package_root(skill_directory)
-        .unwrap_or_else(|| skill_directory.to_path_buf());
-    let schemas = PacketSchemas::for_package(&package_root, held.iter().map(|(_, p)| *p))
+    let schemas = packets
+        .schemas(held.iter().map(|(_, p)| *p))
         .map_err(|error| format!("reading the packet schemas failed: {error}"))?;
     for (output, packet) in held {
         let schema = packet_schema(&schemas, packet).map_err(|error| error.to_string())?;
@@ -438,6 +472,16 @@ impl PacketSchemas {
         admitted: impl IntoIterator<Item = &'a PacketSchemaEntry>,
         packet_ids: impl IntoIterator<Item = &'a PacketId>,
     ) -> Result<Self, PacketSchemasError> {
+        let mut schemas = Self::admitted(package, package_root, admitted)?;
+        schemas.resolve_all(package_root, packet_ids)?;
+        Ok(schemas)
+    }
+
+    fn admitted<'a>(
+        package: &ValidatedSkillPackage,
+        package_root: &Path,
+        admitted: impl IntoIterator<Item = &'a PacketSchemaEntry>,
+    ) -> Result<Self, PacketSchemasError> {
         let mut schemas = Self::native_public()?;
         for entry in admitted {
             schemas.insert(entry.clone())?;
@@ -445,7 +489,6 @@ impl PacketSchemas {
         for entry in Self::package_entries(package, package_root)? {
             schemas.insert(entry)?;
         }
-        schemas.resolve_all(package_root, packet_ids)?;
         Ok(schemas)
     }
 
@@ -583,7 +626,7 @@ impl PacketLookup {
         let paths = crate::RunxPaths::resolve(&BTreeMap::new(), package_root);
         Ok(Self {
             package_root: package_root.to_path_buf(),
-            enclosing: enclosing_packages(package_root),
+            enclosing: enclosing_packages(package_root, Path::is_file, Path::is_dir),
             owners: (!bundled).then(|| (paths.skills(), paths.added_skills())),
         })
     }
@@ -638,7 +681,11 @@ impl PacketLookup {
 /// the walk stops where a directory between them is one a package leaves out
 /// of its bytes, at a skills root, and past a published bundle's root, which
 /// owns the packages it carries and is the outermost.
-fn enclosing_packages(package_root: &Path) -> Vec<PathBuf> {
+fn enclosing_packages(
+    package_root: &Path,
+    file: impl Fn(&Path) -> bool,
+    dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut enclosing = Vec::new();
     let mut directory = package_root;
     while let Some(parent) = directory.parent() {
@@ -649,23 +696,45 @@ fn enclosing_packages(package_root: &Path) -> Vec<PathBuf> {
         if left_out {
             break;
         }
-        if parent.join("SKILL.md").is_file() {
+        if file(&parent.join("SKILL.md")) {
             let skills_root =
-                parent.join("skills").is_dir() && !parent.join(runx_parser::PROFILE_FILE).is_file();
+                dir(&parent.join("skills")) && !file(&parent.join(runx_parser::PROFILE_FILE));
             if skills_root {
                 break;
             }
             enclosing.push(parent.to_path_buf());
-            if parent
-                .join(crate::registry::package_bundle::PACKAGE_BUNDLE_FILE)
-                .is_file()
-            {
+            if file(&parent.join(crate::registry::package_bundle::PACKAGE_BUNDLE_FILE)) {
                 break;
             }
         }
         directory = parent;
     }
     enclosing
+}
+
+/// Older kept closures carry the enclosing owners' files but do not
+/// name the selected documents. Use the same boundaries as fresh lookup.
+pub(crate) fn enclosing_bindings(
+    package: &ValidatedSkillPackage,
+    root: &Path,
+    sources: &BTreeMap<PathBuf, String>,
+) -> BTreeMap<PathBuf, String> {
+    let owners = enclosing_packages(
+        root,
+        |p| sources.contains_key(p),
+        |p| sources.keys().any(|path| path.starts_with(p)),
+    );
+    input_contracts::package_packet_ids(package)
+        .into_iter()
+        .filter(|id| !package.packets.contains_key(id))
+        .filter_map(|id| {
+            let name = id.file_name()?;
+            owners.iter().find_map(|owner| {
+                let path = owner.join("packets").join(&name);
+                sources.get(&path).map(|digest| (path, digest.clone()))
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn read_packet_schema(
@@ -1090,7 +1159,7 @@ mod tests {
         let offered = serde_json::to_value(super::agent_output_contract_schema(
             &output,
             Some(&artifacts),
-            &skill,
+            super::PacketSource::Live(&skill),
         )?)?;
         let draft_schema = &offered["properties"]["change_draft"]["allOf"][1];
         assert!(draft_schema["properties"].get("schema").is_some());
@@ -1116,7 +1185,11 @@ mod tests {
                 envelope(serde_json::json!({"text": "kept"}))?,
             ),
         ]);
-        super::name_packet_ids(&mut claim, Some(&artifacts), &skill)?;
+        super::name_packet_ids(
+            &mut claim,
+            Some(&artifacts),
+            super::PacketSource::Live(&skill),
+        )?;
         let named = serde_json::to_value(&claim)?;
         assert_eq!(
             named["change_draft"]["data"]["schema"],
@@ -1128,9 +1201,13 @@ mod tests {
             "change_draft".to_owned(),
             envelope(serde_json::json!({"schema": "runx.skill.change_draft.v2"}))?,
         )]);
-        let error = super::name_packet_ids(&mut wrong, Some(&artifacts), &skill)
-            .err()
-            .ok_or("a wrong id is refused")?;
+        let error = super::name_packet_ids(
+            &mut wrong,
+            Some(&artifacts),
+            super::PacketSource::Live(&skill),
+        )
+        .err()
+        .ok_or("a wrong id is refused")?;
         assert_eq!(
             error,
             "the packet it returns as change_draft states \"runx.skill.change_draft.v2\" as its id, and its declaration names runx.skill.change_draft.v1; runx names a packet's id"

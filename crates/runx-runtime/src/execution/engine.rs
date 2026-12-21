@@ -506,6 +506,17 @@ impl RuntimeOptions {
         crate::workspace_lock::WorkspaceLock::take(paths, &self.env, mode)
     }
 
+    pub(crate) fn packets<'a>(
+        &'a self,
+        directory: &'a Path,
+    ) -> crate::packet_schemas::PacketSource<'a> {
+        use crate::packet_schemas::PacketSource;
+        match &self.packages {
+            Some(packages) => PacketSource::Bound(packages, directory),
+            None => PacketSource::Live(directory),
+        }
+    }
+
     /// The package at `directory` the run executes: the one it admitted, or
     /// for a runtime no binding made, the package as the run first read it.
     pub(crate) fn package(

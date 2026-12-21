@@ -144,7 +144,9 @@ struct ExecutionPackageBinding {
     package_digest: String,
     source_kind: ExecutionPackageSourceKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    input_packet_schemas: Vec<InputPacketSchemaBinding>,
+    input_packet_schemas: Vec<PacketSchemaBinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    external_output_schemas: Vec<PacketSchemaBinding>,
     source_path: String,
     source_files: Vec<String>,
 }
@@ -164,7 +166,7 @@ enum ExecutionPackageSourceKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-struct InputPacketSchemaBinding {
+struct PacketSchemaBinding {
     packet: runx_contracts::PacketId,
     schema_digest: String,
 }
@@ -223,7 +225,7 @@ pub(super) fn inspect_closures(
 pub(super) type AdmittedClosure = (
     JsonValue,
     BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
-    BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+    BTreeMap<PathBuf, BTreeMap<String, crate::skill_package::Child>>,
     BTreeMap<PathBuf, PackageIdentity>,
     BTreeMap<String, PathBuf>,
     bool,
@@ -243,16 +245,18 @@ pub(super) fn inspect_method_closure(
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
     let packages = std::mem::take(&mut closure.packages);
     let mut children = BTreeMap::new();
-    for ((parent, reference), (child, _)) in inspector.reached {
+    for ((parent, reference), (child, signed)) in inspector.reached {
         if packages.contains_key(&parent)
             && packages.contains_key(&child.directory)
-            && runx_parser::registry_ref(&reference).is_none()
             && !crate::registry::is_bundled_reference(&reference)
         {
-            children
-                .entry(parent)
-                .or_insert_with(BTreeMap::new)
-                .insert(reference, child.directory.clone());
+            children.entry(parent).or_insert_with(BTreeMap::new).insert(
+                reference,
+                crate::skill_package::Child {
+                    directory: child.directory.clone(),
+                    installed: signed.is_some(),
+                },
+            );
         }
     }
     let identities = std::mem::take(&mut closure.identities)
@@ -953,17 +957,48 @@ impl<'a> ClosureInspector<'a> {
                 &package_tool.tool.inputs,
             ));
         }
+        // A document outside the package and its enclosing root is
+        // not covered by either source digest. Pin that output as well.
+        let mut outputs = crate::packet_schemas::declared_method_packet_ids(method);
+        for tool in loaded.package.tools.values() {
+            outputs.extend(crate::packet_schemas::declared_tool_packet_ids(&tool.tool));
+        }
+        let external_output_schemas = outputs
+            .difference(&input_packet_ids)
+            .filter_map(|id| {
+                id.owner()?;
+                let entry = loaded.resolved_packet_schemas.get(id)?;
+                if loaded.package.packets.contains_key(id)
+                    || entry
+                        .path
+                        .strip_prefix(&self.root.package_root)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .and_then(|path| {
+                            self.root
+                                .package
+                                .file_text(&path.replace(std::path::MAIN_SEPARATOR, "/"))
+                        })
+                        == Some(entry.source.as_str())
+                {
+                    return None;
+                }
+                Some(PacketSchemaBinding {
+                    packet: id.clone(),
+                    schema_digest: entry.schema.digest.clone(),
+                })
+            })
+            .collect();
         let input_packet_schemas = input_packet_ids
             .into_iter()
             .map(|packet| {
-                let schema = loaded
-                    .resolved_input_packet_schemas
-                    .get(&packet)
-                    .ok_or_else(|| SkillInspectionError::ClosureInvalid {
+                let schema = loaded.resolved_packet_schemas.get(&packet).ok_or_else(|| {
+                    SkillInspectionError::ClosureInvalid {
                         method: method_name.clone(),
                         problem: "omitted an admitted input packet schema",
-                    })?;
-                Ok(InputPacketSchemaBinding {
+                    }
+                })?;
+                Ok(PacketSchemaBinding {
                     packet,
                     schema_digest: schema.schema.digest.clone(),
                 })
@@ -981,6 +1016,7 @@ impl<'a> ClosureInspector<'a> {
                     ExecutionPackageSourceKind::Registry
                 },
                 input_packet_schemas,
+                external_output_schemas,
                 source_path: package_root.to_string_lossy().into_owned(),
                 source_files: loaded.package.source.files.keys().cloned().collect(),
             });
@@ -1540,6 +1576,11 @@ fn closure_digest(
         append_digest_field(&mut canonical, binding.skill.as_bytes());
         append_digest_field(&mut canonical, binding.method.as_bytes());
         append_digest_field(&mut canonical, binding.package_digest.as_bytes());
+        for packet in &binding.external_output_schemas {
+            append_digest_field(&mut canonical, b"output");
+            append_digest_field(&mut canonical, packet.packet.as_str().as_bytes());
+            append_digest_field(&mut canonical, packet.schema_digest.as_bytes());
+        }
         for packet in &binding.input_packet_schemas {
             append_digest_field(&mut canonical, packet.packet.as_str().as_bytes());
             append_digest_field(&mut canonical, packet.schema_digest.as_bytes());
@@ -1652,6 +1693,7 @@ mod tests {
             package_digest: package.as_str().to_owned(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),
+            external_output_schemas: Vec::new(),
             source_path: "skills/notes".to_owned(),
             source_files: vec!["SKILL.md".to_owned(), "run.yaml".to_owned()],
         }];
