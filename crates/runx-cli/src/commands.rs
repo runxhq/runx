@@ -552,18 +552,8 @@ pub(crate) fn execute(
                 format!(
                     "request queued for {name}. It stays stopped. If earlier work blocks this request, review the queue and use `runx start {name}` to restart it."
                 )
-            } else if let runx_loops::Status::Paused { asks, .. } =
-                loops.state_now(&name).map_err(fail)?.status
-            {
-                if asks.is_some() {
-                    format!("request queued for {name}. Answer the pending proposal to continue.")
-                } else {
-                    format!(
-                        "request queued for {name}. Review the failed work and choose retry or skip."
-                    )
-                }
             } else {
-                format!("{name} wakes now")
+                format!("request queued for {name}")
             }
         }
         Command::LoopRun(RunArgs {

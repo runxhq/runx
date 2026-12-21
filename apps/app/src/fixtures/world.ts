@@ -1147,7 +1147,7 @@ export class World {
       case "loop_run_now": {
         this.runs.push({ id: "r" + hex(prng(loop!.name + this.runs.length)), loop: loop!.name, calls: loop!.calls, wake: this.now, due: null, at: this.now, end: null, secs: 0,
           on: { trigger: "time", source: "you" }, by: "person", outcome: "running", requests: [], rounds: 1, usage: { inp: 0, out: 0, cached: 0 } });
-        said = `${loop!.name} wakes now`;
+        said = `request queued for ${loop!.name}`;
         break;
       }
       case "loop_stop": loop!.state = "stopped"; said = `stopped ${loop!.name}`; break;

@@ -76,9 +76,26 @@ impl Loops {
         changes_to: Option<Box<crate::records::ChangesTo>>,
         run: Option<&str>,
     ) -> Result<Told, LoopError> {
+        let _locks = self.lock_route(name)?;
         let (told, message) = self.routed(name, by, text, changes_to, run)?;
         self.put(&told.to, &message)?;
         Ok(told)
+    }
+
+    // Lock before resolving the route, through the inbox commit. Only the
+    // designated conversation can be a second destination, always taken last.
+    pub(crate) fn lock_route(
+        &self,
+        name: &LoopName,
+    ) -> Result<(std::fs::File, Option<std::fs::File>), LoopError> {
+        let source = self.lock_file_change(name)?;
+        let destination = self
+            .conversation
+            .as_ref()
+            .filter(|other| *other != name)
+            .map(|other| self.lock_file_change(other))
+            .transpose()?;
+        Ok((source, destination))
     }
 
     /// Where a message from `by` to loop `name` goes, and the message, not
@@ -101,6 +118,9 @@ impl Loops {
             self.require(name)?;
         }
         let to = self.messages_to(name)?;
+        if self.conversation.as_ref() == Some(&to) && self.state_now(&to)?.removed {
+            self.require(&to)?;
+        }
         if to == *name && self.conversation.as_ref() != Some(name) && !self.answers(name)? {
             return Err(LoopError::Refused(format!(
                 "loop {name} answers no messages, and its host names no conversation to answer for it"
@@ -188,7 +208,7 @@ impl Loops {
         Ok(self
             .inbox_after(self.store(), name, from.saturating_sub(1), count, u64::MAX)?
             .iter()
-            .any(|(_, event)| matches!(event, InboxEvent::Message { .. })))
+            .any(|(_, event)| crate::pass::person_message(event)))
     }
 
     /// The loops what the person said now is about, besides the one that
@@ -408,7 +428,10 @@ impl Loops {
         room: &runx_runtime::ConversationRoom,
     ) -> Result<(Vec<Value>, usize), LoopError> {
         let history = self.history(read, name)?;
-        Ok(exchanges_of(name, &history, before, room))
+        let state = self.state(read, name)?;
+        Ok(exchanges_of(name, &history, before, room, |id| {
+            state.proposals.contains_key(id)
+        }))
     }
 }
 
@@ -419,6 +442,7 @@ fn exchanges_of(
     history: &crate::history::History,
     before: u64,
     room: &runx_runtime::ConversationRoom,
+    pending: impl Fn(&str) -> bool,
 ) -> (Vec<Value>, usize) {
     // Each exchange's place: the inbox event it goes with, then a
     // person's answer before that event's message, the message, what
@@ -434,13 +458,20 @@ fn exchanges_of(
     // times say.
     let mut sent = Vec::new();
     for message in &history.messages {
-        if let InboxEvent::Message { text, about, .. } = &message.event
+        if let InboxEvent::Message {
+            text, about, by, ..
+        } = &message.event
+            && message.sequence > history.last_removal
             && message.version < before
         {
             sent.push((message.version, message.sequence));
             all.push((
                 (message.version, MESSAGE),
-                json!({ "at": message.at, "from": "person", "text": text, "about": about }),
+                if by.is_person() {
+                    json!({ "at": message.at, "from": "person", "text": text, "about": about })
+                } else {
+                    json!({ "at": message.at, "from": "run", "by": by, "text": text, "about": about })
+                },
             ));
         }
     }
@@ -448,9 +479,18 @@ fn exchanges_of(
     let took = history
         .runs
         .iter()
-        .filter_map(|woke| Some((woke.run.as_str(), woke.batch?.1)))
+        .filter(|woke| woke.sequence > history.last_removal)
+        .map(|woke| {
+            (
+                woke.run.as_str(),
+                woke.batch.map_or(u64::MAX, |(_, through)| through),
+            )
+        })
         .collect::<std::collections::BTreeMap<_, _>>();
     for proposed in &history.proposed {
+        if history.last_removal != 0 && !took.contains_key(proposed.run.as_str()) {
+            continue;
+        }
         // A reply is given only by a wake that took a message.
         let place = (
             took.get(proposed.run.as_str()).copied().unwrap_or(u64::MAX),
@@ -482,6 +522,9 @@ fn exchanges_of(
     // only the run that asked it held was lost to every turn after it
     // (control.md 5c).
     for (run, decisions) in &history.decided {
+        if history.last_removal != 0 && !took.contains_key(run.as_str()) {
+            continue;
+        }
         let place = (took.get(run.as_str()).copied().unwrap_or(u64::MAX), DECIDED);
         for decision in decisions {
             all.push((
@@ -492,6 +535,9 @@ fn exchanges_of(
     }
     let mut answered = std::collections::BTreeSet::new();
     for answer in &history.answered {
+        if answer.sequence <= history.last_removal {
+            continue;
+        }
         // An answer comes before the first message committed after it.
         let place = sent
             .iter()
@@ -509,6 +555,7 @@ fn exchanges_of(
     for (_, exchange) in &mut all {
         if let Some(id) = exchange["proposed"].as_str()
             && !answered.contains(id)
+            && pending(id)
         {
             exchange["waits"] = Value::String(format!(
                 "on the person: `runx loop accept {name} {id}` takes it"
@@ -542,8 +589,12 @@ fn exchanges_of(
         kept.push(exchange);
     }
     // Those the history let go came earlier still.
-    let earlier =
-        all.len() - kept.len() + history.let_go.as_ref().map_or(0, |let_go| let_go.exchanges);
+    let earlier = all.len() - kept.len()
+        + history
+            .let_go
+            .as_ref()
+            .filter(|_| history.last_removal == 0)
+            .map_or(0, |let_go| let_go.exchanges);
     kept.reverse();
     (kept, earlier)
 }
@@ -847,6 +898,7 @@ mod tests {
             },
         }];
         history.runs = vec![Woke {
+            sequence: 2,
             run: "run_1".to_owned(),
             started: at(1),
             batch: Some((1, 1)),
@@ -883,7 +935,13 @@ mod tests {
             returned: 1 << 12,
             about: 1 << 12,
         };
-        let (exchanges, earlier) = exchanges_of(&LoopName::new("runx")?, &history, 2, &room);
+        let (exchanges, earlier) =
+            exchanges_of(&LoopName::new("runx")?, &history, 2, &room, |_| false);
+        history.last_removal = 3;
+        assert_eq!(
+            exchanges_of(&LoopName::new("runx")?, &history, 2, &room, |_| false),
+            (Vec::new(), 0)
+        );
         assert_eq!(earlier, 0);
         let said = exchanges
             .iter()

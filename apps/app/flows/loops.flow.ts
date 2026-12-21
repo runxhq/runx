@@ -206,7 +206,7 @@ test("Run now starts a run the loop's History shows running", async ({ page, ope
   await expect(runs.first()).toBeVisible();
   const before = await runs.count();
   await page.locator(".lacts").getByRole("button", { name: "Run now" }).click();
-  await expect(page.locator("#toast")).toHaveText("inbox-brief wakes now");
+  await expect(page.locator("#toast")).toHaveText("request queued for inbox-brief");
   await expect(runs).toHaveCount(Math.min(before + 1, 14));
   await expect(runs.first()).toContainText("Running");
 });

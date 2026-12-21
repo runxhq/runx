@@ -24,6 +24,8 @@ use crate::{LoopError, LoopName, Loops};
 /// inbox.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
+    /// Store sequence of the last removal, shared with inbox messages.
+    pub(crate) last_removal: u64,
     record_at: u64,
     inbox_at: u64,
     /// Each run the loop started, in the order it started.
@@ -70,6 +72,7 @@ pub(crate) struct Message {
 /// A run a wake or a person started, as the record has it so far.
 #[derive(Clone, Debug)]
 pub(crate) struct Woke {
+    pub(crate) sequence: u64,
     pub(crate) run: String,
     pub(crate) started: String,
     /// The inbox events it took, `from` to `through`; none for a person's
@@ -358,6 +361,10 @@ fn fold(
         history.record_at = history.record_at.max(placed.version);
         history.retried.see(placed.version, &event);
         match event {
+            RecordEvent::Removed { .. } => {
+                history.last_removal = placed.sequence;
+                history.retried = Retried::default();
+            }
             RecordEvent::Proposed {
                 run,
                 revision,
@@ -399,6 +406,7 @@ fn fold(
                 {
                     let (woken_by, late) = woken_by(loops, at, name, from, through, retried_by)?;
                     history.runs.push(Woke {
+                        sequence: placed.sequence,
                         run,
                         started: when,
                         batch: Some((from, through)),
@@ -417,6 +425,7 @@ fn fold(
                 ..
             } => {
                 history.runs.push(Woke {
+                    sequence: placed.sequence,
                     run,
                     started: when,
                     batch: None,
@@ -550,6 +559,7 @@ mod tests {
 
     fn woke(run: &str, started: &str, ended: Option<&str>) -> Woke {
         Woke {
+            sequence: 1,
             run: run.to_owned(),
             started: started.to_owned(),
             batch: None,

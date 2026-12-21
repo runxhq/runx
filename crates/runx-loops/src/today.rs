@@ -218,7 +218,9 @@ pub fn today_part(
                     continue;
                 };
                 let text = history.messages.iter().find_map(|msg| match &msg.event {
-                    crate::records::InboxEvent::Message { text, .. } if msg.version == from => {
+                    crate::records::InboxEvent::Message { text, by, .. }
+                        if msg.version == from && by.is_person() =>
+                    {
                         Some(text.clone())
                     }
                     _ => None,
@@ -235,7 +237,11 @@ pub fn today_part(
                         )?
                         .into_iter()
                         .find_map(|(_, event)| match event {
-                            crate::records::InboxEvent::Message { text, .. } => Some(text),
+                            crate::records::InboxEvent::Message { text, by, .. }
+                                if by.is_person() =>
+                            {
+                                Some(text)
+                            }
                             _ => None,
                         }),
                 };

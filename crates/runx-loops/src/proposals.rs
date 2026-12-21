@@ -494,8 +494,12 @@ impl Loops {
         let target = LoopName::new(target)?;
         let path = target.path(self.cwd());
         match std::fs::read(&path) {
-            Ok(bytes) if digest(&bytes) != pending.revision => Ok(true),
-            Ok(_) => Ok(starts && running_on(&self.state_now(&target)?, &pending.revision)),
+            Ok(bytes) => {
+                let state = self.state_now(&target)?;
+                let base = digest(&bytes);
+                Ok(state.revision_token(&base) != pending.revision
+                    || (starts && running_on(&state, &base)))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(LoopError::io(format!("reading {}", path.display()), error)),
         }
@@ -542,8 +546,10 @@ impl Loops {
         why: &str,
         now: DateTime<Utc>,
     ) -> Result<String, LoopError> {
+        let _change = self.lock_file_change(target)?;
         let (file, base) = written_file(self, target)?;
-        if base != revision {
+        let token = self.state_now(target)?.revision_token(&base);
+        if token != revision {
             return Err(LoopError::at(
                 "/revision",
                 format!("loop {target}'s file changed since it was read: read its view again"),
@@ -594,7 +600,7 @@ impl Loops {
             run,
             vec![RecordEvent::Proposed {
                 run: run.to_owned(),
-                revision: base,
+                revision: if from == target { base } else { token },
                 id: id.clone(),
                 proposal: Proposal::Change {
                     brief: edit.brief.filter(|_| changes("/brief")).map(str::to_owned),
@@ -787,6 +793,7 @@ impl Loops {
                 format!("{target} is the run's own loop: a run doesn't start or remove itself"),
             ));
         }
+        let _change = self.lock_file_change(target)?;
         let (_, base) = written_file(self, target)?;
         let state = self.state_now(target)?;
         if expected.is_some_and(|expected| expected != state.revision_token(&base)) {
@@ -831,7 +838,7 @@ impl Loops {
                 run: run.to_owned(),
                 // Against the file it starts or removes, as a change to
                 // another loop is.
-                revision: base,
+                revision: state.revision_token(&base),
                 id: id.clone(),
                 proposal,
                 refused: None,
@@ -867,10 +874,24 @@ impl Loops {
         authority: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
+        // Keep the file and target lifetime stable through the acceptance
+        // commit. A conflict must release the previous lock before retrying.
+        let mut publication = None;
         let (mut state, accepted) = self.decide_now(name, |state| {
+            drop(publication.take());
             let pending = state.proposals.get(id).cloned().ok_or_else(|| {
                 LoopError::Refused(format!("loop {name} has no open proposal {id}"))
             })?;
+            match &pending.proposal {
+                Proposal::Change {target, ..} => {
+                    let other = target.as_deref().map(LoopName::new).transpose()?;
+                    publication = Some(self.lock_file_change(other.as_ref().unwrap_or(name))?);
+                }
+                Proposal::NewLoop { name, .. } => {
+                    publication = Some(self.lock_file_change(&LoopName::new(name)?)?);
+                }
+                _ => {}
+            }
             // A change was proposed against its loop's file as it was then.
             // One taken since, an accepted change or the person's own edit,
             // would be undone by it, so it can only be declined.
@@ -926,7 +947,11 @@ impl Loops {
                     let base = digest(bytes.as_bytes());
                     // The file as written is the revision it was proposed
                     // against; one edited since and not yet taken in isn't.
-                    if pending.revision != base {
+                    let reviewed = match &other {
+                        Some(target) => self.state_now(target)?.revision_token(&base),
+                        None => base.clone(),
+                    };
+                    if pending.revision != reviewed {
                         let changed = other.as_ref().unwrap_or(name);
                         return Err(LoopError::Refused(format!(
                             "loop {changed}'s file changed since proposal {id} was made: decline it (`runx loop decline {name} {id}`), and its next run proposes against the file as it is"
@@ -1033,6 +1058,7 @@ impl Loops {
                 _ => Err(LoopError::Refused(format!("proposal {id} takes no answer"))),
             }
         })?;
+        drop(publication);
         match accepted {
             Accepted::Writes => self.write_accepted(name, &mut state, now),
             Accepted::On {
@@ -1059,11 +1085,10 @@ impl Loops {
         removes: bool,
     ) -> Result<(), LoopError> {
         let target = LoopName::new(target)?;
-        let expected = self.state_now(&target)?.revision_token(revision);
         let done = if removes {
-            self.remove_revision(&target, by, now, Some(&expected), false)
+            self.remove_revision(&target, by, now, Some(revision), false)
         } else {
-            self.start_revision(&target, by, now, Some(&expected))
+            self.start_revision(&target, by, now, Some(revision))
                 .map(|_| ())
         };
         if let Err(error) = &done
@@ -1111,6 +1136,16 @@ impl Loops {
                     None => name.clone(),
                 };
                 let _change = self.lock_file_change(&target)?;
+                // A crash may leave the accepted write in the record even
+                // though it was published and the person removed the file.
+                // Only store order is comparable across these two loops.
+                record.push(RecordEvent::Written {
+                    target: writes.target.clone(),
+                    at: stamp(now),
+                });
+                if self.publication_retired(name, &target, writes, state.version)? {
+                    continue;
+                }
                 let path = target.path(self.cwd());
                 let current = match std::fs::read(&path) {
                     Ok(bytes) => Some(digest(&bytes)),
@@ -1130,14 +1165,52 @@ impl Loops {
                         self.write_new(&target, writes.bytes.as_bytes())?;
                     }
                 }
-                record.push(RecordEvent::Written {
-                    target: writes.target.clone(),
-                    at: stamp(now),
-                });
             }
             Ok(Decision::commit(record, ()))
         })
         .map(drop)
+    }
+
+    // Called under the destination file lock. Only a target that has been
+    // removed needs the cross-stream comparison, including an identical
+    // replacement. A newer publication decision supersedes a stale pass.
+    fn publication_retired(
+        &self,
+        source: &LoopName,
+        target: &LoopName,
+        write: &Writes,
+        version: u64,
+    ) -> Result<bool, LoopError> {
+        self.moment(|read| {
+            if self.state(read, source)?.version != version {
+                return Ok(true);
+            }
+            let removed = self.state(read, target)?.last_removal;
+            if removed == 0 || source == target {
+                return Ok(false);
+            }
+            let mut cutoff = 0;
+            self.each_fact_after(read, target, removed - 1, |place, event| {
+                if matches!(event, RecordEvent::Removed { .. }) {
+                    cutoff = place.sequence;
+                }
+                Ok(())
+            })?;
+            let mut current = false;
+            self.each_fact_after(read, source, 0, |place, event| {
+                if let RecordEvent::Answered {
+                    accepted: true,
+                    writes: Some(saved),
+                    ..
+                } = event
+                    && saved == *write
+                {
+                    current = place.sequence > cutoff;
+                }
+                Ok(())
+            })?;
+            Ok(!current)
+        })
     }
 
     /// A person declines proposal `id` of loop `name`, in their words, which
@@ -1180,6 +1253,7 @@ impl Loops {
         if words.trim().is_empty() {
             return Err(LoopError::at("/changes", "say what to change"));
         }
+        let _locks = self.lock_route(name)?;
         self.decide_now(name, |state| {
             let Some(pending) = state.proposals.get(id) else {
                 return Err(LoopError::Refused(format!(

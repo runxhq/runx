@@ -548,6 +548,19 @@ fn a_persons_message_closes_what_the_run_it_wakes_reads() -> TestResult {
     assert_eq!(told["last"], "runx.loop.message", "{told}");
     assert_eq!(told["said"], serde_json::json!(["tell me a story"]));
     assert_eq!(told["kinds"], serde_json::json!([]), "{told}");
+
+    loops.message(
+        &acme,
+        &runx_contracts::Actor::run("sender"),
+        "a run's report",
+    )?;
+    let next = loops
+        .pass(&acme, start + Duration::seconds(10))?
+        .woke
+        .ok_or("no second wake")?;
+    let report = result(root, &next)?;
+    assert_eq!(report["said"], serde_json::json!([]), "{report}");
+    assert_eq!(report["kinds"], serde_json::json!(["message"]), "{report}");
     Ok(())
 }
 

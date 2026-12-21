@@ -320,7 +320,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
     let ran = runx(&root, &["run", "boss", "act", "--json"])?;
     ok(&ran)?;
     let output = String::from_utf8_lossy(&ran.stdout);
-    assert!(output.contains("acme wakes now"), "{output}");
+    assert!(output.contains("request queued for acme"), "{output}");
     // What only the person sets, a run proposes, even of a loop it writes.
     let refusal = |field| runx_contracts::control::person_sets_why(field, "tidy");
     assert!(
@@ -478,7 +478,7 @@ fn a_run_gives_its_loops_commands_as_itself_and_its_edits_wait_for_the_person() 
         ("loop.list", None, "read the loops"),
         ("loop.read", Some("acme"), "read acme"),
         ("today.read", None, "read today"),
-        ("loop.run_now", Some("acme"), "acme wakes now"),
+        ("loop.run_now", Some("acme"), "request queued for acme"),
         (
             "loop.edit",
             Some("acme"),

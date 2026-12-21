@@ -757,10 +757,30 @@ pub(crate) fn acts_on(
     let Ok(name) = LoopName::new(target) else {
         return Ok(None);
     };
-    let bytes = match loops.state(read, &name)?.revisions.get(revision) {
-        Some((bytes, _)) => bytes.as_bytes().to_vec(),
+    let state = loops.state(read, &name)?;
+    // A proposal keeps the target token. The archive keeps the actual
+    // bytes by digest, including after another removal of the same name.
+    let archived = |epoch| {
+        state.revisions.iter().find_map(|(digest, (bytes, _))| {
+            (crate::LoopState::token_at(epoch, digest) == revision).then_some(bytes)
+        })
+    };
+    let mut saved = state.revisions.get(revision).map(|(bytes, _)| bytes);
+    if saved.is_none() && state.last_removal != 0 {
+        saved = archived(state.last_removal);
+        if saved.is_none() {
+            loops.each_fact_after(read, &name, 0, |placed, event| {
+                if saved.is_none() && matches!(event, crate::records::RecordEvent::Removed { .. }) {
+                    saved = archived(placed.version);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    let bytes = match saved {
+        Some(bytes) => bytes.as_bytes().to_vec(),
         None => match std::fs::read(name.path(loops.cwd())) {
-            Ok(bytes) if crate::file::digest(&bytes) == revision => bytes,
+            Ok(bytes) if state.revision_token(&crate::file::digest(&bytes)) == revision => bytes,
             _ => return Ok(None),
         },
     };

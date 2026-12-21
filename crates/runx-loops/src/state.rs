@@ -408,10 +408,14 @@ impl LoopState {
 }
 
 impl LoopState {
+    pub(crate) fn publishing(&self) -> bool {
+        self.unwritten.iter().any(|write| write.target.is_none())
+    }
+
     pub(crate) fn active_token(&self) -> Option<String> {
         self.active
             .as_deref()
-            .filter(|_| !self.invalid_file && !self.removed)
+            .filter(|_| !self.invalid_file && !self.removed && !self.publishing())
             .map(|digest| format!("{}:{}", self.activation, self.revision_token(digest)))
     }
 
@@ -562,10 +566,14 @@ impl LoopState {
 
     /// A file action is bound to the file and the lifetime of the named loop.
     pub(crate) fn revision_token(&self, digest: &str) -> String {
-        if self.last_removal == 0 {
+        Self::token_at(self.last_removal, digest)
+    }
+
+    pub(crate) fn token_at(removal: u64, digest: &str) -> String {
+        if removal == 0 {
             return digest.to_owned();
         }
-        crate::file::digest(format!("{}:{digest}", self.last_removal).as_bytes())
+        crate::file::digest(format!("{removal}:{digest}").as_bytes())
     }
 
     /// Fold `event`, the record's `version`th.

@@ -181,7 +181,7 @@ pub(crate) fn missed(
 
 /// What the person said to the loop since it last woke, each message in their
 /// words with who sent it: the run's first entry, its mandate, as the brief
-/// is. Only the person messages a loop.
+/// is. Messages from runs belong in the untrusted batch.
 pub(crate) fn said(
     name: &str,
     messages: Vec<Value>,

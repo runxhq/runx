@@ -827,7 +827,11 @@ fn a_skill_of_several_methods_is_read_without_trust_and_binds_the_method_named()
 fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
-    for (directory, name) in [("skills/notes", "notes"), ("skills/tools/clip", "clip")] {
+    for (directory, name) in [
+        ("skills/notes", "notes"),
+        ("skills/tools/clip", "clip"),
+        ("runx/local-example", "local-example"),
+    ] {
         crate::support::write_test_skill_package(
             &project.root.join(directory),
             &format!("---\nname: {name}\ndescription: Digests a value.\n---\n# {name}\n"),
@@ -854,6 +858,26 @@ fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestRe
         None,
         input(serde_json::json!({"skill": "skills/notes", "method": "jot"}))?,
     )?)?;
+    loaded(&turn.call(
+        TURN,
+        "load",
+        None,
+        input(serde_json::json!({"skill": "./runx/local-example", "method": "jot"}))?,
+    )?)?;
+    std::fs::rename(
+        project.root.join("runx/local-example"),
+        project.root.join("moved"),
+    )?;
+    let names = tool_names(&turn)?;
+    let name = names
+        .iter()
+        .find(|n| n.starts_with("skill__runx_local"))
+        .ok_or_else(|| format!("missing local package in {names:?}"))?;
+    let called = turn.call(TURN, name, None, input(serde_json::json!({"value":"hi"}))?)?;
+    assert!(
+        matches!(called.outcome, TurnCallOutcome::Completed { .. }),
+        "{called:?}"
+    );
     let loaded_names = tool_names(&turn)?;
     assert!(
         loaded_names.contains(&"skill__notes__jot".to_owned()),

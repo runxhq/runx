@@ -14,16 +14,9 @@ pub(crate) fn inferred_tool_roots(
     ) {
         roots.push(bundled_tools);
     }
-    if let Some(root) = skill_dir
-        .parent()
-        .filter(|parent| parent.file_name().and_then(|name| name.to_str()) == Some("skills"))
-        .and_then(Path::parent)
-    {
-        let tools_root = root.join("tools");
-        if tools_root.is_dir() {
-            roots.push(tools_root);
-        }
-    }
+    // resolve_tool_roots searches workspace tools after configured and
+    // package roots. Never promote that live fallback into the inherited
+    // roots of a child, where it could shadow the child's own tools.
     if roots.is_empty() {
         return None;
     }

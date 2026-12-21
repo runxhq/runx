@@ -282,7 +282,7 @@ impl Loops {
         let now = clock();
         // A file that doesn't validate starts nothing until it does: no wake
         // runs on the revision before it as if nothing were wrong.
-        if !valid || state.invalid_file || state.removed {
+        if !valid || state.active_token().is_none() {
             passed.couldnt = state.couldnt.clone();
             return passed.finish(trouble);
         }
@@ -460,6 +460,11 @@ impl Loops {
         // The record can move after a read. On conflict re-read the written
         // file too, so an old parse cannot displace a newer decision.
         self.decide(name, state, |state| {
+            // An accepted revision precedes publication. Until publication
+            // succeeds, the old file cannot be adopted as a newer revision.
+            if state.publishing() {
+                return Ok(Decision::answer(false));
+            }
             let Some(crate::Written {
                 bytes,
                 file: parsed,
@@ -765,6 +770,7 @@ impl Loops {
             .map_or_else(|| state.admission(), |(from, _)| state.admission_for(*from))
             .and_then(|delay| {
                 let asked_again = delay.through.is_some_and(|through| {
+                    let through = through.max(state.serial_retry_through().unwrap_or_default());
                     events.iter().any(|(at, event)| {
                         *at > through
                             && matches!(
@@ -1145,9 +1151,8 @@ impl Loops {
         });
         // What the person said to the loop is theirs, never evidence from
         // outside: it leads what the run reads, and the batch holds the rest.
-        let (said, others): (Vec<_>, Vec<_>) = events
-            .iter()
-            .partition(|(_, event)| matches!(event, InboxEvent::Message { .. }));
+        let (said, others): (Vec<_>, Vec<_>) =
+            events.iter().partition(|(_, event)| person_message(event));
         let entries = |events: Vec<&(u64, InboxEvent)>| {
             events
                 .into_iter()
@@ -2092,6 +2097,9 @@ impl Loops {
         // revision as written among what may move it. The file stands
         // meanwhile, its change held.
         let (state, started) = self.decide_now(name, |state| {
+            if state.publishing() {
+                return Err(LoopError::Refused(format!("loop {name} has an accepted edit awaiting publication")));
+            }
             if expected.is_some_and(|expected| expected != state.revision_token(&revision)) {
                 return Err(LoopError::Moved(name.to_string()));
             }
@@ -2723,6 +2731,12 @@ impl Loops {
             inputs
         };
         if let Some(live) = state.people.get(method) {
+            if live.lifetime != state.last_removal {
+                return Err(LoopError::Refused(format!(
+                    "method {method} still has run {} from a removed loop. Resolve or close that run before starting another.",
+                    live.run
+                )));
+            }
             let admitted =
                 runx_runtime::skill_front::admitted_method(&self.env, &self.cwd, &live.run)
                     .map_err(|error| LoopError::Runtime(error.to_string()))?;
@@ -2923,7 +2937,7 @@ pub(crate) enum Driven {
 }
 
 /// Whether `event` is the person's own: their "run now" or a message.
-fn person_message(event: &InboxEvent) -> bool {
+pub(crate) fn person_message(event: &InboxEvent) -> bool {
     matches!(
         event,
         InboxEvent::Message {
@@ -3634,6 +3648,192 @@ methods:
             bytes
         );
         assert!(!loops.host_names_now()?.contains(&name));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_never_recreates_a_target_removed_after_publication()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        let loops = counter_loops(temp.path())?;
+        loops.start(&name, &kam(), now)?;
+        let source = temp.path().join("loops/acme.yaml");
+        let bytes = std::fs::read_to_string(&source)?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Answered {
+                id: "original".into(),
+                accepted: true,
+                by: kam(),
+                words: None,
+                changes: false,
+                at: stamp(now),
+                writes: Some(crate::records::Writes {
+                    target: Some("other".into()),
+                    base: None,
+                    bytes: bytes.clone(),
+                }),
+            }],
+        )?;
+        let target = LoopName::new("other")?;
+        let path = temp.path().join("loops/other.yaml");
+        std::fs::write(&path, bytes)?;
+        loops.remove(&target, &kam(), now)?;
+        loops.remove(&name, &kam(), now)?;
+        loops.pass(&name, now)?;
+        assert!(!path.exists());
+        assert!(loops.state_now(&name)?.unwritten.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_unpublished_revision_cannot_readmit_the_previous_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        let base = loops.start(&name, &kam(), now)?.active;
+        loops.run_now(&name, &kam())?;
+        let next = "calls: ./skills/counter#tick\nbrief: New instructions.\n";
+        let revision = digest(next.as_bytes());
+        loops.note(
+            &name,
+            vec![
+                RecordEvent::Answered {
+                    id: "accepted".into(),
+                    accepted: true,
+                    by: kam(),
+                    words: None,
+                    changes: false,
+                    at: stamp(now),
+                    writes: Some(crate::records::Writes {
+                        target: None,
+                        base,
+                        bytes: next.into(),
+                    }),
+                },
+                RecordEvent::Revision {
+                    digest: revision.clone(),
+                    bytes: next.into(),
+                    at: stamp(now),
+                },
+            ],
+        )?;
+        // Leave the old file readable, but prevent the publisher taking
+        // its lock, exactly where a pass resumes after the acceptance.
+        let paths = runx_runtime::paths::RunxPaths::resolve(&loops.env, loops.cwd());
+        let lock = paths.project().join("loop-locks/acme.lock");
+        std::fs::remove_file(&lock)?;
+        std::fs::create_dir(&lock)?;
+        assert!(loops.pass(&name, now).is_err());
+        let state = loops.state_now(&name)?;
+        assert_eq!(state.active.as_ref(), Some(&revision));
+        assert!(state.publishing() && state.last().is_none() && state.live.is_none());
+        std::fs::remove_dir(lock)?;
+        assert!(loops.pass(&name, now)?.woke.is_some());
+        assert_eq!(std::fs::read_to_string(name.path(loops.cwd()))?, next);
+        Ok(())
+    }
+
+    #[test]
+    fn a_method_on_an_identical_replacement_cannot_reopen_a_retired_run()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        let bytes = std::fs::read(name.path(loops.cwd()))?;
+        let PersonRunStart::Started(run) =
+            loops.person_start(&name, "tick", Map::new(), &kam(), now)?
+        else {
+            return Err("missing first run".into());
+        };
+        loops.remove(&name, &kam(), now)?;
+        std::fs::write(name.path(loops.cwd()), bytes)?;
+        loops.start(&name, &kam(), now)?;
+        assert!(
+            matches!(loops.person_start(&name,"tick",Map::new(),&kam(),now),
+            Err(LoopError::Refused(why)) if why.contains(&run) && why.contains("removed"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn proposals_address_only_the_target_lifetime_the_run_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let target = LoopName::new("other")?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        loops.run_now(&name, &kam())?;
+        let run = loops.pass(&name, now)?.woke.ok_or("no run")?;
+        let bytes = std::fs::read(temp.path().join("loops/acme.yaml"))?;
+        let path = temp.path().join("loops/other.yaml");
+        std::fs::write(&path, &bytes)?;
+        loops.remove(&target, &kam(), now)?;
+        std::fs::write(&path, &bytes)?;
+        let token = loops.written_file(&target)?.ok_or("no file")?.revision;
+        let remove = loops.propose_start_or_removal(
+            (&name, &run),
+            &target,
+            Some(&token),
+            (true, "finish"),
+            now,
+        )?;
+        let change = loops.propose_change(
+            (&name, &run),
+            &target,
+            &token,
+            &crate::Edit {
+                brief: Some("An updated counter."),
+                ..Default::default()
+            },
+            "update",
+            now,
+        )?;
+        loops.remove(&target, &kam(), now)?;
+        std::fs::write(&path, &bytes)?;
+        let state = loops.state_now(&name)?;
+        for id in [&remove, &change] {
+            let pending = state.proposals.get(id).ok_or("missing proposal")?;
+            assert!(loops.outdated(&state, pending)?);
+            assert!(loops.accept(&name, id, &kam(), None, now).is_err());
+            assert_eq!(std::fs::read(&path)?, bytes);
+        }
+        let previous = state.proposals.get(&remove).ok_or("missing removal")?;
+        assert!(
+            loops
+                .moment(|r| crate::view::acts_on(
+                    &loops,
+                    r,
+                    &previous.proposal,
+                    &previous.revision
+                ))?
+                .is_some()
+        );
+        let token = loops
+            .written_file(&target)?
+            .ok_or("no replacement")?
+            .revision;
+        let change = loops.propose_change(
+            (&name, &run),
+            &target,
+            &token,
+            &crate::Edit {
+                brief: Some("Current counter."),
+                ..Default::default()
+            },
+            "requested",
+            now,
+        )?;
+        loops.accept(&name, &change, &kam(), None, now)?;
+        assert!(std::fs::read_to_string(&path)?.contains("Current counter."));
         Ok(())
     }
 
@@ -4599,6 +4799,20 @@ methods:
                         why: None,
                     },
                 },
+                RecordEvent::Couldnt {
+                    through: Some(1),
+                    check: false,
+                    file: false,
+                    why: "narrowed retry refused before claim".into(),
+                    at: stamp(now),
+                    retry_at: stamp(now + chrono::Duration::seconds(60)),
+                },
+            ],
+        )?;
+        assert!(loops.pass(&name, now)?.woke.is_none());
+        loops.note(
+            &name,
+            vec![
                 woke("short", 1),
                 RecordEvent::Settled {
                     run: "short".into(),

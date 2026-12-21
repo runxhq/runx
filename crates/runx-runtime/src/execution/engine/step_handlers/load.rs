@@ -306,7 +306,16 @@ fn bind_skill(
         }
         _ => {
             let name = directory_name(&directory, paths)?;
-            (name.clone(), name)
+            // The display name is workspace-relative. Preserve an explicit
+            // project reference if the name alone would select a bundle.
+            let call = if crate::registry::is_bundled_reference(&name)
+                || runx_parser::registry_ref(&name).is_some()
+            {
+                format!("./{name}")
+            } else {
+                name.clone()
+            };
+            (name, call)
         }
     };
     let skill: NonEmptyString = skill.into();

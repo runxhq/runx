@@ -11,7 +11,7 @@ function runx(refuse?: string): Source {
   return {
     kind: "fixtures",
     read: async () => [],
-    call: async () => { if (refuse) throw new Refused(refuse); return { said: "outreach wakes now", at: {} }; },
+    call: async () => { if (refuse) throw new Refused(refuse); return { said: "request queued for outreach", at: {} }; },
     tools: async () => [],
     watch: () => () => {},
   };
@@ -32,7 +32,7 @@ describe("what a command says", () => {
 
     const done = createCommands(runx(), createViewStore({ source: runx(), cache: memoryCache(), scope: "t" }), ui);
     expect(await done.run("loop_run_now", { workspace: "w", loop: "outreach" })).toBe(true);
-    expect(ui.toast.value).toEqual({ parts: ["outreach wakes now"], at: expect.any(Number) });
+    expect(ui.toast.value).toEqual({ parts: ["request queued for outreach"], at: expect.any(Number) });
     vi.advanceTimersByTime(2_600);
     expect(ui.toast.value).toBeNull();
   });
