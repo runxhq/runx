@@ -10,7 +10,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
-use fs2::FileExt;
 use runx_loops::Feed;
 use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 
@@ -235,9 +234,10 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         .open(dir.join("lock"))
         .map_err(|error| format!("opening its lock: {error}"))?;
     let transition = runx_runtime::link::lock_link(workspace.paths().home())?;
-    if lock.try_lock_exclusive().is_err() {
+    if super::service_lock_held(&lock)? {
         return Ok(status_line(workspace) + "\n");
     }
+    super::check_predecessor(&dir)?;
     // runx says it's on once its port serves, token and all: what a runx
     // that ended without going off left says nothing until then.
     for name in ["state.json", LINK] {

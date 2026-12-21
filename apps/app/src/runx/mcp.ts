@@ -21,7 +21,7 @@ type Down = Extract<LinkState, { ok: false }>["why"];
 const QUIET_MS = 45_000;
 
 /** What a relay's coded refusal says about the way to runx; anything else is runx's own answer. */
-const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked", link_sign_in_required: "signed_out", link_sign_in_refused: "signed_out", link_sign_in_unavailable: "offline" };
+const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked", link_home_unknown: "unlinked", link_sign_in_required: "signed_out", link_sign_in_refused: "signed_out", link_sign_in_unavailable: "unverified", link_session_unproven: "unverified", link_session_unsealed: "unverified" };
 
 /** A source on runx's MCP, which can also ask a method of its own: the link's notifications. */
 export type McpSource = Source & { close(): void; ask(method: string, params: object): Promise<any> };
@@ -120,7 +120,7 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
     const body = JSON.stringify(message);
     const response = await reach({ method: "POST", headers: headers(body), body });
     // runx no longer knows the session: it's begun again. A new session closed at once is a client runx doesn't know.
-    if (session && (response.status === 404 || (response.status === 410 && message.method !== "initialize"))) { forgetSession(); throw new Gone(); }
+    if (session && message.method !== "initialize" && (response.status === 404 || response.status === 410)) { forgetSession(); throw new Gone(); }
     if (!response.ok && response.status !== 202) throw await refusal(response);
     settle({ ok: true });
     session = response.headers.get("mcp-session-id") ?? session;

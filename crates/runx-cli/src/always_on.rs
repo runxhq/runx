@@ -139,13 +139,49 @@ fn retire_link(dir: &Path) -> Result<(), String> {
 }
 
 fn read_serving(dir: &Path) -> Option<Serving> {
-    let bytes = std::fs::read(dir.join("state.json")).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    serving_record(dir).ok().flatten()
+}
+
+fn serving_record(dir: &Path) -> Result<Option<Serving>, String> {
+    match std::fs::read(dir.join("state.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("reading the service record: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("reading the service record: {e}")),
+    }
+}
+
+fn live_record(record: Option<&Serving>) -> Result<bool, String> {
+    let Some(record) = record else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    return runx_runtime::ended_within(record.pid, StdDuration::ZERO)
+        .map(|ended| !ended)
+        .map_err(|e| format!("checking the service process: {e}"));
+    #[cfg(not(unix))]
+    {
+        let _ = record;
+        Ok(true)
+    }
+}
+
+fn check_predecessor(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    if live_record(serving_record(dir)?.as_ref())? {
+        return Err(
+            "The recorded runx is still alive without its service lock. Run runx off first.".into(),
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Whether one holds the home's lock now.
 fn running(dir: &Path) -> bool {
-    service_running(dir).unwrap_or(true)
+    service_running(dir).unwrap_or(false)
 }
 
 fn service_running(dir: &Path) -> Result<bool, String> {
@@ -157,6 +193,10 @@ fn service_running(dir: &Path) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("checking the service lock: {e}")),
     };
+    service_lock_held(&file)
+}
+
+fn service_lock_held(file: &std::fs::File) -> Result<bool, String> {
     match file.try_lock_exclusive() {
         Ok(()) => Ok(false),
         Err(e)
@@ -439,12 +479,18 @@ fn send(dir: &Path, word: &str) -> bool {
 /// which only its user reads. Whether runx took it.
 fn send_request(dir: &Path, word: &str, body: &[u8]) -> Result<(), String> {
     let serving = read_serving(dir).ok_or("runx has no service record")?;
+    request_service(dir, &serving, word, body)
+}
+
+fn request_service(dir: &Path, serving: &Serving, word: &str, body: &[u8]) -> Result<(), String> {
     let token = std::fs::read_to_string(dir.join("token")).map_err(|e| e.to_string())?;
     let token = token.trim();
     // A word counts once runx answers it: a request whose client is gone
     // before then is never taken.
     let answer=TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
+            stream.set_read_timeout(Some(ON_WITHIN))?;
+            stream.set_write_timeout(Some(ON_WITHIN))?;
             let header = format!(
                 "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n",
                 body.len(),
@@ -543,10 +589,17 @@ pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> Exi
 fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<String, String> {
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
+    let active = service_running(&dir)?;
+    if !active {
+        check_predecessor(&dir)?;
+    }
     let login = crate::at_login::settle(&dir, at_login, login_unit(workspace))?
         .map(|line| format!("{line}\n"))
         .unwrap_or_default();
-    if running(&dir) {
+    if active && service_running(&dir)? {
+        if !live_record(serving_record(&dir)?.as_ref())? {
+            return Err("The service lock is held without a live service record.".into());
+        }
         return Ok(login + &status_line(workspace) + "\n");
     }
     let log = std::fs::OpenOptions::new()
@@ -592,7 +645,7 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
     });
     let until = std::time::Instant::now() + ON_WITHIN;
     loop {
-        if read_serving(&dir).is_some() && running(&dir) {
+        if service_running(&dir)? && live_record(serving_record(&dir)?.as_ref())? {
             return Ok(login + &status_line(workspace) + "\n");
         }
         match heard.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
@@ -600,7 +653,7 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
             Ok(true) | Err(_) => break,
         }
     }
-    if read_serving(&dir).is_some() && running(&dir) {
+    if service_running(&dir)? && live_record(serving_record(&dir)?.as_ref())? {
         return Ok(login + &status_line(workspace) + "\n");
     }
     Err(format!(
@@ -619,12 +672,22 @@ const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
 
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     let dir = dir(workspace);
-    let serving = read_serving(&dir);
-    if !service_running(&dir)? {
+    let held = service_running(&dir)?;
+    let serving = serving_record(&dir)?;
+    // A removed or replaced lock file is not evidence that its previous
+    // holder exited. Address the very same process that we will watch.
+    if !live_record(serving.as_ref())? {
+        if held {
+            return Err("The service lock is held without a live service record.".into());
+        }
         return Ok("runx is off\n".to_owned());
     }
-    if let Err(why) = send_request(&dir, "off", &[]) {
-        if service_running(&dir)? {
+    let serving = serving.ok_or("runx has no service record")?;
+    if let Err(why) = request_service(&dir, &serving, "off", &[]) {
+        if service_running(&dir)?
+            || live_record(Some(&serving))?
+            || live_record(serving_record(&dir)?.as_ref())?
+        {
             return Err(why);
         }
         return Ok("runx is off\n".to_owned());
@@ -633,35 +696,40 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     // closed with it, as the OS tells: the lock it lets go of first says
     // only that it's ending.
     #[cfg(unix)]
-    if let Some(serving) = serving {
+    {
         let ended = runx_runtime::ended_within(serving.pid, OFF_WITHIN)
             .map_err(|error| format!("watching runx end: {error}"))?;
-        return Ok(if ended {
+        if ended && (service_running(&dir)? || live_record(serving_record(&dir)?.as_ref())?) {
+            return Err("Another runx is active.".into());
+        }
+        Ok(if ended {
             "runx is off\n".to_owned()
         } else {
             "runx is finishing the wake it's in, then goes off\n".to_owned()
-        });
+        })
     }
     #[cfg(not(unix))]
-    let _ = serving;
-    // Without its process to watch, it's off once the home's lock is free.
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("lock"))
-        .map_err(|error| format!("opening its lock: {error}"))?;
-    let (freed, off) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        if lock.lock_exclusive().is_ok() {
-            let _ = FileExt::unlock(&lock);
-            let _ = freed.send(());
-        }
-    });
-    Ok(match off.recv_timeout(OFF_WITHIN) {
-        Ok(()) => "runx is off\n".to_owned(),
-        Err(_) => "runx is finishing the wake it's in, then goes off\n".to_owned(),
-    })
+    {
+        // Without its process to watch, it's off once the home's lock is free.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("lock"))
+            .map_err(|error| format!("opening its lock: {error}"))?;
+        let (freed, off) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if lock.lock_exclusive().is_ok() {
+                let _ = FileExt::unlock(&lock);
+                let _ = freed.send(());
+            }
+        });
+        Ok(match off.recv_timeout(OFF_WITHIN) {
+            Ok(()) if serving_record(&dir)?.is_none() => "runx is off\n".to_owned(),
+            Ok(()) => return Err("Could not confirm runx stopped.".into()),
+            Err(_) => "runx is finishing the wake it's in, then goes off\n".to_owned(),
+        })
+    }
 }
 
 /// Prove mode agreement before registration, and check the same service at

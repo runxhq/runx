@@ -211,26 +211,28 @@ impl Handler {
         self.sign_in.as_ref().err().cloned()
     }
 
-    fn current(&self) -> bool {
-        let Ok(_guard) = super::lock_link(self.linked.home.paths().home()) else {
-            return false;
-        };
-        matches!(read_link(&self.linked.home), Ok(Some(link)) if self.bound.same(&link))
+    fn current(&self) -> Result<bool, String> {
+        let _guard = super::lock_link(self.linked.home.paths().home())?;
+        Ok(read_link(&self.linked.home)?.is_some_and(|link| self.bound.same(&link)))
     }
 
     /// Answer `request`, its body read whole.
     pub(super) async fn answer(self: Arc<Self>, request: Request<Bytes>) -> Response<Body> {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
-        if path.starts_with("/link/") && !self.current() {
-            return sign_in::required();
+        if path.starts_with("/link/") {
+            match self.current() {
+                Ok(true) => (),
+                Ok(false) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
+            }
         }
         let is_sign_in = path == "/link/sign-in" || path.starts_with("/link/sign-in/");
         let mut ticket = None;
         let sign_in = if is_sign_in || matches!(path, "/link/clients" | "/link/mcp") {
             match &self.sign_in {
                 Ok(configured) => configured.as_ref(),
-                Err(_) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
             }
         } else {
             None
@@ -266,8 +268,10 @@ impl Handler {
             let Some(login) = sign_in.ticket(&parts.headers) else {
                 return sign_in::required();
             };
-            let Some(enrolled) = sign_in.current_client(&login) else {
-                return sign_in::required();
+            let enrolled = match sign_in.current_client(&login) {
+                Ok(Some(client)) => client,
+                Ok(None) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
             };
             if let Some(session) = header(&parts.headers, "mcp-session-id") {
                 let client = self.open().get(&session).map(|open| open.client.id.clone());
@@ -466,13 +470,11 @@ impl Handler {
             let Ok(Some(sign_in)) = &self.sign_in else {
                 return sign_in::required();
             };
-            let Some(client) = sign_in
-                .current_client(ticket)
-                .filter(|client| client.id == who.client)
-            else {
-                return sign_in::required();
-            };
-            client
+            match sign_in.current_client(ticket) {
+                Ok(Some(client)) if client.id == who.client => client,
+                Ok(_) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
+            }
         } else {
             let Ok(_guard) = super::lock_link(self.linked.home.paths().home()) else {
                 return session_closed();
@@ -630,7 +632,10 @@ impl Handler {
             let Some(held) = open.get_mut(session) else {
                 return Err(session_closed());
             };
-            if !self.admitted(ticket, &held.client.id) {
+            if !self
+                .admitted(ticket, &held.client.id)
+                .map_err(|_| sign_in::unavailable())?
+            {
                 return Err(sign_in::required());
             }
             let answer = asks.then(|| {
@@ -685,17 +690,16 @@ impl Handler {
 
     pub(super) fn session_admitted(&self, session: &str, ticket: Option<&str>) -> bool {
         let client = self.open().get(session).map(|held| held.client.id.clone());
-        client.is_some_and(|id| self.admitted(ticket, &id))
+        client.is_some_and(|id| self.admitted(ticket, &id).unwrap_or(false))
     }
 
-    fn admitted(&self, ticket: Option<&str>, client: &str) -> bool {
-        if !self.current() {
-            return false;
-        }
+    fn admitted(&self, ticket: Option<&str>, client: &str) -> Result<bool, String> {
         match (&self.sign_in, ticket) {
-            (Ok(None), None) => true,
+            (Ok(None), None) => self.current(),
+            // Admission checks the same home generation while holding the login map.
             (Ok(Some(sign_in)), Some(ticket)) => sign_in.admits_client(ticket, client),
-            _ => false,
+            (Err(why), _) => Err(why.clone()),
+            _ => Ok(false),
         }
     }
 
@@ -712,17 +716,25 @@ impl Handler {
         let mut open = self.open();
         let Some(held) = open.get_mut(session) else {
             // A transport closure or eviction does not invalidate identity.
-            if let Some(ticket) = ticket
-                && !matches!(&self.sign_in, Ok(Some(access)) if access.current_client(ticket).is_some())
-            {
-                return sign_in::required();
+            if let Some(ticket) = ticket {
+                let Ok(Some(access)) = &self.sign_in else {
+                    return sign_in::unavailable();
+                };
+                match access.current_client(ticket) {
+                    Ok(Some(_)) => (),
+                    Ok(None) => return sign_in::required(),
+                    Err(_) => return sign_in::unavailable(),
+                }
             }
             return session_closed();
         };
-        if !self.admitted(ticket, &held.client.id) {
+        let admitted = self.admitted(ticket, &held.client.id);
+        if !matches!(admitted, Ok(true)) {
             drop(open);
             self.close(session);
-            return if ticket.is_some() {
+            return if admitted.is_err() {
+                sign_in::unavailable()
+            } else if ticket.is_some() {
                 sign_in::required()
             } else {
                 session_closed()
@@ -762,7 +774,7 @@ impl Handler {
         let Some(client) = self.open().get(session).map(|held| held.client.id.clone()) else {
             return rpc_value(message, -32000, "runx closed the session", None);
         };
-        if !self.admitted(ticket, &client) {
+        if !self.admitted(ticket, &client).unwrap_or(false) {
             return rpc_value(message, -32000, "runx closed the session", None);
         }
         let notifier = &self.notifier;

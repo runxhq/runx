@@ -2026,6 +2026,32 @@ fn request(
 
 #[cfg(unix)]
 #[test]
+fn service_commands_reconcile_the_record_with_the_lock() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let dir = root.join("home/always-on");
+    fs::create_dir_all(&dir)?;
+    // A known live PID with no service token cannot confirm shutdown.
+    fs::write(
+        dir.join("state.json"),
+        json!({"pid":std::process::id(),"port":0,"started_at":"test"}).to_string(),
+    )?;
+    let lock = dir.join("lock");
+    assert!(!runx(root, &["off"]).output()?.status.success());
+    fs::write(&lock, b"")?;
+    assert!(!runx(root, &["off"]).output()?.status.success());
+    assert!(!runx(root, &["on"]).output()?.status.success());
+    fs::remove_file(&lock)?;
+    fs::create_dir(&lock)?;
+    fs::remove_file(dir.join("state.json"))?;
+    let failed = runx(root, &["on"]).output()?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("checking the service lock"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -2220,6 +2246,13 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
     };
     let wire = Rc::new(RefCell::new(browser));
     let mut session = Session::begin(Rc::clone(&wire), &paired, &key)?;
+    let link_path = home.join("link.json");
+    let good = fs::read(&link_path)?;
+    fs::write(&link_path, b"{")?;
+    let uncertain = session.post(&json!({"id":49,"jsonrpc":"2.0","method":"ping"}))?;
+    fs::write(&link_path, good)?;
+    assert_eq!(uncertain.status, 503);
+    assert_eq!(uncertain.json()?["code"], "link_sign_in_unavailable");
     let settings = session.read("runx://settings")?;
     assert_eq!(settings["link"]["served"], address);
     assert_eq!(settings["clients"][0]["id"], paired.client);
@@ -2296,6 +2329,8 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
             .status,
         401
     );
+    assert!(runx(root, &["off"]).status()?.success());
+    assert!(on.0.try_wait()?.is_some());
     Ok(())
 }
 

@@ -233,6 +233,9 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> 
 /// Write `value` to `path` for its user alone, whole or not at all.
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > FILE_MOST {
+        return Err(format!("{} exceeds the home file limit", path.display()));
+    }
     crate::private_file::replace_private(path, &bytes)
         .map_err(|fault| format!("writing {}: {fault}", path.display()))
 }
@@ -456,7 +459,7 @@ pub fn issue_code(
         }
     };
     drop(guard);
-    let untold = tell(home)?;
+    let untold = tell(home).unwrap_or_else(Some);
     Ok(Issued {
         code,
         reach: wanted,
@@ -473,9 +476,10 @@ struct Transition {
     prior: Option<Link>,
     retire: bool,
     workspace: bool,
-    // A relay predecessor requires a staged retry list. Remember whether
-    // there was already a retry list to restore on rollback.
-    retry: Option<bool>,
+    // Stage a complete queue for each outcome before changing the home.
+    // Only a relay that loses the transition should ever be forgotten.
+    retry: bool,
+    rollback: bool,
 }
 
 fn list_stage(dir: &Path) -> PathBuf {
@@ -505,10 +509,12 @@ fn commit_link(
     let result = (|| {
         write(&stage, link)?;
         if let Some(list) = &workspace {
-            write(&list_stage(directory), list)?;
+            let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+            crate::private_file::replace_private(&list_stage(directory), &bytes)
+                .map_err(|e| e.to_string())?;
         }
         verify()?;
-        begin_transition(directory, prior, retire, workspace.is_some())?;
+        begin_transition(directory, prior, link, retire, workspace.is_some())?;
         std::fs::rename(&stage, &path).map_err(|e| e.to_string())?;
         crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
         if workspace.is_some() {
@@ -542,35 +548,32 @@ fn dependents(directory: &Path) -> [PathBuf; 3] {
 fn begin_transition(
     directory: &Path,
     prior: Option<Link>,
+    replacement: &Link,
     retire: bool,
     workspace: bool,
 ) -> Result<(), String> {
     let retries = directory.join("link-forgetting.json");
-    let next = retries.with_extension("next");
-    let retry = if let Some(old) = prior
+    if !retire && !workspace && prior.is_some() {
+        return Ok(());
+    }
+    let retry = prior
         .as_ref()
-        .filter(|link| retire && matches!(link.carried, Carried::Relay { .. }))
-    {
-        let held = read::<Vec<Link>>(&retries)?;
-        let existed = held.is_some();
-        let mut queue = held.unwrap_or_default();
-        if !queue.iter().any(|item| item.same(old)) {
-            queue.push(old.clone());
-        }
-        write(&next, &queue)?;
-        Some(existed)
-    } else {
-        None
-    };
+        .filter(|old| retire && matches!(old.carried, Carried::Relay { .. }));
+    let rollback =
+        (retire || prior.is_none()) && matches!(replacement.carried, Carried::Relay { .. });
+    if let Some(old) = retry {
+        queue_retirement(&retries, &retries.with_extension("next"), old)?;
+    }
+    if rollback {
+        queue_retirement(&retries, &retries.with_extension("rollback"), replacement)?;
+    }
     let change = Transition {
+        retry: retry.is_some(),
+        rollback,
         prior,
         retire,
         workspace,
-        retry,
     };
-    if !retire && !workspace {
-        return Ok(());
-    }
     if retire {
         for file in change.backups(directory) {
             match std::fs::symlink_metadata(file.with_extension("retiring")) {
@@ -594,23 +597,16 @@ fn begin_transition(
         }
         std::fs::rename(&file, file.with_extension("retiring")).map_err(|e| e.to_string())?;
     }
-    if retry.is_some() {
-        std::fs::rename(next, retries).map_err(|e| e.to_string())?;
-    }
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())
 }
 
 impl Transition {
     fn backups(&self, directory: &Path) -> Vec<PathBuf> {
-        let mut files = if self.retire {
+        if self.retire {
             dependents(directory).to_vec()
         } else {
             Vec::new()
-        };
-        if self.retry == Some(true) {
-            files.push(directory.join("link-forgetting.json"));
         }
-        files
     }
 }
 
@@ -627,16 +623,26 @@ fn recover_retirement(directory: &Path) -> Result<(), String> {
     } else {
         current == change.prior
     };
-    if restore {
-        if current != change.prior {
-            if let Some(old) = &change.prior {
-                write(&path, old)?;
-            } else {
-                remove(&path)?;
-            }
+    if restore && current != change.prior {
+        if let Some(old) = &change.prior {
+            write(&path, old)?;
+        } else {
+            remove(&path)?;
         }
-        if change.retry == Some(false) {
-            remove(&directory.join("link-forgetting.json"))?;
+    }
+    let retries = directory.join("link-forgetting.json");
+    for (present, install, extension) in [
+        (change.retry, !restore, "next"),
+        (change.rollback, restore, "rollback"),
+    ] {
+        if present {
+            let queue = retries.with_extension(extension);
+            if !install {
+                remove(&queue)?;
+            } else if queue.try_exists().map_err(|e| e.to_string())? {
+                // If recovery itself stops after this rename, it is already installed.
+                std::fs::rename(queue, &retries).map_err(|e| e.to_string())?;
+            }
         }
     }
     for file in change.backups(directory) {
@@ -701,7 +707,7 @@ pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
     let _lock = lock_link(home.paths().home())?;
     unlink_locked(home)?;
     drop(_lock);
-    tell(home)
+    Ok(tell(home).unwrap_or_else(Some))
 }
 
 fn remember_at(directory: &Path, link: Link) -> Result<(), String> {
@@ -709,12 +715,15 @@ fn remember_at(directory: &Path, link: Link) -> Result<(), String> {
         return Ok(());
     }
     let path = directory.join("link-forgetting.json");
-    let mut forgetting = read::<Vec<Link>>(&path)?.unwrap_or_default();
-    if !forgetting.iter().any(|kept| kept.same(&link)) {
-        forgetting.push(link);
-        write(&path, &forgetting)?;
+    queue_retirement(&path, &path, &link)
+}
+
+fn queue_retirement(path: &Path, destination: &Path, link: &Link) -> Result<(), String> {
+    let mut forgetting = read::<Vec<Link>>(path)?.unwrap_or_default();
+    if !forgetting.iter().any(|kept| kept.same(link)) {
+        forgetting.push(link.clone());
     }
-    Ok(())
+    write(destination, &forgetting)
 }
 
 fn unlink_locked(home: &WorkspaceEnv) -> Result<(), String> {
@@ -1497,6 +1506,10 @@ mod tests {
         assert!(!old.same(&new));
         assert!(super::issue_code(&home, None, || Err("retired".into()), || Ok(None)).is_err());
         assert_eq!(super::read_link(&home)?, Some(new));
+        std::fs::write(super::forgetting_path(&home), b"unreadable queue")?;
+        let issued = super::issue_code(&home, None, || Ok(()), || Ok(None))?;
+        assert!(issued.untold.is_some());
+        assert!(issued.code.is_some());
         Ok(())
     }
 
@@ -1522,10 +1535,41 @@ mod tests {
         let result = super::commit_link(&home, &new, true, || Ok(()), Some(vec![home.location()]));
         assert!(result.is_err());
         assert_eq!(super::read_link(&home)?, Some(old));
-        assert!(!super::forgetting_path(&home).exists());
+        assert_eq!(
+            super::read::<Vec<super::Link>>(&super::forgetting_path(&home))?,
+            Some(vec![new])
+        );
         for file in super::dependents(home.paths().home()) {
             assert_eq!(super::read::<String>(&file)?.as_deref(), Some("enrollment"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_retirement_never_displaces_the_readable_queue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let path = dir.join("link-forgetting.json");
+        let mut kept = relayed("http://127.0.0.1:9", "kept");
+        let length = serde_json::to_vec_pretty(&[&kept])?.len();
+        kept.home
+            .push_str(&"x".repeat(usize::try_from(super::FILE_MOST)? - length));
+        super::remember_at(dir, kept.clone())?;
+        let next = relayed("http://127.0.0.1:9", "next");
+        assert!(super::remember_at(dir, next.clone()).is_err());
+        assert!(
+            super::begin_transition(
+                dir,
+                Some(next.clone()),
+                &relayed("http://127.0.0.1:10", "new"),
+                true,
+                false
+            )
+            .is_err()
+        );
+        assert!(!dir.join("link-retiring.json").exists());
+        assert_eq!(super::read::<Vec<super::Link>>(&path)?, Some(vec![kept]));
         Ok(())
     }
 
@@ -1543,14 +1587,15 @@ mod tests {
         }
         {
             let _guard = super::lock_link(dir)?;
-            super::begin_transition(dir, Some(old.clone()), true, false)?;
+            let abandoned = relayed("http://127.0.0.1:10", "abandoned");
+            super::begin_transition(dir, Some(old.clone()), &abandoned, true, false)?;
         }
         {
             let _guard = super::lock_link(dir)?;
             for file in super::dependents(dir) {
                 assert_eq!(super::read::<String>(&file)?.as_deref(), Some("kept"));
             }
-            super::begin_transition(dir, Some(old.clone()), true, false)?;
+            super::begin_transition(dir, Some(old.clone()), &new, true, false)?;
             super::write(&path, &new)?;
         }
         let _guard = super::lock_link(dir)?;
@@ -1561,7 +1606,7 @@ mod tests {
         );
         assert_eq!(
             super::read::<Vec<super::Link>>(&dir.join("link-forgetting.json"))?,
-            Some(vec![old])
+            Some(vec![relayed("http://127.0.0.1:10", "abandoned"), old])
         );
         assert_eq!(super::read::<super::Link>(&path)?, Some(new));
         Ok(())
@@ -1584,7 +1629,13 @@ mod tests {
             let old = relayed("http://127.0.0.1:9", "old");
             assert_eq!(super::read::<super::Link>(&path)?, Some(old.clone()));
             super::write(&super::list_stage(&dir), &vec!["after"])?;
-            super::begin_transition(&dir, Some(old), true, true)?;
+            super::begin_transition(
+                &dir,
+                Some(old),
+                &relayed("http://127.0.0.1:10", "new"),
+                true,
+                true,
+            )?;
             if point >= 1 {
                 super::write(&path, &relayed("http://127.0.0.1:10", "new"))?;
             }
@@ -1619,14 +1670,17 @@ mod tests {
             let committed = point == 2;
             assert_eq!(
                 super::read::<super::Link>(&path)?,
-                Some(if committed { new } else { old })
+                Some(if committed { new.clone() } else { old.clone() })
             );
             assert_eq!(
                 super::read::<Vec<String>>(&workspace)?.ok_or("list")?,
                 vec![if committed { "after" } else { "before" }]
             );
             assert_eq!(client.exists(), !committed);
-            assert_eq!(dir.join("link-forgetting.json").exists(), committed);
+            assert_eq!(
+                super::read::<Vec<super::Link>>(&dir.join("link-forgetting.json"))?,
+                Some(vec![if committed { old } else { new }])
+            );
         }
         Ok(())
     }

@@ -129,7 +129,7 @@ impl BrowserPolicy {
             let mut logins = lock(&access.logins);
             if logins.values().any(|login| login.pending_verification) {
                 let _guard = super::lock_link(home.paths().home())?;
-                if !access.still_linked_locked() {
+                if !access.still_linked_locked()? {
                     return Err("The link changed.".to_owned());
                 }
                 logins.retain(|_, login| !login.pending_verification);
@@ -446,18 +446,17 @@ impl SignIn {
         self.grants().map(|_| ())
     }
 
-    fn still_linked(&self) -> bool {
-        let Some(dir) = self.saved.parent() else {
-            return false;
-        };
-        let Ok(_guard) = super::lock_link(dir) else {
-            return false;
-        };
+    fn still_linked(&self) -> Result<bool, String> {
+        let _guard = super::lock_link(self.saved.parent().ok_or("missing runx home")?)?;
         self.still_linked_locked()
     }
 
-    fn still_linked_locked(&self) -> bool {
-        matches!(read::<super::Link>(&self.saved.with_file_name("link.json")), Ok(Some(link)) if link.same(&self.bound) && matches!(link.carried,super::Carried::Served{..}))
+    fn still_linked_locked(&self) -> Result<bool, String> {
+        Ok(
+            read::<super::Link>(&self.saved.with_file_name("link.json"))?.is_some_and(|link| {
+                link.same(&self.bound) && matches!(link.carried, super::Carried::Served { .. })
+            }),
+        )
     }
 
     fn grants(&self) -> Result<Grants, String> {
@@ -472,17 +471,15 @@ impl SignIn {
         Ok(grants)
     }
 
-    fn admission(&self, ticket: &str) -> Option<(Login, Role)> {
+    fn admission(&self, ticket: &str) -> Result<Option<(Login, Role)>, String> {
         let held = lock(&self.logins);
-        let login = held.get(ticket)?.clone();
-        if !self.still_linked() {
-            return None;
+        let Some(login) = held.get(ticket) else {
+            return Ok(None);
+        };
+        if !self.still_linked()? || login.binding != self.binding || login.expires <= now() {
+            return Ok(None);
         }
-        if login.binding != self.binding || login.expires <= now() {
-            return None;
-        }
-        let role = self.grants().ok()?.role(&login)?;
-        Some((login, role))
+        Ok(self.grants()?.role(login).map(|role| (login.clone(), role)))
     }
 
     pub fn ticket(&self, headers: &HeaderMap) -> Option<String> {
@@ -493,13 +490,14 @@ impl SignIn {
         (lock(&self.logins).get(&ticket)?.flow.as_ref() == Some(&binding)).then_some(ticket)
     }
 
-    pub fn current_client(&self, ticket: &str) -> Option<Client> {
-        self.admission(ticket)?.0.client
+    pub fn current_client(&self, ticket: &str) -> Result<Option<Client>, String> {
+        Ok(self.admission(ticket)?.and_then(|(login, _)| login.client))
     }
 
-    pub fn admits_client(&self, ticket: &str, client: &str) -> bool {
-        self.current_client(ticket)
-            .is_some_and(|admitted| admitted.id == client)
+    pub fn admits_client(&self, ticket: &str, client: &str) -> Result<bool, String> {
+        Ok(self
+            .current_client(ticket)?
+            .is_some_and(|admitted| admitted.id == client))
     }
 
     pub fn active_clients(&self) -> Vec<Client> {
@@ -507,7 +505,7 @@ impl SignIn {
             return Vec::new();
         };
         let held = lock(&self.logins);
-        if !self.still_linked() {
+        if !self.still_linked().unwrap_or(false) {
             return Vec::new();
         }
         let at = now();
@@ -521,7 +519,7 @@ impl SignIn {
 
     pub fn admits_push(&self, client: &str) -> bool {
         let held = lock(&self.logins);
-        if !self.still_linked() {
+        if !self.still_linked().unwrap_or(false) {
             return false;
         }
         let at = now();
@@ -556,7 +554,10 @@ impl SignIn {
             (&Method::GET, LOGIN) => {
                 let login = self
                     .ticket(&headers)
-                    .and_then(|ticket| self.admission(&ticket));
+                    .map(|ticket| self.admission(&ticket))
+                    .transpose()
+                    .map_err(|_| unavailable())?
+                    .flatten();
                 let role = login.as_ref().map(|(_, role)| match role {
                     Role::Staff => "staff",
                     Role::Superadmin => "superadmin",
@@ -609,7 +610,10 @@ impl SignIn {
             }
             (&Method::GET, "/link/sign-in/admin/start") => {
                 let ticket = self.ticket(&headers).ok_or_else(required)?;
-                let (_, role) = self.admission(&ticket).ok_or_else(required)?;
+                let (_, role) = self
+                    .admission(&ticket)
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(required)?;
                 if role != Role::Superadmin {
                     return Err(admin_required());
                 }
@@ -750,7 +754,7 @@ impl SignIn {
                 // make the snapshot ineligible for restart before the await.
                 let _lock = super::lock_link(self.saved.parent().ok_or_else(unavailable)?)
                     .map_err(|_| unavailable())?;
-                if !self.still_linked_locked() {
+                if !self.still_linked_locked().unwrap_or(false) {
                     return Err(unavailable());
                 }
                 self.persist(&held).map_err(|_| unavailable())?;
@@ -781,14 +785,18 @@ impl SignIn {
         let step_up = flow.as_ref().and_then(|flow| flow.step_up.as_ref());
         let mut valid = flow.is_some();
         let client = step_up.and_then(|ticket| {
-            let prior = self.admission(ticket).filter(|(prior, role)| {
-                previous.as_ref() == Some(ticket)
-                    && prior.subject == identity.subject
-                    && *role == Role::Superadmin
-                    && identity
-                        .authenticated
-                        .is_some_and(|time| time >= at - FRESH_FOR)
-            });
+            let prior = self
+                .admission(ticket)
+                .ok()
+                .flatten()
+                .filter(|(prior, role)| {
+                    previous.as_ref() == Some(ticket)
+                        && prior.subject == identity.subject
+                        && *role == Role::Superadmin
+                        && identity
+                            .authenticated
+                            .is_some_and(|time| time >= at - FRESH_FOR)
+                });
             valid &= prior.is_some();
             prior.and_then(|(login, _)| login.client)
         });
@@ -857,7 +865,13 @@ impl SignIn {
             let Some(ticket) = &ticket else {
                 return Ok(false);
             };
-            if denied || logins.len() >= LOGIN_MOST {
+            if denied {
+                return Ok(false);
+            }
+            // The browser binding can outlive its ticket cookie. One browser
+            // has only one current account, including for push enrollment.
+            logins.retain(|_, old| old.flow != login.flow);
+            if logins.len() >= LOGIN_MOST {
                 return Ok(false);
             }
             logins.insert(digest(ticket), login);
@@ -889,7 +903,10 @@ impl SignIn {
         runx: Option<String>,
     ) -> ResponseResult {
         let ticket = self.ticket(headers).ok_or_else(required)?;
-        let (login, _) = self.admission(&ticket).ok_or_else(required)?;
+        let (login, _) = self
+            .admission(&ticket)
+            .map_err(|_| unavailable())?
+            .ok_or_else(required)?;
         let runx = runx.ok_or_else(unavailable)?;
         let enrollment: Enrollment = serde_json::from_slice(body).map_err(|_| invalid_key())?;
         if enrollment.key.len() > 180
@@ -998,7 +1015,10 @@ impl SignIn {
         key: Option<&seal::SigningKey>,
     ) -> ResponseResult {
         let ticket = self.ticket(headers).ok_or_else(required)?;
-        let (login, role) = self.admission(&ticket).ok_or_else(required)?;
+        let (login, role) = self
+            .admission(&ticket)
+            .map_err(|_| unavailable())?
+            .ok_or_else(required)?;
         if role != Role::Superadmin {
             return Err(admin_required());
         }
@@ -1057,7 +1077,7 @@ impl SignIn {
         let at = now();
         current.retain(|_, login| login.binding == self.binding && login.expires > at);
         let result = change(&mut current)?;
-        if !self.still_linked_locked() {
+        if !self.still_linked_locked().unwrap_or(false) {
             held.clear();
             return Err(unavailable());
         }
@@ -1294,18 +1314,18 @@ mod tests {
         assert_eq!(admin("outsider")?, StatusCode::UNAUTHORIZED);
         assert_eq!(admin("local-only")?, StatusCode::UNAUTHORIZED);
         assert_eq!(admin("admin")?, StatusCode::OK);
-        assert!(sign_in.admits_client(&digest("browser_admin"), "admin"));
+        assert!(sign_in.admits_client(&digest("browser_admin"), "admin")?);
         assert!(sign_in.admits_push("admin"));
 
         put_grants(&[], &[])?;
         assert_eq!(admin("admin")?, StatusCode::FORBIDDEN);
-        assert!(sign_in.admits_client(&digest("browser_admin"), "admin"));
+        assert!(sign_in.admits_client(&digest("browser_admin"), "admin")?);
 
         put_grants(&[], &["admin"])?;
         assert_eq!(admin("admin")?, StatusCode::UNAUTHORIZED);
-        assert!(!sign_in.admits_client(&digest("browser_admin"), "admin"));
+        assert!(!sign_in.admits_client(&digest("browser_admin"), "admin")?);
         assert!(!sign_in.admits_push("admin"));
-        assert!(sign_in.admits_client(&digest("browser_staff"), "staff"));
+        assert!(sign_in.admits_client(&digest("browser_staff"), "staff")?);
 
         put_grants(&["admin"], &[])?;
         assert_eq!(admin("admin")?, StatusCode::OK);
@@ -1377,7 +1397,7 @@ mod tests {
         assert_ne!(browser, next);
         write(&access.grants, &json!({"issuer":access.issuer}))?;
         assert!(!access.admits_push("old-client"));
-        assert!(access.current_client(&ticket).is_none());
+        assert!(access.current_client(&ticket)?.is_none());
         assert!(
             read::<BTreeMap<String, Login>>(&access.saved)?
                 .ok_or("saved")?
@@ -1681,6 +1701,30 @@ mod tests {
                 sign_in.provider.send = original;
             }
             let browser = new_browser().map_err(|_| "browser")?;
+            if case == "staff" {
+                lock(&sign_in.logins).insert(
+                    prior.clone(),
+                    Login {
+                        binding: sign_in.binding.clone(),
+                        flow: Some(digest(&browser)),
+                        issued,
+                        pending_verification: false,
+                        subject: "another-person".into(),
+                        expires: issued + 600,
+                        authenticated: None,
+                        staff_claim: true,
+                        admin_claim: false,
+                        client: Some(Client {
+                            id: "left-behind".into(),
+                            name: "Browser".into(),
+                            key: "test-key".into(),
+                            person: "previous".into(),
+                            linked_at: String::new(),
+                        }),
+                    },
+                );
+                assert!(sign_in.admits_push("left-behind"));
+            }
             let back = if upgrade { ADMIN } else { "/app/#talk" };
             let start = sign_in
                 .start(
@@ -1722,6 +1766,7 @@ mod tests {
                     read(&sign_in.saved)?.ok_or("missing persisted login")?;
                 let admitted = &saved[&digest(&ticket)];
                 assert_eq!(admitted.subject, subject);
+                assert!(!sign_in.admits_push("left-behind"));
                 let mut headers = HeaderMap::new();
                 headers.insert(
                     http::header::COOKIE,
@@ -1747,7 +1792,7 @@ mod tests {
                 );
                 if case == "ordinary downgrade" {
                     assert!(!saved[&prior].admin_claim);
-                    assert!(matches!(sign_in.admission(&prior), Some((_, Role::Staff))));
+                    assert!(matches!(sign_in.admission(&prior)?, Some((_, Role::Staff))));
                 } else {
                     assert!(!saved.contains_key(&prior));
                 }

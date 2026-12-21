@@ -36,11 +36,13 @@ const worker: Promise<ServiceWorkerRegistration | null> = "serviceWorker" in nav
     .then(() => navigator.serviceWorker.ready).catch(() => null)
   : Promise.resolve(null);
 
-async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }, denied?: () => void) {
+async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }, denied?: (uncertain: boolean) => void) {
   const kept = await cache.load(scope);
   const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
   source.link?.((state) => {
-    if (!state.ok && state.why === "signed_out" && denied) return denied();
+    if (!state.ok && denied && (state.why === "signed_out" || (extra.linked?.signIn && (state.why === "unlinked" || state.why === "unverified")))) {
+      return denied(state.why === "unverified");
+    }
     ui.link.value = state;
   });
   const clock = createClock(views, !!extra.fixtures);
@@ -55,28 +57,35 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
   // this exact home before allowing any of its local state to render.
   if (proveRelay) await source.ask("ping", {});
   const changes = signIn && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("runx-sign-in") : null;
-  function hide() {
+  function hide(preserve = false) {
     source.close();
     if (changes) changes.onmessage = null;
     changes?.close();
     render(null, root);
-    forgetDrafts(scope);
+    if (!preserve) forgetDrafts(scope);
   }
-  function denied() {
-    changes?.postMessage(null);
-    hide();
-    drawSignIn(signIn, "Sign in again to open this home.");
+  function denied(uncertain: boolean) {
+    changes?.postMessage({ rejected: made.client, uncertain });
+    hide(uncertain);
+    if (uncertain) return drawSignIn(undefined, "runx couldn’t check your access. Try again.");
+    // The home might now pair by code. Recheck before offering an action,
+    // without automatically reopening this enrollment or its cached views.
+    drawSignIn(undefined, "Checking how to open this home…");
+    void signInMode().then((mode) => {
+      if (mode && "label" in mode) drawSignIn(mode, "Sign in again to open this home.");
+      else drawLink();
+    }).catch(() => drawSignIn(undefined, "runx couldn’t check your access. Try again."));
   }
   if (changes) {
     changes.onmessage = ({ data }) => {
-      if (data === made.client) return;
-      hide();
-      drawSignIn(signIn, "This browser’s sign-in changed. Reload to check access.");
+      if (data === made.client || (data?.rejected && data.rejected !== made.client)) return;
+      hide(data?.uncertain === true);
+      drawSignIn(undefined, "This browser’s sign-in changed. Reload to check access.");
     };
     changes.postMessage(made.client);
   }
   if (signIn) {
-    window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(); location.reload(); } });
+    window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(true); location.reload(); } });
   }
   async function logout() {
     if (changes?.onmessage) {
@@ -173,7 +182,13 @@ if (fixture != null) {
       const failed = params.get("signin");
       if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this runx home.");
       else if (failed) drawSignIn(mode, "runx couldn't verify that sign-in. Try again.");
-      else if (mode.role && !params.has("link")) await drawRunx(await enrollBrowser(mode, linked), mode);
+      else if (mode.role && !params.has("link")) {
+        const made = await enrollBrowser(mode, linked);
+        if (linked?.signedIn && (linked.client !== made.client || linked.home !== made.home)) {
+          forgetDrafts(`link:${linked.home}:${linked.client}`);
+        }
+        await drawRunx(made, mode);
+      }
       else drawSignIn(mode);
     } else if (paired && (!access || access.home === paired.home)) await drawRunx(paired, undefined, !access);
     else drawLink(access && linked?.home === access.home && !linked.signedIn ? linked : undefined);
