@@ -84,6 +84,20 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
   }
   if (changes) {
     changes.onmessage = ({ data }) => {
+      if (data?.retired) {
+        if (data.home !== made.home || data.retired !== made.client) return;
+        // Retirement applies across renewals. If a genuinely newer login
+        // raced the message, restore it only through a fresh mode check.
+        hide();
+        drawSignIn(undefined, "This browser signed out. Reload to check access.");
+        if (data.generation !== generation) {
+          void signInMode().then((current) => {
+            if (current && "role" in current && current.role && current.client === made.client
+              && current.home === made.home && current.challenge !== data.generation) location.reload();
+          }).catch(() => {});
+        }
+        return;
+      }
       if (data?.rejected && (data.rejected !== made.client || data.generation !== generation)) return;
       if (data?.admitted === made.client) return;
       hide();

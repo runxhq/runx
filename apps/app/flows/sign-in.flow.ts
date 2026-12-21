@@ -54,8 +54,9 @@ test("a second tab waits for the first browser identity check", async ({ context
 test("a signed-in browser enrolls once across two tabs and reopens Talk", async ({ context, page }) => {
   let client: string | null = null;
   const enrollments: string[] = [];
+  let challenge = "first";
   await context.route("**/link/sign-in", (route) => route.fulfill({ json: {
-    label: "Another issuer", home: "test-home", role: "staff", challenge: "test", client,
+    label: "Another issuer", home: "test-home", role: "staff", challenge, client,
   } }));
   await context.route("**/link/sign-in/client", async (route) => {
     client = "test-client";
@@ -81,13 +82,33 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
   expect(enrollments).toEqual([enrollments[0], enrollments[0]]);
 
   let logout = 0;
-  await page.route("**/link/sign-in/logout", (route) => route.fulfill({ status: logout++ ? 204 : 200 }));
+  await page.route("**/link/sign-in/logout", async (route) => {
+    const { proof } = route.request().postDataJSON();
+    const valid = await page.evaluate(async ({ key, proof, challenge }) => {
+      const bytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+      const publicKey = await crypto.subtle.importKey("spki", bytes(key), { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+      return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, bytes(proof), new TextEncoder().encode(`runx.browser.logout\n${challenge}`));
+    }, { key: enrollments[0], proof, challenge });
+    expect(valid).toBe(true);
+    return route.fulfill({ status: logout++ ? 204 : 200 });
+  });
   await page.getByRole("navigation").getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("button", { name: "Retry sign-out" })).toBeVisible();
   await expect(otherTab.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
   await expect(otherTab.getByRole("region", { name: "Talk to runx" })).toHaveCount(0);
+  const between = await context.newPage();
+  await between.goto("./#talk");
+  await expect(between.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  challenge = "renewed";
+  const renewed = await context.newPage();
+  await renewed.goto("./#talk");
+  await expect(renewed.getByRole("region", { name: "Talk to runx" })).toBeVisible();
   await page.getByRole("button", { name: "Retry sign-out" }).click();
+  for (const tab of [between, renewed]) {
+    await expect(tab.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
+    await expect(tab.getByRole("region", { name: "Talk to runx" })).toHaveCount(0);
+  }
   await expect(page.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
   expect(logout).toBe(2);
 });

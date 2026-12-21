@@ -590,7 +590,11 @@ impl SignIn {
                 {
                     // Never leave an enrolled device behind on an older
                     // binding, even when the old grant is temporarily absent.
-                    self.retire_browser(&headers, None)?;
+                    if !self.retire_browser(&headers, None)? {
+                        // This probe predates a successful renewal. Its response
+                        // must never replace either of the newer cookies.
+                        return Ok(response);
+                    }
                     let browser = new_browser()?;
                     response.headers_mut().append(
                         http::header::SET_COOKIE,
@@ -614,8 +618,11 @@ impl SignIn {
                     // app to establish it before starting authorization.
                     return Ok(redirect(&back));
                 };
-                if cookie(&headers, LOGIN_COOKIE).is_some() && self.ticket(&headers).is_none() {
-                    self.retire_browser(&headers, None)?;
+                if cookie(&headers, LOGIN_COOKIE).is_some()
+                    && self.ticket(&headers).is_none()
+                    && !self.retire_browser(&headers, None)?
+                {
+                    return Ok(redirect(&back));
                 }
                 self.start(back, None, self.ticket(&headers), Some(browser))
                     .await
@@ -993,14 +1000,28 @@ impl SignIn {
         ))
     }
 
-    fn retire_browser(&self, headers: &HeaderMap, logout: Option<&Logout>) -> Result<(), Response> {
+    fn retire_browser(
+        &self,
+        headers: &HeaderMap,
+        logout: Option<&Logout>,
+    ) -> Result<bool, Response> {
         // Revocation identifies the presented record even when the old
         // browser binding is no longer usable for admission.
         let ticket = cookie(headers, LOGIN_COOKIE).map(|value| digest(&value));
         let pending = cookie(headers, PENDING_COOKIE).map(|value| digest(&value));
         let mut flows = lock(&self.flows);
         if logout.is_some() || ticket.is_some() || pending.is_some() {
-            self.change_logins(|logins| {
+            return self.change_logins(|logins| {
+                // A request may be older than the current owner of this
+                // browser. Reconcile only its own ticket under the writer.
+                if logout.is_none()
+                    && pending.is_some()
+                    && logins
+                        .iter()
+                        .any(|(id, login)| login.flow == pending && Some(id) != ticket.as_ref())
+                {
+                    return Ok(false);
+                }
                 // A retained browser key can retire its own enrollment after
                 // cookie loss. A proof from an older login cannot revoke a new one.
                 let mut ticket = ticket;
@@ -1030,6 +1051,13 @@ impl SignIn {
                         return Err(required());
                     }
                 }
+                if pending.is_some()
+                    && logins
+                        .iter()
+                        .any(|(id, login)| login.flow == pending && Some(id) != ticket.as_ref())
+                {
+                    return Err(required());
+                }
                 let prior = ticket
                     .as_ref()
                     .and_then(|key| logins.get(key))
@@ -1043,14 +1071,16 @@ impl SignIn {
                 logins.retain(|key, login| {
                     Some(key) != ticket.as_ref() && !login.flow.as_ref().is_some_and(retiring)
                 });
-                Ok(())
-            })?;
+                Ok(true)
+            });
         }
-        Ok(())
+        Ok(true)
     }
 
     fn logout(&self, headers: &HeaderMap, logout: Option<&Logout>) -> ResponseResult {
-        self.retire_browser(headers, logout)?;
+        if !self.retire_browser(headers, logout)? {
+            return Err(required());
+        }
         let mut response = empty_response(StatusCode::NO_CONTENT);
         response
             .headers_mut()
@@ -1519,6 +1549,30 @@ mod tests {
             &json!({"issuer":access.issuer,"revoked":["first"]}),
         )?;
         let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            format!("{LOGIN_COOKIE}=superseded; {PENDING_COOKIE}={browser}").parse()?,
+        );
+        for path in [LOGIN, "/link/sign-in/start"] {
+            let stale = access
+                .answer(
+                    Method::GET,
+                    path.parse()?,
+                    headers.clone(),
+                    bytes::Bytes::new(),
+                    "home",
+                    None,
+                )
+                .await
+                .map_err(|_| "stale probe")?;
+            assert!(stale.headers().get(http::header::SET_COOKIE).is_none());
+            assert!(lock(&access.logins).contains_key(&ticket));
+            assert!(
+                read::<BTreeMap<String, Login>>(&access.saved)?
+                    .ok_or("saved")?
+                    .contains_key(&ticket)
+            );
+        }
         headers.insert(
             http::header::COOKIE,
             format!("{LOGIN_COOKIE}=old; {PENDING_COOKIE}={browser}").parse()?,

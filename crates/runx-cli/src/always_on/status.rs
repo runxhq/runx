@@ -30,6 +30,9 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
 /// command that asks for a wake says with its answer, since nothing wakes
 /// until it is.
 pub(crate) fn not_on_here(workspace: &WorkspaceEnv) -> Option<String> {
+    if let Err(why) = super::service_status(&dir(workspace)) {
+        return Some(format!("runx status is unknown: {why}"));
+    }
     let (on, line) = on_here(workspace, &troubles(workspace));
     (!on).then_some(line)
 }
@@ -41,7 +44,12 @@ fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
     let dir = dir(workspace);
     let active = match super::service_status(&dir) {
         Ok(active) => active,
-        Err(why) => return (running(&dir), format!("runx status is unknown: {why}")),
+        Err(why) => {
+            return (
+                running(&dir) && serves(workspace).unwrap_or(false),
+                format!("runx status is unknown: {why}"),
+            );
+        }
     };
     let Some(serving) = read_serving(&dir).filter(|_| active) else {
         return (

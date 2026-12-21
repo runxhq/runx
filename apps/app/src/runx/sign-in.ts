@@ -66,8 +66,16 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<{ link: 
 
 export async function signOut(link: Link, mode: SignIn) {
   const logout = async () => {
-    if (!mode.challenge) throw new Error("Missing browser enrollment.");
-    const words = new TextEncoder().encode(`runx.browser.logout\n${mode.challenge}`);
+    // The current browser may have renewed in another tab. Read inside
+    // the existing identity lock, also on retries. If the cookies expired,
+    // the original login challenge still proves this enrollment.
+    const current = await readMode();
+    if (!current || !("role" in current) || current.home !== link.home || (current.role && current.client !== link.client)) {
+      throw new Error("This browser has changed accounts.");
+    }
+    const challenge = current.role ? current.challenge : mode.challenge;
+    if (!challenge) throw new Error("Missing browser enrollment.");
+    const words = new TextEncoder().encode(`runx.browser.logout\n${challenge}`);
     const proof = base64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, words));
     const response = await fetch(`${SIGN_IN}/logout`, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
@@ -75,6 +83,13 @@ export async function signOut(link: Link, mode: SignIn) {
       body: JSON.stringify({ client: link.client, proof }),
     });
     if (response.redirected || response.status !== 204) throw new Error("runx couldn't sign this browser out.");
+    // A successful retry must also reach tabs opened after the first
+    // attempt. The connection used by the initiating tab is already closed.
+    if (typeof BroadcastChannel !== "undefined") {
+      const changes = new BroadcastChannel("runx-sign-in");
+      changes.postMessage({ retired: link.client, home: link.home, generation: challenge });
+      changes.close();
+    }
     const saved = await readLink();
     if (saved?.signedIn && saved.client === link.client && saved.home === link.home) await forgetLink();
   };
