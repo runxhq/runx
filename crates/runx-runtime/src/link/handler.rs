@@ -223,14 +223,14 @@ impl Handler {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
         if path.starts_with("/link/") && !self.current() {
-            return sign_in::unavailable();
+            return sign_in::required();
         }
         let is_sign_in = path == "/link/sign-in" || path.starts_with("/link/sign-in/");
         let mut ticket = None;
         let sign_in = if is_sign_in || matches!(path, "/link/clients" | "/link/mcp") {
             match &self.sign_in {
                 Ok(configured) => configured.as_ref(),
-                Err(_) => return sign_in::unavailable(),
+                Err(_) => return sign_in::required(),
             }
         } else {
             None

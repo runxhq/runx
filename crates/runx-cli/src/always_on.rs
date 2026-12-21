@@ -124,7 +124,7 @@ fn retire_link(dir: &Path) -> Result<(), String> {
     if !dir.exists() {
         return Ok(());
     }
-    let _guard = runx_runtime::link::lock_link(dir.parent().ok_or("missing runx home")?)?;
+    let _guard = runx_runtime::link::lock_service(dir.parent().ok_or("missing runx home")?)?;
     if let Some(mut record) = read_serving(dir)
         && record.pid == std::process::id()
         && !record.draining
@@ -145,20 +145,27 @@ fn read_serving(dir: &Path) -> Option<Serving> {
 
 /// Whether one holds the home's lock now.
 fn running(dir: &Path) -> bool {
-    let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
+    service_running(dir).unwrap_or(true)
+}
+
+fn service_running(dir: &Path) -> Result<bool, String> {
+    let file = match std::fs::OpenOptions::new()
         .write(true)
         .open(dir.join("lock"))
-    else {
-        return false;
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("checking the service lock: {e}")),
     };
     match file.try_lock_exclusive() {
-        Ok(()) => {
-            let _ = FileExt::unlock(&file);
-            false
+        Ok(()) => Ok(false),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+        {
+            Ok(true)
         }
-        Err(_) => true,
+        Err(e) => Err(format!("checking the service lock: {e}")),
     }
 }
 
@@ -322,20 +329,10 @@ pub(crate) fn forget_gone(workspace: &WorkspaceEnv, gone: &Path) -> Result<bool,
     Ok(forgotten)
 }
 
-/// The list's lock, held while it changes. Registration is one change at a
-/// time: two starts at once never lose one. The home's workspace ids key a
-/// repository, every worktree one, while a loop lives where it was started,
-/// so the host keeps its own.
+/// Registration and link replacement have one writer lock. Recovery
+/// resolves a pending joint publication before another list mutation.
 fn lock_list(dir: &Path) -> Result<std::fs::File, String> {
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("workspaces.lock"))
-        .map_err(|error| format!("opening the workspaces' lock: {error}"))?;
-    lock.lock_exclusive()
-        .map_err(|error| format!("taking the workspaces' lock: {error}"))?;
-    Ok(lock)
+    runx_runtime::link::lock_link(dir.parent().ok_or("missing runx home")?)
 }
 
 fn write_list(dir: &Path, served: &[WorkspaceLocation]) -> Result<(), String> {
@@ -346,53 +343,32 @@ fn write_list(dir: &Path, served: &[WorkspaceLocation]) -> Result<(), String> {
 /// Serve `workspace`, in place of `from` when it moved from there: whether
 /// `from` was served, which, when it wasn't, leaves the list as it was.
 fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, String> {
-    let Some(registration) = prepare_registration(workspace, from)? else {
+    let dir = dir(workspace);
+    let guard = lock_list(&dir)?;
+    if let Some(served) = prepare_registration(workspace, from)? {
+        write_list(&dir, &served)?;
+    } else if from.is_some() {
         return Ok(false);
-    };
-    registration.publish()?;
+    }
+    drop(guard);
     ring(workspace);
     Ok(from.is_some())
 }
 
-struct Registration {
-    _lock: std::fs::File,
-    dir: PathBuf,
-    change: Option<PathBuf>,
-}
-
-impl Registration {
-    fn publish(self) -> Result<(), String> {
-        if let Some(staged) = &self.change {
-            std::fs::rename(staged, self.dir.join("workspaces.json"))
-                .map_err(|e| format!("publishing workspaces: {e}"))?;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        if let Some(staged) = &self.change {
-            let _ = std::fs::remove_file(staged);
-        }
-    }
-}
-
+/// Called with the home lock held by issue_code.
 pub(crate) fn stage_link(
     workspace: &WorkspaceEnv,
-) -> Result<impl FnOnce() -> Result<(), String> + use<>, String> {
-    let registration = prepare_registration(workspace, None)?;
-    Ok(move || registration.map_or(Ok(()), Registration::publish))
+) -> Result<Option<Vec<WorkspaceLocation>>, String> {
+    prepare_registration(workspace, None)
 }
 
 fn prepare_registration(
     workspace: &WorkspaceEnv,
     from: Option<&Path>,
-) -> Result<Option<Registration>, String> {
+) -> Result<Option<Vec<WorkspaceLocation>>, String> {
     let dir = dir(workspace);
-    std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let location = served_location(workspace)?;
-    let lock = lock_list(&dir)?;
     let mut served = workspaces(&dir)?;
     if let Some(from) = from {
         let before = served.len();
@@ -428,21 +404,12 @@ fn prepare_registration(
     })? {
         return Ok(None);
     }
-    let change = if from.is_some() || !served.contains(&location) {
-        // A workspace is served once, as it's set up now: its project or
-        // receipts named anew replace what it was served with.
-        served.retain(|held| held.workspace != location.workspace);
-        served.push(location);
-        let bytes = serde_json::to_vec_pretty(&served).map_err(|e| e.to_string())?;
-        Some(stage_write(&dir.join("workspaces.json"), &bytes)?)
-    } else {
-        None
-    };
-    Ok(Some(Registration {
-        _lock: lock,
-        dir,
-        change,
-    }))
+    if from.is_none() && served.contains(&location) {
+        return Ok(None);
+    }
+    served.retain(|held| held.workspace != location.workspace);
+    served.push(location);
+    Ok(Some(served))
 }
 
 /// Tell the always-on runx something changed, when it's on.
@@ -653,11 +620,11 @@ const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     let dir = dir(workspace);
     let serving = read_serving(&dir);
-    if !running(&dir) {
+    if !service_running(&dir)? {
         return Ok("runx is off\n".to_owned());
     }
     if let Err(why) = send_request(&dir, "off", &[]) {
-        if running(&dir) {
+        if service_running(&dir)? {
             return Err(why);
         }
         return Ok("runx is off\n".to_owned());
@@ -704,15 +671,18 @@ pub(crate) fn prepare_link(
 ) -> Result<impl FnOnce() -> Result<(), String> + '_, String> {
     let policy = runx_runtime::link::link_policy(workspace)?;
     let dir = dir(workspace);
-    if !running(&dir) {
+    if !service_running(&dir)? {
         start(workspace, None, false)?;
     }
     let why = "Check browser sign-in configuration and restart the serving process before linking.";
+    if !service_running(&dir)? {
+        return Err(why.to_owned());
+    }
     let service = read_serving(&dir)
-        .filter(|s| running(&dir) && !s.draining && s.link_policy.as_ref() == Some(&policy))
+        .filter(|s| !s.draining && s.link_policy.as_ref() == Some(&policy))
         .ok_or(why)?;
     Ok(move || {
-        if !running(&dir)
+        if !service_running(&dir)?
             || read_serving(&dir).as_ref() != Some(&service)
             || runx_runtime::link::link_policy(workspace)? != policy
         {

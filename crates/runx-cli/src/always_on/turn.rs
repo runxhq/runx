@@ -519,7 +519,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         }
         if upgrading && !active(&bell) {
             {
-                let _transition = runx_runtime::link::lock_link(workspace.paths().home())?;
+                let _transition = runx_runtime::link::lock_service(workspace.paths().home())?;
                 std::fs::remove_file(dir.join("state.json")).map_err(|e| e.to_string())?;
             }
             log("a new runx binary is in place: starting it");
@@ -765,7 +765,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     }
     drop(watch);
     {
-        let _transition = runx_runtime::link::lock_link(workspace.paths().home())?;
+        let _transition = runx_runtime::link::lock_service(workspace.paths().home())?;
         std::fs::remove_file(dir.join("state.json")).map_err(|e| e.to_string())?;
     }
     log("off");

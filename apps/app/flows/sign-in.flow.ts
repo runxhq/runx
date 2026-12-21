@@ -91,3 +91,30 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
   await expect(page.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
   expect(logout).toBe(2);
 });
+
+test("a retired home hides private views in both tabs", async ({ context, page }) => {
+  let client: string | null = null;
+  let retired = false;
+  await context.route("**/link/sign-in", (route) => route.fulfill({ json: {
+    label: "Work", home: "before", role: "staff", client,
+  } }));
+  await context.route("**/link/sign-in/client", (route) => {
+    client = "private-device";
+    const { key } = route.request().postDataJSON();
+    return route.fulfill({ json: { home: "before", client, runx: key } });
+  });
+  await context.route("**/link/mcp", (route) => route.fulfill(retired
+    ? { status: 401, json: { code: "link_sign_in_required", error: "Sign in again" } }
+    : { status: 503, json: { code: "link_sign_in_unavailable", error: "Temporarily unavailable" } }));
+  const other = await context.newPage();
+  for (const tab of [page, other]) {
+    await tab.goto("./#talk");
+    await expect(tab.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  }
+  retired = true;
+  await page.reload();
+  for (const tab of [page, other]) {
+    await expect(tab.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
+    await expect(tab.getByRole("region", { name: "Talk to runx" })).toHaveCount(0);
+  }
+});

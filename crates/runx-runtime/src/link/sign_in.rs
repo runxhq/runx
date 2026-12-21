@@ -569,15 +569,25 @@ impl SignIn {
                     &json!({ "label": self.label, "role": role, "client": client, "home": home }),
                 );
                 if role.is_none()
-                    && cookie(&headers, PENDING_COOKIE)
+                    && (cookie(&headers, PENDING_COOKIE)
                         .and_then(|value| browser_expiry(&value))
                         .is_none_or(|expires| expires < now() + SESSION_FOR + FLOW_FOR)
+                        || (cookie(&headers, LOGIN_COOKIE).is_some()
+                            && self.ticket(&headers).is_none()))
                 {
+                    // Never leave an enrolled device behind on an older
+                    // binding, even when the old grant is temporarily absent.
+                    self.retire_browser(&headers)?;
                     let browser = new_browser()?;
-                    response.headers_mut().insert(
+                    response.headers_mut().append(
                         http::header::SET_COOKIE,
                         cookie_value(PENDING_COOKIE, &browser, BROWSER_FOR),
                     );
+                    if cookie(&headers, LOGIN_COOKIE).is_some() {
+                        response
+                            .headers_mut()
+                            .append(http::header::SET_COOKIE, cookie_value(LOGIN_COOKIE, "", 0));
+                    }
                 }
                 Ok(response)
             }
@@ -591,6 +601,9 @@ impl SignIn {
                     // app to establish it before starting authorization.
                     return Ok(redirect(&back));
                 };
+                if cookie(&headers, LOGIN_COOKIE).is_some() && self.ticket(&headers).is_none() {
+                    self.retire_browser(&headers)?;
+                }
                 self.start(back, None, self.ticket(&headers), Some(browser))
                     .await
             }
@@ -929,7 +942,7 @@ impl SignIn {
         ))
     }
 
-    fn logout(&self, headers: &HeaderMap) -> ResponseResult {
+    fn retire_browser(&self, headers: &HeaderMap) -> Result<(), Response> {
         // Revocation identifies the presented record even when the old
         // browser binding is no longer usable for admission.
         let ticket = cookie(headers, LOGIN_COOKIE).map(|value| digest(&value));
@@ -953,6 +966,11 @@ impl SignIn {
                 Ok(())
             })?;
         }
+        Ok(())
+    }
+
+    fn logout(&self, headers: &HeaderMap) -> ResponseResult {
+        self.retire_browser(headers)?;
         let mut response = empty_response(StatusCode::NO_CONTENT);
         response
             .headers_mut()
@@ -1301,6 +1319,70 @@ mod tests {
                 .is_err()
         );
         assert_eq!(admin("admin")?, StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rotating_an_expired_binding_retires_its_enrollment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let access = sign_in_fixture(root.path())?;
+        let browser = format!("oidc_first_{}", now() + 60);
+        let ticket = digest("old");
+        let login = Login {
+            flow: Some(digest(&browser)),
+            subject: "first".into(),
+            binding: access.binding.clone(),
+            issued: now(),
+            pending_verification: false,
+            expires: now() + 60,
+            authenticated: None,
+            staff_claim: true,
+            admin_claim: false,
+            client: Some(Client {
+                id: "old-client".into(),
+                name: "dev".into(),
+                person: "first".into(),
+                key: String::new(),
+                linked_at: String::new(),
+            }),
+        };
+        access
+            .change_logins(|logins| {
+                logins.insert(ticket.clone(), login);
+                Ok(())
+            })
+            .map_err(|_| "seed")?;
+        write(
+            &access.grants,
+            &json!({"issuer":access.issuer,"revoked":["first"]}),
+        )?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            format!("{LOGIN_COOKIE}=old; {PENDING_COOKIE}={browser}").parse()?,
+        );
+        let mode = access
+            .answer(
+                Method::GET,
+                LOGIN.parse()?,
+                headers,
+                bytes::Bytes::new(),
+                "home",
+                None,
+            )
+            .await
+            .map_err(|_| "mode")?;
+        let next = response_cookie(&mode, PENDING_COOKIE).ok_or("rotate")?;
+        assert_ne!(browser, next);
+        write(&access.grants, &json!({"issuer":access.issuer}))?;
+        assert!(!access.admits_push("old-client"));
+        assert!(access.current_client(&ticket).is_none());
+        assert!(
+            read::<BTreeMap<String, Login>>(&access.saved)?
+                .ok_or("saved")?
+                .is_empty()
+        );
         Ok(())
     }
 
