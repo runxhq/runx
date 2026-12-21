@@ -211,8 +211,10 @@ pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
             standing.at == at
                 && read_serving(&dir).is_some_and(|service| {
                     standing.current(workspace, service.pid)
-                        && standing.browser_sign_in
-                            == service.link_policy.map(|policy| policy != "pairing")
+                        && match service.link_policy {
+                            Some(policy) => standing.browser_sign_in == Some(policy != "pairing"),
+                            None => service.link_policy_error.is_some() && standing.why.is_some(),
+                        }
                 })
         })
         .unwrap_or_default()

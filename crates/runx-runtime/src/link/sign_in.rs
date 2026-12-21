@@ -35,7 +35,7 @@ const FRESH_FOR: i64 = 300;
 const FLOW_FOR: i64 = 300;
 const SESSION_FOR: i64 = 28_800;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     issuer: String,
@@ -51,13 +51,70 @@ struct Config {
     admin_claim: Option<Claim>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Claim {
     key: String,
     value: String,
 }
 
+#[derive(Clone)]
+pub struct BrowserPolicy(Result<Option<Configured>, String>);
+
+impl BrowserPolicy {
+    /// Capture the serving process's policy once, including any refusal.
+    #[must_use]
+    pub fn load(home: &WorkspaceEnv) -> Self {
+        Self(SignIn::load().and_then(|loaded| {
+            if let Some(configured) = &loaded {
+                SignIn::read_grants(
+                    &home.paths().home().join("browser-access.json"),
+                    &configured.config.issuer,
+                )?;
+                let _saved: Option<BTreeMap<String, Login>> =
+                    read(&home.paths().home().join("browser-sessions.json"))?;
+            }
+            Ok(loaded)
+        }))
+    }
+
+    /// Public configuration only. Secret values never enter the service state.
+    ///
+    /// # Errors
+    /// Returns the configuration fault when this process cannot serve the link.
+    pub fn fingerprint(&self) -> Result<String, String> {
+        match self.0.as_ref().map_err(Clone::clone)? {
+            None => Ok("pairing".to_owned()),
+            Some(loaded) => {
+                runx_contracts::canonical_digest(&loaded.config).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    pub(super) fn serve(
+        &self,
+        home: &WorkspaceEnv,
+        link: &super::Link,
+    ) -> Result<Option<SignIn>, String> {
+        let result = SignIn::from_policy(home, link, self.0.clone()?)?;
+        if let Some(access) = &result {
+            // Outstanding verification at process exit makes the old grants
+            // unsuitable for restart. A read-only listing never admits them.
+            let mut logins = lock(&access.logins);
+            if logins.values().any(|login| login.pending_verification) {
+                let _guard = super::lock_link(home.paths().home())?;
+                if !access.still_linked() {
+                    return Err("The link changed.".to_owned());
+                }
+                logins.retain(|_, login| !login.pending_verification);
+                write(&access.saved, &*logins)?;
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Clone)]
 struct Configured {
     config: Config,
     origins: Vec<String>,
@@ -102,11 +159,24 @@ struct Login {
     subject: String,
     #[serde(default)]
     flow: Option<String>,
+    #[serde(default)]
+    issued: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending_verification: bool,
     expires: i64,
     authenticated: Option<i64>,
     staff_claim: bool,
     admin_claim: bool,
     client: Option<Client>,
+}
+
+impl Login {
+    fn withdraw(&mut self, issued: i64, staff: bool, admin: bool) {
+        if self.issued <= issued {
+            self.staff_claim &= staff;
+            self.admin_claim &= admin;
+        }
+    }
 }
 
 impl Grants {
@@ -182,6 +252,24 @@ pub(super) struct SignIn {
     claims: Mutex<BTreeMap<String, Claims>>,
     starts: Semaphore,
     exchanges: Semaphore,
+}
+
+// A disconnected HTTP request also retires its exchange. Leave restart
+// disabled only while another provider result might still revoke a claim.
+struct Exchange<'a> {
+    access: &'a SignIn,
+    permit: Option<tokio::sync::SemaphorePermit<'a>>,
+}
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        if let Some(permit) = self.permit.take() {
+            let _ = self.access.change_logins(|_| {
+                drop(permit);
+                Ok(())
+            });
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -268,28 +356,21 @@ impl SignIn {
         }))
     }
 
-    pub fn policy(home: &WorkspaceEnv) -> Result<String, String> {
-        let Some(loaded) = Self::load()? else {
-            return Ok("pairing".to_owned());
-        };
-        Self::read_grants(
-            &home.paths().home().join("browser-access.json"),
-            &loaded.config.issuer,
-        )?;
-        let _saved: Option<BTreeMap<String, Login>> =
-            read(&home.paths().home().join("browser-sessions.json"))?;
-        // Only the digest of the public configuration is advertised. The
-        // service has also resolved any required secret in its own environment.
-        Ok(digest(&json!(loaded.config).to_string()))
+    pub fn open(home: &WorkspaceEnv, link: &super::Link) -> Result<Option<Self>, String> {
+        Self::from_policy(home, link, Self::load()?)
     }
 
-    pub fn open(home: &WorkspaceEnv, link: &super::Link) -> Result<Option<Self>, String> {
+    fn from_policy(
+        home: &WorkspaceEnv,
+        link: &super::Link,
+        loaded: Option<Configured>,
+    ) -> Result<Option<Self>, String> {
         let Some(Configured {
             config,
             origins,
             client_secret,
             origin,
-        }) = Self::load()?
+        }) = loaded
         else {
             return Ok(None);
         };
@@ -298,18 +379,16 @@ impl SignIn {
         let saved = home.paths().home().join("browser-sessions.json");
         let claim_bytes =
             |claim: Option<&Claim>| claim.map(|claim| [claim.key.clone(), claim.value.clone()]);
-        let binding = digest(
-            &json!([
-                link.home,
-                issuer,
-                origin,
-                config.client_id,
-                claim_bytes(config.staff_claim.as_ref()),
-                claim_bytes(config.admin_claim.as_ref()),
-                config.additional_scopes
-            ])
-            .to_string(),
-        );
+        let binding = runx_contracts::canonical_digest(&json!([
+            link.home,
+            issuer,
+            origin,
+            config.client_id,
+            claim_bytes(config.staff_claim.as_ref()),
+            claim_bytes(config.admin_claim.as_ref()),
+            config.additional_scopes
+        ]))
+        .map_err(|error| error.to_string())?;
         Ok(Some(Self {
             bound: link.clone(),
             issuer,
@@ -443,21 +522,29 @@ impl SignIn {
                 let client = login
                     .and_then(|(login, _)| login.client)
                     .map(|client| client.id);
-                Ok(json_response(
+                let mut response = json_response(
                     StatusCode::OK,
                     &json!({ "label": self.label, "role": role, "client": client, "home": home }),
-                ))
+                );
+                if cookie(&headers, PENDING_COOKIE).is_none() {
+                    let browser = mint("oidc").map_err(|_| unavailable())?;
+                    response.headers_mut().insert(
+                        http::header::SET_COOKIE,
+                        cookie_value(PENDING_COOKIE, &browser, SESSION_FOR),
+                    );
+                }
+                Ok(response)
             }
             (&Method::GET, "/link/sign-in/start") => {
                 let back = query(&uri, "return")
                     .map_or_else(|| "/app/".to_owned(), |hash| destination(&hash));
-                self.start(
-                    back,
-                    None,
-                    Self::ticket(&headers),
-                    cookie(&headers, PENDING_COOKIE),
-                )
-                .await
+                let Some(browser) = cookie(&headers, PENDING_COOKIE) else {
+                    // An old tab can outlive the browser cookie. Return to the
+                    // app to establish it before starting authorization.
+                    return Ok(redirect(&back));
+                };
+                self.start(back, None, Self::ticket(&headers), Some(browser))
+                    .await
             }
             (&Method::GET, "/link/sign-in/admin/start") => {
                 let ticket = Self::ticket(&headers).ok_or_else(required)?;
@@ -508,17 +595,19 @@ impl SignIn {
         self.grants().map_err(|_| unavailable())?;
         let _permit = self.starts.try_acquire().map_err(|_| unavailable())?;
         let freshness = step_up.as_ref().map(|_| FRESH_FOR);
-        let browser = mint("oidc").map_err(|_| unavailable())?;
+        // The app bootstraps a shared browser cookie before enabling sign-in.
+        // A start never creates or rewrites it, even after delayed discovery.
+        let browser = pending_cookie.ok_or_else(required)?;
+        let reservation = mint("start").map_err(|_| unavailable())?;
         let key = digest(&browser);
         {
             let mut flows = lock(&self.flows);
             let started = now();
             // Replace pending authority for this browser, including an exchange
             // which already left for the provider and has not returned yet.
-            let prior = pending_cookie.as_deref().map(digest);
-            flows.retain(|key, flow| {
+            flows.retain(|other, flow| {
                 flow.expires > started
-                    && Some(key) != prior.as_ref()
+                    && other != &key
                     && (previous.is_none() || flow.previous != previous)
             });
             if flows.len() >= PENDING_MOST
@@ -530,7 +619,7 @@ impl SignIn {
             flows.insert(
                 key.clone(),
                 Flow {
-                    state: String::new(),
+                    state: reservation.clone(),
                     expires: started + FLOW_FOR,
                     destination,
                     pending: None,
@@ -541,6 +630,12 @@ impl SignIn {
         }
         let result = self.provider.start(freshness).await;
         let mut flows = lock(&self.flows);
+        if !flows
+            .get(&key)
+            .is_some_and(|flow| flow.state == reservation)
+        {
+            return Err(required());
+        }
         let Ok((url, state, pending)) = result else {
             flows.remove(&key);
             return Err(unavailable());
@@ -551,7 +646,7 @@ impl SignIn {
             .ok_or_else(required)?;
         flow.pending = Some(pending);
         flow.state = digest(state.secret());
-        Ok(redirect(url.as_str(), PENDING_COOKIE, &browser, FLOW_FOR))
+        Ok(redirect(url.as_str()))
     }
 
     async fn callback(
@@ -562,7 +657,7 @@ impl SignIn {
         browser: Option<String>,
         previous: Option<String>,
     ) -> ResponseResult {
-        let failed = || redirect("/app/?signin=failed", PENDING_COOKIE, "", 0);
+        let failed = || redirect("/app/?signin=failed");
         let Some(browser) = browser else {
             return Ok(failed());
         };
@@ -579,7 +674,7 @@ impl SignIn {
         let key = digest(&browser);
         let (pending, permit) = {
             let mut flows = lock(&self.flows);
-            let _held = lock(&self.logins);
+            let held = lock(&self.logins);
             let Some(flow) = flows
                 .get_mut(&key)
                 .filter(|flow| flow.expires > now() && flow.state == digest(&state))
@@ -590,23 +685,30 @@ impl SignIn {
             let permit = self.exchanges.try_acquire().map_err(|_| unavailable())?;
             let pending = flow.pending.take().ok_or_else(unavailable)?;
             {
-                // A provider may now withdraw a claim. Retire the on-disk
-                // snapshot first, so a failed write or process exit can
-                // never load a superseded grant on the next start.
+                // Keep enrolled clients visible to read-only listings but
+                // make the snapshot ineligible for restart before the await.
                 let _lock = super::lock_link(self.saved.parent().ok_or_else(unavailable)?)
                     .map_err(|_| unavailable())?;
                 if !self.still_linked() {
                     return Err(unavailable());
                 }
-                super::remove(&self.saved).map_err(|_| unavailable())?;
+                self.persist(&held).map_err(|_| unavailable())?;
             }
             (pending, permit)
         };
+        let mut exchange = Exchange {
+            access: self,
+            permit: Some(permit),
+        };
         let result = self.provider.finish(pending, code).await;
+        let permit = exchange.permit.take();
         let mut flows = lock(&self.flows);
         let at = now();
         let flow = flows
-            .remove(&key)
+            .get(&key)
+            .is_some_and(|flow| flow.state == digest(&state))
+            .then(|| flows.remove(&key))
+            .flatten()
             .filter(|flow| flow.expires > at && flow.previous == previous);
         let Ok(identity) = result else {
             self.change_logins(|_| {
@@ -650,6 +752,8 @@ impl SignIn {
             binding: self.binding.clone(),
             subject: identity.subject,
             flow: Some(key),
+            issued: identity.issued,
+            pending_verification: false,
             expires: (at + SESSION_FOR).min(identity.expires),
             authenticated: identity.authenticated,
             staff_claim: latest.staff,
@@ -671,8 +775,9 @@ impl SignIn {
                 if old.binding != login.binding || old.subject != login.subject {
                     return true;
                 }
-                old.staff_claim &= login.staff_claim;
-                old.admin_claim &= login.admin_claim;
+                // Apply each withdrawal at its own evidence time even if a
+                // later regrant has already completed on a different browser.
+                old.withdraw(identity.issued, staff, admin);
                 grants
                     .as_ref()
                     .is_some_and(|policy| policy.role(old).is_some())
@@ -702,13 +807,13 @@ impl SignIn {
             return Ok(failed());
         };
         if denied {
-            return Ok(redirect("/app/?signin=denied", PENDING_COOKIE, "", 0));
+            return Ok(redirect("/app/?signin=denied"));
         }
         let ticket = ticket.filter(|_| issued).ok_or_else(unavailable)?;
-        let mut response = redirect(&flow.destination, LOGIN_COOKIE, &ticket, lifetime);
+        let mut response = redirect(&flow.destination);
         response.headers_mut().append(
             http::header::SET_COOKIE,
-            cookie_value(PENDING_COOKIE, "", 0),
+            cookie_value(LOGIN_COOKIE, &ticket, lifetime),
         );
         Ok(response)
     }
@@ -790,11 +895,16 @@ impl SignIn {
             })?;
         }
         let mut response = empty_response(StatusCode::NO_CONTENT);
-        for name in [LOGIN_COOKIE, PENDING_COOKIE] {
-            response
-                .headers_mut()
-                .append(http::header::SET_COOKIE, cookie_value(name, "", 0));
-        }
+        response
+            .headers_mut()
+            .append(http::header::SET_COOKIE, cookie_value(LOGIN_COOKIE, "", 0));
+        // The app offers the next sign-in without a page reload. Rotate the
+        // browser generation now, after all its previous authority is gone.
+        let next = mint("oidc").map_err(|_| unavailable())?;
+        response.headers_mut().append(
+            http::header::SET_COOKIE,
+            cookie_value(PENDING_COOKIE, &next, SESSION_FOR),
+        );
         Ok(response)
     }
 
@@ -846,6 +956,17 @@ impl SignIn {
         ))
     }
 
+    fn persist(&self, logins: &BTreeMap<String, Login>) -> Result<(), String> {
+        if self.exchanges.available_permits() == EXCHANGES {
+            return write(&self.saved, logins);
+        }
+        let mut projection = logins.clone();
+        for login in projection.values_mut() {
+            login.pending_verification = true;
+        }
+        write(&self.saved, &projection)
+    }
+
     fn change_logins<T>(
         &self,
         change: impl FnOnce(&mut BTreeMap<String, Login>) -> Result<T, Response>,
@@ -863,10 +984,7 @@ impl SignIn {
             held.clear();
             return Err(unavailable());
         }
-        // The last outstanding provider exchange publishes the reconciled
-        // snapshot. During an exchange every other change remains live only.
-        if self.exchanges.available_permits() == EXCHANGES && write(&self.saved, &current).is_err()
-        {
+        if self.persist(&current).is_err() {
             // A failed revocation must not leave its predecessor usable.
             // Invalidate all live tickets until a fresh sign-in is persisted.
             held.clear();
@@ -963,6 +1081,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .filter(|(key, _)| *key == name);
     let (_, value) = values.next()?;
     (values.next().is_none()
+        && !value.is_empty()
         && value.len() <= 64
         && value
             .bytes()
@@ -976,7 +1095,7 @@ fn cookie_value(name: &str, value: &str, age: i64) -> http::HeaderValue {
         .unwrap_or_else(|_| http::HeaderValue::from_static(""))
 }
 
-fn redirect(location: &str, name: &str, value: &str, age: i64) -> Response {
+fn redirect(location: &str) -> Response {
     let mut response = empty_response(StatusCode::SEE_OTHER);
     let headers = response.headers_mut();
     headers.insert(
@@ -985,7 +1104,6 @@ fn redirect(location: &str, name: &str, value: &str, age: i64) -> Response {
             .parse()
             .unwrap_or_else(|_| http::HeaderValue::from_static("/app/")),
     );
-    headers.insert(http::header::SET_COOKIE, cookie_value(name, value, age));
     response
 }
 
@@ -1055,6 +1173,8 @@ mod tests {
                 digest(&id),
                 Login {
                     flow: None,
+                    issued: 0,
+                    pending_verification: false,
                     binding: sign_in.binding.clone(),
                     subject: subject.to_owned(),
                     expires: now() + 60,
@@ -1136,6 +1256,32 @@ mod tests {
         assert!(!claims.admin);
         assert!(claims.observe(12, 12, true, true));
         assert!(claims.admin);
+    }
+
+    #[test]
+    fn delayed_withdrawal_retires_only_preexisting_evidence() {
+        let mut old = Login {
+            binding: String::new(),
+            subject: "staff".into(),
+            flow: None,
+            issued: 10,
+            expires: 100,
+            authenticated: None,
+            staff_claim: true,
+            admin_claim: true,
+            client: None,
+            pending_verification: false,
+        };
+        let mut new = Login {
+            issued: 30,
+            ..old.clone()
+        };
+        for login in [&mut old, &mut new] {
+            login.withdraw(20, false, false);
+            login.withdraw(30, true, true);
+        }
+        assert!(!old.admin_claim && !old.staff_claim);
+        assert!(new.admin_claim && new.staff_claim);
     }
 
     #[test]
@@ -1250,6 +1396,8 @@ mod tests {
                     prior.clone(),
                     Login {
                         flow: None,
+                        issued: 0,
+                        pending_verification: false,
                         binding: sign_in.binding.clone(),
                         subject: if upgrade { "admin" } else { subject }.to_owned(),
                         expires: issued + 600,
@@ -1288,13 +1436,98 @@ mod tests {
                     .body(body.to_string().into_bytes())
                     .map_err(std::io::Error::other)
             });
+            if case == "ordinary downgrade" {
+                // Hold an actual verified exchange at the provider boundary.
+                // Dropping it must restore restart eligibility. Signing out
+                // during the next exchange must prevent late admission.
+                let original = Arc::clone(&sign_in.provider.send);
+                let resume = Arc::new(tokio::sync::Notify::new());
+                let gate = Arc::clone(&resume);
+                let inner = Arc::clone(&original);
+                sign_in.provider.send = Arc::new(move |request| {
+                    let wait = Arc::clone(&gate);
+                    let token = request.uri().path() == "/token";
+                    let send = Arc::clone(&inner);
+                    Box::pin(async move {
+                        if token {
+                            wait.notified().await;
+                        }
+                        send(request).await
+                    })
+                });
+                for cancel in [true, false] {
+                    let browser = "held".to_owned();
+                    let start = sign_in
+                        .start("/app/".into(), None, None, Some(browser.clone()))
+                        .await
+                        .map_err(|_| "start")?;
+                    let url: Uri = start.headers()[http::header::LOCATION].to_str()?.parse()?;
+                    *lock(&nonce) = query(&url, "nonce").ok_or("nonce")?;
+                    let mut response = Box::pin(sign_in.callback(
+                        query(&url, "state"),
+                        Some("held-code".into()),
+                        None,
+                        Some(browser.clone()),
+                        None,
+                    ));
+                    assert!(
+                        response
+                            .as_mut()
+                            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                            .is_pending()
+                    );
+                    let snapshot = || {
+                        read::<BTreeMap<String, Login>>(&sign_in.saved)
+                            .ok()
+                            .flatten()
+                            .and_then(|mut saved| saved.remove(&prior))
+                            .ok_or("prior disappeared")
+                    };
+                    assert!(snapshot()?.pending_verification);
+                    assert!(snapshot()?.client.is_some());
+                    assert_eq!(sign_in.active_clients().len(), 1);
+                    if cancel {
+                        drop(response);
+                    } else {
+                        let latest = sign_in
+                            .start("/app/".into(), None, None, Some(browser.clone()))
+                            .await
+                            .map_err(|_| "replace")?;
+                        let url: Uri =
+                            latest.headers()[http::header::LOCATION].to_str()?.parse()?;
+                        let mut headers = HeaderMap::new();
+                        headers.insert(
+                            http::header::COOKIE,
+                            format!("{PENDING_COOKIE}={browser}").parse()?,
+                        );
+                        sign_in.logout(&headers).map_err(|_| "logout")?;
+                        resume.notify_one();
+                        let late = response.await.map_err(|_| "late callback")?;
+                        assert!(response_cookie(&late, LOGIN_COOKIE).is_none());
+                        let other = sign_in
+                            .callback(
+                                query(&url, "state"),
+                                Some("stale".into()),
+                                None,
+                                Some(browser),
+                                None,
+                            )
+                            .await
+                            .map_err(|_| "second callback")?;
+                        assert!(response_cookie(&other, LOGIN_COOKIE).is_none());
+                        assert_eq!(lock(&sign_in.logins).len(), 1);
+                    }
+                    assert!(!snapshot()?.pending_verification);
+                }
+                sign_in.provider.send = original;
+            }
             let back = if upgrade { ADMIN } else { "/app/#talk" };
             let start = sign_in
                 .start(
                     back.to_owned(),
                     upgrade.then(|| prior.clone()),
                     upgrade.then(|| prior.clone()),
-                    None,
+                    Some("browser".to_owned()),
                 )
                 .await
                 .map_err(|_| "start refused")?;
@@ -1312,7 +1545,7 @@ mod tests {
                     query(&authorization, "state"),
                     Some("test-code".to_owned()),
                     None,
-                    response_cookie(&start, PENDING_COOKIE),
+                    Some("browser".to_owned()),
                     previous,
                 )
                 .await
@@ -1388,8 +1621,27 @@ mod tests {
             });
             Ok(http::Response::new(body.to_string().into_bytes()))
         });
+        assert!(
+            sign_in
+                .start("/app/".to_owned(), None, None, None)
+                .await
+                .is_err()
+        );
+        let mode = sign_in
+            .answer(
+                Method::GET,
+                LOGIN.parse()?,
+                HeaderMap::new(),
+                bytes::Bytes::new(),
+                "test-home",
+                None,
+            )
+            .await
+            .map_err(|_| "mode")?;
+        let binding = response_cookie(&mode, PENDING_COOKIE).ok_or("missing browser cookie")?;
+        let browser = binding.as_str();
         let Ok(start) = sign_in
-            .start("/app/#talk".to_owned(), None, None, None)
+            .start("/app/#talk".to_owned(), None, None, Some(binding.clone()))
             .await
         else {
             return Err("the fixture should start sign-in".into());
@@ -1399,23 +1651,29 @@ mod tests {
             .query_pairs()
             .find(|(key, _)| key == "state")
             .ok_or("missing state")?;
-        let browser = start.headers()[http::header::SET_COOKIE]
-            .to_str()?
-            .strip_prefix(&format!("{PENDING_COOKIE}="))
-            .and_then(|value| value.split_once(';'))
-            .map(|(ticket, _)| ticket)
-            .ok_or("missing browser binding")?;
+        assert!(!start.headers().contains_key(http::header::SET_COOKIE));
+        let id = "second".to_owned();
         let second = sign_in
-            .start("/app/".to_owned(), None, None, None)
+            .start("/app/".to_owned(), None, None, Some(id.clone()))
             .await
             .map_err(|_| "second start")?;
-        let id = response_cookie(&second, PENDING_COOKIE).ok_or("missing cookie")?;
-        let replacement = sign_in
+        let prior: Uri = second.headers()[http::header::LOCATION].to_str()?.parse()?;
+        sign_in
             .start("/app/".to_owned(), None, None, Some(id.clone()))
             .await
             .map_err(|_| "replacing pending exchange")?;
-        assert!(!lock(&sign_in.flows).contains_key(&digest(&id)));
-        let id = response_cookie(&replacement, PENDING_COOKIE).ok_or("missing replacement")?;
+        let current = lock(&sign_in.flows)[&digest(&id)].state.clone();
+        sign_in
+            .callback(
+                query(&prior, "state"),
+                Some("old".to_owned()),
+                None,
+                Some(id.clone()),
+                None,
+            )
+            .await
+            .map_err(|_| "stale callback")?;
+        assert_eq!(lock(&sign_in.flows)[&digest(&id)].state, current);
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::COOKIE,
@@ -1430,6 +1688,8 @@ mod tests {
                 .count(),
             2
         );
+        let next = response_cookie(&logout, PENDING_COOKIE).ok_or("missing new browser binding")?;
+        assert_ne!(next, id);
         assert!(!lock(&sign_in.flows).contains_key(&digest(&id)));
         let busy = sign_in
             .exchanges

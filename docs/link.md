@@ -302,14 +302,16 @@ key. The issuer's access token stays out of the app and is discarded after the
 code exchange. runx reuses the active session on reload up to eight hours or
 the ID token's expiry, whichever is sooner. A restart preserves unexpired
 sessions for the same home and issuer configuration. During a provider exchange,
-the home retires the previous disk snapshot until all outstanding claims have
-been reconciled. A restart in that interval requires a fresh sign-in.
-Renewing with the same
-issuer identity and browser key preserves its enrollment. Signing out revokes
-the runx session and cancels pending sign-in in that browser. When a verified
+the home keeps enrolled clients visible in Settings. Restarting before all
+outstanding claims have been reconciled requires a fresh sign-in.
+Renewing with the same issuer identity and browser key preserves its enrollment.
+The app checks `GET /link/sign-in` to establish its browser cookie before
+opening the provider. A second start replaces the first one in that browser.
+Signing out revokes the runx session, rotates the browser cookie and cancels
+pending sign-in in that browser. When a verified
 renewal loses a staff or administrator claim, earlier sessions for that person
-lose that claim too. New claims apply only to the renewed session. Each person has a distinct issuer-bound identity on their control
-session. The selected workspace determines which conversation the app shows.
+lose that claim too. New claims apply only to the renewed session. Each person
+has a distinct issuer-bound identity on their control session. The selected workspace determines which conversation the app shows.
 
 When sign-in is required, the served browser entry point admits only signed-in
 clients. A home with no sign-in configuration offers its usual pairing flow.

@@ -109,6 +109,8 @@ fn dir(workspace: &WorkspaceEnv) -> PathBuf {
 struct Serving {
     #[serde(default)]
     link_policy: Option<String>,
+    #[serde(default)]
+    link_policy_error: Option<String>,
     pid: u32,
     port: u16,
     started_at: String,
@@ -319,6 +321,40 @@ fn write_list(dir: &Path, served: &[WorkspaceLocation]) -> Result<(), String> {
 /// Serve `workspace`, in place of `from` when it moved from there: whether
 /// `from` was served, which, when it wasn't, leaves the list as it was.
 fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, String> {
+    let Some(registration) = prepare_registration(workspace, from)? else {
+        return Ok(false);
+    };
+    registration.publish()?;
+    ring(workspace);
+    Ok(from.is_some())
+}
+
+struct Registration {
+    _lock: std::fs::File,
+    dir: PathBuf,
+    change: Option<Vec<WorkspaceLocation>>,
+}
+
+impl Registration {
+    fn publish(self) -> Result<(), String> {
+        if let Some(served) = self.change {
+            write_list(&self.dir, &served)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn stage_link(
+    workspace: &WorkspaceEnv,
+) -> Result<impl FnOnce() -> Result<(), String> + use<>, String> {
+    let registration = prepare_registration(workspace, None)?;
+    Ok(move || registration.map_or(Ok(()), Registration::publish))
+}
+
+fn prepare_registration(
+    workspace: &WorkspaceEnv,
+    from: Option<&Path>,
+) -> Result<Option<Registration>, String> {
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
     let location = served_location(workspace)?;
@@ -328,7 +364,7 @@ fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, Strin
         let before = served.len();
         served.retain(|held| held.workspace != from);
         if served.len() == before {
-            return Ok(false);
+            return Ok(None);
         }
     }
     // A project is one workspace's state: another workspace pinned to it
@@ -356,18 +392,22 @@ fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, Strin
             paths.workspace().display()
         )
     })? {
-        return Ok(false);
+        return Ok(None);
     }
-    if from.is_some() || !served.contains(&location) {
+    let change = if from.is_some() || !served.contains(&location) {
         // A workspace is served once, as it's set up now: its project or
         // receipts named anew replace what it was served with.
         served.retain(|held| held.workspace != location.workspace);
         served.push(location);
-        write_list(&dir, &served)?;
-    }
-    drop(lock);
-    ring(workspace);
-    Ok(from.is_some())
+        Some(served)
+    } else {
+        None
+    };
+    Ok(Some(Registration {
+        _lock: lock,
+        dir,
+        change,
+    }))
 }
 
 /// Tell the always-on runx something changed, when it's on.
@@ -633,7 +673,7 @@ pub(crate) fn prepare_link(
         {
             return Err(why.to_owned());
         }
-        serve_workspace(workspace)
+        Ok(())
     })
 }
 

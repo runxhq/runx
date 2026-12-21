@@ -2056,6 +2056,7 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         &workspace,
         Some(&runx_runtime::link::Through::Serve(address.clone())),
         || Ok(()),
+        || Ok(|| Ok(())),
     )?;
     let link: Value = serde_json::from_slice(&fs::read(home.join("link.json"))?)?;
     let binding =

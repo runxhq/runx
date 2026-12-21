@@ -322,8 +322,11 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         let (told, moved, ringer) = (port.teller(), Arc::clone(&stores_moved), Arc::clone(&bell));
         watch.hear(move |heard| heard_from_os(heard, &told, &moved, &ringer));
     }
+    let policy = runx_runtime::link::BrowserPolicy::load(workspace);
+    let fingerprint = policy.fingerprint();
     let serving = Serving {
-        link_policy: runx_runtime::link::link_policy(workspace).ok(),
+        link_policy_error: fingerprint.as_ref().err().cloned(),
+        link_policy: fingerprint.ok(),
         pid: std::process::id(),
         port: port_number,
         started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -349,6 +352,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             Arc::new(move || crate::person::actor(&home)),
             Arc::new(|line: &str| log(line)),
             APP,
+            policy,
         )
     };
     // runx weighs the skills it bundles once a process; doing it now spares
@@ -508,7 +512,10 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             );
         }
         if upgrading && !active(&bell) {
-            let _ = std::fs::remove_file(dir.join("state.json"));
+            {
+                let _transition = runx_runtime::link::lock_link(workspace.paths().home())?;
+                std::fs::remove_file(dir.join("state.json")).map_err(|e| e.to_string())?;
+            }
             log("a new runx binary is in place: starting it");
             // The model runx serves stops, and the new runx starts it.
             if let Some(model) = model.take() {
@@ -751,7 +758,10 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         model.stop();
     }
     drop(watch);
-    let _ = std::fs::remove_file(dir.join("state.json"));
+    {
+        let _transition = runx_runtime::link::lock_link(workspace.paths().home())?;
+        std::fs::remove_file(dir.join("state.json")).map_err(|e| e.to_string())?;
+    }
     log("off");
     Ok(String::new())
 }

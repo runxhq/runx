@@ -76,8 +76,10 @@ pub fn run_native_link(plan: LinkPlan, workspace: &WorkspaceEnv) -> ExitCode {
 /// asked, or registering this home with the relay the first time, and say
 /// how its links stand.
 fn link(workspace: &WorkspaceEnv, through: Option<&Through>) -> Result<String, String> {
-    let publish = crate::always_on::prepare_link(workspace)?;
-    let issued = runx_runtime::link::issue_code(workspace, through, publish)?;
+    let verify = crate::always_on::prepare_link(workspace)?;
+    let issued = runx_runtime::link::issue_code(workspace, through, verify, || {
+        crate::always_on::stage_link(workspace)
+    })?;
     crate::always_on::ring(workspace);
     let untold = issued.untold.map_or_else(String::new, |why| {
         format!(

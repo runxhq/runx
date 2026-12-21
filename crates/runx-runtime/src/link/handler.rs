@@ -143,7 +143,7 @@ impl Handler {
     /// session's server says what it sends through the channel `route` reads.
     pub(super) fn new(linked: Linked, link: &Link, app: App, notifier: Arc<Notifier>) -> Arc<Self> {
         let (sends, said) = mpsc::channel(SENDING);
-        let sign_in = SignIn::open(&linked.home, link).and_then(|sign_in| {
+        let sign_in = linked.policy.serve(&linked.home, link).and_then(|sign_in| {
             if sign_in.is_some() && !matches!(link.carried, super::Carried::Served { .. }) {
                 return Err("Browser sign-in requires a served runx home.".to_owned());
             }
@@ -697,7 +697,18 @@ impl Handler {
         answered: Result<Option<String>, Response<Body>>,
         ticket: Option<&str>,
     ) -> Response<Body> {
-        if !self.current() {
+        // Only the live enrollment for this exact session may receive a
+        // reply. Recheck after waiting for the session map and seal under it.
+        let mut open = self.open();
+        let Some(held) = open.get_mut(session) else {
+            return if ticket.is_some() {
+                sign_in::required()
+            } else {
+                session_closed()
+            };
+        };
+        if !self.admitted(ticket, &held.client.id) {
+            drop(open);
             self.close(session);
             return if ticket.is_some() {
                 sign_in::required()
@@ -705,35 +716,10 @@ impl Handler {
                 session_closed()
             };
         }
-        // A grant may have been withdrawn while a tool or notification was
-        // running. Never deliver that reply or try the command a second time.
-        if let Some(ticket) = ticket {
-            let eligible = self
-                .sign_in
-                .as_ref()
-                .ok()
-                .and_then(Option::as_ref)
-                .and_then(|access| access.current_client(ticket));
-            if eligible.is_none() {
-                self.close(session);
-                return sign_in::required();
-            }
-            let Some(client) = self.open().get(session).map(|open| open.client.id.clone()) else {
-                return session_closed();
-            };
-            if !eligible.is_some_and(|person| person.id == client) {
-                self.close(session);
-                return sign_in::required();
-            }
-        }
         let text = match answered {
             Ok(Some(text)) => text,
             Ok(None) => return with_session(empty_response(StatusCode::ACCEPTED), session),
             Err(refused) => return refused,
-        };
-        let mut open = self.open();
-        let Some(held) = open.get_mut(session) else {
-            return session_closed();
         };
         let (seq, sealed) = held.seal(&seal::answer_words(session), text.as_bytes());
         drop(open);

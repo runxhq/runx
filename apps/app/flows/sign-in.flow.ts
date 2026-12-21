@@ -11,6 +11,21 @@ test("a hosted home offers its configured provider and preserves the Talk destin
   await expect(page.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
 });
 
+test("the app checks the home before offering a sign-in start", async ({ page }) => {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/link/sign-in", async (route) => {
+    await ready;
+    await route.fulfill({ json: { label: "Work account", home: "home", role: null, client: null } });
+  });
+  const checking = page.waitForRequest("**/link/sign-in");
+  await page.goto("./#talk", { waitUntil: "domcontentloaded" });
+  await checking;
+  await expect(page.locator('a[href^="/link/sign-in/start"]')).toHaveCount(0);
+  release();
+  await expect(page.getByRole("link", { name: "Continue with Work account" })).toBeVisible();
+});
+
 test("a signed-in browser enrolls once across two tabs and reopens Talk", async ({ context, page }) => {
   let client: string | null = null;
   const enrollments: string[] = [];
