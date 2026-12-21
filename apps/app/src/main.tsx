@@ -211,7 +211,9 @@ if (fixture != null) {
       const failed = params.get("signin");
       if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this runx home.");
       else if (failed) drawSignIn(mode, "runx couldn't verify that sign-in. Try again.");
-      else if (mode.role && !params.has("link")) {
+      else if (typeof BroadcastChannel === "undefined") {
+        drawSignIn(undefined, "This home needs a browser that can sign out all tabs together. Enable BroadcastChannel to continue.");
+      } else if (mode.role && !params.has("link")) {
         const { link: made, mode: enrolled } = await enrollBrowser(mode, linked);
         if (linked?.signedIn && (linked.client !== made.client || linked.home !== made.home)) {
           forgetDrafts(`link:${linked.home}:${linked.client}`);

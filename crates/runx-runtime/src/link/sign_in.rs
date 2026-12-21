@@ -251,6 +251,9 @@ struct Flow {
     expires: i64,
     destination: String,
     pending: Option<Pending>,
+    // The owner in the login map may differ from the presented cookie
+    // after a lost callback. Both must stay stable during authorization.
+    owner: Option<String>,
     previous: Option<String>,
     step_up: Option<String>,
 }
@@ -259,6 +262,7 @@ struct Flow {
 #[serde(deny_unknown_fields)]
 struct Logout {
     client: String,
+    challenge: String,
     proof: String,
 }
 
@@ -618,12 +622,9 @@ impl SignIn {
                     // app to establish it before starting authorization.
                     return Ok(redirect(&back));
                 };
-                if cookie(&headers, LOGIN_COOKIE).is_some()
-                    && self.ticket(&headers).is_none()
-                    && !self.retire_browser(&headers, None)?
-                {
-                    return Ok(redirect(&back));
-                }
+                // A lost renewal can leave an invalid login cookie beside
+                // a live binding. A deliberate sign-in may recover it. The
+                // existing owner remains in force until verified completion.
                 self.start(back, None, self.ticket(&headers), Some(browser))
                     .await
             }
@@ -688,6 +689,10 @@ impl SignIn {
         {
             let mut flows = lock(&self.flows);
             let started = now();
+            let owner = lock(&self.logins)
+                .iter()
+                .find(|(_, login)| login.flow.as_ref() == Some(&key) && login.expires > started)
+                .map(|(id, _)| id.clone());
             // Replace pending authority for this browser, including an exchange
             // which already left for the provider and has not returned yet.
             flows.retain(|other, flow| {
@@ -708,6 +713,7 @@ impl SignIn {
                     expires: started + FLOW_FOR,
                     destination,
                     pending: None,
+                    owner,
                     previous,
                     step_up,
                 },
@@ -860,6 +866,13 @@ impl SignIn {
         let lifetime = login.expires - at;
         let issued = self.change_logins(|logins| {
             drop(permit);
+            let owner = logins
+                .iter()
+                .find(|(_, old)| old.flow == login.flow)
+                .map(|(id, _)| id);
+            valid &= flow
+                .as_ref()
+                .is_some_and(|flow| flow.owner.as_ref() == owner);
             // A withdrawal is authoritative even if local policy is unreadable,
             // the browser signed out or the requested step-up cannot complete.
             logins.retain(|_, old| {
@@ -1034,13 +1047,29 @@ impl SignIn {
                             .map(|client| (id, client))
                     });
                     if let Some((id, client)) = owner {
-                        let words = format!("runx.browser.logout\n{}", digest(id));
-                        if !seal::signed_by(&client.key, words.as_bytes(), &logout.proof)
+                        let words = format!("runx.browser.logout\n{}", logout.challenge);
+                        if logout.challenge.len() > 100
+                            || !seal::signed_by(&client.key, words.as_bytes(), &logout.proof)
                             || ticket.as_ref().is_some_and(|current| {
                                 current != id && logins.contains_key(current)
                             })
+                            || logins.iter().any(|(other, held)| {
+                                other != id && pending.is_some() && held.flow == pending
+                            })
                         {
                             return Err(required());
+                        }
+                        let current = digest(id);
+                        if logout.challenge != current {
+                            // The key owner proved possession with an older
+                            // challenge. Reveal only what it must sign now,
+                            // without granting a session or consuming a login.
+                            return Err(json_response(
+                                StatusCode::CONFLICT,
+                                &json!({
+                                    "code":"link_logout_renewed","challenge":current
+                                }),
+                            ));
                         }
                         ticket = Some(id.clone());
                     } else if ticket.as_ref().is_some_and(|id| logins.contains_key(id))
@@ -1411,12 +1440,24 @@ mod tests {
         let client = access.current_client(&ticket)?.ok_or("client")?.id;
         let mut logout = Logout {
             client,
+            challenge: digest("before-renewal"),
             proof: "invalid".to_owned(),
         };
         assert!(access.logout(&HeaderMap::new(), Some(&logout)).is_err());
         assert!(access.admits_push(&logout.client));
+        std::fs::remove_file(&access.grants)?;
         logout.proof = seal::encode(
-            &key.sign(format!("runx.browser.logout\n{}", digest(&ticket)).as_bytes())?,
+            &key.sign(format!("runx.browser.logout\n{}", logout.challenge).as_bytes())?,
+        );
+        let renewed = access
+            .logout(&HeaderMap::new(), Some(&logout))
+            .err()
+            .ok_or("stale logout")?;
+        assert_eq!(renewed.status(), StatusCode::CONFLICT);
+        assert!(lock(&access.logins).contains_key(&ticket));
+        logout.challenge = digest(&ticket);
+        logout.proof = seal::encode(
+            &key.sign(format!("runx.browser.logout\n{}", logout.challenge).as_bytes())?,
         );
         assert!(access.logout(&HeaderMap::new(), Some(&logout)).is_ok());
         assert!(!access.admits_push(&logout.client));
@@ -1517,7 +1558,17 @@ mod tests {
     async fn rotating_an_expired_binding_retires_its_enrollment()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let access = sign_in_fixture(root.path())?;
+        let mut access = sign_in_fixture(root.path())?;
+        access.provider.send = provider::tests::fixture_transport(|_| {
+            let body = json!({
+                "issuer": "https://identity.example.test/",
+                "authorization_endpoint": "https://identity.example.test/authorize",
+                "token_endpoint": "https://identity.example.test/token",
+                "jwks_uri": "https://identity.example.test/keys",
+                "id_token_signing_alg_values_supported": ["RS256"],
+            });
+            Ok(http::Response::new(body.to_string().into_bytes()))
+        });
         let browser = format!("oidc_first_{}", now() + 60);
         let ticket = digest("old");
         let login = Login {
@@ -1566,6 +1617,17 @@ mod tests {
                 .await
                 .map_err(|_| "stale probe")?;
             assert!(stale.headers().get(http::header::SET_COOKIE).is_none());
+            if path != LOGIN {
+                assert!(
+                    stale.headers()[http::header::LOCATION]
+                        .to_str()?
+                        .starts_with("https://identity.example.test/authorize?")
+                );
+                assert_eq!(
+                    lock(&access.flows)[&digest(&browser)].owner.as_ref(),
+                    Some(&ticket)
+                );
+            }
             assert!(lock(&access.logins).contains_key(&ticket));
             assert!(
                 read::<BTreeMap<String, Login>>(&access.saved)?

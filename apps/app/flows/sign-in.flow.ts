@@ -83,13 +83,14 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
 
   let logout = 0;
   await page.route("**/link/sign-in/logout", async (route) => {
-    const { proof } = route.request().postDataJSON();
+    const { proof, challenge: signed } = route.request().postDataJSON();
     const valid = await page.evaluate(async ({ key, proof, challenge }) => {
       const bytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
       const publicKey = await crypto.subtle.importKey("spki", bytes(key), { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
       return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, bytes(proof), new TextEncoder().encode(`runx.browser.logout\n${challenge}`));
-    }, { key: enrollments[0], proof, challenge });
+    }, { key: enrollments[0], proof, challenge: signed });
     expect(valid).toBe(true);
+    if (signed !== challenge) return route.fulfill({ status: 409, json: { code: "link_logout_renewed", challenge } });
     return route.fulfill({ status: logout++ ? 204 : 200 });
   });
   await page.getByRole("navigation").getByRole("link", { name: "Settings", exact: true }).click();
@@ -104,6 +105,8 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
   const renewed = await context.newPage();
   await renewed.goto("./#talk");
   await expect(renewed.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  // No access check or login cookie can supply the new challenge.
+  await context.route("**/link/sign-in", (route) => route.fulfill({ status: 503 }));
   await page.getByRole("button", { name: "Retry sign-out" }).click();
   for (const tab of [between, renewed]) {
     await expect(tab.getByRole("heading", { name: "Sign in to runx" })).toBeVisible();
@@ -152,4 +155,14 @@ for (const [status, code] of [
     await expect(page.getByRole("region", { name: "Talk to runx" })).toBeVisible();
     expect(await page.evaluate((key) => localStorage.getItem(key), draft)).toBe("unfinished");
   }
+});
+
+test("a managed home withholds private views without cross-tab retirement", async ({ context, page }) => {
+  await context.addInitScript(() => Object.defineProperty(window, "BroadcastChannel", { value: undefined }));
+  await context.route("**/link/sign-in", (route) => route.fulfill({ json: {
+    label: "Work", home: "private", role: "staff", challenge: "test", client: null,
+  } }));
+  await page.goto("./#talk");
+  await expect(page.getByRole("alert")).toContainText("all tabs");
+  await expect(page.getByRole("region", { name: "Talk to runx" })).toHaveCount(0);
 });

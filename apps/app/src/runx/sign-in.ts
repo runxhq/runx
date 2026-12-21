@@ -66,22 +66,29 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<{ link: 
 
 export async function signOut(link: Link, mode: SignIn) {
   const logout = async () => {
-    // The current browser may have renewed in another tab. Read inside
-    // the existing identity lock, also on retries. If the cookies expired,
-    // the original login challenge still proves this enrollment.
-    const current = await readMode();
-    if (!current || !("role" in current) || current.home !== link.home || (current.role && current.client !== link.client)) {
-      throw new Error("This browser has changed accounts.");
-    }
-    const challenge = current.role ? current.challenge : mode.challenge;
+    // Retirement must work even if cookies or policy reads are unavailable.
+    // Prove this key first. Only the current enrollment can issue a renewed
+    // challenge, and no challenge here grants access to the home.
+    const request = async (challenge: string) => {
+      const words = new TextEncoder().encode(`runx.browser.logout\n${challenge}`);
+      const proof = base64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, words));
+      return fetch(`${SIGN_IN}/logout`, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client: link.client, challenge, proof }),
+      });
+    };
+    let challenge = mode.challenge;
     if (!challenge) throw new Error("Missing browser enrollment.");
-    const words = new TextEncoder().encode(`runx.browser.logout\n${challenge}`);
-    const proof = base64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, words));
-    const response = await fetch(`${SIGN_IN}/logout`, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client: link.client, proof }),
-    });
+    let response = await request(challenge);
+    if (response.status === 409) {
+      const current = await response.json();
+      if (current.code !== "link_logout_renewed" || typeof current.challenge !== "string" || !current.challenge || current.challenge.length > 100) {
+        throw new Error("This browser has changed accounts.");
+      }
+      challenge = current.challenge as string;
+      response = await request(challenge);
+    }
     if (response.redirected || response.status !== 204) throw new Error("runx couldn't sign this browser out.");
     // A successful retry must also reach tabs opened after the first
     // attempt. The connection used by the initiating tab is already closed.

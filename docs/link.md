@@ -311,9 +311,12 @@ the browser key (ECDSA P-256, SHA-256). Send the base64url signature as
 `proof` with `key` and `previous` to `POST /link/sign-in/client`. A verified
 enrollment retires any earlier account using that browser key, including
 when the previous account’s cookies have been lost. To sign out, send
-`client` and `proof` to `POST /link/sign-in/logout`, signing the same login
-challenge with the distinct `runx.browser.logout` prefix. Keep the key until
-the server confirms retirement with a 204 response.
+`client`, `challenge` and `proof` to `POST /link/sign-in/logout`, signing the
+login challenge with the distinct `runx.browser.logout` prefix. If the key
+proves a prior login, a 409 with `link_logout_renewed` supplies the current
+challenge to sign once more. This exchange grants no access. Keep the key
+until the server confirms retirement with a 204 response. The managed app
+requires BroadcastChannel so sign-out also closes offline tabs.
 The app checks `GET /link/sign-in` to establish its browser cookie before
 opening the provider. A second start replaces the first one in that browser.
 Signing out revokes the runx session, rotates the browser cookie and cancels
