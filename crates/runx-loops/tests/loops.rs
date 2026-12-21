@@ -4583,14 +4583,21 @@ fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
 
 #[test]
 fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResult {
-    for (superseded, manual) in [(false, false), (true, false), (true, true)] {
+    for (superseded, manual, remove) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         write_counter(root, "none")?;
         let file = counter_loop("", "stop").replace("target: 3", "target: 0");
         write_loop(root, "acme", &file)?;
         let acme = LoopName::new("acme")?;
-        let now = runx_loops::now();
+        // Give the first host a time before the worker's wait. The
+        // second host observes it due, independent of local build speed.
+        let now = runx_loops::now() - Duration::minutes(5);
         // The skipped step declares an envelope. The producing step returns
         // plain criteria. Recovery must use its declaration from the package.
         let profile = root.join("skills/counter/run.yaml");
@@ -4621,6 +4628,38 @@ fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResul
         loops.start(&acme, &kam(), now)?;
         assert!(loops.check_now(&acme, &kam(), now)?.is_none());
         let check = loops.state_now(&acme)?.goal.checking.ok_or("no check")?;
+        if remove {
+            // The runtime sealed the check but the host hasn't settled it.
+            orchestrator()?.resume(&runx_runtime::orchestrator::ResumeRequest {
+                run_id: check.run.clone(),
+                answers: runx_runtime::orchestrator::Answers {
+                    document: runx_contracts::ResumeDocument {
+                        close: Some(runx_contracts::RunClose {
+                            outcome: runx_contracts::CloseOutcome::Declined,
+                        }),
+                        ..Default::default()
+                    },
+                    by: runx_contracts::Answerers {
+                        person: Some(kam()),
+                        agent: runx_contracts::Actor::agent_at_terminal(),
+                    },
+                },
+                receipt_dir: None,
+                env: env(root),
+                cwd: root.to_path_buf(),
+                drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+                package_digest: None,
+                closure_digest: None,
+            })?;
+            loops.remove(&acme, &kam(), runx_loops::now())?;
+            drop(loops);
+            let loops = open(root)?;
+            let state = loops.state_now(&acme)?;
+            assert!(state.removed && state.goal.checking.is_none());
+            assert!(!state.reservations.contains_key(&check.run));
+            assert!(state.goal.last.is_none());
+            continue;
+        }
         drop(loops);
 
         let loops = open(root)?;
@@ -4766,7 +4805,7 @@ fn time_spent_continuing_a_check_counts_towards_the_end() -> TestResult {
             "await ctx.wait({ until: ctx.now() });\n  const count = await seen(ctx, label);",
         ),
     )?;
-    let now = runx_loops::now();
+    let now = runx_loops::now() - Duration::minutes(5);
     let due = now + Duration::hours(1);
     let end = (due + Duration::milliseconds(1)).to_rfc3339();
     write_loop(

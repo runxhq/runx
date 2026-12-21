@@ -14,7 +14,7 @@ use runx_contracts::views::{
     TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun,
 };
 use runx_contracts::{RunCallOutcome, RunOutcome, RunState, WaitedRequest};
-use runx_runtime::run_record::{RunFilter, RunWaits, glance, list_runs, run_standing, run_view};
+use runx_runtime::run_record::{RunFilter, RunWaits, glance, list_runs, run_view};
 
 use crate::pass::stamp;
 use crate::records::Ending;
@@ -64,7 +64,7 @@ pub fn today_part(
         let loop_name = summary.name.clone();
         for wake in state.open_wakes() {
             runs_of.insert(wake.run.clone(), loop_name.to_string());
-            if loops.waiting(read, &wake.run)? == RunWaits::Driving {
+            if loops.visible_wait(read, &wake.run)? == Some(RunWaits::Driving) {
                 running += 1;
             }
         }
@@ -117,10 +117,10 @@ pub fn today_part(
                             .and_then(|goal| goal.next_check.clone()),
                     ),
                     Some(Failure::Admission(delay)) => {
-                        (stamp(delay.since), state.couldnts, summary.retry_at.clone())
+                        (stamp(delay.since), delay.attempts, summary.retry_at.clone())
                     }
-                    Some(Failure::Setup) if let Some(delay) = state.admission => {
-                        (stamp(delay.since), state.couldnts, summary.retry_at.clone())
+                    Some(Failure::Setup) if let Some(delay) = state.admission() => {
+                        (stamp(delay.since), delay.attempts, summary.retry_at.clone())
                     }
                     _ => (wake_since, wake_count, summary.retry_at.clone()),
                 }
@@ -392,7 +392,9 @@ fn decided(
         if given.is_empty() && closed.is_none() {
             continue;
         }
-        let standing = run_standing(read, &loops.env, &loops.cwd, run_id).map_err(runtime)?;
+        let Some(standing) = loops.recorded_standing(read, run_id)? else {
+            continue;
+        };
         let (loop_name, told) = of_loops.get(run_id).map_or((None, None), |(name, line)| {
             (Some((*name).clone()), line.cloned())
         });
@@ -562,7 +564,9 @@ fn waiting(
     let mut stranded = Vec::new();
     for entry in listing.runs {
         let run_id = entry.run_id.to_string();
-        let standing = run_standing(read, &loops.env, &loops.cwd, &run_id).map_err(runtime)?;
+        let Some(standing) = loops.recorded_standing(read, &run_id)? else {
+            continue;
+        };
         let judged = runx_runtime::run_record::run_judged(read, &standing).map_err(runtime)?;
         if let Some(older) = &judged.stranded {
             stranded.push(StrandedRun {

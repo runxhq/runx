@@ -198,7 +198,7 @@ pub enum RecordEvent {
     Resumed {
         by: Actor,
         at: String,
-        /// First inbox position when the decision concerns one overlapping range.
+        /// First inbox position when the decision concerns a failed batch.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         batch: Option<u64>,
     },

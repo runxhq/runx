@@ -41,8 +41,10 @@ pub struct Live {
     pub at: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WakeDelay {
+    pub why: String,
+    pub attempts: u32,
     pub since: DateTime<Utc>,
     pub through: Option<u64>,
     pub retry_at: DateTime<Utc>,
@@ -308,7 +310,7 @@ pub struct LoopState {
     pub retry_at: Option<DateTime<Utc>>,
     /// A claim can fail before the earlier wake settles. Its deadline
     /// belongs to admission, independent of that wake's retry ladder.
-    pub(crate) admission: Option<WakeDelay>,
+    admissions: BTreeMap<u64, WakeDelay>,
     pub(crate) outage: Option<Last>,
     /// Why the loop last couldn't run, and how many times in a row, until a
     /// run starts.
@@ -370,7 +372,28 @@ impl LoopState {
     }
 
     pub(crate) fn unassigned(&self) -> bool {
-        !self.invalid_file && self.admission.is_some_and(|delay| delay.through.is_none())
+        self.admissions.contains_key(&0)
+    }
+
+    /// While a claim is outstanding, only that exact gap owns its delay.
+    /// Before overlapping claims the cursor still precedes the live wake.
+    fn first_unclaimed(&self) -> u64 {
+        self.live
+            .as_ref()
+            .map_or(self.position, |wake| self.position.max(wake.through))
+            .saturating_add(1)
+    }
+
+    pub(crate) fn admission_for(&self, from: u64) -> Option<&WakeDelay> {
+        self.admissions.get(&from)
+    }
+
+    pub(crate) fn admission(&self) -> Option<&WakeDelay> {
+        let from = self
+            .decision()
+            .or_else(|| self.next_batch())
+            .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from);
+        self.admission_for(0).or_else(|| self.admission_for(from))
     }
 
     pub(crate) fn current_check(&self) -> Option<&Checking> {
@@ -403,7 +426,8 @@ impl LoopState {
 
     pub(crate) fn can_skip(&self) -> bool {
         matches!(self.status, Status::Paused { .. })
-            && (self.live.is_none() || self.decision().is_some())
+            && !self.unassigned()
+            && (self.decision().is_some() || (self.live.is_none() && self.retry_through.is_some()))
     }
 
     fn show_batch(&mut self) {
@@ -424,15 +448,22 @@ impl LoopState {
             .filter(|_| failures > 0)
             .map(|last| last.ending.clone());
         self.outage = last.filter(|_| outages > 0);
-        if self.admission.is_none() {
-            self.couldnt = self.outage.as_ref().and_then(|last| match &last.ending {
+    }
+
+    fn show_refusal(&mut self) {
+        if self.invalid_file {
+            return;
+        }
+        self.couldnts = self.admission().map_or(0, |delay| delay.attempts);
+        self.couldnt = self.admission().map(|delay| delay.why.clone()).or_else(|| {
+            self.outage.as_ref().and_then(|last| match &last.ending {
                 Ending::Unavailable { why, .. } => Some(
                     why.clone()
                         .unwrap_or_else(|| "its model couldn't be reached".to_owned()),
                 ),
                 _ => None,
-            });
-        }
+            })
+        });
     }
 
     pub(crate) fn decision(&self) -> Option<&FailedBatch> {
@@ -478,6 +509,7 @@ impl LoopState {
         {
             self.status = Status::Paused { why, asks: None };
         }
+        self.show_refusal();
         if self.failures == 0 && self.outages == 0 {
             self.troubled_since = None;
         }
@@ -502,6 +534,23 @@ impl LoopState {
         });
         let excess = self.notices.len().saturating_sub(NOTICES);
         self.notices.drain(..excess);
+    }
+
+    fn resume_after_decision(&mut self) {
+        self.status = self
+            .proposals
+            .values()
+            .find_map(|pending| {
+                if let Proposal::Done { why } = &pending.proposal {
+                    Some(Status::Paused {
+                        why: format!("its run says it's done: {why}"),
+                        asks: Some(pending.id.clone()),
+                    })
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(Status::Running);
     }
 
     /// Close each run's `done` still waiting on the person: the loop's start,
@@ -551,11 +600,7 @@ impl LoopState {
                 }
                 self.removed = false;
                 // A valid file clears the couldn't-run its invalid one left.
-                if self.invalid_file {
-                    self.invalid_file = false;
-                    self.couldnt = None;
-                    self.admission = None;
-                }
+                self.invalid_file = false;
                 let widens = self.widens(bytes);
                 self.revisions
                     .insert(digest.clone(), (bytes.clone(), widens));
@@ -604,9 +649,8 @@ impl LoopState {
                 self.outages = 0;
                 self.outage = None;
                 self.retry_at = None;
-                self.couldnt = None;
-                self.admission = None;
-                self.couldnts = 0;
+                self.failed = None;
+                self.admissions.clear();
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
             }
@@ -635,7 +679,7 @@ impl LoopState {
             }
             RecordEvent::Resumed {
                 batch: Some(from), ..
-            } => {
+            } if self.retry_through.is_none() => {
                 // A targeted retry, or a skip whose range was just removed.
                 // Keep other requests, including Done and refused admissions.
                 if let Some(batch) = self.batches.get_mut(from) {
@@ -644,33 +688,20 @@ impl LoopState {
                     batch.outages = 0;
                     batch.retry_at = None;
                 }
+                self.admissions.remove(from);
                 self.show_batch();
-                self.status = self
-                    .proposals
-                    .values()
-                    .find_map(|pending| {
-                        if let Proposal::Done { why } = &pending.proposal {
-                            Some(Status::Paused {
-                                why: format!("its run says it's done: {why}"),
-                                asks: Some(pending.id.clone()),
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(Status::Running);
+                self.resume_after_decision();
             }
-            RecordEvent::Resumed { batch: None, .. } => {
+            RecordEvent::Resumed { batch, .. } => {
                 self.status = Status::Running;
                 self.failures = 0;
                 self.outages = 0;
                 self.outage = None;
                 self.retry_at = None;
-                self.couldnt = None;
-                self.admission = None;
-                self.couldnts = 0;
+                self.failed = None;
+                self.admissions.remove(&batch.unwrap_or(0));
                 self.goal.missed_in_a_row = 0;
-                self.close_dones();
+                self.resume_after_decision();
             }
             RecordEvent::Paused { why, asks, run, .. } => {
                 if let Some(run) = run
@@ -714,9 +745,12 @@ impl LoopState {
                     revision: revision.clone(),
                     at: at.clone(),
                 });
-                self.couldnt = None;
-                self.admission = None;
-                self.couldnts = 0;
+                // A narrower batch limit can split an unclaimed range.
+                if let Some(delay) = self.admissions.remove(from)
+                    && delay.through.is_some_and(|end| end > *through)
+                {
+                    self.admissions.insert(through.saturating_add(1), delay);
+                }
                 self.retry_at = None;
                 self.reserve(run, day, *reserved_micro_usd);
             }
@@ -800,7 +834,7 @@ impl LoopState {
                     self.position = self.position.max(wake.through);
                     let prior = self.batches.remove(&wake.from);
                     if through.is_none() && !ending.moves() {
-                        let failures = if matches!(ending, Ending::Failed { .. }) {
+                        let failures = if !matches!(ending, Ending::Unavailable { .. }) {
                             prior.as_ref().map_or(1, |batch| batch.failures + 1)
                         } else {
                             0
@@ -815,6 +849,10 @@ impl LoopState {
                             FailedBatch {
                                 since: prior
                                     .as_ref()
+                                    .filter(|old| {
+                                        (old.failures > 0 && failures > 0)
+                                            || (old.outages > 0 && outages > 0)
+                                    })
                                     .map_or_else(|| at.clone(), |old| old.since.clone()),
                                 wake: wake.clone(),
                                 pause: None,
@@ -838,35 +876,43 @@ impl LoopState {
                     if let Some(through) = through {
                         self.position = self.position.max(*through);
                     }
-                    if !matches!(ending, Ending::Unavailable { .. }) {
+                    if matches!(ending, Ending::Unavailable { .. }) {
+                        if self.outages == 0 {
+                            self.troubled_since = None;
+                        }
+                        self.failures = 0;
+                        self.failed = None;
+                    } else {
+                        if self.outages > 0 {
+                            self.troubled_since = None;
+                        }
                         self.outage = None;
                         self.outages = 0;
                     }
                     if ending.moves() {
+                        self.failed = None;
                         self.failures = 0;
                         self.retry_at = None;
                         self.retry_through = None;
                     } else {
                         self.retry_through = through.is_none().then_some(live.through);
                         match ending {
-                            Ending::Failed { .. } => {
-                                self.failures += 1;
+                            Ending::Failed { .. }
+                            | Ending::FailedAfterChange { .. }
+                            | Ending::Refused { .. } => {
+                                self.failures = self.failures.saturating_add(1);
                                 self.failed = Some(ending.clone());
                                 self.troubled_since.get_or_insert_with(|| at.clone());
                                 self.retry_at = retry_at.as_deref().and_then(instant);
                             }
-                            Ending::Unavailable { why, .. } => {
-                                self.outages += 1;
+                            Ending::Unavailable { .. } => {
+                                self.outages = self.outages.saturating_add(1);
                                 self.outage = Some(Last {
                                     run: run.clone(),
                                     ending: ending.clone(),
                                     at: at.clone(),
                                 });
                                 self.troubled_since.get_or_insert_with(|| at.clone());
-                                self.couldnt =
-                                    Some(why.clone().unwrap_or_else(|| {
-                                        "its model couldn't be reached".to_owned()
-                                    }));
                                 self.retry_at = retry_at.as_deref().and_then(instant);
                             }
                             _ => {}
@@ -954,7 +1000,11 @@ impl LoopState {
                 if *accepted && let Some(writes) = writes {
                     self.unwritten.push(writes.clone());
                 }
+                let releases = !accepted && self.asks().is_some_and(|asked| asked.id == *id);
                 if let Some(pending) = self.proposals.remove(id) {
+                    if releases {
+                        self.resume_after_decision();
+                    }
                     self.answers.push(Answer {
                         id: id.clone(),
                         run: pending.run,
@@ -1002,7 +1052,7 @@ impl LoopState {
                     self.position = self.position.max(*through);
                     return;
                 }
-                self.admission = None;
+                self.admissions.remove(&self.position.saturating_add(1));
                 self.position = self.position.max(*through);
                 self.retry_through = None;
                 self.failures = 0;
@@ -1063,18 +1113,36 @@ impl LoopState {
                 file,
                 at,
             } => {
-                self.invalid_file = *file;
-                self.couldnt = Some(why.clone());
-                self.couldnts += 1;
-                self.admission = instant(retry_at).map(|retry_at| WakeDelay {
-                    since: self
-                        .admission
-                        .map(|delay| delay.since)
-                        .or_else(|| instant(at))
-                        .unwrap_or(retry_at),
-                    through: *through,
-                    retry_at,
+                if *file {
+                    self.invalid_file = true;
+                    self.couldnt = Some(why.clone());
+                    return;
+                }
+                let Some(retry_at) = instant(retry_at) else {
+                    return;
+                };
+                // Every retry of an overlapping gap ends at its recorded
+                // through. An unassigned historic refusal owns no range.
+                let from = through.map_or(0, |end| {
+                    self.batches
+                        .values()
+                        .find(|batch| batch.wake.through == end)
+                        .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from)
                 });
+                let prior = self.admission_for(from);
+                self.admissions.insert(
+                    from,
+                    WakeDelay {
+                        attempts: prior.map_or(1, |delay| delay.attempts.saturating_add(1)),
+                        since: prior
+                            .map(|delay| delay.since)
+                            .or_else(|| instant(at))
+                            .unwrap_or(retry_at),
+                        why: why.clone(),
+                        through: *through,
+                        retry_at,
+                    },
+                );
             }
             RecordEvent::Written { target, .. } => {
                 self.unwritten.retain(|writes| writes.target != *target);

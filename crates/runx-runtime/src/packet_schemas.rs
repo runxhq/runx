@@ -442,20 +442,33 @@ impl PacketSchemas {
         for entry in admitted {
             schemas.insert(entry.clone())?;
         }
-        for packet in package.packets.values() {
-            let path = package_root.join(&packet.path);
-            let source = package
-                .file_text(&packet.path)
-                .ok_or_else(|| PacketSchemasError::InvalidSource { path: path.clone() })?
-                .to_owned();
-            schemas.insert(PacketSchemaEntry {
-                path,
-                source,
-                schema: packet.schema.clone(),
-            })?;
+        for entry in Self::package_entries(package, package_root)? {
+            schemas.insert(entry)?;
         }
         schemas.resolve_all(package_root, packet_ids)?;
         Ok(schemas)
+    }
+
+    pub(crate) fn package_entries(
+        package: &ValidatedSkillPackage,
+        package_root: &Path,
+    ) -> Result<Vec<PacketSchemaEntry>, PacketSchemasError> {
+        package
+            .packets
+            .values()
+            .map(|packet| {
+                let path = package_root.join(&packet.path);
+                let source = package
+                    .file_text(&packet.path)
+                    .ok_or_else(|| PacketSchemasError::InvalidSource { path: path.clone() })?
+                    .to_owned();
+                Ok(PacketSchemaEntry {
+                    path,
+                    source,
+                    schema: packet.schema.clone(),
+                })
+            })
+            .collect()
     }
 
     fn resolve_all<'a>(

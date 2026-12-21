@@ -208,20 +208,17 @@ impl History {
     }
 }
 
-/// Who asked for the loop's next wake by retrying its failed batch, as its
-/// record says it in order: a retry is a `Resumed` alone, and the next
-/// `Woke` is the run it asked for. A skip's `Resumed` follows its `Skipped`
-/// and retries nothing.
+/// Only an explicit retry of this range names the actor of its next wake.
+/// A proposal answer, general resume and paired skip authorize no retry.
 #[derive(Clone, Debug, Default)]
 struct Retried {
-    by: Option<Actor>,
     batches: BTreeMap<u64, Actor>,
     skipped: bool,
 }
 
 impl Retried {
     fn take(&mut self, from: u64) -> Option<Actor> {
-        self.batches.remove(&from).or_else(|| self.by.take())
+        self.batches.remove(&from)
     }
 
     fn see(&mut self, event: &RecordEvent) {
@@ -239,12 +236,7 @@ impl Retried {
                 }
                 self.skipped = false;
             }
-            RecordEvent::Resumed {
-                by, batch: None, ..
-            } => {
-                self.by = (!self.skipped).then(|| by.clone());
-                self.skipped = false;
-            }
+            RecordEvent::Resumed { batch: None, .. } => self.skipped = false,
             _ => {}
         }
     }
@@ -610,15 +602,15 @@ mod tests {
         };
         let mut retried = Retried::default();
         retried.see(&resumed);
-        assert_eq!(retried.by.take(), Some(kam.clone()));
-        assert_eq!(retried.by.take(), None, "the wake after it isn't the retry");
+        assert_eq!(retried.take(1), None);
+        assert_eq!(retried.take(1), None, "the wake after it isn't the retry");
         retried.see(&RecordEvent::Skipped {
             through: 3,
             by: kam,
             at,
         });
         retried.see(&resumed);
-        assert_eq!(retried.by, None);
+        assert_eq!(retried.take(1), None);
         let a = Actor::person_at_terminal("a".into());
         let b = Actor::person_at_terminal("b".into());
         let retry = |from, by| RecordEvent::Resumed {

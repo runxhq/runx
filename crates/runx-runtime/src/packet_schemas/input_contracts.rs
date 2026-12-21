@@ -14,14 +14,35 @@ use super::{PacketSchemaEntry, PacketSchemas, declared_input_packet_ids};
 pub(crate) fn hydrate_packet_input_contracts(
     package: &mut ValidatedSkillPackage,
     package_root: &Path,
+    retained: Option<&BTreeMap<std::path::PathBuf, PacketSchemaEntry>>,
 ) -> Result<BTreeMap<PacketId, PacketSchemaEntry>, SkillPackageError> {
     if !package_uses_packet_inputs(package) {
         return Ok(BTreeMap::new());
     }
 
     let packet_ids = package_input_packet_ids(package);
-    let schemas = PacketSchemas::for_validated_package(package, package_root, [], &packet_ids)
-        .map_err(package_error)?;
+    // Resolve the nearest enclosing owner from already verified package
+    // bytes. A replacement on disk cannot shadow that owner on recovery.
+    let mut admitted = Vec::new();
+    if let Some(retained) = retained {
+        for id in &packet_ids {
+            if package.packets.contains_key(id) {
+                continue;
+            }
+            if let Some(name) = id.file_name()
+                && let Some(entry) = package_root
+                    .ancestors()
+                    .skip(1)
+                    .filter_map(|parent| retained.get(&parent.join("packets").join(&name)))
+                    .find(|entry| &entry.schema.packet_id == id)
+            {
+                admitted.push(entry);
+            }
+        }
+    }
+    let schemas =
+        PacketSchemas::for_validated_package(package, package_root, admitted, &packet_ids)
+            .map_err(package_error)?;
 
     for (profile_path, manifest) in &mut package.profiles {
         hydrate_inputs(

@@ -968,6 +968,7 @@ pub(crate) struct InspectedClosureBinding {
     /// Every package the closure binds, as it was loaded, by canonical
     /// directory.
     pub(crate) packages: BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
+    pub(crate) children: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
     /// Who each package is, by its package root.
     pub(crate) identities: BTreeMap<PathBuf, crate::identity::PackageIdentity>,
     /// The root of each `project:<name>` it binds as itself.
@@ -984,7 +985,7 @@ pub(crate) fn inspect_loaded_closure_binding(
     kept: Option<&super::AdmittedPackages>,
     started: Option<&str>,
 ) -> Result<InspectedClosureBinding, SkillInspectionError> {
-    let (closure, packages, identities, projects, may_need_launch_setup) =
+    let (closure, packages, children, identities, projects, may_need_launch_setup) =
         inspect_method_closure(loaded, selected_method, env, kept, started)?;
     let closure = closure
         .as_object()
@@ -1013,6 +1014,7 @@ pub(crate) fn inspect_loaded_closure_binding(
         fully_bound,
         may_need_launch_setup,
         packages,
+        children,
         identities,
         projects,
     })

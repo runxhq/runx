@@ -152,6 +152,9 @@ pub(crate) fn method_inputs(
 #[derive(Clone, Debug)]
 pub(crate) struct AdmittedPackages {
     packages: Arc<BTreeMap<PathBuf, Arc<LoadedSkillPackage>>>,
+    /// Local dependency names resolve at admission, including references
+    /// found through configured skill roots outside the calling package.
+    children: Arc<BTreeMap<PathBuf, BTreeMap<String, PathBuf>>>,
     /// Who each package is, by its package root, as the binding set it.
     identities: Arc<BTreeMap<PathBuf, crate::identity::PackageIdentity>>,
     /// The root of each `project:<name>` the binding binds as itself, which
@@ -184,6 +187,13 @@ impl AdmittedPackages {
     /// Local child references can name a sibling. Resolve the reference
     /// within the admitted set, without following a replacement on disk.
     pub(crate) fn local_child(&self, parent: &Path, reference: &str) -> Option<PathBuf> {
+        if let Some(child) = self
+            .children
+            .get(parent)
+            .and_then(|children| children.get(reference))
+        {
+            return self.holds(child).then(|| child.clone());
+        }
         let mut directory = parent.to_path_buf();
         for part in Path::new(reference).components() {
             match part {
@@ -290,6 +300,7 @@ fn verify_binding(
         closure_digest: closure.fully_bound.then_some(closure.digest),
         packages: AdmittedPackages {
             packages: Arc::new(closure.packages),
+            children: Arc::new(closure.children),
             identities: Arc::new(closure.identities),
             projects: Arc::new(closure.projects),
             may_need_launch_setup: closure.may_need_launch_setup,
@@ -339,7 +350,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     let profile_path = selected_profile_path(&package_root, &directory)?
         .filter(|path| package.manifest_at(path).is_some());
     let resolved_input_packet_schemas =
-        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &package_root)?;
+        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &package_root, None)?;
     let loaded = LoadedSkillPackage {
         directory,
         package_root,
@@ -401,7 +412,7 @@ pub(crate) fn own_loaded(
         .is_some()
         .then(|| runx_parser::PROFILE_FILE.to_owned());
     let resolved_input_packet_schemas =
-        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &directory)?;
+        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &directory, None)?;
     Ok(LoadedSkillPackage {
         package_root: directory.clone(),
         directory,

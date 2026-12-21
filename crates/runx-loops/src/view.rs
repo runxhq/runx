@@ -257,21 +257,25 @@ fn summary(
     now: DateTime<Utc>,
 ) -> Result<LoopSummary, LoopError> {
     let (state_name, why) = state_name(state, invalid);
-    let live = match &state.live {
-        Some(live) => {
-            let (waits_on, until) = waits_on(loops, read, &live.run)?;
-            Some(LiveRun {
-                run: live.run.clone().into(),
-                since: live.at.clone(),
-                waits_on,
-                until,
-            })
-        }
-        None => None,
+    let live = if let Some(live) = &state.live
+        && let Some(wait) = loops.visible_wait(read, &live.run)?
+    {
+        let (waits_on, until) = waits_on_of(wait);
+        Some(LiveRun {
+            run: live.run.clone().into(),
+            since: live.at.clone(),
+            waits_on,
+            until,
+        })
+    } else {
+        None
     };
     let mut open = Vec::new();
     for person in state.people.values() {
-        let (waits_on, until) = waits_on(loops, read, &person.run)?;
+        let Some(wait) = loops.visible_wait(read, &person.run)? else {
+            continue;
+        };
+        let (waits_on, until) = waits_on_of(wait);
         open.push(OpenRun {
             run: person.run.clone().into(),
             method: person.method.clone().into(),
@@ -286,7 +290,7 @@ fn summary(
         .filter(|waits_on| *waits_on == WaitsOn::Person)
         .count();
     for wake in state.parked.values() {
-        if loops.waiting(read, &wake.run)? == RunWaits::Person {
+        if loops.visible_wait(read, &wake.run)? == Some(RunWaits::Person) {
             waiting += 1;
         }
     }
@@ -441,7 +445,7 @@ pub(crate) fn failure(state: &LoopState) -> Option<Failure<'_>> {
         .is_some_and(|r| state.setup.contains_key(r))
     {
         Some(Failure::Setup)
-    } else if let Some(delay) = state.admission.as_ref() {
+    } else if let Some(delay) = state.admission() {
         Some(Failure::Admission(delay))
     } else if state.couldnt.is_some() || state.failures > 0 {
         Some(Failure::Wake)
@@ -521,15 +525,6 @@ fn failed(ending: &Ending) -> String {
         | Ending::Refused { reason: why, .. } => why.clone(),
         other => other.outcome().to_owned(),
     }
-}
-
-/// What run `run` waits on, and until when when it's a time.
-pub(crate) fn waits_on(
-    loops: &Loops,
-    read: &Read<'_>,
-    run: &str,
-) -> Result<(WaitsOn, Option<String>), LoopError> {
-    Ok(waits_on_of(loops.waiting(read, run)?))
 }
 
 /// What a run that waits on `waits` waits on, as a view says it, and until

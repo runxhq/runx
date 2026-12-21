@@ -223,6 +223,7 @@ pub(super) fn inspect_closures(
 pub(super) type AdmittedClosure = (
     JsonValue,
     BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
+    BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
     BTreeMap<PathBuf, PackageIdentity>,
     BTreeMap<String, PathBuf>,
     bool,
@@ -241,6 +242,19 @@ pub(super) fn inspect_method_closure(
     inspector.started = started;
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
     let packages = std::mem::take(&mut closure.packages);
+    let mut children = BTreeMap::new();
+    for ((parent, reference), (child, _)) in inspector.reached {
+        if packages.contains_key(&parent)
+            && packages.contains_key(&child.directory)
+            && runx_parser::registry_ref(&reference).is_none()
+            && !crate::registry::is_bundled_reference(&reference)
+        {
+            children
+                .entry(parent)
+                .or_insert_with(BTreeMap::new)
+                .insert(reference, child.directory.clone());
+        }
+    }
     let identities = std::mem::take(&mut closure.identities)
         .into_iter()
         .map(|(root, bound)| (root, bound.identity))
@@ -252,6 +266,7 @@ pub(super) fn inspect_method_closure(
     Ok((
         serialize_closure(closure)?,
         packages,
+        children,
         identities,
         projects,
         may_need_launch_setup,

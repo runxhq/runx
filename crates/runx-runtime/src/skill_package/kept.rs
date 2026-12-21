@@ -170,6 +170,8 @@ struct Record {
 #[serde(deny_unknown_fields)]
 struct Package {
     directory: PathBuf,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    children: BTreeMap<String, PathBuf>,
     package_root: PathBuf,
     profile_path: Option<String>,
     package_digest: String,
@@ -290,6 +292,13 @@ fn keep(
         };
         kept.push(Package {
             directory: recorded(project, directory),
+            children: packages
+                .children
+                .get(directory)
+                .into_iter()
+                .flatten()
+                .map(|(name, path)| (name.clone(), recorded(project, path)))
+                .collect(),
             package_root: recorded(project, &package.package_root),
             profile_path: package.profile_path.clone(),
             package_digest: package.package.package_digest.clone(),
@@ -337,7 +346,9 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
             record.schema
         )));
     }
-    let mut packages = BTreeMap::new();
+    let mut verified = Vec::new();
+    let mut children = BTreeMap::new();
+    let mut packets = BTreeMap::new();
     for mut kept in record.packages {
         kept.directory = placed(project, kept.directory);
         kept.package_root = placed(project, kept.package_root);
@@ -364,11 +375,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
             }
             None => None,
         };
-        let mut package = super::validated_package(source)?;
-        let resolved_input_packet_schemas = crate::packet_schemas::hydrate_packet_input_contracts(
-            &mut package,
-            &kept.package_root,
-        )?;
+        let package = super::validated_package(source)?;
         if package.package_digest != kept.package_digest {
             return Err(invalid(format!(
                 "its package at {} is {}, not the {} it kept",
@@ -377,12 +384,42 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 kept.package_digest
             )));
         }
+        for entry in
+            crate::packet_schemas::PacketSchemas::package_entries(&package, &kept.package_root)
+                .map_err(|error| invalid(error.to_string()))?
+        {
+            packets.insert(entry.path.clone(), entry);
+        }
+        if !kept.children.is_empty() {
+            children.insert(
+                kept.directory.clone(),
+                kept.children
+                    .into_iter()
+                    .map(|(name, path)| (name, placed(project, path)))
+                    .collect(),
+            );
+        }
+        verified.push((
+            kept.directory,
+            kept.package_root,
+            kept.profile_path,
+            package,
+            kept_signature,
+        ));
+    }
+    let mut packages = BTreeMap::new();
+    for (directory, package_root, profile_path, mut package, kept_signature) in verified {
+        let resolved_input_packet_schemas = crate::packet_schemas::hydrate_packet_input_contracts(
+            &mut package,
+            &package_root,
+            Some(&packets),
+        )?;
         packages.insert(
-            kept.directory.clone(),
+            directory.clone(),
             Arc::new(LoadedSkillPackage {
-                directory: kept.directory,
-                package_root: kept.package_root,
-                profile_path: kept.profile_path,
+                directory,
+                package_root,
+                profile_path,
                 package: Arc::new(package),
                 resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
                 kept_signature,
@@ -397,6 +434,7 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
         root,
         packages: AdmittedPackages {
             packages: Arc::new(packages),
+            children: Arc::new(children),
             identities: Arc::default(),
             projects: Arc::default(),
             // Reading the kept files has not yet bound a method's closure.

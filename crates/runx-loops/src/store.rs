@@ -123,17 +123,18 @@ impl Loops {
             |read, state: &mut LoopState| {
                 let from = state.version;
                 self.each_fact_after(read, name, from, |placed, mut event| {
-                    if let RecordEvent::Couldnt {file:false, through, check, at, ..} = &mut event
-                        && through.is_none() && !*check
+                    if let RecordEvent::Couldnt { file: false, through, check, at, .. } = &mut event
+                        && through.is_none()
+                        && !*check
                     {
-                        (*check,*through)=self.refusal_origin(read,name,state,placed.sequence,at)?;
+                        (*check, *through) = self.refusal_origin(read, name, state, placed.sequence, at)?;
                     }
                     state.apply(placed.version, &event);
                     Ok(())
                 })?;
                 // Do not hold on historical failures cleared by later facts.
                 // A still ambiguous refusal needs a person to reconcile it.
-                if state.unassigned() && state.status==crate::Status::Running {
+                if state.unassigned() && state.status == crate::Status::Running {
                     state.status = crate::Status::Paused {
                         why: "A previous refusal could belong to a wake or a goal check. Review both before retrying.".into(),
                         asks: None,
@@ -156,7 +157,20 @@ impl Loops {
         at: &str,
     ) -> Result<(bool, Option<u64>), LoopError> {
         let file = state.active_file().transpose()?;
-        let due = file.as_ref().and_then(|file| Self::check_due(state, file));
+        let due = file.as_ref().and_then(|file| {
+            // Untyped records were written when retry cadence started at
+            // launch, even when the evaluator took longer than its delay.
+            if file.goal.is_some() && state.goal.checking.is_none() && state.goal.couldnts > 0 {
+                state
+                    .goal
+                    .last_started
+                    .as_deref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|started| started.to_utc() + file.policy.retry_after(state.goal.couldnts))
+            } else {
+                Self::check_due(state, file)
+            }
+        });
         let checking = state.status == crate::Status::Running
             && (state.goal.admission.is_some()
                 || due

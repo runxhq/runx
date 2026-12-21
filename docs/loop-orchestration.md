@@ -305,7 +305,9 @@ commit. A refusal with one possible owner keeps that owner's deadline. When
 both were possible, runx holds the loop. Review the outstanding messages, check
 and any effects in history before a person retries it. A later message cannot
 resolve that ambiguity. A new **Run Now** can retry a known wake after a repair.
-Polling the same request still respects its original deadline.
+Polling or restoring an invalid file preserves the original deadline.
+Declining a done proposal leaves any other decisions and retry times in place.
+Skip is available only for a known failed batch.
 
 Use the same or a newer reader after overlapping conversation runs, targeted
 retries or superseded checks have been recorded. Older readers cannot replay

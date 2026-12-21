@@ -354,8 +354,7 @@ impl Loops {
                 .as_ref()
                 .is_some_and(|check| check.run == run)
         {
-            self.close_check(&run)?;
-            self.settle_check(name, &mut state, now, &mut crate::pass::Passed::default())?;
+            self.finish_removed_check(name, &mut state, now)?;
         }
         Ok(())
     }

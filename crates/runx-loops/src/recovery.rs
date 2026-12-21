@@ -7,6 +7,25 @@ use runx_runtime::run_record::RunWaits;
 
 use crate::{LoopError, Loops};
 
+impl Loops {
+    // Removal can be interrupted after Removed but before Settled. Every
+    // host restart must recover these even when all runs are already sealed.
+    pub(crate) fn finish_removed_check(
+        &self,
+        name: &crate::LoopName,
+        state: &mut crate::state::LoopState,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), LoopError> {
+        if state.removed
+            && let Some(check) = &state.goal.checking
+        {
+            self.close_check(&check.run)?;
+            self.settle_check(name, state, now, &mut crate::pass::Passed::default())?;
+        }
+        Ok(())
+    }
+}
+
 /// Runs that no loop drives, ready to continue after a host restart:
 /// the person answered, or the host can drive a submitted run.
 /// A run that can't be read is reported through `unreadable`. If loop
@@ -22,14 +41,17 @@ pub fn ready_standalone_runs(
 ) -> Result<Vec<String>, LoopError> {
     let candidates = runx_runtime::run_record::open_run_ids(&loops.env, &loops.cwd)
         .map_err(|error| LoopError::Runtime(error.to_string()))?;
-    if candidates.is_empty() {
-        return Ok(candidates);
-    }
-    loops.moment(|read| {
-        let loop_owned = || {
+    let mut unfinished = Vec::new();
+    let ready = loops.moment(|read| {
+        let mut loop_owned = || {
             let mut owned = BTreeSet::new();
             for name in loops.recorded_names(read)? {
                 let state = loops.state(read, &name)?;
+                if state.removed
+                    && let Some(check) = &state.goal.checking
+                {
+                    unfinished.push((name.clone(), check.run.clone()));
+                }
                 owned.extend(state.open_wakes().map(|live| live.run.clone()));
                 owned.extend(state.people.values().map(|person| person.run.clone()));
                 owned.extend(
@@ -66,5 +88,22 @@ pub fn ready_standalone_runs(
             }
         }
         Ok(ready)
-    })
+    })?;
+    for (name, run) in unfinished {
+        let result = loops.state_now(&name).and_then(|mut state| {
+            if state
+                .goal
+                .checking
+                .as_ref()
+                .is_some_and(|check| check.run == run)
+            {
+                loops.finish_removed_check(&name, &mut state, crate::now())?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            unreadable(Some(&run), error);
+        }
+    }
+    Ok(ready)
 }

@@ -185,7 +185,11 @@ impl Loops {
     /// End check run `run` where it stands, as runx: it changed nothing, so
     /// nothing is left half done.
     pub(crate) fn close_check(&self, run: &str) -> Result<(), LoopError> {
-        self.orchestrator
+        if matches!(self.judge(run)?, Judged::Ended { .. }) {
+            return Ok(());
+        }
+        let result = self
+            .orchestrator
             .resume(&runx_runtime::orchestrator::ResumeRequest {
                 run_id: run.to_owned(),
                 answers: runx_runtime::Answers {
@@ -205,7 +209,13 @@ impl Loops {
                 closure_digest: None,
             })
             .map(|_| ())
-            .map_err(|error| LoopError::Runtime(format!("closing check {run}: {error}")))
+            .map_err(|error| LoopError::Runtime(format!("closing check {run}: {error}")));
+        // Another host may have sealed it since the read. A real close
+        // failure still propagates while the run remains open.
+        if result.is_err() && matches!(self.judge(run)?, Judged::Ended { .. }) {
+            return Ok(());
+        }
+        result
     }
 
     /// When loop `name`'s goal is next checked, at `state`: once
@@ -281,14 +291,24 @@ impl Loops {
             .evaluator(file, goal)
             .map_err(LoopError::Refused)
             .and_then(|evaluator| {
-                self.start_check(name, state, file, goal, &evaluator, &Actor::Runx, now)
+                self.start_check(
+                    name,
+                    state,
+                    file,
+                    goal,
+                    &evaluator,
+                    &Actor::Runx,
+                    now + crate::pass::since(began),
+                )
             });
         match started {
             Ok(Some(_)) => self.settle_check(name, state, now + crate::pass::since(began), passed),
             Ok(None) => Ok(()),
             Err(LoopError::Refused(why)) => {
                 let (recorded, _) = self.decide(name, state, |state| {
+                    let now = now + crate::pass::since(began);
                     if revision.is_none()
+                        || file.end()?.is_some_and(|end| end <= now)
                         || state.active_token() != revision
                         || state.status != Status::Running
                         || Self::check_due(state, file).is_none_or(|due| due > now)
@@ -420,7 +440,13 @@ impl Loops {
         now: DateTime<Utc>,
     ) -> Result<Option<String>, LoopError> {
         let expected = state.active_token();
+        let began = std::time::Instant::now();
         let (started, _) = self.decide(name, state, |state| {
+            let now = if by.is_person() {
+                now
+            } else {
+                now + crate::pass::since(began)
+            };
             if expected.is_none()
                 || state.active_token() != expected
                 || (!by.is_person()
@@ -791,6 +817,7 @@ impl Loops {
         file: &LoopFile,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
+        let began = std::time::Instant::now();
         let (Some(owed), Some(goal)) = (state.goal.revise_owed.clone(), &file.goal) else {
             return Ok(());
         };
@@ -847,7 +874,7 @@ impl Loops {
                     method,
                     &given,
                     &Actor::Runx,
-                    now,
+                    now + crate::pass::since(began),
                     Driven::ByItsHost,
                     (told, Some((&revision, &owed))),
                 )

@@ -139,7 +139,9 @@ pub(crate) fn lane(
         let (open, waiting_since) = match &woke.ended {
             Some(_) => (None, None),
             None => {
-                let standing = loops.standing(read, &woke.run)?;
+                let Some(standing) = loops.recorded_standing(read, &woke.run)? else {
+                    continue;
+                };
                 let since = glance
                     .waiting_since(
                         standing

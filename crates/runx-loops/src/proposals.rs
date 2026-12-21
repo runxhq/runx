@@ -1157,7 +1157,7 @@ impl Loops {
             // proposal answered so is never left with no one told.
             let (told, message) = self.routed(name, by, words, Some(Box::new(changes_to)), None)?;
             Ok(Decision::Commit {
-                record: Self::no(state, id, by, Some(words), true, now),
+                record: Self::no(id, by, Some(words), true, now),
                 inbox: Some(Box::new((told.to.clone(), message))),
                 answer: told,
             })
@@ -1182,10 +1182,7 @@ impl Loops {
                     "loop {name} has no open proposal {id}"
                 )));
             }
-            Ok(Decision::commit(
-                Self::no(state, id, by, words, changes, now),
-                (),
-            ))
+            Ok(Decision::commit(Self::no(id, by, words, changes, now), ()))
         })
         .map(drop)
     }
@@ -1193,14 +1190,13 @@ impl Loops {
     /// What a person's no to proposal `id` of a loop standing at `state`
     /// records.
     fn no(
-        state: &crate::state::LoopState,
         id: &str,
         by: &Actor,
         words: Option<&str>,
         changes: bool,
         now: DateTime<Utc>,
     ) -> Vec<RecordEvent> {
-        let mut record = vec![RecordEvent::Answered {
+        vec![RecordEvent::Answered {
             id: id.to_owned(),
             accepted: false,
             by: by.clone(),
@@ -1208,17 +1204,7 @@ impl Loops {
             changes,
             writes: None,
             at: stamp(now),
-        }];
-        // A done declined lets the loop go on: the pause it asked through
-        // ends. One beside a pause of the loop's own leaves that pause.
-        if state.asks().is_some_and(|asks| asks.id == id) {
-            record.push(RecordEvent::Resumed {
-                batch: None,
-                by: by.clone(),
-                at: stamp(now),
-            });
-        }
-        record
+        }]
     }
 }
 
