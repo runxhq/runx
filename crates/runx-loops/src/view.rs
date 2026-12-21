@@ -592,11 +592,11 @@ fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction
         can.push(LoopAction::RunNow);
     }
     can.push(LoopAction::Message);
-    if matches!(state.status, Status::Paused { .. }) {
+    if state.can_retry() {
         can.push(LoopAction::Retry);
-        if state.can_skip() {
-            can.push(LoopAction::Skip);
-        }
+    }
+    if state.can_skip() {
+        can.push(LoopAction::Skip);
     }
     can
 }

@@ -356,9 +356,10 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<Option<LastCheck>, LoopError> {
+        let began = std::time::Instant::now();
         self.require(name)?;
         let mut state = self.state_now(name)?;
-        self.take_revision(name, &mut state, now)?;
+        self.take_revision(name, &mut state, now + crate::pass::since(began))?;
         let mut passed = Passed::default();
         let superseded = || {
             LoopError::Refused(format!(
@@ -366,7 +367,6 @@ impl Loops {
             ))
         };
         let revision = state.active_token();
-        let began = std::time::Instant::now();
         let run = if let Some(check) = &state.goal.checking {
             check.run.clone()
         } else {
@@ -390,15 +390,23 @@ impl Loops {
                 })
             })?;
             let evaluator = self.evaluator(&file, goal).map_err(LoopError::Refused)?;
-            self.start_check(name, &mut state, &file, goal, &evaluator, by, now)?
-                .or_else(|| {
-                    state
-                        .goal
-                        .checking
-                        .as_ref()
-                        .map(|checking| checking.run.clone())
-                })
-                .ok_or_else(superseded)?
+            self.start_check(
+                name,
+                &mut state,
+                &file,
+                goal,
+                &evaluator,
+                by,
+                now + crate::pass::since(began),
+            )?
+            .or_else(|| {
+                state
+                    .goal
+                    .checking
+                    .as_ref()
+                    .map(|checking| checking.run.clone())
+            })
+            .ok_or_else(superseded)?
         };
         self.settle_check(
             name,

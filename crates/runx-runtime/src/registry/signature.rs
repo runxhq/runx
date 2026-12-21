@@ -88,6 +88,19 @@ pub fn verify_package_signature(
     kind: RegistrySubjectKind,
     keys: &[RegistryKey],
 ) -> Result<Option<SignedPackage>, String> {
+    let Some(document) = read_signature(package_root)? else {
+        return Ok(None);
+    };
+    let path = package_root.join(SIGNATURE_FILE);
+    let refused = |reason: String| format!("{} is refused: {reason}", path.display());
+    verify_signed(&document, kind, keys, || {
+        directory_content_digest(package_root)
+    })
+    .map(Some)
+    .map_err(refused)
+}
+
+pub(crate) fn read_signature(package_root: &Path) -> Result<Option<String>, String> {
     let path = package_root.join(SIGNATURE_FILE);
     let refused = |reason: String| format!("{} is refused: {reason}", path.display());
     let metadata = match fs::symlink_metadata(&path) {
@@ -99,11 +112,7 @@ pub fn verify_package_signature(
         return Err(refused("it is not a regular file".to_owned()));
     }
     let document = fs::read_to_string(&path).map_err(|error| refused(error.to_string()))?;
-    verify_signed(&document, kind, keys, || {
-        directory_content_digest(package_root)
-    })
-    .map(Some)
-    .map_err(refused)
+    Ok(Some(document))
 }
 
 /// The signature `document` verified over `files`, a package's own bytes by

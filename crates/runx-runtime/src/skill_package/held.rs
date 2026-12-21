@@ -17,11 +17,7 @@ use super::{ExecutionBinding, LoadedSkillPackage, PackageStamp, kept::Pins};
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Read {
     /// A package's files, and the signature beside them.
-    Package {
-        root: PathBuf,
-        files: PackageStamp,
-        signature: PackageStamp,
-    },
+    Package { root: PathBuf, files: PackageStamp },
     /// What a directory lists, to a depth.
     Listing {
         dir: PathBuf,
@@ -42,17 +38,8 @@ pub(super) enum Read {
 impl Read {
     pub(super) fn stands(&self) -> bool {
         match self {
-            Self::Package {
-                root,
-                files,
-                signature,
-            } => {
+            Self::Package { root, files } => {
                 super::package_stamp(root).ok().flatten().as_ref() == Some(files)
-                    && super::file_stamp(&root.join(crate::registry::SIGNATURE_FILE))
-                        .ok()
-                        .flatten()
-                        .as_ref()
-                        == Some(signature)
             }
             Self::Listing { dir, depth, stamp } => {
                 super::listing_stamp(dir, *depth).ok().flatten().as_ref() == Some(stamp)
@@ -214,13 +201,9 @@ pub(super) fn packages_read<'a>(
             if super::package_stamp(&package.package_root).ok()?.as_ref() != Some(&files) {
                 return None;
             }
-            let signature =
-                super::file_stamp(&package.package_root.join(crate::registry::SIGNATURE_FILE))
-                    .ok()??;
             once(Read::Package {
                 root: package.package_root.clone(),
                 files,
-                signature,
             });
         }
         // The plugin its connector scope reads, searched for as the closure

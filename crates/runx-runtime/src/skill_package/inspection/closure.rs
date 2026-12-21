@@ -246,7 +246,43 @@ pub(super) fn inspect_method_closure(
     inspector.kept = kept;
     inspector.started = started;
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
-    let packages = std::mem::take(&mut closure.packages);
+    let mut packages = std::mem::take(&mut closure.packages);
+    // Freeze signed and unsigned packages alike before this binding can
+    // escape inspection. Verify the exact envelope the run will keep.
+    for loaded in packages.values_mut() {
+        if matches!(
+            loaded.signature,
+            crate::skill_package::Signature::Retained(_)
+        ) {
+            continue;
+        }
+        let Some(bound) = closure.identities.get(&loaded.package_root) else {
+            continue;
+        };
+        if matches!(bound.identity, PackageIdentity::Bundled { .. }) {
+            continue;
+        }
+        let document = loaded.signature_document()?;
+        let loaded = Arc::make_mut(loaded);
+        loaded.signature = crate::skill_package::Signature::Retained(document);
+        if bound.own {
+            let signed = crate::identity::signed_skill(
+                loaded,
+                env,
+                &crate::RunxPaths::resolve(env, &loaded.package_root),
+            )
+            .map_err(SkillInspectionError::Identity)?;
+            let expected = match &bound.identity {
+                PackageIdentity::Signed(value) => Some(value),
+                _ => None,
+            };
+            if signed.as_ref() != expected {
+                return Err(SkillInspectionError::Identity(
+                    "the skill signature changed during admission".into(),
+                ));
+            }
+        }
+    }
     let mut children = std::mem::take(&mut closure.children);
     for ((parent, reference), (child, signed)) in inspector.reached {
         if packages.contains_key(&parent)

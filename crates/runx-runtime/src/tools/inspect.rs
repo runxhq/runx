@@ -36,7 +36,7 @@ pub fn inspect_tool_with_effects(
     {
         return Ok(report);
     }
-    let manifest_path = resolve_local_manifest(options)?;
+    let manifest_path = resolve_local_manifest(options, Path::is_file)?;
     let tool = read_local_tool_manifest(&manifest_path)?;
     Ok(ToolInspectReport {
         tool: inspect_local_tool(&manifest_path, tool)?,
@@ -59,7 +59,41 @@ fn native_source_allowed(
 }
 
 pub fn resolve_local_tool(options: &ToolInspectOptions) -> Result<LocalToolResolution, ToolError> {
-    let manifest_path = resolve_local_manifest(options)?;
+    resolve_tool_document(options, None)
+}
+
+/// Operator context consumes the package's already validated declarations.
+/// Invoking an executable still requires normal resolution and verification.
+pub(crate) fn resolve_tool_document(
+    options: &ToolInspectOptions,
+    owner: Option<&crate::LoadedSkillPackage>,
+) -> Result<LocalToolResolution, ToolError> {
+    let admitted = |path: &Path| {
+        let owner = owner?;
+        let relative = path.strip_prefix(&owner.package_root).ok()?;
+        let manifest = relative
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let declaration = owner.package.tools.get(&manifest)?;
+        Some((declaration, owner.package.source.files.get(&manifest)?))
+    };
+    let manifest_path =
+        resolve_local_manifest(options, |path| admitted(path).is_some() || path.is_file())?;
+    if let Some((declaration, source)) = admitted(&manifest_path) {
+        let manifest_source = std::str::from_utf8(source)
+            .map_err(|error| ToolError::InvalidManifest {
+                path: manifest_path.clone(),
+                message: error.to_string(),
+            })?
+            .to_owned();
+        return Ok(LocalToolResolution {
+            manifest_path,
+            manifest_source,
+            tool: declaration.tool.clone(),
+        });
+    }
     let document = super::manifest::read_document(&manifest_path)?;
     Ok(LocalToolResolution {
         manifest_path,
@@ -104,9 +138,13 @@ fn local_provenance() -> ToolInspectProvenance {
     }
 }
 
-fn resolve_local_manifest(options: &ToolInspectOptions) -> Result<PathBuf, ToolError> {
+fn resolve_local_manifest(
+    options: &ToolInspectOptions,
+    available: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, ToolError> {
     if options.allow_explicit_manifest_path
-        && let Some(path) = explicit_manifest_path(&options.tool, &options.search_from_directory)?
+        && let Some(path) =
+            explicit_manifest_path(&options.tool, &options.search_from_directory, &available)?
     {
         return Ok(path);
     }
@@ -116,7 +154,7 @@ fn resolve_local_manifest(options: &ToolInspectOptions) -> Result<PathBuf, ToolE
         let manifest = root
             .join(segments.iter().collect::<PathBuf>())
             .join("manifest.json");
-        if manifest.exists() {
+        if available(&manifest) {
             return Ok(manifest);
         }
     }
@@ -130,6 +168,7 @@ fn resolve_local_manifest(options: &ToolInspectOptions) -> Result<PathBuf, ToolE
 fn explicit_manifest_path(
     tool: &str,
     search_from_directory: &Path,
+    available: &impl Fn(&Path) -> bool,
 ) -> Result<Option<PathBuf>, ToolError> {
     let candidate = Path::new(tool);
     if candidate.is_absolute()
@@ -142,11 +181,11 @@ fn explicit_manifest_path(
         ));
     }
     let resolved = search_from_directory.join(candidate);
-    if resolved.is_file() {
+    if available(&resolved) {
         return Ok(Some(resolved));
     }
     let manifest = resolved.join("manifest.json");
-    if manifest.is_file() {
+    if available(&manifest) {
         return Ok(Some(manifest));
     }
     Ok(None)
@@ -167,15 +206,15 @@ fn tool_segments(tool: &str) -> Result<Vec<&str>, ToolError> {
 
 fn resolve_tool_roots(options: &ToolInspectOptions) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    push_existing_dirs(&mut roots, options.tool_roots.iter().cloned());
-    push_existing_dirs(&mut roots, [options.root.join("tools")]);
+    push_roots(&mut roots, options.tool_roots.iter().cloned());
+    push_roots(&mut roots, [options.root.join("tools")]);
     let root = options.root.as_path();
     let mut current = options.search_from_directory.clone();
     if !current.starts_with(root) {
         return roots;
     }
     loop {
-        push_existing_dirs(&mut roots, [crate::paths::tools_in(&current)]);
+        push_roots(&mut roots, [crate::paths::tools_in(&current)]);
         if current == root {
             break;
         }
@@ -190,9 +229,9 @@ fn resolve_tool_roots(options: &ToolInspectOptions) -> Vec<PathBuf> {
     roots
 }
 
-fn push_existing_dirs(roots: &mut Vec<PathBuf>, candidates: impl IntoIterator<Item = PathBuf>) {
+fn push_roots(roots: &mut Vec<PathBuf>, candidates: impl IntoIterator<Item = PathBuf>) {
     for candidate in candidates {
-        if candidate.is_dir() && !roots.iter().any(|root| root == &candidate) {
+        if !roots.contains(&candidate) {
             roots.push(candidate);
         }
     }

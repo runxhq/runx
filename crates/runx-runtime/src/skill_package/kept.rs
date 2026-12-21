@@ -339,6 +339,15 @@ fn keep(
                 .iter()
                 .find(|item| item.directory == *path)
                 .ok_or_else(incompatible)?;
+            let package = &packages.packages[directory];
+            if kept.signature
+                != package
+                    .signature_document()?
+                    .as_deref()
+                    .map(|document| file_digest(document.as_bytes()))
+            {
+                return Err(incompatible());
+            }
             let children = children_of(directory);
             if kept.children.iter().any(|edge| !children.contains(edge)) {
                 return Err(incompatible());
@@ -369,18 +378,11 @@ fn keep(
         for (path, bytes) in &package.package.source.files {
             files.insert(path.clone(), kept_file(bytes)?);
         }
-        let signature = match &package.signature {
-            super::Signature::Retained(Some(document)) => Some(kept_file(document.as_bytes())?),
-            super::Signature::Retained(None) => None,
-            super::Signature::Discover => {
-                let at = package.package_root.join(crate::registry::SIGNATURE_FILE);
-                match std::fs::read(&at) {
-                    Ok(bytes) => Some(kept_file(&bytes)?),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(io(format!("reading {}", at.display()))(error)),
-                }
-            }
-        };
+        let signature = package
+            .signature_document()?
+            .as_deref()
+            .map(|document| kept_file(document.as_bytes()))
+            .transpose()?;
         let packets = package
             .resolved_packet_schemas
             .iter()

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::RuntimeEffectRegistry;
 use crate::RuntimeError;
 use crate::services::{WorkspaceEnv, merge_inferred_tool_roots};
-use crate::tools::{ToolError, ToolInspectOptions, resolve_local_tool};
+use crate::tools::{ToolError, ToolInspectOptions};
 
 use super::skill_context::load_context_skills_for;
 use super::skill_front::SkillRunError;
@@ -575,7 +575,11 @@ impl<'a> ExpansionState<'a> {
                         ),
                     });
                 }
-                match resolve_referenced_local_tool(skill_dir, name, env)? {
+                let owner = self
+                    .packages
+                    .map(|packages| packages.get(skill_dir))
+                    .transpose()?;
+                match resolve_referenced_local_tool(skill_dir, name, env, owner.as_deref())? {
                     Some(tool) => {
                         self.add_bytes(tool.content.len())?;
                         Ok(SkillOperatorContextTool {
@@ -807,8 +811,9 @@ fn resolve_referenced_local_tool(
     skill_dir: &Path,
     name: &str,
     env: &BTreeMap<String, String>,
+    owner: Option<&crate::LoadedSkillPackage>,
 ) -> Result<Option<ResolvedOperatorContextTool>, SkillRunError> {
-    let options = ToolInspectOptions {
+    let mut options = ToolInspectOptions {
         root: crate::RunxPaths::resolve(env, skill_dir)
             .workspace()
             .to_path_buf(),
@@ -825,7 +830,15 @@ fn resolve_referenced_local_tool(
             .unwrap_or_default(),
         allow_explicit_manifest_path: true,
     };
-    match resolve_local_tool(&options) {
+    // Workspace discovery includes a skill's tools/ only while it exists.
+    // Its verified manifests survive in the admitted package.
+    if let Some(owner) = owner.filter(|owner| !owner.package.tools.is_empty()) {
+        let local = owner.directory.join("tools");
+        if !options.tool_roots.contains(&local) {
+            options.tool_roots.push(local);
+        }
+    }
+    match crate::tools::inspect::resolve_tool_document(&options, owner) {
         Ok(resolution) => Ok(Some(ResolvedOperatorContextTool {
             path: resolution.manifest_path,
             content: resolution.manifest_source,
@@ -1211,6 +1224,13 @@ methods:
         };
         fs::rename(&rubric, temp.path().join("retired"))?;
         fs::rename(&entry, temp.path().join("moved"))?;
+        super::load_skill_operator_context_chain_from_package(
+            &first.loaded,
+            Some(&binding.packages),
+            None,
+            SkillOperatorContextOptions::new(env.clone(), temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
         // The old root was unsigned. Replacement files cannot sign it.
         fs::create_dir_all(&entry)?;
         fs::write(
@@ -1476,6 +1496,53 @@ methods:
                 .as_deref()
                 .is_some_and(|content| content.contains("\"command\": \"true\""))
         );
+        use crate::skill_package::kept::{Pins, package};
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, temp.path());
+        let paths = crate::RunxPaths::resolve(&env, temp.path());
+        let bound = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let binding = bound
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let pins = Pins {
+            closure_digest: Some(binding.closure_digest.as_deref().ok_or("no digest")?),
+            continuation: true,
+            ..Pins::default()
+        };
+        let moved = temp.path().join("moved");
+        fs::rename(&entry, &moved)?;
+        let loaded = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let admitted = loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        let kept = super::load_skill_operator_context_chain_from_package(
+            &loaded.loaded,
+            Some(&admitted.packages),
+            None,
+            SkillOperatorContextOptions::new(env.clone(), temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        assert_eq!(kept.entry.tools, chain.entry.tools);
+        // A new signature does not change the digest of these sources.
+        // Reusing the first run's retained identity must still fail.
+        crate::registry::signature::testing::sign(
+            &moved,
+            runx_contracts::RegistrySubjectKind::Skill,
+            "acme/entry",
+            "1.0.0",
+        )?;
+        env.extend(crate::registry::signature::testing::trusting("acme")?);
+        let fresh = package(&moved, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let Err(error) = fresh.bind("main", &env, &paths, Pins::default()) else {
+            return Err("a changed signature reused the old closure".into());
+        };
+        assert!(
+            error.to_string().contains("retained package identities"),
+            "{error}"
+        );
+        loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 

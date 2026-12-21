@@ -66,6 +66,15 @@ pub struct LoadedSkillPackage {
 }
 
 impl LoadedSkillPackage {
+    pub(crate) fn signature_document(&self) -> Result<Option<Arc<str>>, RuntimeError> {
+        match &self.signature {
+            Signature::Retained(document) => Ok(document.clone()),
+            Signature::Discover => crate::registry::signature::read_signature(&self.package_root)
+                .map(|doc| doc.map(Arc::from))
+                .map_err(|reason| RuntimeError::failed("reading the package signature", reason)),
+        }
+    }
+
     /// A local manual is below its declaring workflow. Revalidate the
     /// corresponding subtree of the admitted source, never a replacement.
     pub(crate) fn guidance(&self, directory: &Path) -> Result<Self, RuntimeError> {
@@ -553,9 +562,9 @@ fn stamp_entries(
     entries: &mut Vec<(String, EntryStamp)>,
 ) -> Result<bool, RuntimeError> {
     for entry in read_dir_sorted(current)? {
-        if ignored_package_entry(&entry.name)
-            || (current == root && entry.name == crate::registry::SIGNATURE_FILE)
-        {
+        // Signature bytes are outside the package digest but part of the
+        // identity a cached binding was allowed to use.
+        if ignored_package_entry(&entry.name) {
             continue;
         }
         let metadata = fs::symlink_metadata(&entry.path).map_err(|source| {

@@ -189,13 +189,7 @@ fn weigh_workspace(
         // A package that doesn't load is read again once its files change.
         for root in unloaded {
             let files = super::package_stamp(&root).ok()??;
-            let signature =
-                super::file_stamp(&root.join(crate::registry::SIGNATURE_FILE)).ok()??;
-            read.push(Read::Package {
-                root,
-                files,
-                signature,
-            });
+            read.push(Read::Package { root, files });
         }
         for listing in before {
             if !listing.stands() {

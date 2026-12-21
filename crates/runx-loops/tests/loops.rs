@@ -341,7 +341,15 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() 
     loops.start(&acme, &kam(), start)?;
     let first = loops.pass(&acme, start)?;
     assert_eq!(first.woke, None);
-    assert_eq!(first.next, Some(at("2026-11-17T01:00:00Z")?));
+    let anchor = loops
+        .state_now(&acme)?
+        .frontiers
+        .values()
+        .next()
+        .ok_or("missing clock")?
+        .anchor;
+    assert!(anchor >= start);
+    assert_eq!(first.next, Some(anchor + Duration::hours(1)));
 
     // The person's "run now" wakes it once.
     loops.run_now(&acme, &kam())?;
@@ -1270,6 +1278,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     );
     let reopened = open(root)?;
     let while_waiting = start + Duration::seconds(11);
+    std::fs::rename(&dir, root.join("aside"))?;
     assert_eq!(
         reopened.person_start(
             &asking,
@@ -1289,6 +1298,7 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         reopened.state_now(&asking)?.people["write"].run,
         *person_run
     );
+    std::fs::rename(root.join("aside"), &dir)?;
     assert_eq!(state.reservations[person_run].micro_usd, 100_000);
     assert_eq!(state.left_today(1_000_000, "2026-11-17"), 800_000);
 
@@ -3973,6 +3983,14 @@ fn a_runs_done_asks_the_person_and_only_their_answer_ends_the_loop() -> TestResu
     loops.decline(&acme, &second, &kam(), None, now)?;
     let state = loops.state_now(&acme)?;
     assert_eq!(state.asks().map(|asks| asks.id.clone()), Some(id.clone()));
+    assert!(loops.retry(&acme, &kam(), now).is_err());
+    assert_eq!(loops.state_now(&acme)?.version, state.version);
+    assert!(
+        !loop_view(&loops, "ws", &acme, &off(), now)?
+            .summary
+            .can
+            .contains(&LoopAction::Retry)
+    );
 
     // Declined, the loop goes on.
     loops.decline(&acme, &id, &kam(), Some("there's more to do"), now)?;
@@ -4750,6 +4768,15 @@ fn a_missing_evaluator_waits_for_its_own_retry_deadline() -> TestResult {
     std::fs::rename(root.join("away"), root.join("skills/counter"))?;
     assert_eq!(loops.pass(&name, due)?.next, Some(retry));
     assert_eq!(loops.state_now(&name)?.version, version);
+    write_loop(
+        root,
+        "acme",
+        &format!("# only a comment changed\n{}", counter_loop("", "go_on")),
+    )?;
+    assert_eq!(loops.pass(&name, due)?.next, Some(retry));
+    let changed = loops.state_now(&name)?;
+    assert!(changed.version > version);
+    assert!(changed.goal.last.is_none());
     loops.pass(&name, retry)?;
     assert!(loops.state_now(&name)?.goal.last.is_some());
     assert!(
@@ -4772,9 +4799,11 @@ fn an_edit_does_not_authorize_a_deferred_revision_of_the_previous_file() -> Test
         let loops = open(root)?;
         let name = LoopName::new("acme")?;
         let start = runx_loops::now();
-        let due = start + Duration::days(1);
         loops.start(&name, &kam(), start)?;
-        loops.check_now(&name, &kam(), start)?;
+        let first = loops
+            .check_now(&name, &kam(), start)?
+            .ok_or("first window")?;
+        let due = at(&first.window.until)? + Duration::days(1);
         loops.check_now(&name, &kam(), due)?;
         assert!(loops.state_now(&name)?.goal.revise_owed.is_some());
         drop(loops);

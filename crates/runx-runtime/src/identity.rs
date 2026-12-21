@@ -322,7 +322,7 @@ pub(crate) fn registry_copy_identity(
 
 /// The signature `loaded` carries at its package root, verified under the
 /// registry keys `env` and its home name.
-fn signed_skill(
+pub(crate) fn signed_skill(
     loaded: &LoadedSkillPackage,
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,

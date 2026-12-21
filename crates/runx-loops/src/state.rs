@@ -369,6 +369,43 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
 }
 
 impl LoopState {
+    // Both a new settlement and an older record that stopped without
+    // writing Paused owe the same decision under the admitted policy.
+    pub(crate) fn pause_after(
+        ending: &Ending,
+        failures: u32,
+        pause_after: Option<u32>,
+    ) -> Option<String> {
+        match ending {
+            Ending::Refused { reason, .. } => Some(format!("admission refused its run: {reason}")),
+            Ending::FailedAfterChange { why, changed, .. } => Some(format!(
+                "its run changed {changed} thing(s) and then failed{}: retry or skip it",
+                why.as_deref()
+                    .map(|why| format!(": {why}"))
+                    .unwrap_or_default()
+            )),
+            Ending::Failed { why, .. } => {
+                pause_after.filter(|after| failures >= *after).map(|after| {
+                    if after == 1 {
+                        return why.as_ref().map_or_else(
+                            || "its run failed".to_owned(),
+                            |why| format!("its run failed. {why}"),
+                        );
+                    }
+                    format!(
+                        "{after} failures in a row{}",
+                        why.as_deref()
+                            .map(|why| format!(", the last: {why}"))
+                            .unwrap_or_default()
+                    )
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl LoopState {
     pub(crate) fn active_token(&self) -> Option<String> {
         self.active
             .as_deref()
@@ -439,6 +476,11 @@ impl LoopState {
         self.batches
             .get(&wake.from)
             .map_or((0, 0), |batch| (batch.failures, batch.outages))
+    }
+
+    pub(crate) fn can_retry(&self) -> bool {
+        matches!(self.status, Status::Paused { .. })
+            && (self.asks().is_none() || self.decision().is_some() || self.unassigned())
     }
 
     pub(crate) fn can_skip(&self) -> bool {
@@ -605,8 +647,16 @@ impl LoopState {
         if self.active.as_deref() != Some(revision) {
             self.activation = self.version;
             self.goal.revise_owed = None;
-            self.goal.admission = None;
             if let Some(file) = self.file_of(revision) {
+                if self
+                    .active
+                    .as_deref()
+                    .and_then(|active| self.file_of(active))
+                    .and_then(|old| old.goal)
+                    != file.goal
+                {
+                    self.goal.admission = None;
+                }
                 self.frontiers.retain(|id, _| {
                     file.on
                         .iter()
@@ -890,7 +940,12 @@ impl LoopState {
                                     })
                                     .map_or_else(|| at.clone(), |old| old.since.clone()),
                                 wake: wake.clone(),
-                                pause: None,
+                                pause: Self::pause_after(
+                                    ending,
+                                    failures,
+                                    self.file_of(&wake.revision)
+                                        .and_then(|file| file.policy.on_failure.pause_after),
+                                ),
                                 failures,
                                 outages,
                                 last: Last {
