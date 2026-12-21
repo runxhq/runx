@@ -501,6 +501,10 @@ impl LocalOrchestrator {
         Ok(TurnSession::open(run, request.by.clone())?)
     }
 
+    /// Prepare an explicit source submission. A caller-provided run id
+    /// requires the submitted code to match the run it would continue,
+    /// including after a crash. To continue by recorded id alone, without
+    /// submitting source, use [`Self::resume`].
     pub fn prepare_skill(
         &self,
         request: SkillRunRequest,

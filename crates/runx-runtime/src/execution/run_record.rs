@@ -184,7 +184,7 @@ pub(crate) fn stranded_by(
     Ok(Some(Stranded {
         started_by: started.implementation.runtime.to_string(),
         why: format!(
-            "{}. Check the outcome before closing this run so its loop can wake again.",
+            "{}. The previous runtime stopped while an act of its was under way. Check the outcome before closing this run.",
             crate::implementation::IN_FLIGHT
         ),
     }))

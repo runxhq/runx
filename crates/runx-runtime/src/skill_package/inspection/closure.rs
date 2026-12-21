@@ -1119,9 +1119,22 @@ impl<'a> ClosureInspector<'a> {
         walk.closure
             .package_bindings
             .insert(ExecutionPackageBinding {
+                // Legacy project records omitted all signing evidence. An
+                // unsigned admission must never recreate a lost legacy key.
+                // Bundled starts keep their distinct home-copy contract.
                 signature: loaded
                     .signature_in_digest()
-                    .map(|doc| sha256_prefixed(doc.as_bytes())),
+                    .map(|doc| sha256_prefixed(doc.as_bytes()))
+                    .or_else(|| {
+                        (loaded.directory == self.root_directory
+                            && self.started.is_none()
+                            && !matches!(
+                                loaded.signature,
+                                crate::skill_package::Signature::Retained { covered: false, .. }
+                            )
+                            && crate::skill_package::own_package(&loaded.directory).is_none())
+                        .then(|| "unsigned".to_owned())
+                    }),
                 guidance_signatures,
                 guidance,
                 skill: loaded.package.skill.name.clone(),

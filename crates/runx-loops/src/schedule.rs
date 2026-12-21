@@ -183,7 +183,7 @@ pub(crate) fn lane(
         });
     }
     answers.sort_by(|left, right| left.at.cmp(&right.at));
-    let running = state.status == Status::Running;
+    let running = state.status == Status::Running && state.active_token().is_some();
     let (after, until, first) = match coming {
         Coming::Nothing => (range.until, range.until, false),
         Coming::InRange => (range.from, range.until, false),

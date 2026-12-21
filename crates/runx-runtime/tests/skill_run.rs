@@ -6153,7 +6153,7 @@ fn a_waiting_run_finishes_after_its_workspace_moves() -> Result<(), Box<dyn std:
 }
 
 /// A kept file that no longer matches its digest is never run: the
-/// continuation is refused, and says how to bind from disk instead.
+/// continuation is refused and explains which original evidence to restore.
 #[test]
 fn a_kept_file_that_changed_is_never_run() -> Result<(), Box<dyn std::error::Error>> {
     let gate = Gate::new()?;
@@ -6173,6 +6173,17 @@ fn a_kept_file_that_changed_is_never_run() -> Result<(), Box<dyn std::error::Err
         .ok_or("a tampered file ran")?;
     let reason = refused.to_string();
     assert!(reason.contains("doesn't match its digest"), "{reason}");
-    assert!(reason.contains("to bind from disk"), "{reason}");
+    assert!(reason.contains("restore the original"), "{reason}");
+    // The matching source is still present. Losing the retained record
+    // cannot convert recovery into a fresh admission from disk.
+    fs::remove_dir_all(gate.kept().join("closures"))?;
+    let missing = gate
+        .resume("run_kept_tampered")
+        .err()
+        .ok_or("the lost record was replaced")?;
+    assert!(
+        missing.to_string().contains("missing retained closure"),
+        "{missing}"
+    );
     Ok(())
 }

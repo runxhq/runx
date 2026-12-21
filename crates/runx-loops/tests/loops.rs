@@ -2090,6 +2090,8 @@ fn the_loop_runs_its_file_as_written_now_and_an_invalid_one_starts_nothing() -> 
     );
     assert!(!not_ready.can.contains(&LoopAction::Start));
     write_loop(root, "acme", a)?;
+    let restarted = loops.start(&acme, &kam(), start + Duration::minutes(2))?;
+    assert!(!restarted.invalid_file);
     let fixed = loops.pass(&acme, start + Duration::minutes(2))?;
     assert!(
         fixed.woke.is_some(),
@@ -2976,6 +2978,14 @@ fn a_person_makes_edits_and_removes_a_loop_and_an_edit_of_a_file_read_before_it_
         vec![],
     )?;
     assert!(loops.names_now()?.contains(&acme));
+    // Creating writes the new file. The host selects it at the next pass,
+    // without granting the old file another activation in the meantime.
+    let pass = loops.pass(&acme, at("2026-11-17T00:02:00Z")?)?;
+    assert!(pass.woke.is_none());
+    let recreated = loops.state_now(&acme)?;
+    assert!(recreated.pending.is_none());
+    let bytes = std::fs::read(root.join("loops/acme.yaml"))?;
+    assert_eq!(recreated.active, Some(runx_loops::digest(&bytes)));
     Ok(())
 }
 

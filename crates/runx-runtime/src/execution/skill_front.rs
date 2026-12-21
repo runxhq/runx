@@ -474,33 +474,11 @@ pub(crate) fn bind_skill_run(
         };
         return bind_pinned(request, overrides, effects, &paths, pins);
     }
-    let recorded = request_started(&paths, request)?;
-    let pins = request_pins(
-        recorded.as_deref(),
-        expected_package_digest,
-        expected_closure_digest,
-    )?;
-    bind_pinned(request, overrides, effects, &paths, pins)
-}
-
-/// Prepared and direct submissions with an existing id both continue the
-/// recorded run. Consult its record before selecting any package bytes.
-pub(super) fn request_started(
-    paths: &crate::RunxPaths,
-    request: &SkillRunRequest,
-) -> Result<Option<Box<crate::execution::run_record::Started>>, SkillRunError> {
-    match &request.run_id {
-        Some(run_id) => started_under(paths, run_id),
-        None => Ok(None),
-    }
-}
-
-pub(super) fn request_pins<'a>(
-    recorded: Option<&'a crate::execution::run_record::Started>,
-    expected_package_digest: Option<&'a str>,
-    expected_closure_digest: Option<&'a str>,
-) -> Result<crate::skill_package::kept::Pins<'a>, SkillRunError> {
-    Ok(match recorded {
+    let recorded = match &request.run_id {
+        Some(run_id) => started_under(&paths, run_id)?,
+        None => None,
+    };
+    let pins = match &recorded {
         Some(started) => {
             if expected_package_digest.is_some_and(|pinned| pinned != started.package_digest)
                 || expected_closure_digest.is_some_and(|pinned| pinned != started.closure_digest)
@@ -517,7 +495,8 @@ pub(super) fn request_pins<'a>(
             continuation: false,
             bundled: None,
         },
-    })
+    };
+    bind_pinned(request, overrides, effects, &paths, pins)
 }
 
 /// Bind the request's skill against `pins`, its kept closure when they're
@@ -589,25 +568,6 @@ fn bind_pinned(
         }
         Err(error) => return Err(bind_error(error)),
     };
-    if let Some(name) = &started_on
-        && binding
-            .packages
-            .identity(&loaded.package_root)
-            .is_some_and(crate::identity::PackageIdentity::is_project)
-    {
-        return Err(cant(
-            name,
-            if paths.home_fell_back() {
-                "its home is the workspace's own, where no copy is runx's"
-            } else if crate::registry::bundled_name(&loaded.package_root, paths).as_deref()
-                != Some(name)
-            {
-                "the copy it binds isn't the home's own copy of it"
-            } else {
-                "this runx no longer bundles it"
-            },
-        ));
-    }
     bind_resolved(
         ResolvedSkillRun {
             loaded: &loaded,
@@ -1296,6 +1256,10 @@ pub(crate) fn restore_continuation_inputs(
             crate::execution::run_record::validate_run_id(run_id)?,
         )?,
     };
+    // An explicit submission checks its current source. Refuse an act
+    // owned by an earlier implementation before comparing its closure.
+    // Use the same log throughout preparation and execution.
+    refuse_stranded(&log)?;
     let inputs = log.with_record(|record| record.inputs.clone())?;
     // A run not yet recorded starts through the same log.
     let Some(inputs) = inputs else {

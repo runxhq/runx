@@ -541,19 +541,11 @@ impl RuntimeOptions {
         let Some(admitted) = &self.packages else {
             return Ok(());
         };
-        let admitted = admitted.get(directory)?;
-        let current = crate::load_validated_skill_package(directory)
-            .map(|current| current.package.package_digest.clone());
-        if current.as_deref().ok() == Some(admitted.package.package_digest.as_str()) {
-            return Ok(());
-        }
-        Err(RuntimeError::failed(
-            step_id.to_owned(),
-            format!(
-                "skill package {} changed since the run admitted it, and a process step runs the package's files as they are",
-                directory.display()
-            ),
-        ))
+        admitted.get(directory)?.confirm_on_disk(step_id)
+    }
+
+    pub(crate) fn tool_owner(&self, directory: &Path) -> Option<&crate::LoadedSkillPackage> {
+        self.packages.as_ref()?.at(directory)
     }
 
     /// The chain a step of the package at `directory` calls from: this run's,

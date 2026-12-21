@@ -25,6 +25,7 @@ pub(crate) struct ToolDispatchRequest<'a> {
     pub inputs: Cow<'a, JsonObject>,
     pub resolved_inputs: Cow<'a, JsonObject>,
     pub env: &'a BTreeMap<String, String>,
+    pub owner: Option<&'a crate::LoadedSkillPackage>,
     pub skill_directory: &'a Path,
     pub credential_delivery: &'a CredentialDelivery,
     pub local_artifacts: &'a crate::services::LocalArtifactService,
@@ -42,11 +43,16 @@ pub(crate) struct ToolDispatchRequest<'a> {
 /// execution time, so a turn offers its real description and input contract.
 pub(crate) fn inspect_tool(
     tool: &str,
-    env: &BTreeMap<String, String>,
+    options: &crate::execution::engine::RuntimeOptions,
     skill_directory: &Path,
-    effects: &RuntimeEffectRegistry,
 ) -> Result<ToolInspectResult, RuntimeError> {
-    local::inspect_tool(tool, env, skill_directory, effects)
+    local::inspect_tool(
+        tool,
+        &options.env,
+        skill_directory,
+        &options.effects,
+        options.tool_owner(skill_directory),
+    )
 }
 
 /// What a named tool says it returns, which a tool step projects into its

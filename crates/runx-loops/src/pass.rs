@@ -299,7 +299,6 @@ impl Loops {
                 }
             }
             let running = state.status == Status::Running;
-            let should_wake = running || self.person_waiting(name, &state)?;
             if running {
                 self.fire(name, &mut state, &file, now)?;
                 if stale(&state) {
@@ -312,7 +311,6 @@ impl Loops {
             if (state.live.is_none()
                 || (self.conversation() == Some(name) && passed.waiting == Some(RunWaits::Person)))
                 && !self.giving_way()
-                && should_wake
             {
                 self.wake(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
@@ -639,23 +637,29 @@ impl Loops {
         }
     }
 
-    /// Whether the person asked for a wake the loop hasn't answered, since
-    /// any batch that failed.
-    fn person_waiting(&self, name: &LoopName, state: &LoopState) -> Result<bool, LoopError> {
+    /// Only a new personal request inside this exact bounded batch can
+    /// wake a stopped loop. A previously refused request is not new.
+    fn person_waiting(
+        &self,
+        name: &LoopName,
+        state: &LoopState,
+        events: &[(u64, InboxEvent)],
+    ) -> bool {
         if state.unassigned()
             || state.decision().is_some()
             || (self.conversation() == Some(name) && state.next_batch().is_some())
         {
-            return Ok(false);
+            return false;
         }
-        let file = state.active_file().transpose()?;
-        let limit = file.as_ref().map_or(100, |file| file.policy.batch);
-        Ok(self
-            .inbox_after(self.store(), name, state.position, limit, u64::MAX)?
+        let through = state.serial_retry_through().max(
+            events
+                .first()
+                .and_then(|(from, _)| state.admission_for(*from))
+                .and_then(|delay| delay.through),
+        );
+        events
             .iter()
-            .any(|(version, event)| {
-                is_persons(event) && Some(*version) > state.serial_retry_through()
-            }))
+            .any(|(version, event)| Some(*version) > through && is_persons(event))
     }
 
     // Only a person asking the workspace conversation a new question can
@@ -847,9 +851,7 @@ impl Loops {
         events: &[(u64, InboxEvent)],
         now: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
-        let asked = events.iter().any(|(version, event)| {
-            is_persons(event) && Some(*version) > state.serial_retry_through()
-        });
+        let asked = self.person_waiting(name, state, events);
         let delay = self.admission_delay(name, state, file, events, now)?;
         let retry = state
             .next_batch()
@@ -878,10 +880,7 @@ impl Loops {
         };
         let events = self.pending_batch(read, name, state, &file)?;
         if events.is_empty()
-            || (state.status != Status::Running
-                && !events.iter().any(|(version, event)| {
-                    is_persons(event) && Some(*version) > state.serial_retry_through()
-                }))
+            || (state.status != Status::Running && !self.person_waiting(name, state, &events))
         {
             return Ok(None);
         }
@@ -1007,10 +1006,10 @@ impl Loops {
         // asked, starts none. A host giving way claims none, which its pass
         // says before it decides one.
         let running = state.status == Status::Running;
-        if !(running || self.person_waiting(name, state)?) {
+        let events = self.moment(|read| self.pending_batch(read, name, state, file))?;
+        if !(running || self.person_waiting(name, state, &events)) {
             return Ok(Decision::answer(Waking::Not));
         }
-        let events = self.moment(|read| self.pending_batch(read, name, state, file))?;
         if self
             .retry_deadline(name, state, file, &events, now)?
             .unwrap_or(now)
@@ -2114,13 +2113,14 @@ impl Loops {
                 ));
             }
             if state.status == Status::Running
+                && state.active_token().is_some()
                 && state.active.as_deref() == Some(revision.as_str())
                 && state.pending.is_none()
             {
                 return Ok(Decision::commit(setup_now(&[]), Ok(())));
             }
             let mut record = Vec::new();
-            if state.removed || !state.revisions.contains_key(&revision) {
+            if state.removed || state.invalid_file || !state.revisions.contains_key(&revision) {
                 record.push(RecordEvent::Revision {
                     digest: revision.clone(),
                     bytes: bytes.clone(),
@@ -2916,7 +2916,7 @@ fn person_message(event: &InboxEvent) -> bool {
 fn is_persons(event: &InboxEvent) -> bool {
     matches!(
         event,
-        InboxEvent::Manual { .. } | InboxEvent::Message { .. }
+        InboxEvent::Manual { by,.. } | InboxEvent::Message { by,.. } if by.is_person()
     )
 }
 
@@ -3826,6 +3826,35 @@ methods:
     }
 
     #[test]
+    fn a_stopped_loop_needs_a_new_personal_request_in_its_batch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let loops = counter_loops(root)?;
+        let name = LoopName::new("acme")?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        loops.run_now(&name, &kam())?;
+        let original = root.join("skills/counter");
+        let moved = root.join("aside");
+        std::fs::rename(&original, &moved)?;
+        assert!(loops.pass(&name, now)?.couldnt.is_some());
+        let state = loops.stop(&name, &kam(), "done", now)?;
+        let retry = state.admission().ok_or("missing delay")?.retry_at;
+        std::fs::rename(&moved, &original)?;
+        assert_eq!(
+            loops.moment(|r| loops.retry_at(r, &name, &state, now))?,
+            None
+        );
+        assert_eq!(loops.pass(&name, retry)?.woke, None);
+        loops.run_now(&name, &Actor::run("another"))?;
+        assert_eq!(loops.pass(&name, retry)?.woke, None);
+        loops.run_now(&name, &kam())?;
+        assert!(loops.pass(&name, retry)?.woke.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn an_unclaimed_manual_request_respects_backoff() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -4465,6 +4494,16 @@ methods:
             loops.start(&name, &kam(), now)?.status,
             Status::Paused { .. }
         ));
+        loops.note(
+            &name,
+            vec![RecordEvent::Resumed {
+                by: Actor::run("other"),
+                batch: None,
+                at: stamp(now),
+            }],
+        )?;
+        assert!(loops.state_now(&name)?.decision().is_some());
+        assert!(loops.pass(&name, now)?.woke.is_none());
         // Before retries named a batch, declining Done appended
         // Answered and Resumed in the same commit.
         loops.note(

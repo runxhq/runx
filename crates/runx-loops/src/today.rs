@@ -144,9 +144,11 @@ pub fn today_part(
                 paused: summary.state == LoopStateName::Paused,
             });
         }
-        if let Some(last) = &state.outage
-            && let Ending::Unavailable { why, model, .. } = &last.ending
-        {
+        for batch in state.batches.values().filter(|batch| batch.outages > 0) {
+            let last = &batch.last;
+            let Ending::Unavailable { why, model, .. } = &last.ending else {
+                continue;
+            };
             outages.push(Outage {
                 loop_name: format!("{workspace}/{loop_name}"),
                 why: why
@@ -535,7 +537,10 @@ fn unready_models(outages: Vec<Outage>) -> Vec<Unready> {
                 .into(),
             loops: outages
                 .into_iter()
-                .map(|outage| outage.loop_name.into())
+                .map(|outage| outage.loop_name)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(Into::into)
                 .collect(),
         })
         .collect()

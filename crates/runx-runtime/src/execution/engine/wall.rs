@@ -320,12 +320,8 @@ impl<A> Wall<'_, A> {
         } else {
             // A tool runx can't resolve runs nothing, and its call is
             // refused when it's made.
-            let Ok(inspected) = crate::tools::dispatch::inspect_tool(
-                tool,
-                &options.env,
-                workflow_dir,
-                &options.effects,
-            ) else {
+            let Ok(inspected) = crate::tools::dispatch::inspect_tool(tool, options, workflow_dir)
+            else {
                 return Ok(());
             };
             if inspected.execution != "process" {

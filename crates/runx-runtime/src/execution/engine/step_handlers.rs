@@ -1899,13 +1899,8 @@ where
         given,
     );
     // A named tool resolves before it runs.
-    let inspected = crate::tools::dispatch::inspect_tool(
-        tool,
-        &runtime.options.env,
-        workflow_dir,
-        &runtime.options.effects,
-    )
-    .map_err(|error| error.at_workflow_step(&step.id))?;
+    let inspected = crate::tools::dispatch::inspect_tool(tool, &runtime.options, workflow_dir)
+        .map_err(|error| error.at_workflow_step(&step.id))?;
     // A core tool that reads the workspace shares its lock, and one that
     // changes it holds it alone, a file change for its digest check and its
     // write. A tool runx runs as a process holds it alone for as long as it
@@ -1922,6 +1917,7 @@ where
         |lock| lock.environment(&runtime.options.env),
     );
     let tool_request = crate::tools::dispatch::ToolDispatchRequest {
+        owner: runtime.options.tool_owner(workflow_dir),
         input_paths: &runtime.options.input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Owned(inputs),
@@ -1995,6 +1991,7 @@ pub(crate) fn read_now(
         .as_ref()
         .map_or_else(|| env.clone(), |lock| lock.environment(env));
     let tool_request = crate::tools::dispatch::ToolDispatchRequest {
+        owner: options.tool_owner(workflow_dir),
         input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Borrowed(&step.inputs),
@@ -2225,6 +2222,7 @@ where
         let output = crate::tools::dispatch::dispatch_connector_tool(
             manifest,
             &crate::tools::dispatch::ToolDispatchRequest {
+                owner: None,
                 input_paths: &crate::services::InputPaths::default(),
                 tool: Cow::Borrowed(tool),
                 inputs: Cow::Owned(inputs),

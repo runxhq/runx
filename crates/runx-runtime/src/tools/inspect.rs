@@ -31,15 +31,22 @@ pub fn inspect_tool_with_effects(
     options: &ToolInspectOptions,
     effects: &crate::RuntimeEffectRegistry,
 ) -> Result<ToolInspectReport, ToolError> {
+    inspect_bound_tool(options, effects, None)
+}
+
+pub(crate) fn inspect_bound_tool(
+    options: &ToolInspectOptions,
+    effects: &crate::RuntimeEffectRegistry,
+    owner: Option<&crate::LoadedSkillPackage>,
+) -> Result<ToolInspectReport, ToolError> {
     if native_source_allowed(options.source.as_deref(), &options.tool, effects)
         && let Some(report) = super::native::inspect(&options.tool, &options.root, effects)
     {
         return Ok(report);
     }
-    let manifest_path = resolve_local_manifest(options, Path::is_file)?;
-    let tool = read_local_tool_manifest(&manifest_path)?;
+    let resolved = resolve_tool_document(options, owner)?;
     Ok(ToolInspectReport {
-        tool: inspect_local_tool(&manifest_path, tool)?,
+        tool: inspect_local_tool(&resolved.manifest_path, resolved.tool)?,
     })
 }
 
@@ -79,8 +86,13 @@ pub(crate) fn resolve_tool_document(
         let declaration = owner.package.tools.get(&manifest)?;
         Some((declaration, owner.package.source.files.get(&manifest)?))
     };
-    let manifest_path =
-        resolve_local_manifest(options, |path| admitted(path).is_some() || path.is_file())?;
+    let manifest_path = resolve_local_manifest(options, |path| {
+        if owner.is_some_and(|p| path.starts_with(&p.package_root)) {
+            admitted(path).is_some()
+        } else {
+            path.is_file()
+        }
+    })?;
     if let Some((declaration, source)) = admitted(&manifest_path) {
         let manifest_source = std::str::from_utf8(source)
             .map_err(|error| ToolError::InvalidManifest {
@@ -100,10 +112,6 @@ pub(crate) fn resolve_tool_document(
         manifest_source: document.source,
         tool: document.tool,
     })
-}
-
-fn read_local_tool_manifest(manifest_path: &Path) -> Result<runx_parser::ValidatedTool, ToolError> {
-    super::manifest::read(manifest_path)
 }
 
 fn inspect_local_tool(

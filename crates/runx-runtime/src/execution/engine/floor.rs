@@ -331,12 +331,7 @@ fn local_effect<A>(
             )
         }
         StepKind::Tool(ToolTarget::Named(tool)) => {
-            let inspected = crate::tools::dispatch::inspect_tool(
-                tool,
-                &options.env,
-                workflow_dir,
-                &options.effects,
-            )?;
+            let inspected = crate::tools::dispatch::inspect_tool(tool, options, workflow_dir)?;
             Ok(inspected
                 .runtime
                 .filter(|_| inspected.execution == "process")

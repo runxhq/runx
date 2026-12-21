@@ -98,7 +98,10 @@ pub(crate) fn package(
 /// or read from where the package lies now, since the kept bytes are checked
 /// against their digests as they're read.
 pub(crate) fn kept(project: &Path, pins: Pins<'_>) -> Result<Option<Bound>, BindError> {
-    let Some(closure_digest) = pins.closure_digest.filter(|_| pins.continuation) else {
+    let Some(closure_digest) = pins
+        .closure_digest
+        .filter(|_| pins.continuation && pins.bundled.is_none())
+    else {
         return Ok(None);
     };
     Ok(read(project, closure_digest)

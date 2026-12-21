@@ -86,6 +86,23 @@ impl LoadedSkillPackage {
         self.signature_document()
     }
 
+    /// Process steps and named process tools both execute files on disk.
+    pub(crate) fn confirm_on_disk(&self, step_id: &str) -> Result<(), RuntimeError> {
+        let directory = &self.directory;
+        let current = crate::load_validated_skill_package(directory)
+            .map(|current| current.package.package_digest.clone());
+        if current.as_deref().ok() == Some(self.package.package_digest.as_str()) {
+            return Ok(());
+        }
+        Err(RuntimeError::failed(
+            step_id.to_owned(),
+            format!(
+                "skill package {} changed since the run admitted it, and a process step runs the package's files as they are",
+                directory.display()
+            ),
+        ))
+    }
+
     /// A local manual is below its declaring workflow. Revalidate the
     /// corresponding subtree of the admitted source, never a replacement.
     pub(crate) fn guidance(&self, directory: &Path) -> Result<Self, RuntimeError> {
@@ -211,6 +228,10 @@ pub(crate) struct AdmittedPackages {
 }
 
 impl AdmittedPackages {
+    pub(crate) fn at(&self, directory: &Path) -> Option<&LoadedSkillPackage> {
+        self.packages.get(directory).map(Arc::as_ref)
+    }
+
     /// Who the admitted package rooted at `package_root` is.
     pub(crate) fn identity(
         &self,
@@ -328,7 +349,24 @@ fn verify_binding(
     let started = pins
         .bundled
         .filter(|_| pins.continuation && expected_package_digest.is_some());
-    let closure = inspect_loaded_closure_binding(loaded, method, env, kept, started)?;
+    let closure = inspect_loaded_closure_binding(Arc::clone(&loaded), method, env, kept, started)?;
+    if let Some(name) = started
+        && !matches!(closure.identities.get(&loaded.package_root),Some(crate::identity::PackageIdentity::Bundled{name:actual}) if actual==name)
+    {
+        let paths = crate::RunxPaths::resolve(env, &loaded.package_root);
+        let why = if paths.home_fell_back() {
+            "its home is the workspace's own, where no copy is runx's"
+        } else if crate::registry::bundled_name(&loaded.package_root, &paths).as_deref()
+            != Some(name)
+        {
+            "the copy it binds isn't the home's own copy of it"
+        } else {
+            "this runx no longer bundles it"
+        };
+        return Err(SkillInspectionError::Identity(format!(
+            "the run started on {name}, and {why}, so it can't go on with the skill it started with"
+        )));
+    }
     if let Some(expected) = expected_closure_digest {
         if !closure.fully_bound {
             return Err(SkillInspectionError::ClosureNotFullyBound {
@@ -380,8 +418,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         return Ok((*own).clone());
     }
     let package_root = resolve_owning_package_root(&directory)?;
-    // Read once a process while its bytes stand: a load whose files the file
-    // system says are as they were is the load it made then.
+    // Reuse the validated package only while its source and signature stand.
     let stamp = package_stamp(&package_root)?;
     if let Some(loaded) = stamp
         .as_ref()
@@ -479,13 +516,9 @@ pub(crate) fn own_loaded(
     })
 }
 
-/// What a package's bytes are, as the file system says without their being
-/// read: each entry a load reads, by its path in the package, with its size,
-/// its inode, when it was last written and when it last changed. A file's
-/// change time is the kernel's, set by every write and every change to its
-/// metadata and never set back from user space, so a file written in place
-/// reads as changed even with its size and modification time put back. None
-/// where the platform says no change time.
+/// Directory listings track membership and metadata. Stamps for source
+/// files include their content too: two writes can fall in the same
+/// filesystem clock tick even when the kernel controls the change time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PackageStamp(Vec<(String, EntryStamp)>);
 
@@ -497,6 +530,7 @@ struct EntryStamp {
     inode: u64,
     written: (i64, i64),
     changed: (i64, i64),
+    content: Option<[u8; 32]>,
 }
 
 /// The stamp of the package rooted at `root`: the entries
@@ -550,7 +584,8 @@ pub(crate) fn file_stamp(path: &Path) -> Result<Option<PackageStamp>, RuntimeErr
             source,
         )),
         Ok(metadata) => {
-            Ok(entry_stamp(&metadata).map(|stamp| PackageStamp(vec![(String::new(), stamp)])))
+            Ok(source_stamp(path, &metadata)?
+                .map(|stamp| PackageStamp(vec![(String::new(), stamp)])))
         }
     }
 }
@@ -597,13 +632,24 @@ fn stamp_entries(
             }
             continue;
         }
-        let Some(stamp) = entry_stamp(&metadata) else {
+        let Some(stamp) = source_stamp(&entry.path, &metadata)? else {
             return Ok(false);
         };
         let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
         entries.push((relative.to_string_lossy().into_owned(), stamp));
     }
     Ok(true)
+}
+
+fn source_stamp(path: &Path, metadata: &fs::Metadata) -> Result<Option<EntryStamp>, RuntimeError> {
+    use sha2::{Digest, Sha256};
+    let Some(mut stamp) = entry_stamp(metadata).filter(|_| metadata.is_file()) else {
+        return Ok(None);
+    };
+    let bytes = fs::read(path)
+        .map_err(|source| RuntimeError::io(format!("reading {}", path.display()), source))?;
+    stamp.content = Some(Sha256::digest(&bytes).into());
+    Ok(Some(stamp))
 }
 
 #[cfg(unix)]
@@ -616,6 +662,7 @@ fn entry_stamp(metadata: &fs::Metadata) -> Option<EntryStamp> {
         inode: metadata.ino(),
         written: (metadata.mtime(), metadata.mtime_nsec()),
         changed: (metadata.ctime(), metadata.ctime_nsec()),
+        content: None,
     })
 }
 
@@ -647,14 +694,17 @@ impl Loads {
             .map(|(_, loaded)| loaded.clone())
     }
 
-    /// The stamp the package this process last loaded from `directory` was
-    /// read under, when it was kept and has `package_digest`.
-    fn stamp_of(&self, directory: &Path, package_digest: &str) -> Option<PackageStamp> {
+    /// Only the actual load can attest to the stamp it was read under.
+    /// A newer load may have the same files but a different signature.
+    fn stamp_of(&self, original: &LoadedSkillPackage) -> Option<PackageStamp> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(directory)
-            .filter(|(_, loaded)| loaded.package.package_digest == package_digest)
+            .get(&original.directory)
+            .filter(|(_, loaded)| {
+                Arc::ptr_eq(&loaded.package, &original.package)
+                    && loaded.signature_document() == original.signature_document()
+            })
             .map(|(stamp, _)| stamp.clone())
     }
 
@@ -669,7 +719,7 @@ impl Loads {
 /// The stamp `loaded`'s bytes were read under, when this process read them
 /// from its directory and still keeps them.
 pub(crate) fn loaded_stamp(loaded: &LoadedSkillPackage) -> Option<PackageStamp> {
-    loads().stamp_of(&loaded.directory, &loaded.package.package_digest)
+    loads().stamp_of(loaded)
 }
 
 /// Every file of the package at `directory`'s root, as a load reads it: its

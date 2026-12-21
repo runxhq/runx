@@ -676,6 +676,10 @@ impl LoopState {
         match event {
             RecordEvent::Revision { digest, bytes, .. } => {
                 if self.removed {
+                    // History remains available to open runs. A reused name
+                    // has no previous revision to inherit or widen.
+                    self.active = None;
+                    self.pending = None;
                     self.status = Status::New;
                 }
                 self.removed = false;
@@ -757,9 +761,12 @@ impl LoopState {
                 self.setup.clear();
                 self.connections.clear();
             }
-            RecordEvent::Resumed { batch, .. } => {
+            RecordEvent::Resumed { by, batch, .. } => {
                 // A legacy explicit retry carried no position. It could
                 // only address the solitary serial pause still in force.
+                if self.decision().is_some() && !by.is_person() {
+                    return;
+                }
                 let target = batch.or_else(|| {
                     self.decision()
                         .filter(|b| {

@@ -3596,9 +3596,8 @@ where
         match target {
             CallTarget::Tool { tool } => crate::tools::dispatch::inspect_tool(
                 tool.as_str(),
-                &options.env,
+                options,
                 self.scope.workflow_dir,
-                &options.effects,
             )
             .map(|inspected| ("tool", inspected.inputs))
             .map_err(|error| format!("tool {tool} could not be resolved: {error}")),
@@ -4004,9 +4003,8 @@ where
     fn named_tool(&self, tool: &NonEmptyString) -> Result<TurnTool, RuntimeError> {
         let inspected = crate::tools::dispatch::inspect_tool(
             tool.as_str(),
-            &self.scope.runtime.options.env,
+            &self.scope.runtime.options,
             self.scope.workflow_dir,
-            &self.scope.runtime.options.effects,
         )?;
         Ok(offered(
             tool.as_str(),
@@ -4025,9 +4023,8 @@ where
     fn resolve_tool(&self, tool: &str, inputs: &JsonObject) -> Result<(), String> {
         let inspected = crate::tools::dispatch::inspect_tool(
             tool,
-            &self.scope.runtime.options.env,
+            &self.scope.runtime.options,
             self.scope.workflow_dir,
-            &self.scope.runtime.options.effects,
         )
         .map_err(|error| format!("tool {tool} could not be resolved: {error}"))?;
         crate::input_contract::reject_unknown_inputs(&inspected.inputs, inputs, "tool")

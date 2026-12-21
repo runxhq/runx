@@ -454,10 +454,23 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
             "go",
             env,
             None,
-            None,
+            bundled,
         )
         .unwrap();
         let paths = crate::paths::RunxPaths::resolve(env, workspace);
+        // Only bundled starts omit retention. Admit the project copy as
+        // a real project start would, even at a home-owned location.
+        if bundled.is_none() {
+            let pins = crate::skill_package::kept::Pins::default();
+            let admitted = crate::skill_package::kept::package(package, paths.project(), pins)
+                .unwrap()
+                .bind("go", env, &paths, pins)
+                .unwrap();
+            assert_eq!(
+                admitted.closure_digest.as_deref(),
+                Some(closure.digest.as_str())
+            );
+        }
         let store = crate::kernel::store::KernelStore::for_project(&paths).unwrap();
         let log = RunLog::open(store, "run_skill-lab_1").unwrap();
         log.begin(StartRequest {

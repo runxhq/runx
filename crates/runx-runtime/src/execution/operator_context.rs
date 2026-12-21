@@ -813,7 +813,7 @@ fn resolve_referenced_local_tool(
     env: &BTreeMap<String, String>,
     owner: Option<&crate::LoadedSkillPackage>,
 ) -> Result<Option<ResolvedOperatorContextTool>, SkillRunError> {
-    let mut options = ToolInspectOptions {
+    let options = ToolInspectOptions {
         root: crate::RunxPaths::resolve(env, skill_dir)
             .workspace()
             .to_path_buf(),
@@ -830,14 +830,6 @@ fn resolve_referenced_local_tool(
             .unwrap_or_default(),
         allow_explicit_manifest_path: true,
     };
-    // Workspace discovery includes a skill's tools/ only while it exists.
-    // Its verified manifests survive in the admitted package.
-    if let Some(owner) = owner.filter(|owner| !owner.package.tools.is_empty()) {
-        let local = owner.directory.join("tools");
-        if !options.tool_roots.contains(&local) {
-            options.tool_roots.insert(0, local);
-        }
-    }
     match crate::tools::inspect::resolve_tool_document(&options, owner) {
         Ok(resolution) => Ok(Some(ResolvedOperatorContextTool {
             path: resolution.manifest_path,
@@ -1523,6 +1515,68 @@ methods:
         )
         .map_err(|e| e.error)?;
         assert_eq!(kept.entry.tools, chain.entry.tools);
+        // With the local skill gone, workspace discovery must not supply
+        // a replacement contract or executable. An explicitly configured
+        // root still takes precedence over the skill.
+        let entry = loaded.loaded.directory.clone();
+        let relative = "tools/example/record/manifest.json";
+        let shadow =
+            fs::read_to_string(moved.join(relative))?.replace("record_result", "other_result");
+        write_file(&temp.path().join(relative), &shadow)?;
+        let mut inferred = env.clone();
+        crate::services::merge_inferred_tool_roots(&mut inferred, &entry);
+        let mut configured = env.clone();
+        configured.insert(
+            "RUNX_TOOL_ROOTS".into(),
+            temp.path().join("tools").to_string_lossy().into_owned(),
+        );
+        crate::services::merge_inferred_tool_roots(&mut configured, &entry);
+        let effects = crate::RuntimeEffectRegistry::default();
+        let artifacts = crate::services::LocalArtifactService::default();
+        let credentials = crate::CredentialDelivery::none();
+        let paths_in = crate::services::InputPaths::default();
+        use crate::tools::dispatch::{ToolDispatchRequest, dispatch_tool, resolve_tool_result};
+        for (env, key) in [(&inferred, "record_result"), (&configured, "other_result")] {
+            let request = ToolDispatchRequest {
+                owner: Some(&loaded.loaded),
+                tool: "example.record".into(),
+                inputs: std::borrow::Cow::Owned(Default::default()),
+                resolved_inputs: std::borrow::Cow::Owned(Default::default()),
+                env,
+                skill_directory: &entry,
+                credential_delivery: &credentials,
+                local_artifacts: &artifacts,
+                skill_name: "entry",
+                allow_explicit_manifest_path: false,
+                effect_admission: None,
+                reach: runx_contracts::Reach::Inputs,
+                input_paths: &paths_in,
+                call: None,
+            };
+            let contract = resolve_tool_result(&request, &effects)?;
+            assert!(
+                contract
+                    .outputs
+                    .as_ref()
+                    .is_some_and(|outputs| outputs.contains_key(key)),
+                "expected {key} in {:?}",
+                contract.outputs
+            );
+            if key == "record_result" {
+                let error = dispatch_tool(
+                    request,
+                    &effects,
+                    "2026-11-17T00:00:00Z",
+                    std::time::Instant::now(),
+                )
+                .err()
+                .ok_or("ran a replacement process")?;
+                assert!(
+                    error.to_string().contains("changed since the run admitted"),
+                    "{error}"
+                );
+            }
+        }
         // A new signature does not change the digest of these sources.
         // Reusing the first run's retained identity must still fail.
         crate::registry::signature::testing::sign(

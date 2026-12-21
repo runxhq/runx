@@ -310,12 +310,12 @@ impl PreparedSkillRun {
         }
         let paths = crate::paths::RunxPaths::resolve(&self.request.env, &self.request.cwd);
         // Its execution binds what it prepared, refused if that drifted.
-        let recorded = super::skill_front::request_started(&paths, &self.request)?;
-        let pins = super::skill_front::request_pins(
-            recorded.as_deref(),
-            Some(&self.package_digest),
-            self.closure_digest(),
-        )?;
+        let pins = crate::skill_package::kept::Pins {
+            package_digest: Some(&self.package_digest),
+            closure_digest: self.closure_digest(),
+            continuation: false,
+            bundled: None,
+        };
         let drift = |message: String| {
             SkillRunError::Invalid(format!(
                 "skill execution binding drift at execution boundary: {message}"
@@ -366,12 +366,12 @@ pub(crate) fn prepare_skill_run_with_effects(
 ) -> Result<PreparedSkillRun, SkillRunError> {
     strip_untrusted_prepared_env(&mut request.env);
     let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
-    let recorded = super::skill_front::request_started(&paths, &request)?;
-    let pins = super::skill_front::request_pins(
-        recorded.as_deref(),
-        entry.package_digest.as_deref(),
-        entry.closure_digest.as_deref(),
-    )?;
+    let pins = crate::skill_package::kept::Pins {
+        package_digest: entry.package_digest.as_deref(),
+        closure_digest: entry.closure_digest.as_deref(),
+        continuation: false,
+        bundled: None,
+    };
     let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
         .map_err(super::skill_front::bind_error)?;
     let loaded = std::sync::Arc::clone(&bound.loaded);
@@ -394,12 +394,11 @@ pub(crate) fn prepare_skill_run_with_effects(
     let method = selected_method(&manifest, selected_method_name)?.clone();
     let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
         .map_err(RuntimeError::from)?;
-    let closure_digest = bound
+    let binding = bound
         .bind(&method.name, workspace.env(), &paths, pins)
-        .map_err(super::skill_front::bind_error)?
-        .closure_digest;
+        .map_err(super::skill_front::bind_error)?;
     if entry.closure_digest.is_none() {
-        entry.closure_digest = closure_digest.clone();
+        entry.closure_digest = binding.closure_digest;
     }
     let run_log = super::skill_front::restore_continuation_inputs(&mut request, &workspace, None)?;
     if run_log.is_none() {
@@ -420,7 +419,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     };
     let request_summary = request_summary(&request, &skill_dir, &method.name, entry);
     let context = input_failure.as_ref().map_or_else(
-        || resolve_prepared_context(&request, &loaded, &method, effects),
+        || resolve_prepared_context(&request, &loaded, &binding.packages, &method, effects),
         |error| {
             blocked_prepared_context(
                 vec![PreparedTraceEntry {
@@ -568,6 +567,7 @@ fn prepared_context_digest(
 fn resolve_prepared_context(
     request: &SkillRunRequest,
     loaded: &crate::LoadedSkillPackage,
+    packages: &crate::skill_package::AdmittedPackages,
     method: &SkillMethodDefinition,
     effects: &crate::RuntimeEffectRegistry,
 ) -> PreparedContextResolution {
@@ -585,7 +585,7 @@ fn resolve_prepared_context(
 
     match load_skill_operator_context_chain_from_package(
         loaded,
-        None,
+        Some(packages),
         Some(&method.name),
         SkillOperatorContextOptions::new(request.env.clone(), request.cwd.clone())
             .with_effects(effects.clone()),

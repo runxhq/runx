@@ -108,7 +108,11 @@ pub(super) fn binding(
     pins: Pins<'_>,
 ) -> Option<ExecutionBinding> {
     let (root_digest, binding, read) = HELD.get(&key(root, method, env, project, pins))?;
-    (root_digest == root.package.package_digest && read.iter().all(Read::stands)).then_some(binding)
+    let held = binding.packages.at(&root.directory)?;
+    (root_digest == root.package.package_digest
+        && held.signature_document() == root.signature_document()
+        && read.iter().all(Read::stands))
+    .then_some(binding)
 }
 
 /// The directories any binding in `env`'s project reads beside its packages:
