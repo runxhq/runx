@@ -44,12 +44,12 @@ export function accountWords({ principal, account }: { readonly principal: strin
   if (principal.startsWith(LOCAL_VARIABLE)) return { name: named(LOCAL_VARIABLE) || principal, kind: "Variable set on the runx host" };
   return { name: principal, kind: "Connection" };
 }
-export const KIND: Record<string, string> = { approval: "Approval", input: "Question", retry: "Retry", purchase: "Purchase", setup: "Setup", proposal: "Proposal" };
+export const KIND: Record<string, string> = { turn: "Model turn", approval: "Approval", input: "Question", retry: "Retry", purchase: "Purchase", setup: "Setup", proposal: "Proposal" };
 /** What each way on from a paused loop does, said where its button is pointed at: runx calls the second a skip. */
 export const PAUSED = { retry: "Try what failed again", skip: "Leave what failed, and run again from its next wake" } as const;
 /** The decision a request asks of the person, in a word: what their yes does to what it shows. */
-export const ASKS: Record<string, string> = { message: "Send", command: "Run", purchase: "Pay", change: "Approve", document: "Approve", table: "Approve", question: "Answer", retry: "Retry", proposal: "Accept" };
-export const MANY: Record<string, string> = { message: "messages", change: "changes", command: "commands", purchase: "purchases", document: "documents", table: "tables", question: "questions", retry: "retries", proposal: "proposals" };
+export const ASKS: Record<string, string> = { turn: "Review", message: "Send", command: "Run", purchase: "Pay", change: "Approve", document: "Approve", table: "Approve", question: "Answer", retry: "Retry", proposal: "Accept" };
+export const MANY: Record<string, string> = { turn: "model turns", message: "messages", change: "changes", command: "commands", purchase: "purchases", document: "documents", table: "tables", question: "questions", retry: "retries", proposal: "proposals" };
 export const OUTCOME: Record<string, string> = { done: "Done", failed: "Failed", couldnt_run: "Couldn't run", running: "Running", stopped: "Stopped", paused: "Paused", waiting: "Waiting on you", stranded: "Waiting on an older runx", declined: "Declined", superseded: "Superseded", blocked: "Blocked", killed: "Killed", timed_out: "Timed out", deferred: "Deferred" };
 /** What the person said to a request, by runx's word for it. */
 export const SAID: Record<string, string> = { approved: "Approved", declined: "Declined", "changes asked": "Asked for changes", answered: "Answered", "sent again": "Sent again", "not sent again": "Not sent again" };

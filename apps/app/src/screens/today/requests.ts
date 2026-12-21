@@ -174,6 +174,7 @@ export function titleOf(r: Request, trail?: readonly Call[]): string {
     case "document": return c.title ?? "";
     case "table": return `${c.rows?.length ?? 0}`;
   }
+  if (r.kind === "turn") return r.invocation.task;
   if (r.kind === "approval") return r.gate.reason;
   // A slot none of whose connectors can serve asks for any one of them (§7.2.5).
   if (r.kind === "setup") { const slot = r.requirements.find((req) => req.kind === "slot"); if (slot?.kind === "slot") return `Connect one for ${slot.slot}`; }
@@ -199,7 +200,10 @@ export function subOf(r: Request): string | null {
 /** What a request is to the person: a payment's approval is a purchase. */
 export const kindOf = (r: Request) => (exhibitOf(r) === "purchase" ? KIND.purchase : KIND[r.kind]);
 /** A request's row: what it's about, and under it the decision it asks, in a word, before its detail. */
-export const rowText = (r: Request, inGroup: boolean, trail?: readonly Call[]) => [titleOf(r, trail), inGroup ? subOf(r) : [ASKS[exhibitOf(r)] ?? kindOf(r), subOf(r)].filter(Boolean).join(" · ")] as const;
+export const rowText = (r: Request, inGroup: boolean, trail?: readonly Call[]) => {
+  if (r.kind === "turn") return [titleOf(r), "A model driver is needed to continue"] as const;
+  return [titleOf(r, trail), inGroup ? subOf(r) : [ASKS[exhibitOf(r)] ?? kindOf(r), subOf(r)].filter(Boolean).join(" · ")] as const;
+};
 
 /** A proposal's changes, by field. */
 export function changedFields(p: WaitingProposal): string[] {
