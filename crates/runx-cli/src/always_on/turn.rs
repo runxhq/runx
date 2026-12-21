@@ -230,6 +230,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(dir.join("lock"))
         .map_err(|error| format!("opening its lock: {error}"))?;
@@ -237,6 +238,10 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     if super::service_lock_held(&lock)? {
         return Ok(status_line(workspace) + "\n");
     }
+    // The transition lock serializes starters. With no existing owner,
+    // wait for any brief status reads before taking the lifetime lock.
+    fs2::FileExt::lock_exclusive(&lock)
+        .map_err(|error| format!("taking the service lock: {error}"))?;
     super::check_predecessor(&dir)?;
     // runx says it's on once its port serves, token and all: what a runx
     // that ended without going off left says nothing until then.
