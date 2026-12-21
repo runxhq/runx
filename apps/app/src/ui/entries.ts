@@ -22,7 +22,7 @@ export function useEntries(): Entry[] {
   for (const skill of skills?.skills ?? []) if (skill.template) list.push({ label: `New loop from ${skill.name}`, tool: "loop_new", hint: "command", go: () => { ui.sheet.value = { mode: "new", skill: skill.calls, workspace: skill.workspace }; } });
   list.push({ label: "Find a skill in the registry", tool: "runx://registry", hint: "registry", go: () => { ui.skills.tab.value = "registry"; location.hash = "#skills"; } });
   for (const [id, label] of [["today", "Today"], ["loops", "Loops"], ["skills", "Skills"], ["memory", "Memory"], ["settings", "Settings"]]) list.push({ label, tool: `runx://${id}`, hint: "screen", go: () => { location.hash = `#${id}`; } });
-  if (linked) list.push({ label: "Unlink this browser", tool: "link", hint: "command", go: linked.unlink });
+  if (linked) list.push({ label: linked.signIn ? "Sign out" : "Unlink this browser", tool: "link", hint: "command", go: linked.unlink });
   else if (fixtures) {
     list.push({ label: "Link runx", tool: "link", hint: "command", go: fixtures.link });
     for (const key of fixtures.order) if (key !== fixtures.current) list.push({ label: `Fixture: ${fixtures.labels[key]}`, tool: `fixture ${key}`, hint: "development", go: () => fixtures.pick(key) });

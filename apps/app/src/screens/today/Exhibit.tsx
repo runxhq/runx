@@ -139,12 +139,13 @@ export function LimitBar({ limit, add = 0 }: { readonly limit: Limit; readonly a
 /** Under a call or a skill step, the calls of the runs it started, each run's in a list of its own under it, and theirs
     under each in turn. The calls a call made itself, as a turn's script does, are a step at that call's own address:
     they're drawn once, under it. `row` draws a call, as the list around it does. */
-export function Nested({ under, address, row = (c) => <CallRow c={c} /> }: { readonly under: (address: string) => readonly Step[]; readonly address: string; readonly row?: (c: Call) => ComponentChildren }) {
+export function Nested({ under, address, row = (c) => <CallRow c={c} />, heading }: { readonly under: (address: string) => readonly Step[]; readonly address: string; readonly row?: (c: Call) => ComponentChildren; readonly heading?: (step: Step) => ComponentChildren }) {
   const steps = under(address);
   if (!steps.length) return null;
   return <li class="nested"><ol class="trail">{steps.flatMap((step) => [
-    ...stepCalls(step).map((c) => [row(c), <Nested under={under} address={c.address} row={row} />]),
-    step.address === address ? null : <Nested under={under} address={step.address} row={row} />])}</ol></li>;
+    heading?.(step),
+    ...stepCalls(step).map((c) => [row(c), <Nested under={under} address={c.address} row={row} heading={heading} />]),
+    step.address === address ? null : <Nested under={under} address={step.address} row={row} heading={heading} />])}</ol></li>;
 }
 
 /** A call on its line; a call a slot served names its connector, and, quietly, each passed over before it. In a run

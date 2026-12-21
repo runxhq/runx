@@ -10,7 +10,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
-use fs2::FileExt;
 use runx_loops::Feed;
 use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 
@@ -234,12 +233,21 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         .write(true)
         .open(dir.join("lock"))
         .map_err(|error| format!("opening its lock: {error}"))?;
-    if lock.try_lock_exclusive().is_err() {
+    let transition = runx_runtime::link::lock_link(workspace.paths().home())?;
+    if super::service_lock_held(&lock)? {
         return Ok(status_line(workspace) + "\n");
     }
+    super::check_predecessor(&dir)?;
     // runx says it's on once its port serves, token and all: what a runx
     // that ended without going off left says nothing until then.
-    let _ = std::fs::remove_file(dir.join("state.json"));
+    for name in ["state.json", LINK] {
+        if let Err(error) = std::fs::remove_file(dir.join(name))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("clearing stale service state: {error}"));
+        }
+    }
+    drop(transition);
     // While it serves, stores' connections are held between the calls that
     // reach them, and as it ends, however it ends, each is let go.
     let _holding = runx_runtime::Holding::begin();
@@ -286,6 +294,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     // store or its loops' files moved: what a turn serves, and what a
     // webhook's token is looked up in.
     let listings: Listings = Arc::default();
+    let policy = runx_runtime::link::BrowserPolicy::load(workspace);
     let port = serve_port(
         workspace,
         listener,
@@ -293,6 +302,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         &dir,
         Arc::new(watch.answerer()),
         Arc::clone(&listings),
+        policy.clone(),
     )?;
     // Whoever watches a view hears it moved as each run records what it does,
     // in any store this process writes, and as each driver here begins and
@@ -314,7 +324,11 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         let (told, moved, ringer) = (port.teller(), Arc::clone(&stores_moved), Arc::clone(&bell));
         watch.hear(move |heard| heard_from_os(heard, &told, &moved, &ringer));
     }
+    let fingerprint = policy.fingerprint();
     let serving = Serving {
+        draining: false,
+        link_policy_error: fingerprint.as_ref().err().cloned(),
+        link_policy: fingerprint.ok(),
         pid: std::process::id(),
         port: port_number,
         started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -340,6 +354,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             Arc::new(move || crate::person::actor(&home)),
             Arc::new(|line: &str| log(line)),
             APP,
+            policy,
         )
     };
     // runx weighs the skills it bundles once a process; doing it now spares
@@ -477,6 +492,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             bell.1.notify_all();
         }
         if off(&bell) {
+            super::retire_link(&dir)?;
             drain(&bell);
             // Each run that ends rings the bell as it lets go.
             pause(&bell, OFF_GRACE, |state| state.active == 0);
@@ -493,13 +509,16 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         // driven stops before its next step, and it and the waiting runs are
         // records it drives on.
         let upgrading = binary.changed();
+        if upgrading {
+            super::retire_link(&dir)?;
+        }
         if upgrading && drain(&bell) {
             log(
                 "a new runx binary is in place: it starts once each run being driven ends the step it's in",
             );
         }
         if upgrading && !active(&bell) {
-            let _ = std::fs::remove_file(dir.join("state.json"));
+            super::clear_serving(&dir)?;
             log("a new runx binary is in place: starting it");
             // The model runx serves stops, and the new runx starts it.
             if let Some(model) = model.take() {
@@ -742,7 +761,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         model.stop();
     }
     drop(watch);
-    let _ = std::fs::remove_file(dir.join("state.json"));
+    super::clear_serving(&dir)?;
     log("off");
     Ok(String::new())
 }

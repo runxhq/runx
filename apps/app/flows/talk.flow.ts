@@ -5,6 +5,7 @@ import { overlapping } from "./layout.js";
 
 test("the thread is what was said and, under each, the run that answered: how it worked, what it woke, what it said", async ({ page, open }) => {
   await open("mixed", "#talk");
+  await expect(page.getByRole("region", { name: "Talk to runx" }).getByRole("heading", { name: "Talk to runx" })).toHaveCount(0);
   const turns = page.locator(".thread .t-turn");
   await expect(turns).toHaveCount(7);
   // A turn that woke a loop shows that loop's run, as its history has it, and the run opens.
@@ -124,17 +125,15 @@ test("what the person presses in the thread stays where they pressed it, and the
   expect(newest).toBeLessThanOrEqual(await page.locator(".composer").evaluate((el) => el.getBoundingClientRect().top));
 });
 
-test("a newest turn taller than the window is met at its start, the rest a scroll away", async ({ page, open }) => {
+test("a long turn stays at the bottom as its reply grows", async ({ page, open }) => {
   await open("heavy", "#talk");
   const scroll = page.locator(".t-scroll"), newest = page.locator(".thread .t-turn").last();
+  const fromEnd = () => scroll.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
   await newest.locator(".t-run").evaluate((el) => { el.insertAdjacentHTML("beforeend", '<p style="height:1400px">a long answer</p>'); });
-  // Its first line is at the top of the thread's window, and stays there as it grows.
-  const over = () => newest.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest(".t-scroll")!.getBoundingClientRect().top));
-  await expect.poll(over).toBe(14);
+  await expect.poll(fromEnd).toBeLessThan(2);
   await newest.locator(".t-run").evaluate((el) => { el.insertAdjacentHTML("beforeend", '<p style="height:300px">and more</p>'); });
-  await expect.poll(over).toBe(14);
-  await page.locator(".t-latest").click();
-  await expect.poll(() => scroll.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThan(2);
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await expect(page.locator(".t-latest")).toHaveCount(0);
 });
 
 test("what's said is in the thread the moment it's sent, and the box is clear for the next thing", async ({ page, open }) => {
@@ -144,6 +143,15 @@ test("what's said is in the thread the moment it's sent, and the box is clear fo
   // The thread is read over the relay too: what's been said comes first.
   await expect(turns.first()).toBeVisible();
   const before = await turns.count();
+  const scroll = page.locator(".t-scroll");
+  await scroll.evaluate((el) => {
+    const thread = el.querySelector(".thread")!;
+    const inspect = () => {
+      const copies = [...thread.querySelectorAll(".t-you p")].filter((row) => row.textContent === "how did deps-audit go?").length;
+      if (copies > 1) el.setAttribute("data-duplicate-message", String(copies));
+    };
+    new MutationObserver(inspect).observe(thread, { childList: true, subtree: true, characterData: true });
+  });
   await box.fill("how did deps-audit go?");
   await page.keyboard.press("Enter");
   const sending = page.locator(".thread .t-turn.sending");
@@ -152,11 +160,18 @@ test("what's said is in the thread the moment it's sent, and the box is clear fo
   // Its progress is open from the first moment: the words on their way to runx, and for how long.
   await expect(sending.locator(".trail li.going")).toContainText("Sending to runx");
   await expect(box).toHaveValue("");
+  // A scroll during submission must still hold the reader's place when the server record arrives.
+  await scroll.hover();
+  await page.mouse.wheel(0, -180);
+  await expect(page.locator(".t-latest")).toBeVisible();
+  const reading = await scroll.evaluate((el) => el.scrollTop);
   // Once runx has them, they're its own record of them, answered by a run.
   await expect(sending).toHaveCount(0);
   await expect(turns).toHaveCount(before + 1);
   await expect(turns.last()).toContainText("how did deps-audit go?");
   await expect(turns.last().locator(".t-work.live")).toBeVisible();
+  expect(await scroll.getAttribute("data-duplicate-message")).toBeNull();
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBeCloseTo(reading, 0);
   await expect(page.locator("#toast")).not.toContainText("told runx");
 });
 

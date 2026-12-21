@@ -356,6 +356,7 @@ impl Wire for Tunnel {
 /// connection, and a stream held on one.
 struct Straight {
     address: String,
+    cookie: Option<String>,
     stream: Option<BufReader<TcpStream>>,
     events: Events,
 }
@@ -364,9 +365,18 @@ impl Straight {
     fn new(address: &str) -> Self {
         Self {
             address: address.to_owned(),
+            cookie: None,
             stream: None,
             events: Events::default(),
         }
+    }
+
+    fn headers<'a>(&self, headers: &[(&'a str, String)]) -> Vec<(&'a str, String)> {
+        let mut headers = headers.to_vec();
+        if let Some(cookie) = &self.cookie {
+            headers.push(("cookie", cookie.clone()));
+        }
+        headers
     }
 }
 
@@ -378,12 +388,13 @@ impl Wire for Straight {
         headers: &[(&str, String)],
         body: &[u8],
     ) -> TestResult<Answered> {
-        http(&self.address, method, path, headers, body)
+        http(&self.address, method, path, &self.headers(headers), body)
     }
 
     fn listen(&mut self, headers: &[(&str, String)]) -> TestResult<Answered> {
         let mut stream = TcpStream::connect(&self.address)?;
-        stream.write_all(&request(&self.address, "GET", "/link/mcp", headers, b""))?;
+        let headers = self.headers(headers);
+        stream.write_all(&request(&self.address, "GET", "/link/mcp", &headers, b""))?;
         let mut reader = BufReader::new(stream);
         let mut head = String::new();
         while !head.ends_with("\r\n\r\n") {
@@ -2011,6 +2022,323 @@ fn request(
     }
     request.push_str("\r\n");
     [request.into_bytes(), body.to_vec()].concat()
+}
+
+#[cfg(unix)]
+#[test]
+fn service_commands_reconcile_the_record_with_the_lock() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let dir = root.join("home/always-on");
+    fs::create_dir_all(&dir)?;
+    // A known live PID with no service token cannot confirm shutdown.
+    fs::write(
+        dir.join("state.json"),
+        json!({"pid":std::process::id(),"port":0,"started_at":"test"}).to_string(),
+    )?;
+    let lock = dir.join("lock");
+    assert!(!runx(root, &["off"]).output()?.status.success());
+    fs::write(&lock, b"")?;
+    assert!(!runx(root, &["off"]).output()?.status.success());
+    assert!(!runx(root, &["on"]).output()?.status.success());
+    fs::remove_file(&lock)?;
+    fs::create_dir(&lock)?;
+    let unknown = runx(root, &["status"]).output()?;
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("checking the service lock"));
+    fs::remove_file(dir.join("state.json"))?;
+    let failed = runx(root, &["on"]).output()?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("checking the service lock"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string();
+    let config = root.join("identity.json");
+    let home = root.join("home");
+    fs::create_dir(&home)?;
+    let issuer = "https://sso.example.test";
+    let origin = "https://runx.example.test";
+    let put_private = |file: &Path, value: &Value| -> TestResult {
+        let replacement = file.with_extension("new");
+        fs::write(&replacement, value.to_string())?;
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600))?;
+        fs::rename(replacement, file)?;
+        Ok(())
+    };
+    put_private(
+        &config,
+        &json!({"issuer": issuer, "public_origin": origin, "client_id": "runx", "label": "Company"}),
+    )?;
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(BTreeMap::from([
+        ("RUNX_HOME".to_owned(), home.display().to_string()),
+        ("RUNX_CWD".to_owned(), root.display().to_string()),
+    ]))?;
+    runx_runtime::link::issue_code(
+        &workspace,
+        Some(&runx_runtime::link::Through::Serve(address.clone())),
+        || Ok(()),
+        || Ok(None),
+    )?;
+    let link: Value = serde_json::from_slice(&fs::read(home.join("link.json"))?)?;
+    let binding =
+        code_digest(&json!([link["home"], issuer, origin, "runx", null, null, []]).to_string());
+    // Start at the persisted session boundary. The signed provider exchange
+    // is covered separately by the runtime's issuer fixtures.
+    let now = chrono::Utc::now().timestamp();
+    let saved_login = |subject: &str, authenticated: i64| {
+        json!({
+            "binding": binding, "flow":code_digest("test_binding"), "subject": subject, "authenticated": authenticated,
+            "expires": now + 600, "staff_claim": false, "admin_claim": true, "client": null
+        })
+    };
+    put_private(
+        &home.join("browser-sessions.json"),
+        &json!({
+            code_digest("browser_staff"): saved_login("staff", now),
+            code_digest("browser_admin"): saved_login("admin", now),
+            code_digest("browser_stale"): saved_login("stale", now - 301),
+        }),
+    )?;
+    let access = home.join("browser-access.json");
+    let put_access = |revoked: &[&str]| {
+        put_private(
+            &access,
+            &json!({"issuer": issuer, "staff": ["staff", "admin", "stale"], "superadmins": ["admin", "stale"], "revoked": revoked}),
+        )
+    };
+    put_access(&[])?;
+    let registry = TcpListener::bind("127.0.0.1:0")?;
+    registry.set_nonblocking(true)?;
+    let mut on = BacklogHost(
+        runx(root, &["on", "--foreground"])
+            .env(
+                "RUNX_REGISTRY_URL",
+                format!("http://{}", registry.local_addr()?),
+            )
+            .env("RUNX_PUBLIC_API_ALLOW_PRIVATE_NETWORK", "1")
+            .env("RUNX_BROWSER_SIGN_IN", &config)
+            .stdout(std::process::Stdio::piped())
+            .spawn()?,
+    );
+    let lines = BufReader::new(on.0.stdout.take().ok_or("runx log")?).lines();
+    let mut ready = false;
+    for line in lines {
+        if line?.ends_with(&format!("serving its link at {address}")) {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "runx serves its link");
+
+    // Deny the retirement write. The command must tell the operator why
+    // the live service could not be stopped and remain usable afterward.
+    let blocked = home.join("always-on/state.tmp");
+    fs::create_dir(&blocked)?;
+    let rejected = runx(root, &["off"]).output()?;
+    fs::remove_dir(&blocked)?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("state.tmp"));
+
+    // Both Settings and the browser handler must keep the same startup
+    // policy even if its backing file is removed before a service restart.
+    fs::remove_file(&config)?;
+
+    // An unconfigured shell may neither switch this service to a relay
+    // nor provision a legacy pairing code in its managed home.
+    for args in [
+        vec!["link", "http://127.0.0.1:9"],
+        vec!["link", "--serve", &address],
+    ] {
+        let refused = runx(root, &args)
+            .env_remove("RUNX_BROWSER_SIGN_IN")
+            .output()?;
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("browser sign-in configuration"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(home.join("link.json"))?)?,
+            link
+        );
+        assert!(home.join("browser-sessions.json").is_file());
+    }
+
+    let mut browser = Straight::new(&address);
+    assert_eq!(
+        browser.ask("POST", "/link/clients", &[], b"{}")?.status,
+        401
+    );
+    assert_eq!(
+        browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
+        401
+    );
+    browser.cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_stale".to_owned());
+    assert_eq!(
+        browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
+        403
+    );
+    browser.cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_admin".to_owned());
+    let challenge = seal::encode(&[7; 32]);
+    let admin = format!("/link/sign-in/admin?challenge={challenge}");
+    let proof = browser.ask("GET", &admin, &[], b"")?;
+    assert_eq!(proof.status, 200, "{}", proof.text());
+    let signed = proof.json()?;
+    let mut body = signed["proof"].clone();
+    assert_eq!(body["scope"], "runx.browser.superadmin");
+    assert_eq!(body["home"], link["home"]);
+    assert_eq!(body["origin"], origin);
+    assert_eq!(body["challenge"], challenge);
+    let home_key = SigningKey::from_pkcs8(link["key"].as_str().ok_or("home key")?)?.public();
+    let signature = signed["signature"].as_str().ok_or("superadmin signature")?;
+    assert!(seal::signed_by(
+        &home_key,
+        &runx_contracts::to_canonical_bytes(&body)?,
+        signature
+    ));
+    body["home"] = json!("another-home");
+    assert!(!seal::signed_by(
+        &home_key,
+        &runx_contracts::to_canonical_bytes(&body)?,
+        signature
+    ));
+    assert_eq!(
+        proof.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    browser.cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_staff".to_owned());
+    assert_eq!(
+        browser.ask("GET", "/link/sign-in/admin", &[], b"")?.status,
+        403
+    );
+    assert_eq!(
+        browser
+            .ask("GET", "/link/sign-in/admin/start", &[], b"")?
+            .status,
+        403
+    );
+    let key = client_key()?;
+    let mode = browser.ask("GET", "/link/sign-in", &[], b"")?.json()?;
+    let challenge = mode["challenge"].as_str().ok_or("challenge")?;
+    let proof = seal::encode(&key.sign(format!("runx.browser.enroll\n{challenge}").as_bytes())?);
+    let enrolled = browser.ask(
+        "POST",
+        "/link/sign-in/client",
+        &[("origin", origin.to_owned())],
+        json!({"key": key.public(), "proof":proof,"previous": null})
+            .to_string()
+            .as_bytes(),
+    )?;
+    assert_eq!(enrolled.status, 200, "{}", enrolled.text());
+    let enrolled = enrolled.json()?;
+    let field = |name: &str| -> TestResult<String> {
+        Ok(enrolled[name]
+            .as_str()
+            .ok_or_else(|| format!("missing {name}"))?
+            .to_owned())
+    };
+    let paired = Paired {
+        home: field("home")?,
+        client: field("client")?,
+        runx: field("runx")?,
+    };
+    // Loss of authority can close an in-flight transport session. The
+    // browser checks access again before establishing a new session.
+    fs::write(&access, b"{")?;
+    let uncertain = browser.ask("POST", "/link/mcp", &[], b"{}")?;
+    assert_eq!(uncertain.status, 503);
+    assert_eq!(uncertain.json()?["code"], "link_sign_in_unavailable");
+    assert_eq!(browser.ask("GET", "/link/sign-in", &[], b"")?.status, 503);
+    put_access(&[])?;
+    let wire = Rc::new(RefCell::new(browser));
+    let mut session = Session::begin(Rc::clone(&wire), &paired, &key)?;
+    let settings = session.read("runx://settings")?;
+    assert_eq!(settings["link"]["served"], address);
+    assert_eq!(settings["clients"][0]["id"], paired.client);
+    assert_eq!(session.listen()?.status, 200);
+    wire.borrow_mut().cookie = None;
+    assert_eq!(
+        session
+            .post(&json!({"id": 50, "jsonrpc": "2.0", "method": "ping"}))?
+            .status,
+        401
+    );
+    wire.borrow_mut().cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_staff".to_owned());
+    // A registry read has reached the real control server when its request
+    // reaches this listener. Revoke the requester before releasing the reply.
+    let held = json!({"id": 52, "jsonrpc": "2.0", "method": "resources/read",
+        "params": {"uri": "runx://registry?q=held"}});
+    let (seq, body) = session.seal("POST", held.to_string().as_bytes());
+    let headers = session.sealed_headers(seq);
+    let mut reader = Straight::new(&address);
+    reader.cookie.clone_from(&wire.borrow().cookie);
+    let request = std::thread::spawn(move || {
+        reader
+            .ask("POST", "/link/mcp", &headers, &body)
+            .map_err(|e| e.to_string())
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut stream = loop {
+        match registry.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if request.is_finished() {
+                    let reply = request.join().map_err(|_| "early response")??;
+                    return Err(format!(
+                        "the held read returned early: {}",
+                        session.opened(&reply)?
+                    )
+                    .into());
+                }
+                if std::time::Instant::now() >= until {
+                    return Err("the held read never reached the registry".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    // A socket accepted from a nonblocking listener inherits that mode on macOS.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line)?;
+    assert!(line.starts_with("GET "), "{line}");
+    put_access(&["staff", "admin"])?;
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")?;
+    drop(stream);
+    assert_eq!(request.join().map_err(|_| "held request")??.status, 401);
+    assert!(
+        registry.accept().is_err(),
+        "the withdrawn read was replayed"
+    );
+    assert_eq!(
+        session
+            .post(&json!({"id": 51, "jsonrpc": "2.0", "method": "ping"}))?
+            .status,
+        401
+    );
+    assert!(session.unasked()?.is_none(), "revoked event stream closes");
+    wire.borrow_mut().cookie =
+        Some("__Host-runx_oidc=test_binding; __Host-runx_login=browser_admin".to_owned());
+    assert_eq!(
+        wire.borrow_mut()
+            .ask("GET", "/link/sign-in/admin", &[], b"")?
+            .status,
+        401
+    );
+    assert!(runx(root, &["off"]).status()?.success());
+    assert!(on.0.try_wait()?.is_some());
+    Ok(())
 }
 
 /// A browser links to the runx that serves its link, with nothing between

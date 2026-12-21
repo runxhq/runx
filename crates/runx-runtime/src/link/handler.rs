@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::notify::{Notifier, Refused};
 use super::seal::{self, Ephemeral, Keys, Side, SigningKey};
+use super::sign_in::{self, SignIn};
 use super::{
     App, Client, Link, Linked, SENDING, SESSIONS_EACH, SKEW_SECONDS, WAITING_EACH, clients_path,
     digest, link_path, read_clients, read_link, write,
@@ -92,7 +93,7 @@ struct Open {
     heard: Heard,
     /// The last number runx sealed with.
     said: u64,
-    to_server: mpsc::Sender<String>,
+    to_server: mpsc::Sender<(String, Option<String>)>,
     /// When it opened among this handler's sessions.
     opened: u64,
     streams: BTreeMap<u64, mpsc::Sender<(u64, String)>>,
@@ -113,15 +114,28 @@ impl Open {
 /// notifier, runx's link key, and the sessions open.
 pub(super) struct Handler {
     linked: Linked,
-    home: String,
+    bound: Link,
     /// runx's link key, which a link made before sessions were sealed lacks
     /// until `runx link` issues a code.
     key: Option<SigningKey>,
     app: App,
-    notifier: Arc<Notifier>,
+    sign_in: Result<Option<Arc<SignIn>>, String>,
+    pub(super) notifier: Arc<Notifier>,
     open: Mutex<BTreeMap<String, Open>>,
     counted: AtomicU64,
     sends: mpsc::Sender<Value>,
+}
+
+struct StreamOwner {
+    handler: Arc<Handler>,
+    session: String,
+    stream: u64,
+}
+
+impl Drop for StreamOwner {
+    fn drop(&mut self) {
+        self.handler.stream_ended(&self.session, self.stream);
+    }
 }
 
 impl Handler {
@@ -129,9 +143,20 @@ impl Handler {
     /// session's server says what it sends through the channel `route` reads.
     pub(super) fn new(linked: Linked, link: &Link, app: App, notifier: Arc<Notifier>) -> Arc<Self> {
         let (sends, said) = mpsc::channel(SENDING);
+        let sign_in = linked.policy.serve(&linked.home, link).and_then(|sign_in| {
+            if sign_in.is_some() && !matches!(link.carried, super::Carried::Served { .. }) {
+                return Err("Browser sign-in requires a served runx home.".to_owned());
+            }
+            Ok(sign_in.map(Arc::new))
+        });
+        if let Err(why) = &sign_in {
+            (linked.told)(&format!("browser sign-in is unavailable: {why}"));
+        }
+        notifier.bind_browser_access(sign_in.as_ref().map(|mode| mode.as_ref()).map_err(|_| ()));
         let handler = Arc::new(Self {
+            sign_in,
             linked,
-            home: link.home.clone(),
+            bound: link.clone(),
             key: link
                 .key
                 .as_deref()
@@ -152,9 +177,13 @@ impl Handler {
 
     /// Answer browsers on `listener` until it's dropped with this task.
     pub(super) async fn accept(self: Arc<Self>, listener: tokio::net::TcpListener) {
+        // The listener owns the connections, including idle keep-alives.
+        // Dropping this set on rebind cancels every connection it accepted.
+        let mut connections = tokio::task::JoinSet::new();
         while let Ok((stream, _)) = listener.accept().await {
+            while connections.try_join_next().is_some() {}
             let handler = Arc::clone(&self);
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let service = hyper::service::service_fn(move |request: Request<Incoming>| {
                     let handler = Arc::clone(&handler);
                     async move {
@@ -178,18 +207,91 @@ impl Handler {
         }
     }
 
+    pub(super) fn configuration_error(&self) -> Option<String> {
+        self.sign_in.as_ref().err().cloned()
+    }
+
+    fn current(&self) -> Result<bool, String> {
+        let _guard = super::lock_link(self.linked.home.paths().home())?;
+        Ok(read_link(&self.linked.home)?.is_some_and(|link| self.bound.same(&link)))
+    }
+
     /// Answer `request`, its body read whole.
     pub(super) async fn answer(self: Arc<Self>, request: Request<Bytes>) -> Response<Body> {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
-        // What anyone may read is answered to a probe's HEAD as to GET, its
-        // body left off by hyper; a session's stream is opened by GET alone.
+        if path.starts_with("/link/") {
+            match self.current() {
+                Ok(true) => (),
+                Ok(false) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
+            }
+        }
+        let is_sign_in = path == "/link/sign-in" || path.starts_with("/link/sign-in/");
+        let mut ticket = None;
+        let sign_in = if is_sign_in || matches!(path, "/link/clients" | "/link/mcp") {
+            match &self.sign_in {
+                Ok(configured) => configured.as_ref(),
+                Err(_) => return sign_in::unavailable(),
+            }
+        } else {
+            None
+        };
+        if let Some(sign_in) = sign_in {
+            if is_sign_in {
+                let mut response = match sign_in
+                    .answer(
+                        parts.method,
+                        parts.uri,
+                        parts.headers,
+                        body,
+                        &self.bound.home,
+                        self.key.as_ref(),
+                    )
+                    .await
+                {
+                    Ok(response) | Err(response) => response,
+                };
+                response.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                response.headers_mut().insert(
+                    http::header::REFERRER_POLICY,
+                    http::HeaderValue::from_static("no-referrer"),
+                );
+                return response;
+            }
+            if path == "/link/clients" {
+                return sign_in::required();
+            }
+            let Some(login) = sign_in.ticket(&parts.headers) else {
+                return sign_in::required();
+            };
+            let enrolled = match sign_in.current_client(&login) {
+                Ok(Some(client)) => client,
+                Ok(None) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
+            };
+            if let Some(session) = header(&parts.headers, "mcp-session-id") {
+                let client = self.open().get(&session).map(|open| open.client.id.clone());
+                if let Some(client) = client
+                    && enrolled.id != client
+                {
+                    // Only an authorized session holder can close it. The stream observes
+                    // revocation on its next beat without trusting a caller's session ID.
+                    return sign_in::required();
+                }
+            }
+            ticket = Some(login);
+        }
+        // Probes may read the app's shell. The link owns access to all of its data.
         match (parts.method.clone(), path) {
             (Method::GET | Method::HEAD, "/health") => json_response(
                 StatusCode::OK,
                 &json!({"status": "ok", "service": "runx-link"}),
             ),
-            (Method::GET | Method::HEAD, "/app") => Response::builder()
+            (Method::GET | Method::HEAD, "/" | "/app") => Response::builder()
                 .status(StatusCode::FOUND)
                 .header("location", "/app/")
                 .body(empty())
@@ -197,12 +299,29 @@ impl Handler {
             (Method::GET | Method::HEAD, path) if path.starts_with("/app/") => {
                 app_file(self.app, path)
             }
+            (Method::GET, "/link/sign-in") => {
+                let mut response = json_response(
+                    StatusCode::OK,
+                    &json!({"pairing": true, "home": self.bound.home}),
+                );
+                response.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                response
+            }
             (Method::POST, "/link/clients") => self.link_client(&body),
             (Method::POST, "/link/mcp") => match header(&parts.headers, "mcp-session-id") {
-                Some(session) => self.message(&parts.headers, &session, &body).await,
-                None => self.open_session(&parts.headers, &body).await,
+                Some(session) => {
+                    self.message(&parts.headers, &session, &body, ticket.as_deref())
+                        .await
+                }
+                None => {
+                    self.open_session(&parts.headers, &body, ticket.as_deref())
+                        .await
+                }
             },
-            (Method::GET, "/link/mcp") => self.stream(&parts.headers),
+            (Method::GET, "/link/mcp") => self.stream(&parts.headers, ticket),
             (Method::DELETE, "/link/mcp") => match self.proven(&parts.headers, &Method::DELETE) {
                 Ok(session) => {
                     self.close(&session);
@@ -238,9 +357,9 @@ impl Handler {
                     StatusCode::OK,
                     &json!({
                         "client": client,
-                        "home": self.home,
+                        "home": self.bound.home,
                         "runx": runx,
-                        "proof": seal::link_proof(&code, &self.home, &client, &runx, key),
+                        "proof": seal::link_proof(&code, &self.bound.home, &client, &runx, key),
                     }),
                 )
             }
@@ -259,7 +378,11 @@ impl Handler {
     fn link(&self, asked: &str, name: &str, key: &str, proof: &str) -> Result<Admitted, Unlinked> {
         let home = &self.linked.home;
         let refused = Unlinked::Refused;
-        let mut link = read_link(home).map_err(refused)?.ok_or(Unlinked::Unknown)?;
+        let _lock = super::lock_link(home.paths().home()).map_err(refused)?;
+        let mut link = read_link(home)
+            .map_err(refused)?
+            .filter(|link| self.bound.same(link))
+            .ok_or(Unlinked::Unknown)?;
         let now = wall_millis();
         let code = link
             .codes
@@ -313,7 +436,12 @@ impl Handler {
     /// `initialize`, signed with the key it linked with over its session's
     /// point. runx agrees the session's keys, signs the transcript with its
     /// link key, and answers sealed.
-    async fn open_session(&self, headers: &HeaderMap, body: &[u8]) -> Response<Body> {
+    async fn open_session(
+        self: &Arc<Self>,
+        headers: &HeaderMap,
+        body: &[u8],
+        ticket: Option<&str>,
+    ) -> Response<Body> {
         let who = match self.client_headers(headers) {
             Ok(who) => who,
             Err(refused) => return refused,
@@ -338,11 +466,30 @@ impl Handler {
         let Some(key) = &self.key else {
             return key_absent();
         };
-        let Some(client) = read_clients(&self.linked.home)
-            .ok()
-            .and_then(|clients| clients.into_iter().find(|known| known.id == who.client))
-        else {
-            return session_closed();
+        let client = if let Some(ticket) = ticket {
+            let Ok(Some(sign_in)) = &self.sign_in else {
+                return sign_in::required();
+            };
+            match sign_in.current_client(ticket) {
+                Ok(Some(client)) if client.id == who.client => client,
+                Ok(_) => return sign_in::required(),
+                Err(_) => return sign_in::unavailable(),
+            }
+        } else {
+            let Ok(_guard) = super::lock_link(self.linked.home.paths().home()) else {
+                return session_closed();
+            };
+            if !matches!(read_link(&self.linked.home),Ok(Some(active)) if active.same(&self.bound))
+            {
+                return session_closed();
+            }
+            let Some(client) = read_clients(&self.linked.home)
+                .ok()
+                .and_then(|clients| clients.into_iter().find(|known| known.id == who.client))
+            else {
+                return session_closed();
+            };
+            client
         };
         if !in_time(&who.time) {
             return time_off();
@@ -367,7 +514,13 @@ impl Handler {
         };
         let opened = Ephemeral::new().and_then(|ours| {
             let runx_point = ours.point.clone();
-            let said = seal::transcript(&self.home, &client.id, &session, &app_point, &runx_point);
+            let said = seal::transcript(
+                &self.bound.home,
+                &client.id,
+                &session,
+                &app_point,
+                &runx_point,
+            );
             let keys = ours.agree(&app_point, &said)?;
             Ok((keys, runx_point, key.sign(said.as_bytes())?))
         });
@@ -389,9 +542,12 @@ impl Handler {
         if let Some(oldest) = oldest {
             self.close(&oldest);
         }
-        let to_server = self
-            .linked
-            .serve(session.clone(), &client, self.sends.clone());
+        let to_server = self.linked.serve(
+            session.clone(),
+            &client,
+            self.sends.clone(),
+            Arc::downgrade(self),
+        );
         self.open().insert(
             session.clone(),
             Open {
@@ -405,15 +561,15 @@ impl Handler {
                 waiting: BTreeMap::new(),
             },
         );
-        let answered = self.ask(&session, &message, text).await;
+        let answered = self.ask(&session, &message, text, ticket).await;
         // An initialize runx refused, or didn't answer, leaves no session.
         let refused = match &answered {
             Ok(Some(answer)) => serde_json::from_str::<Value>(answer)
                 .is_ok_and(|answer| answer.get("error").is_some()),
             Ok(None) | Err(_) => true,
         };
-        let mut response = self.answered(&session, answered);
-        if refused {
+        let mut response = self.answered(&session, answered, ticket);
+        if refused || response.status() == StatusCode::UNAUTHORIZED {
             self.close(&session);
         } else {
             let headers = response.headers_mut();
@@ -431,7 +587,13 @@ impl Handler {
 
     /// `POST /link/mcp` in `session`: one message, sealed by its client under
     /// a number it never used before.
-    async fn message(&self, headers: &HeaderMap, session: &str, body: &[u8]) -> Response<Body> {
+    async fn message(
+        &self,
+        headers: &HeaderMap,
+        session: &str,
+        body: &[u8],
+        ticket: Option<&str>,
+    ) -> Response<Body> {
         let plain = {
             let mut open = self.open();
             match opened(&mut open, headers, session, &Method::POST, body) {
@@ -444,11 +606,11 @@ impl Handler {
         };
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         if method.starts_with("runx/notify/") {
-            let answer = self.notified(session, method, &message).await;
-            return self.answered(session, Ok(Some(answer.to_string())));
+            let answer = self.notified(session, method, &message, ticket).await;
+            return self.answered(session, Ok(Some(answer.to_string())), ticket);
         }
-        let answered = self.ask(session, &message, text).await;
-        self.answered(session, answered)
+        let answered = self.ask(session, &message, text, ticket).await;
+        self.answered(session, answered, ticket)
     }
 
     /// Hand `message`, as `text`, to `session`'s server: its answer, if it
@@ -458,6 +620,7 @@ impl Handler {
         session: &str,
         message: &Value,
         text: String,
+        ticket: Option<&str>,
     ) -> Result<Option<String>, Response<Body>> {
         let id = message
             .get("id")
@@ -469,6 +632,12 @@ impl Handler {
             let Some(held) = open.get_mut(session) else {
                 return Err(session_closed());
             };
+            if !self
+                .admitted(ticket, &held.client.id)
+                .map_err(|_| sign_in::unavailable())?
+            {
+                return Err(sign_in::required());
+            }
             let answer = asks.then(|| {
                 let (answered, answer) = oneshot::channel();
                 if let Some(id) = &id {
@@ -476,7 +645,7 @@ impl Handler {
                 }
                 answer
             });
-            match held.to_server.try_send(text) {
+            match held.to_server.try_send((text, ticket.map(str::to_owned))) {
                 Ok(()) => answer,
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     if let Some(id) = &id {
@@ -519,21 +688,62 @@ impl Handler {
         }
     }
 
+    pub(super) fn session_admitted(&self, session: &str, ticket: Option<&str>) -> bool {
+        let client = self.open().get(session).map(|held| held.client.id.clone());
+        client.is_some_and(|id| self.admitted(ticket, &id).unwrap_or(false))
+    }
+
+    fn admitted(&self, ticket: Option<&str>, client: &str) -> Result<bool, String> {
+        match (&self.sign_in, ticket) {
+            (Ok(None), None) => self.current(),
+            // Admission checks the same home generation while holding the login map.
+            (Ok(Some(sign_in)), Some(ticket)) => sign_in.admits_client(ticket, client),
+            (Err(why), _) => Err(why.clone()),
+            _ => Ok(false),
+        }
+    }
+
     /// The response to a message in `session`: its answer sealed, nothing for
     /// a message that asks none, or why there's no answer.
     fn answered(
         &self,
         session: &str,
         answered: Result<Option<String>, Response<Body>>,
+        ticket: Option<&str>,
     ) -> Response<Body> {
+        // Only the live enrollment for this exact session may receive a
+        // reply. Recheck after waiting for the session map and seal under it.
+        let mut open = self.open();
+        let Some(held) = open.get_mut(session) else {
+            // A transport closure or eviction does not invalidate identity.
+            if let Some(ticket) = ticket {
+                let Ok(Some(access)) = &self.sign_in else {
+                    return sign_in::unavailable();
+                };
+                match access.current_client(ticket) {
+                    Ok(Some(_)) => (),
+                    Ok(None) => return sign_in::required(),
+                    Err(_) => return sign_in::unavailable(),
+                }
+            }
+            return session_closed();
+        };
+        let admitted = self.admitted(ticket, &held.client.id);
+        if !matches!(admitted, Ok(true)) {
+            drop(open);
+            self.close(session);
+            return if admitted.is_err() {
+                sign_in::unavailable()
+            } else if ticket.is_some() {
+                sign_in::required()
+            } else {
+                session_closed()
+            };
+        }
         let text = match answered {
             Ok(Some(text)) => text,
             Ok(None) => return with_session(empty_response(StatusCode::ACCEPTED), session),
             Err(refused) => return refused,
-        };
-        let mut open = self.open();
-        let Some(held) = open.get_mut(session) else {
-            return session_closed();
         };
         let (seq, sealed) = held.seal(&seal::answer_words(session), text.as_bytes());
         drop(open);
@@ -550,15 +760,30 @@ impl Handler {
 
     /// A notification method of `session`'s client, answered by the link
     /// before its server sees it.
-    async fn notified(&self, session: &str, method: &str, message: &Value) -> Value {
+    async fn notified(
+        &self,
+        session: &str,
+        method: &str,
+        message: &Value,
+        ticket: Option<&str>,
+    ) -> Value {
+        // Notification writes serialize with background delivery. Check the
+        // requester only after this wait, at the point of dispatch.
+        let _working = self.notifier.working().await;
+        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
         let Some(client) = self.open().get(session).map(|held| held.client.id.clone()) else {
             return rpc_value(message, -32000, "runx closed the session", None);
         };
-        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+        if !self.admitted(ticket, &client).unwrap_or(false) {
+            return rpc_value(message, -32000, "runx closed the session", None);
+        }
         let notifier = &self.notifier;
         let answered = match method {
             "runx/notify/read" => {
-                let clients = read_clients(&self.linked.home).unwrap_or_default();
+                let clients = match self.sign_in.as_ref() {
+                    Ok(Some(sign_in)) => sign_in.active_clients(),
+                    _ => read_clients(&self.linked.home).unwrap_or_default(),
+                };
                 notifier.view(&clients).await.map(Ok)
             }
             "runx/notify/push" => notifier
@@ -587,7 +812,7 @@ impl Handler {
 
     /// `GET /link/mcp`: what runx sends the session unasked, each event sealed
     /// under runx's next number, which is its id.
-    fn stream(self: &Arc<Self>, headers: &HeaderMap) -> Response<Body> {
+    fn stream(self: &Arc<Self>, headers: &HeaderMap, ticket: Option<String>) -> Response<Body> {
         let session = match self.proven(headers, &Method::GET) {
             Ok(session) => session,
             Err(refused) => return refused,
@@ -600,35 +825,33 @@ impl Handler {
             }
             None => return session_closed(),
         }
-        let (write, written) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(STREAM_WAITING);
-        let handler = Arc::clone(self);
-        let ended = session.clone();
-        tokio::spawn(async move {
-            let mut beat = tokio::time::interval(BEAT_EVERY);
-            beat.tick().await;
-            loop {
-                let frame = tokio::select! {
-                    said = carried.recv() => match said {
-                        Some((seq, sealed)) => format!("id: {seq}\nevent: message\ndata: {sealed}\n\n"),
-                        // The session closed.
-                        None => break,
-                    },
-                    _ = beat.tick() => ": beat\n\n".to_owned(),
-                    () = write.closed() => break,
-                };
-                if write
-                    .send(Ok(Frame::data(Bytes::from(frame))))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            handler.stream_ended(&ended, stream);
-        });
-        let mut written = written;
+        // Poll the session queue directly. A slow reader can never drain
+        // already buffered data after its enrollment has been withdrawn.
+        let owner = StreamOwner {
+            handler: Arc::clone(self),
+            session: session.clone(),
+            stream,
+        };
+        let mut beat =
+            tokio::time::interval_at(tokio::time::Instant::now() + BEAT_EVERY, BEAT_EVERY);
         let body = StreamBody::new(futures_util::stream::poll_fn(move |context| {
-            written.poll_recv(context)
+            use std::task::Poll;
+            let frame = match carried.poll_recv(context) {
+                Poll::Ready(Some((seq, sealed))) => {
+                    format!("id: {seq}\nevent: message\ndata: {sealed}\n\n")
+                }
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending if beat.poll_tick(context).is_ready() => ": beat\n\n".to_owned(),
+                Poll::Pending => return Poll::Pending,
+            };
+            if !owner
+                .handler
+                .session_admitted(&owner.session, ticket.as_deref())
+            {
+                owner.handler.close(&owner.session);
+                return Poll::Ready(None);
+            }
+            Poll::Ready(Some(Ok::<_, Infallible>(Frame::data(Bytes::from(frame)))))
         }));
         with_session(
             Response::builder()
@@ -689,7 +912,7 @@ impl Handler {
 
     /// End `session`: what waits on its answer is told it closed, its streams
     /// end, and its server hears its input end.
-    fn close(&self, session: &str) {
+    pub(super) fn close(&self, session: &str) {
         let held = self.open().remove(session);
         if let Some(held) = held {
             for (_, answered) in held.waiting {
@@ -712,7 +935,7 @@ impl Handler {
                 "a linked client opens a session with runx-home, runx-client, runx-time and runx-signature",
             ));
         };
-        if home != self.home {
+        if home != self.bound.home {
             return Err(error_response(
                 StatusCode::NOT_FOUND,
                 "link_home_unknown",
@@ -853,7 +1076,7 @@ pub(super) fn most(method: &Method, path: &str) -> usize {
     }
 }
 
-fn header(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
@@ -1000,13 +1223,13 @@ fn empty() -> Body {
     full(Bytes::new())
 }
 
-fn empty_response(status: StatusCode) -> Response<Body> {
+pub(super) fn empty_response(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(empty());
     *response.status_mut() = status;
     response
 }
 
-fn json_response(status: StatusCode, value: &Value) -> Response<Body> {
+pub(super) fn json_response(status: StatusCode, value: &Value) -> Response<Body> {
     Response::builder()
         .status(status)
         .header("content-type", "application/json")

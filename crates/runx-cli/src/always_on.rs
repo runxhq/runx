@@ -105,8 +105,14 @@ fn dir(workspace: &WorkspaceEnv) -> PathBuf {
     workspace.paths().home().join("always-on")
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Serving {
+    #[serde(default)]
+    link_policy: Option<String>,
+    #[serde(default)]
+    link_policy_error: Option<String>,
+    #[serde(default)]
+    draining: bool,
     pid: u32,
     port: u16,
     started_at: String,
@@ -114,27 +120,120 @@ struct Serving {
     sim: bool,
 }
 
+fn retire_link(dir: &Path) -> Result<(), String> {
+    if serving_record(dir)?.is_none() {
+        return Ok(());
+    }
+    let _guard = runx_runtime::link::lock_service(dir.parent().ok_or("missing runx home")?)?;
+    if let Some(mut record) = serving_record(dir)?
+        && record.pid == std::process::id()
+        && !record.draining
+    {
+        record.draining = true;
+        write_atomic(
+            &dir.join("state.json"),
+            &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(())
+}
+
 fn read_serving(dir: &Path) -> Option<Serving> {
-    let bytes = std::fs::read(dir.join("state.json")).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    serving_record(dir).ok().flatten()
+}
+
+fn serving_record(dir: &Path) -> Result<Option<Serving>, String> {
+    match std::fs::read(dir.join("state.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("reading the service record: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("reading the service record: {e}")),
+    }
+}
+
+fn live_record(record: Option<&Serving>) -> Result<bool, String> {
+    let Some(record) = record else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    return runx_runtime::ended_within(record.pid, StdDuration::ZERO)
+        .map(|ended| !ended)
+        .map_err(|e| format!("checking the service process: {e}"));
+    #[cfg(not(unix))]
+    {
+        let _ = record;
+        Ok(true)
+    }
+}
+
+fn check_predecessor(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    if live_record(serving_record(dir)?.as_ref())? {
+        return Err(
+            "The recorded runx is still alive without its service lock. Run runx off first.".into(),
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Whether one holds the home's lock now.
 fn running(dir: &Path) -> bool {
-    let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
+    service_status(dir).unwrap_or_else(|_| live_record(read_serving(dir).as_ref()).unwrap_or(false))
+}
+
+// A free or missing lock can belong to a replaced path. Keep an uncertain
+// observation distinct from a confirmed stop for callers that report it.
+fn service_status(dir: &Path) -> Result<bool, String> {
+    let held = service_running(dir)?;
+    if held && serving_record(dir)?.is_none() {
+        return Err("The service lock is held without its service record.".into());
+    }
+    if !held {
+        check_predecessor(dir)?;
+    }
+    Ok(held)
+}
+
+fn clear_serving(dir: &Path) -> Result<(), String> {
+    if serving_record(dir)?.is_none() {
+        return Ok(());
+    }
+    let _guard = runx_runtime::link::lock_service(dir.parent().ok_or("missing runx home")?)?;
+    if serving_record(dir)?.is_some_and(|record| record.pid == std::process::id()) {
+        match std::fs::remove_file(dir.join("state.json")) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn service_running(dir: &Path) -> Result<bool, String> {
+    let file = match std::fs::OpenOptions::new()
         .write(true)
         .open(dir.join("lock"))
-    else {
-        return false;
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("checking the service lock: {e}")),
     };
+    service_lock_held(&file)
+}
+
+fn service_lock_held(file: &std::fs::File) -> Result<bool, String> {
     match file.try_lock_exclusive() {
-        Ok(()) => {
-            let _ = FileExt::unlock(&file);
-            false
+        Ok(()) => Ok(false),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+        {
+            Ok(true)
         }
-        Err(_) => true,
+        Err(e) => Err(format!("checking the service lock: {e}")),
     }
 }
 
@@ -210,10 +309,15 @@ pub(crate) fn served(workspace: &WorkspaceEnv) -> Result<Vec<WorkspaceEnv>, Stri
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let staged = stage_write(path, bytes)?;
+    std::fs::rename(&staged, path).map_err(|error| format!("writing {}: {error}", path.display()))
+}
+
+fn stage_write(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let staged = path.with_extension("tmp");
     std::fs::write(&staged, bytes)
         .map_err(|error| format!("writing {}: {error}", staged.display()))?;
-    std::fs::rename(&staged, path).map_err(|error| format!("writing {}: {error}", path.display()))
+    Ok(staged)
 }
 
 /// Where `workspace` lies as the always-on serves it: its directory, made
@@ -293,20 +397,10 @@ pub(crate) fn forget_gone(workspace: &WorkspaceEnv, gone: &Path) -> Result<bool,
     Ok(forgotten)
 }
 
-/// The list's lock, held while it changes. Registration is one change at a
-/// time: two starts at once never lose one. The home's workspace ids key a
-/// repository, every worktree one, while a loop lives where it was started,
-/// so the host keeps its own.
+/// Registration and link replacement have one writer lock. Recovery
+/// resolves a pending joint publication before another list mutation.
 fn lock_list(dir: &Path) -> Result<std::fs::File, String> {
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("workspaces.lock"))
-        .map_err(|error| format!("opening the workspaces' lock: {error}"))?;
-    lock.lock_exclusive()
-        .map_err(|error| format!("taking the workspaces' lock: {error}"))?;
-    Ok(lock)
+    runx_runtime::link::lock_link(dir.parent().ok_or("missing runx home")?)
 }
 
 fn write_list(dir: &Path, served: &[WorkspaceLocation]) -> Result<(), String> {
@@ -318,15 +412,37 @@ fn write_list(dir: &Path, served: &[WorkspaceLocation]) -> Result<(), String> {
 /// `from` was served, which, when it wasn't, leaves the list as it was.
 fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, String> {
     let dir = dir(workspace);
-    std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
+    let guard = lock_list(&dir)?;
+    if let Some(served) = prepare_registration(workspace, from)? {
+        write_list(&dir, &served)?;
+    } else if from.is_some() {
+        return Ok(false);
+    }
+    drop(guard);
+    ring(workspace);
+    Ok(from.is_some())
+}
+
+/// Called with the home lock held by issue_code.
+pub(crate) fn stage_link(
+    workspace: &WorkspaceEnv,
+) -> Result<Option<Vec<WorkspaceLocation>>, String> {
+    prepare_registration(workspace, None)
+}
+
+fn prepare_registration(
+    workspace: &WorkspaceEnv,
+    from: Option<&Path>,
+) -> Result<Option<Vec<WorkspaceLocation>>, String> {
+    let dir = dir(workspace);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let location = served_location(workspace)?;
-    let lock = lock_list(&dir)?;
     let mut served = workspaces(&dir)?;
     if let Some(from) = from {
         let before = served.len();
         served.retain(|held| held.workspace != from);
         if served.len() == before {
-            return Ok(false);
+            return Ok(None);
         }
     }
     // A project is one workspace's state: another workspace pinned to it
@@ -354,18 +470,14 @@ fn register(workspace: &WorkspaceEnv, from: Option<&Path>) -> Result<bool, Strin
             paths.workspace().display()
         )
     })? {
-        return Ok(false);
+        return Ok(None);
     }
-    if from.is_some() || !served.contains(&location) {
-        // A workspace is served once, as it's set up now: its project or
-        // receipts named anew replace what it was served with.
-        served.retain(|held| held.workspace != location.workspace);
-        served.push(location);
-        write_list(&dir, &served)?;
+    if from.is_none() && served.contains(&location) {
+        return Ok(None);
     }
-    drop(lock);
-    ring(workspace);
-    Ok(from.is_some())
+    served.retain(|held| held.workspace != location.workspace);
+    served.push(location);
+    Ok(Some(served))
 }
 
 /// Tell the always-on runx something changed, when it's on.
@@ -384,27 +496,41 @@ pub(crate) fn ring_submission(workspace: &WorkspaceEnv, run: String) {
     let Ok(body) = serde_json::to_vec(&(workspace.location(), run)) else {
         return;
     };
-    send_request(&dir(workspace), "ring/submission", &body);
+    let _ = send_request(&dir(workspace), "ring/submission", &body);
 }
 
 fn send(dir: &Path, word: &str) -> bool {
-    send_request(dir, word, &[])
+    send_request(dir, word, &[]).is_ok()
 }
 
 /// Say `word` to the always-on runx with `body`, carrying the home's token,
 /// which only its user reads. Whether runx took it.
-fn send_request(dir: &Path, word: &str, body: &[u8]) -> bool {
-    let Some(serving) = read_serving(dir) else {
-        return false;
-    };
-    let Ok(token) = std::fs::read_to_string(dir.join("token")) else {
-        return false;
-    };
+fn send_request(dir: &Path, word: &str, body: &[u8]) -> Result<(), String> {
+    let serving = read_serving(dir).ok_or("runx has no service record")?;
+    request_service(dir, &serving, word, body).map_err(|failure| match failure {
+        ServiceFailure::Refused(why) | ServiceFailure::NoReply(why) => why,
+    })
+}
+
+enum ServiceFailure {
+    Refused(String),
+    NoReply(String),
+}
+
+fn request_service(
+    dir: &Path,
+    serving: &Serving,
+    word: &str,
+    body: &[u8],
+) -> Result<(), ServiceFailure> {
+    let token = std::fs::read_to_string(dir.join("token"))
+        .map_err(|e| ServiceFailure::NoReply(e.to_string()))?;
     let token = token.trim();
-    // A word counts once runx answers it: a request whose client is gone
-    // before then is never taken.
-    TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
+    let mut answer = Vec::new();
+    let received = TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
+            stream.set_read_timeout(Some(ON_WITHIN))?;
+            stream.set_write_timeout(Some(ON_WITHIN))?;
             let header = format!(
                 "POST /{word} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n",
                 body.len(),
@@ -412,11 +538,30 @@ fn send_request(dir: &Path, word: &str, body: &[u8]) -> bool {
             let mut request = header.into_bytes();
             request.extend_from_slice(body);
             stream.write_all(&request)?;
-            let mut answer = Vec::new();
-            std::io::Read::read_to_end(&mut stream, &mut answer)?;
-            Ok(answer)
-        })
-        .is_ok_and(|answer| answer.starts_with(b"HTTP/1.1 2"))
+            std::io::Read::read_to_end(&mut stream, &mut answer)
+        });
+    // A refusal still counts if the stream broke after its status line.
+    let reply = String::from_utf8_lossy(&answer);
+    if let Some((status, _)) = reply.split_once("\r\n")
+        && status.starts_with("HTTP/1.1 ")
+        && !status.starts_with("HTTP/1.1 2")
+    {
+        let why = reply
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.trim())
+            .filter(|body| !body.is_empty())
+            .unwrap_or(status);
+        return Err(ServiceFailure::Refused(format!(
+            "runx refused {word}: {why}"
+        )));
+    }
+    received.map_err(|e| ServiceFailure::NoReply(e.to_string()))?;
+    if answer.starts_with(b"HTTP/1.1 2") {
+        return Ok(());
+    }
+    Err(ServiceFailure::NoReply(format!(
+        "runx refused {word}: no service reply"
+    )))
 }
 
 /// The address loop webhooks are taken at: `http://127.0.0.1:<port>`, once
@@ -495,10 +640,14 @@ pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> Exi
 fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<String, String> {
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
+    let active = service_status(&dir)?;
     let login = crate::at_login::settle(&dir, at_login, login_unit(workspace))?
         .map(|line| format!("{line}\n"))
         .unwrap_or_default();
-    if running(&dir) {
+    if active && service_running(&dir)? {
+        if !live_record(serving_record(&dir)?.as_ref())? {
+            return Err("The service lock is held without a live service record.".into());
+        }
         return Ok(login + &status_line(workspace) + "\n");
     }
     let log = std::fs::OpenOptions::new()
@@ -544,7 +693,7 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
     });
     let until = std::time::Instant::now() + ON_WITHIN;
     loop {
-        if read_serving(&dir).is_some() && running(&dir) {
+        if service_running(&dir)? && live_record(serving_record(&dir)?.as_ref())? {
             return Ok(login + &status_line(workspace) + "\n");
         }
         match heard.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
@@ -552,7 +701,7 @@ fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<
             Ok(true) | Err(_) => break,
         }
     }
-    if read_serving(&dir).is_some() && running(&dir) {
+    if service_running(&dir)? && live_record(serving_record(&dir)?.as_ref())? {
         return Ok(login + &status_line(workspace) + "\n");
     }
     Err(format!(
@@ -570,53 +719,191 @@ const ON_WITHIN: StdDuration = StdDuration::from_secs(5);
 const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
 
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
-    let dir = dir(workspace);
-    let serving = read_serving(&dir);
-    if !running(&dir) || !send(&dir, "off") {
+    stop_within(dir(workspace), OFF_WITHIN)
+}
+
+fn stop_within(dir: std::path::PathBuf, within: StdDuration) -> Result<String, String> {
+    let draining = "runx is finishing the wake it's in. Its shutdown could not be confirmed.";
+    let held = service_running(&dir)?;
+    let serving = serving_record(&dir)?;
+    // A removed or replaced lock file is not evidence that its previous
+    // holder exited. Address the very same process that we will watch.
+    if !live_record(serving.as_ref())? {
+        if held {
+            return Err("The service lock is held without a live service record.".into());
+        }
         return Ok("runx is off\n".to_owned());
+    }
+    let serving = serving.ok_or("runx has no service record")?;
+    match request_service(&dir, &serving, "off", &[]) {
+        Ok(()) => {}
+        Err(ServiceFailure::Refused(why)) => return Err(why),
+        // Retirement precedes the wake that stops the HTTP server. It can
+        // close before the reply arrives. A retiring or cleared record
+        // warrants the same exit check as an acknowledged stop.
+        Err(ServiceFailure::NoReply(why)) => {
+            if let Some(current) = serving_record(&dir)?
+                && (current.pid != serving.pid
+                    || current.port != serving.port
+                    || current.started_at != serving.started_at
+                    || (!current.draining && live_record(Some(&current))?))
+            {
+                return Err(why);
+            }
+        }
     }
     // It's off once its process ended, its port and every file it held
     // closed with it, as the OS tells: the lock it lets go of first says
     // only that it's ending.
     #[cfg(unix)]
-    if let Some(serving) = serving {
-        let ended = runx_runtime::ended_within(serving.pid, OFF_WITHIN)
+    {
+        let ended = runx_runtime::ended_within(serving.pid, within)
             .map_err(|error| format!("watching runx end: {error}"))?;
-        return Ok(if ended {
-            "runx is off\n".to_owned()
-        } else {
-            "runx is finishing the wake it's in, then goes off\n".to_owned()
-        });
+        if ended && (service_running(&dir)? || live_record(serving_record(&dir)?.as_ref())?) {
+            return Err("Another runx is active.".into());
+        }
+        if !ended {
+            return Err(draining.into());
+        }
+        Ok("runx is off\n".to_owned())
     }
     #[cfg(not(unix))]
-    let _ = serving;
-    // Without its process to watch, it's off once the home's lock is free.
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("lock"))
-        .map_err(|error| format!("opening its lock: {error}"))?;
-    let (freed, off) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        if lock.lock_exclusive().is_ok() {
-            let _ = FileExt::unlock(&lock);
-            let _ = freed.send(());
+    {
+        // Without its process to watch, it's off once the home's lock is free.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("lock"))
+            .map_err(|error| format!("opening its lock: {error}"))?;
+        let (freed, off) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if lock.lock_exclusive().is_ok() {
+                let _ = FileExt::unlock(&lock);
+                let _ = freed.send(());
+            }
+        });
+        match off.recv_timeout(within) {
+            Ok(()) if serving_record(&dir)?.is_none() => Ok("runx is off\n".to_owned()),
+            Ok(()) => Err("Could not confirm runx stopped.".into()),
+            Err(_) => Err(draining.into()),
         }
-    });
-    Ok(match off.recv_timeout(OFF_WITHIN) {
-        Ok(()) => "runx is off\n".to_owned(),
-        Err(_) => "runx is finishing the wake it's in, then goes off\n".to_owned(),
-    })
+    }
 }
 
-/// Come on, if runx is off, so it holds the link; and take a new code now.
-pub(crate) fn start_for_link(workspace: &WorkspaceEnv) -> Result<(), String> {
-    if !running(&dir(workspace)) {
+#[cfg(all(test, unix))]
+fn receive_off(server: &TcpListener) -> std::io::Result<TcpStream> {
+    let (mut channel, _) = server.accept()?;
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\r\n\r\n") {
+        let mut one = [0; 1];
+        std::io::Read::read_exact(&mut channel, &mut one)?;
+        bytes.push(one[0]);
+    }
+    assert!(bytes.starts_with(b"POST /off "));
+    assert!(String::from_utf8_lossy(&bytes).contains("Authorization: Bearer test"));
+    Ok(channel)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn an_acknowledgment_does_not_confirm_shutdown() -> Result<(), Box<dyn std::error::Error>> {
+    let ack = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let refusal = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nretirement failed";
+    for (draining, reply, reason) in [
+        (false, ack, "could not be confirmed"),
+        (true, "", "could not be confirmed"),
+        (true, refusal, "runx refused off: retirement failed"),
+        (false, "", "no service reply"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        std::fs::write(dir.join("token"), "test")?;
+        let record = serde_json::json!({"pid":std::process::id(),"port":server.local_addr()?.port(),"started_at":"test","draining":draining});
+        std::fs::write(dir.join("state.json"), record.to_string())?;
+        let ack = std::thread::spawn(move || -> std::io::Result<()> {
+            let mut channel = receive_off(&server)?;
+            channel.write_all(reply.as_bytes())
+        });
+        let result = stop_within(dir.to_path_buf(), StdDuration::from_millis(20));
+        ack.join().map_err(|_| "service failed")??;
+        assert!(result.is_err_and(|why| why.contains(reason)));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_lost_reply_during_shutdown_still_waits_for_exit() -> Result<(), Box<dyn std::error::Error>> {
+    for cleared in [false, true] {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let lock = std::fs::File::create(dir.join("lock"))?;
+        lock.lock_exclusive()?;
+        std::fs::write(dir.join("token"), "test")?;
+        // Keep a real process alive until after the connection closes.
+        let mut child = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let pid = child.id();
+        let mut record =
+            serde_json::json!({"pid":pid,"port":server.local_addr()?.port(),"started_at":"test"});
+        let state = dir.join("state.json");
+        std::fs::write(&state, record.to_string())?;
+        let retire = std::thread::spawn(move || -> std::io::Result<()> {
+            let channel = receive_off(&server)?;
+            if cleared {
+                std::fs::remove_file(&state)?;
+            } else {
+                record["draining"] = serde_json::Value::Bool(true);
+                std::fs::write(&state, record.to_string())?;
+            }
+            drop(channel);
+            std::thread::sleep(StdDuration::from_millis(50));
+            if !cleared {
+                std::fs::remove_file(&state)?;
+            }
+            drop(lock);
+            assert!(child.wait()?.success());
+            Ok(())
+        });
+        let result = stop_within(dir.to_path_buf(), StdDuration::from_secs(5));
+        let ended = runx_runtime::ended_within(pid, StdDuration::ZERO)?;
+        retire.join().map_err(|_| "service failed")??;
+        assert_eq!(result?, "runx is off\n");
+        assert!(ended);
+    }
+    Ok(())
+}
+
+/// Prove mode agreement before registration, and check the same service at
+/// commit under the lock shared with service startup.
+pub(crate) fn prepare_link(
+    workspace: &WorkspaceEnv,
+) -> Result<impl FnOnce() -> Result<(), String> + '_, String> {
+    let policy = runx_runtime::link::link_policy(workspace)?;
+    let dir = dir(workspace);
+    if !service_running(&dir)? {
         start(workspace, None, false)?;
     }
-    ring(workspace);
-    Ok(())
+    let why = "Check browser sign-in configuration and restart the serving process before linking.";
+    if !service_running(&dir)? {
+        return Err(why.to_owned());
+    }
+    let service = read_serving(&dir)
+        .filter(|s| !s.draining && s.link_policy.as_ref() == Some(&policy))
+        .ok_or(why)?;
+    Ok(move || {
+        if !service_running(&dir)?
+            || read_serving(&dir).as_ref() != Some(&service)
+            || runx_runtime::link::link_policy(workspace)? != policy
+        {
+            return Err(why.to_owned());
+        }
+        Ok(())
+    })
 }
 
 fn log(line: &str) {

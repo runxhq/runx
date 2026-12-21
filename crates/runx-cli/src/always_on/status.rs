@@ -30,6 +30,9 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
 /// command that asks for a wake says with its answer, since nothing wakes
 /// until it is.
 pub(crate) fn not_on_here(workspace: &WorkspaceEnv) -> Option<String> {
+    if let Err(why) = super::service_status(&dir(workspace)) {
+        return Some(format!("runx status is unknown: {why}"));
+    }
     let (on, line) = on_here(workspace, &troubles(workspace));
     (!on).then_some(line)
 }
@@ -39,7 +42,16 @@ pub(crate) fn not_on_here(workspace: &WorkspaceEnv) -> Option<String> {
 /// this one, with what serves it.
 fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
     let dir = dir(workspace);
-    let Some(serving) = read_serving(&dir).filter(|_| running(&dir)) else {
+    let active = match super::service_status(&dir) {
+        Ok(active) => active,
+        Err(why) => {
+            return (
+                running(&dir) && serves(workspace).unwrap_or(false),
+                format!("runx status is unknown: {why}"),
+            );
+        }
+    };
+    let Some(serving) = read_serving(&dir).filter(|_| active) else {
         return (
             false,
             "runx is off: `runx on` runs your loops while this machine is awake".to_owned(),
@@ -106,6 +118,7 @@ pub(super) fn status_line(workspace: &WorkspaceEnv) -> String {
 /// `runx status`: the line, with each feed failure a loop's record holds
 /// beside what the host reports, so one stays said while the host is off.
 pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
+    super::service_status(&dir(workspace))?;
     let mut issues = troubles(workspace);
     if workspace.paths().project().is_dir() {
         let loops = crate::loops::open(workspace)?;
@@ -168,8 +181,10 @@ pub(super) const LINK: &str = "linked.json";
 /// How this home's link stands: serving it, or connected to its relay, since
 /// when, or why not.
 pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
-    if !running(&dir(workspace)) {
-        return "runx is off, so nothing reaches it: `runx on`".to_owned();
+    match super::service_status(&dir(workspace)) {
+        Err(why) => return format!("link status is unknown: {why}"),
+        Ok(false) => return "runx is off, so nothing reaches it: `runx on`".to_owned(),
+        Ok(true) => (),
     }
     let served = matches!(
         runx_runtime::link::reach(workspace),
@@ -194,9 +209,13 @@ pub(crate) fn link_line(workspace: &WorkspaceEnv) -> String {
 /// while it's off, or while it hasn't yet said anything of this one.
 pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
     let dir = dir(workspace);
-    if !running(&dir) {
+    let active = super::service_status(&dir);
+    if !matches!(active, Ok(true)) {
         return LinkStanding {
-            why: Some("runx is off".to_owned()),
+            why: Some(active.err().map_or_else(
+                || "runx is off".to_owned(),
+                |why| format!("link status is unknown: {why}"),
+            )),
             ..LinkStanding::default()
         };
     }
@@ -207,7 +226,16 @@ pub(crate) fn link_standing(workspace: &WorkspaceEnv) -> LinkStanding {
     std::fs::read(dir.join(LINK))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LinkStanding>(&bytes).ok())
-        .filter(|standing| standing.at == at)
+        .filter(|standing| {
+            standing.at == at
+                && read_serving(&dir).is_some_and(|service| {
+                    standing.current(workspace, service.pid)
+                        && match service.link_policy {
+                            Some(policy) => standing.browser_sign_in == Some(policy != "pairing"),
+                            None => service.link_policy_error.is_some() && standing.why.is_some(),
+                        }
+                })
+        })
         .unwrap_or_default()
 }
 

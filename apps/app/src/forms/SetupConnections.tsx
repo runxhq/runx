@@ -274,6 +274,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     return session_id ? { status: "pending", session_id } : undefined;
   });
   const restoreSession = useRef(Boolean(pending));
+  const [manual, setManual] = useState(!navigator.locks);
   const [waitingForProvider, setWaitingForProvider] = useState(Boolean(pending));
   const [connected, setConnected] = useState<"account" | "credential">();
   const [busy, setBusy] = useState(false);
@@ -304,48 +305,74 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     else setBusy(true);
     setFailure("");
     try {
-      // Another tab may already have opened authorization for this exact use.
-      const prior = action.kind === "begin_connect" || action.kind === "connect" ? readDraft<string>(draftScope, sessionKey) : undefined;
-      if (prior) action = { kind: "finish_connect", session_id: prior };
-      const done = await commands.attempt("setup_apply", {
-        workspace,
-        subject,
-        binding: setup.binding,
-        uses: setup.uses ?? [],
-        ...(setup.skill_scope ? { skill_scope: setup.skill_scope } : {}),
-        scopes: setup.scopes,
-        ...(setup.target ? { target: setup.target } : {}),
-        ...(values ? { parameters: values } : {}),
-        ...(perDayUsd != null && Number.isFinite(perDayUsd) ? { per_day_usd: perDayUsd } : {}),
-        action,
-      });
-      if (done.connection?.status === "pending") {
-        writeDraft(draftScope, sessionKey, done.connection.session_id);
-        if (mounted.current) {
-          setPending(done.connection);
-          if (!authorizationLink(done.connection.authorization_url)) setWaitingForProvider(true);
+      // Serialize the entire read, claim, command and potential re-arm.
+      // A tab that lost the race must not queue another automatic attempt.
+      const submit = async () => {
+        const prior = readDraft<string>(draftScope, sessionKey);
+        if (prior && (action.kind === "begin_connect" || action.kind === "connect")) {
+          action = { kind: "finish_connect", session_id: prior };
         }
-      } else if (done.connection?.status === "selected") {
-        writeDraft(draftScope, sessionKey, undefined);
-        if (mounted.current) {
-          setPending(undefined);
-          setWaitingForProvider(false);
-          setConnected(action.kind === "bind_secret" ? "credential" : "account");
-          verified(action.kind === "bind_secret" ? action.secret : undefined);
+        if (action.kind === "finish_connect") {
+          if (prior !== action.session_id && (!manual || prior || background)) {
+            if (mounted.current) setFailure("This authorization changed in another tab. Reload to check its status.");
+            return;
+          }
+          // Remove the durable reference before sending, even on a manual
+          // retry. Only a confirmed pending reply can re-arm polling.
+          if (prior && !writeDraft(draftScope, sessionKey, undefined)) {
+            if (mounted.current) setManual(true);
+            if (background) return;
+            throw new Error("Allow browser storage to resume this authorization safely.");
+          }
+          if (mounted.current) setManual(true);
         }
-      } else if (done.connection?.status === "ended") {
-        writeDraft(draftScope, sessionKey, undefined);
-        if (mounted.current) {
-          setPending(undefined);
-          setWaitingForProvider(false);
-          setFailure({ expired: "The authorization link expired. Connect again for a new link.",
-            failed: "runx couldn’t verify the connection. Review the permissions and connect again." }[done.connection.reason]);
+        const done = await commands.attempt("setup_apply", {
+          workspace,
+          subject,
+          binding: setup.binding,
+          uses: setup.uses ?? [],
+          ...(setup.skill_scope ? { skill_scope: setup.skill_scope } : {}),
+          scopes: setup.scopes,
+          ...(setup.target ? { target: setup.target } : {}),
+          ...(values ? { parameters: values } : {}),
+          ...(perDayUsd != null && Number.isFinite(perDayUsd) ? { per_day_usd: perDayUsd } : {}),
+          action,
+        });
+        if (done.connection?.status === "pending") {
+          const saved = writeDraft(draftScope, sessionKey, done.connection.session_id);
+          if (mounted.current) setManual(!saved || !navigator.locks);
+          if (mounted.current) {
+            setPending(done.connection);
+            if (!authorizationLink(done.connection.authorization_url)) setWaitingForProvider(true);
+          }
+        } else if (done.connection?.status === "selected") {
+          writeDraft(draftScope, sessionKey, undefined);
+          if (mounted.current) {
+            setPending(undefined);
+            setWaitingForProvider(false);
+            setConnected(action.kind === "bind_secret" ? "credential" : "account");
+            verified(action.kind === "bind_secret" ? action.secret : undefined);
+          }
+        } else if (done.connection?.status === "ended") {
+          writeDraft(draftScope, sessionKey, undefined);
+          if (mounted.current) {
+            setPending(undefined);
+            setWaitingForProvider(false);
+            setFailure({ expired: "The authorization link expired. Connect again for a new link.",
+              failed: "runx couldn’t verify the connection. Review the permissions and connect again." }[done.connection.reason]);
+          }
+        } else if (done.connection?.status === "entry_opened") {
+          if (mounted.current) { setEntryOpened(true); remember({ entryOpened: true }); }
+        } else {
+          if (mounted.current) setFailure("runx did not confirm the connection.");
         }
-      } else if (done.connection?.status === "entry_opened") {
-        if (mounted.current) { setEntryOpened(true); remember({ entryOpened: true }); }
-      } else {
-        if (mounted.current) setFailure("runx did not confirm the connection.");
-      }
+      };
+      if (navigator.locks) {
+        await navigator.locks.request(JSON.stringify(["setup", draftScope, sessionKey]), { ifAvailable: true }, async (lock) => {
+          if (lock) await submit();
+          else if (!background && mounted.current) setFailure("This connection is being checked in another tab.");
+        });
+      } else if (!background) await submit();
     } catch (error) {
       if (mounted.current) setFailure(error instanceof Error ? error.message : String(error));
     } finally {
@@ -360,15 +387,17 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
   const session = pending?.session_id;
   const pollAfter = Math.max(3_000, pending?.poll_after_ms ?? 3_000);
   useEffect(() => {
-    if (!session || !ready || !waitingForProvider) return;
+    if (!session || !ready || !waitingForProvider || failure || manual) return;
     const check = () => {
-      if (document.visibilityState === "visible") void run({ kind: "finish_connect", session_id: session }, undefined, true);
+      if (document.visibilityState === "visible" && readDraft<string>(draftScope, sessionKey) === session) {
+        void run({ kind: "finish_connect", session_id: session }, undefined, true);
+      }
     };
     if (restoreSession.current) {
       restoreSession.current = false;
       check();
     }
-    const timer = failure ? undefined : window.setInterval(check, pollAfter);
+    const timer = window.setInterval(check, pollAfter);
     document.addEventListener("visibilitychange", check);
     window.addEventListener("focus", check);
     return () => {
@@ -376,7 +405,7 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("focus", check);
     };
-  }, [session, ready, waitingForProvider, pollAfter, failure]);
+  }, [session, ready, waitingForProvider, pollAfter, failure, manual]);
   const credential = setup.choices.flatMap((choice) => "credential" in choice && choice.credential ? [choice.credential] : [])[0];
   const provider = useConnector(setup.binding.connector).title;
   const local = setup.choices.find((choice) => choice.kind === "bind_credential");
@@ -403,8 +432,8 @@ function Connection({ workspace, setup, checks, subject, draft, savedName, sessi
     {failure ? <p role="alert" class="setup-error">{failure}</p> : null}
     {pending ? <div class="setup-authorization">
       <div class="setup-authorization-status" role="status">
-        {busy || !providerUrl || waitingForProvider ? <strong>{busy || !providerUrl ? "Checking connection…" : "Waiting for authorization"}</strong> : null}
-        <p>{waitingForProvider ? "runx checks your connection automatically. You can also check it here." : "Sign in and review the requested access in a new tab."}</p>
+        {busy || !providerUrl || waitingForProvider ? <strong>{busy || checking ? "Checking connection…" : "Waiting for authorization"}</strong> : null}
+        <p>{failure ? "Check your connection before trying again." : waitingForProvider && manual ? "Automatic checks are unavailable. After authorizing, select Check connection." : waitingForProvider ? "runx checks your connection automatically. You can also check it here." : "Sign in and review the requested access in a new tab."}</p>
       </div>
       <div class="setup-buttons">
         {providerUrl ? <a class="btn ink" href={providerUrl} target="_blank" rel="noreferrer" onClick={() => setWaitingForProvider(true)}>

@@ -12,6 +12,7 @@ mod handler;
 mod notify;
 mod push;
 pub mod seal;
+mod sign_in;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,6 @@ use runx_contracts::views::LinkedClient;
 use runx_contracts::{Actor, ActorProof, Answerers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -63,6 +63,8 @@ const CARRIED_HEADERS: [&str; 2] = ["content-type", "mcp-session-id"];
 struct Link {
     #[serde(flatten)]
     carried: Carried,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
     home: String,
     /// runx's link key, ECDSA P-256 as base64url PKCS#8: it answers each
     /// client's link and signs each session's opening. Made with the first
@@ -77,7 +79,10 @@ impl Link {
     /// Whether `other` is this link still: reached the same way, as the same
     /// home, with the same key. Only its codes may differ.
     fn same(&self, other: &Self) -> bool {
-        self.carried == other.carried && self.home == other.home && self.key == other.key
+        self.generation == other.generation
+            && self.carried == other.carried
+            && self.home == other.home
+            && self.key == other.key
     }
 }
 
@@ -148,6 +153,53 @@ struct Client {
     linked_at: String,
 }
 
+// Serialize CLI link retirement with all dependent service commits. Never
+// hold this lock across an await or during notification delivery.
+///
+/// # Errors
+///
+/// Returns a filesystem error if the home cannot coordinate link changes.
+pub fn lock_link(directory: &Path) -> Result<std::fs::File, String> {
+    let file = lock_service(directory)?;
+    recover_retirement(directory)?;
+    Ok(file)
+}
+
+/// Service retirement must still be possible when a link file needs repair.
+/// It serializes with transitions without reading or authorizing a link.
+///
+/// # Errors
+/// Returns why the local transition lock could not be acquired.
+pub fn lock_service(directory: &Path) -> Result<std::fs::File, String> {
+    crate::private_file::ensure_private_directory(directory).map_err(|e| e.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("link.lock"))
+        .map_err(|e| e.to_string())?;
+    let acquire = || fs2::FileExt::lock_exclusive(&file);
+    match tokio::runtime::Handle::try_current().map(|r| r.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(acquire),
+        Ok(_) => fs2::FileExt::try_lock_exclusive(&file),
+        Err(_) => acquire(),
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+pub use sign_in::BrowserPolicy;
+
+/// The access configuration this process is ready to serve.
+///
+/// # Errors
+///
+/// Returns the local configuration fault before a transport is replaced.
+pub fn link_policy(home: &WorkspaceEnv) -> Result<String, String> {
+    BrowserPolicy::load(home).fingerprint()
+}
+
 fn link_path(home: &WorkspaceEnv) -> PathBuf {
     home.paths().home().join("link.json")
 }
@@ -181,6 +233,9 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> 
 /// Write `value` to `path` for its user alone, whole or not at all.
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > FILE_MOST {
+        return Err(format!("{} exceeds the home file limit", path.display()));
+    }
     crate::private_file::replace_private(path, &bytes)
         .map_err(|fault| format!("writing {}: {fault}", path.display()))
 }
@@ -227,14 +282,41 @@ fn read_clients(home: &WorkspaceEnv) -> Result<Vec<Client>, String> {
 ///
 /// Returns why its clients couldn't be read.
 pub fn linked_clients(home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> {
-    Ok(read_clients(home)?
-        .into_iter()
-        .map(|client| LinkedClient {
-            id: client.id.into(),
-            name: client.name.into(),
-            linked_at: client.linked_at.into(),
-        })
-        .collect())
+    BrowserPolicy::load(home).linked_clients(home)
+}
+
+impl BrowserPolicy {
+    /// Project clients using this service's immutable policy and live grants.
+    ///
+    /// # Errors
+    /// Returns any error reading the link or saved enrollments.
+    pub fn linked_clients(&self, home: &WorkspaceEnv) -> Result<Vec<LinkedClient>, String> {
+        let guard = lock_link(home.paths().home())?;
+        let sign_in = match read_link(home)? {
+            Some(
+                link @ Link {
+                    carried: Carried::Served { .. },
+                    ..
+                },
+            ) => self.projection(home, &link)?,
+            _ => None,
+        };
+        let clients = match sign_in {
+            Some(sign_in) => {
+                drop(guard);
+                sign_in.active_clients()
+            }
+            None => read_clients(home)?,
+        };
+        Ok(clients
+            .into_iter()
+            .map(|client| LinkedClient {
+                id: client.id.into(),
+                name: client.name.into(),
+                linked_at: client.linked_at.into(),
+            })
+            .collect())
+    }
 }
 
 /// How this home's clients reach it, when it's linked.
@@ -252,7 +334,7 @@ pub fn reach(home: &WorkspaceEnv) -> Result<Option<Reach>, String> {
 /// A code waiting for a client, and how the client reaches this home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
-    pub code: String,
+    pub code: Option<String>,
     pub reach: Reach,
     /// Why a relay the home left hasn't been told to forget it, if one
     /// hasn't: the next code or unlink tells it again.
@@ -270,8 +352,16 @@ pub struct Issued {
 ///
 /// Returns why the relay couldn't be reached or refused, the address isn't
 /// one to serve at, or the link's file couldn't be written.
-pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issued, String> {
-    let held = read_link(home)?;
+pub fn issue_code(
+    home: &WorkspaceEnv,
+    through: Option<&Through>,
+    verify: impl FnOnce() -> Result<(), String>,
+    prepare: impl FnOnce() -> Result<Option<Vec<crate::WorkspaceLocation>>, String>,
+) -> Result<Issued, String> {
+    let held = {
+        let _guard = lock_link(home.paths().home())?;
+        read_link(home)?
+    };
     let wanted = match (through, &held) {
         (Some(Through::Serve(address)), _) => Reach::Served(served_address(address)?.to_string()),
         (Some(Through::Relay(address)), _) => Reach::Relay(relay_address(address)?.0),
@@ -287,13 +377,50 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
                 .to_owned(),
         ),
     };
+    let managed = sign_in::SignIn::configured();
+    if managed && !matches!(wanted, Reach::Served(_)) {
+        return Err("Browser sign-in requires a served link. Use runx link --serve.".into());
+    }
+    // Relay registration can block. Recheck the exact local generation
+    // (including pending codes) before committing after that network call.
+    let before = held.clone();
     let (kept, left) = match held {
         Some(held) if held.carries(&wanted) => (Some(held), false),
         held => (None, held.is_some()),
     };
+    let registering = kept.is_none() && matches!(wanted, Reach::Relay(_));
+    if registering {
+        // Never acquire another remote registration with a broken local
+        // retry store. Give old retirements a chance to free space first.
+        let _ = tell(home)?;
+        let _guard = lock_link(home.paths().home())?;
+        if read_link(home)? != before {
+            return Err("The link changed. Try again.".to_owned());
+        }
+        let path = forgetting_path(home);
+        let mut pending = read::<Vec<Link>>(&path)?.unwrap_or_default();
+        if let Some(old) = before
+            .as_ref()
+            .filter(|link| matches!(link.carried, Carried::Relay { .. }))
+        {
+            pending.push(old.clone());
+        }
+        if serde_json::to_vec_pretty(&pending)
+            .map_err(|e| e.to_string())?
+            .len() as u64
+            >= FILE_MOST
+        {
+            return Err("The relay retirement queue is full.".into());
+        }
+    }
     let mut link = match (kept, &wanted) {
         // Served at another address: the same home, its clients and codes.
         (Some(held), Reach::Served(serve)) => Link {
+            generation: if matches!(&held.carried,Carried::Served {serve:old} if old==serve) {
+                held.generation.clone()
+            } else {
+                Some(handler::mint("link")?)
+            },
             carried: Carried::Served {
                 serve: serve.clone(),
             },
@@ -305,37 +432,304 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
             carried: Carried::Served {
                 serve: serve.clone(),
             },
+            generation: None,
             home: handler::mint("h")?,
             key: None,
             codes: Vec::new(),
         },
     };
-    if link.key.is_none() {
-        link.key = Some(seal::SigningKey::generate()?);
-    }
-    // Reached another way now: the link it leaves is let go as unlinking
-    // lets it go, once the new one is made, so nothing of this home rests
-    // where it's no longer reached. A relay left before and not told yet is
-    // told again either way.
-    let untold = if left {
-        unlink(home)?
-    } else {
-        tell(home, read(&forgetting_path(home))?.unwrap_or_default())?
+    // The list and transport have a single writer lock. Registration with
+    // a remote relay is already complete and no network I/O occurs here.
+    let guard = match lock_link(home.paths().home()) {
+        Ok(guard) => guard,
+        Err(why) if registering => return Err(abandon(home, &link, why)),
+        Err(why) => return Err(why),
     };
-    let now = wall_millis();
-    link.codes
-        .retain(|code| millis_of(&code.until).is_some_and(|until| until > now));
-    let code = mint_code()?;
-    link.codes.push(Code {
-        code: code.clone(),
-        until: iso8601_from_unix_millis(now + CODE_LIVES_MINUTES * 60_000),
-    });
-    write(&link_path(home), &link)?;
+    let mut publishing = false;
+    let result = (|| {
+        if read_link(home)? != before {
+            return Err("The link changed. Try again.".to_owned());
+        }
+        if link.key.is_none() {
+            link.key = Some(seal::SigningKey::generate()?);
+        }
+        if managed {
+            let config =
+                sign_in::SignIn::open(home, &link)?.ok_or("Browser sign-in is unavailable.")?;
+            config.validate_grants()?;
+        }
+        let code = if managed {
+            link.codes.clear();
+            None
+        } else {
+            let now = wall_millis();
+            link.codes
+                .retain(|code| millis_of(&code.until).is_some_and(|until| until > now));
+            let code = mint_code()?;
+            link.codes.push(Code {
+                code: code.clone(),
+                until: iso8601_from_unix_millis(now + CODE_LIVES_MINUTES * 60_000),
+            });
+            Some(code)
+        };
+        let retired = before.as_ref().filter(|_| left);
+        let workspace = prepare()?;
+        publishing = true;
+        commit_link(home, &link, retired.is_some(), verify, workspace)?;
+        Ok(code)
+    })();
+    let code = match result {
+        Ok(code) => code,
+        Err(why) => {
+            if registering
+                && (!publishing || read_link(home)?.is_none_or(|active| !active.same(&link)))
+            {
+                let recorded = remember_at(home.paths().home(), link.clone());
+                drop(guard);
+                if recorded.is_err() {
+                    return Err(abandon(home, &link, why));
+                }
+                let _ = tell(home);
+            }
+            return Err(why);
+        }
+    };
+    drop(guard);
+    let untold = tell(home).unwrap_or_else(Some);
     Ok(Issued {
         code,
         reach: wanted,
         untold,
     })
+}
+
+// Registration completed but the writer could not persist its cleanup.
+// Never wait on a network request while holding the home lock.
+fn abandon(home: &WorkspaceEnv, link: &Link, why: String) -> String {
+    if let Err(remote) = forget(link) {
+        let result = lock_link(home.paths().home())
+            .and_then(|_guard| remember_at(home.paths().home(), link.clone()));
+        if let Err(local) = result {
+            return format!(
+                "{why} Relay retirement failed ({remote}) and could not be recorded ({local})."
+            );
+        }
+    }
+    why
+}
+
+/// A changed workspace list is the final publication. Its staged file
+/// remains present until the atomic rename. If no list changes, installation
+/// of the new link is itself the decision. Recovery never infers success
+/// from the absence of a client file.
+#[derive(Serialize, Deserialize)]
+struct Transition {
+    prior: Option<Link>,
+    retire: bool,
+    workspace: bool,
+    // The live queue starts with the abandoned registration. A successful
+    // switch replaces it with the predecessor's retirement before publication.
+    retry: bool,
+}
+
+fn list_stage(dir: &Path) -> PathBuf {
+    dir.join("always-on/workspaces.link")
+}
+
+fn commit_link(
+    home: &WorkspaceEnv,
+    link: &Link,
+    retire: bool,
+    verify: impl FnOnce() -> Result<(), String>,
+    workspace: Option<Vec<crate::WorkspaceLocation>>,
+) -> Result<(), String> {
+    let directory = home.paths().home();
+    let path = link_path(home);
+    let prior = read_link(home)?;
+    if prior.is_none()
+        && dependents(directory)
+            .iter()
+            .any(|file| file.try_exists().unwrap_or(true))
+    {
+        return Err(
+            "The unlinked home still has clients. Run runx unlink before linking it.".into(),
+        );
+    }
+    let stage = crate::private_file::staged_path(&path).map_err(|e| e.to_string())?;
+    let result = (|| {
+        write(&stage, link)?;
+        if let Some(list) = &workspace {
+            let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+            crate::private_file::replace_private(&list_stage(directory), &bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        verify()?;
+        begin_transition(directory, prior, link, retire, workspace.is_some())?;
+        std::fs::rename(&stage, &path).map_err(|e| e.to_string())?;
+        crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+        if workspace.is_some() {
+            publish_workspace(directory)?;
+        }
+        Ok(())
+    })();
+    let _ = remove(&stage);
+    recover_retirement(directory)?;
+    if result.is_err() && workspace.is_some() {
+        let _ = remove(&list_stage(directory));
+    }
+    result
+}
+
+fn publish_workspace(directory: &Path) -> Result<(), String> {
+    let dir = directory.join("always-on");
+    std::fs::rename(list_stage(directory), dir.join("workspaces.json"))
+        .map_err(|e| format!("publishing workspaces: {e}"))?;
+    crate::durable::sync_directory(&dir).map_err(|e| e.to_string())
+}
+
+fn dependents(directory: &Path) -> [PathBuf; 3] {
+    [
+        directory.join("clients.json"),
+        directory.join(sign_in::SAVED),
+        directory.join("link-notify.json"),
+    ]
+}
+
+fn begin_transition(
+    directory: &Path,
+    prior: Option<Link>,
+    replacement: &Link,
+    retire: bool,
+    workspace: bool,
+) -> Result<(), String> {
+    let retries = directory.join("link-forgetting.json");
+    if !retire && !workspace && prior.is_some() {
+        return Ok(());
+    }
+    let retry = prior
+        .as_ref()
+        .filter(|old| retire && matches!(old.carried, Carried::Relay { .. }));
+    let registered =
+        (retire || prior.is_none()) && matches!(replacement.carried, Carried::Relay { .. });
+    let switching = registered || retry.is_some();
+    if switching {
+        let mut success = read::<Vec<Link>>(&retries)?.unwrap_or_default();
+        if registered {
+            // Persist the obligation for an abandoned registration first.
+            // If installing the success queue fails this is already correct.
+            remember_at(directory, replacement.clone())?;
+            success.retain(|item| !item.same(replacement));
+        }
+        if let Some(old) = retry
+            && !success.iter().any(|item| item.same(old))
+        {
+            success.push(old.clone());
+        }
+        write(&retries.with_extension("next"), &success)?;
+        let rollback = read::<Vec<Link>>(&retries)?.unwrap_or_default();
+        write(&retries.with_extension("rollback"), &rollback)?;
+    }
+    let change = Transition {
+        retry: switching,
+        prior,
+        retire,
+        workspace,
+    };
+    if retire {
+        for file in change.backups(directory) {
+            match std::fs::symlink_metadata(file.with_extension("retiring")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("Previous link retirement is incomplete.".to_owned()),
+            }
+        }
+    }
+    let bytes = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > FILE_MOST {
+        return Err("Link transition exceeds the home file limit.".into());
+    }
+    crate::private_file::replace_private(&directory.join("link-retiring.json"), &bytes)
+        .map_err(|e| e.to_string())?;
+    // The retirement that accompanies a successful change must be
+    // installed before the link or workspace can become authoritative.
+    if change.retry {
+        std::fs::rename(retries.with_extension("next"), &retries).map_err(|e| e.to_string())?;
+    }
+    for file in change.backups(directory) {
+        match std::fs::symlink_metadata(&file) {
+            Ok(info) if info.is_file() => {}
+            Ok(_) => return Err(format!("{} is not a link file", file.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        std::fs::rename(&file, file.with_extension("retiring")).map_err(|e| e.to_string())?;
+    }
+    crate::durable::sync_directory(directory).map_err(|e| e.to_string())
+}
+
+impl Transition {
+    fn backups(&self, directory: &Path) -> Vec<PathBuf> {
+        if self.retire {
+            dependents(directory).to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn recover_retirement(directory: &Path) -> Result<(), String> {
+    let record = directory.join("link-retiring.json");
+    let Some(change) = read::<Transition>(&record)? else {
+        return Ok(());
+    };
+    let path = directory.join("link.json");
+    let current = read::<Link>(&path)?;
+    let staged = list_stage(directory);
+    let restore = if change.workspace {
+        staged.try_exists().map_err(|e| e.to_string())?
+    } else {
+        current == change.prior
+    };
+    if restore && current != change.prior {
+        if let Some(old) = &change.prior {
+            write(&path, old)?;
+        } else {
+            remove(&path)?;
+        }
+    }
+    let retries = directory.join("link-forgetting.json");
+    let rollback = retries.with_extension("rollback");
+    for file in change.backups(directory) {
+        let backup = file.with_extension("retiring");
+        if restore {
+            if backup.try_exists().map_err(|e| e.to_string())? {
+                std::fs::rename(backup, &file).map_err(|e| e.to_string())?;
+            }
+        } else {
+            remove(&backup)?;
+        }
+    }
+    crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+    let next = retries.with_extension("next");
+    if change.retry
+        && restore
+        && !next.try_exists().map_err(|e| e.to_string())?
+        && rollback.try_exists().map_err(|e| e.to_string())?
+    {
+        // An absent next file proves installation. Restoring the queue
+        // comes after the enrollment files, and is itself idempotent.
+        std::fs::rename(&rollback, &retries).map_err(|e| e.to_string())?;
+        crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+    }
+    remove(&record)?;
+    crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+    if change.retry {
+        let _ = remove(&rollback);
+        let _ = remove(&next);
+    }
+    if restore && change.workspace {
+        remove(&staged)?;
+    }
+    Ok(())
 }
 
 /// Register this home with the relay at `relay`.
@@ -362,6 +756,7 @@ fn register(relay: &str) -> Result<Link, String> {
             relay: relay.to_owned(),
             secret: registered.secret,
         },
+        generation: None,
         home: registered.home,
         key: None,
         codes: Vec::new(),
@@ -377,41 +772,67 @@ fn register(relay: &str) -> Result<Link, String> {
 ///
 /// Returns why its link's files couldn't be changed.
 pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
-    // Its clients, and what a served link told their browsers.
-    remove(&clients_path(home))?;
-    remove(&notify_path(home))?;
-    // A relayed link is set aside first, beside any relay not told before,
-    // so nothing dials it and a relay not told now is told later.
-    let mut forgetting = read::<Vec<Link>>(&forgetting_path(home))?.unwrap_or_default();
+    let _lock = lock_link(home.paths().home())?;
+    unlink_locked(home)?;
+    drop(_lock);
+    Ok(tell(home).unwrap_or_else(Some))
+}
+
+fn remember_at(directory: &Path, link: Link) -> Result<(), String> {
+    if !matches!(link.carried, Carried::Relay { .. }) {
+        return Ok(());
+    }
+    let path = directory.join("link-forgetting.json");
+    queue_retirement(&path, &path, &link)
+}
+
+fn queue_retirement(path: &Path, destination: &Path, link: &Link) -> Result<(), String> {
+    let mut forgetting = read::<Vec<Link>>(path)?.unwrap_or_default();
+    if !forgetting.iter().any(|kept| kept.same(link)) {
+        forgetting.push(link.clone());
+    }
+    write(destination, &forgetting)
+}
+
+fn unlink_locked(home: &WorkspaceEnv) -> Result<(), String> {
     if let Some(link) = read_link(home)? {
-        if matches!(link.carried, Carried::Relay { .. })
-            && !forgetting.iter().any(|kept| kept.home == link.home)
-        {
-            forgetting.push(link);
-            write(&forgetting_path(home), &forgetting)?;
-        }
+        remember_at(home.paths().home(), link)?;
         remove(&link_path(home))?;
     }
-    tell(home, forgetting)
+    // Its clients, and what a served link told their browsers.
+    for path in dependents(home.paths().home()) {
+        remove(&path)?;
+    }
+    Ok(())
 }
 
 /// Tell each relay this home left to forget it, and keep each that couldn't
 /// be told set aside: why not, if any couldn't.
-fn tell(home: &WorkspaceEnv, mut forgetting: Vec<Link>) -> Result<Option<String>, String> {
+fn tell(home: &WorkspaceEnv) -> Result<Option<String>, String> {
+    let path = forgetting_path(home);
+    let pending: Vec<Link> = {
+        let _guard = lock_link(home.paths().home())?;
+        read(&path)?.unwrap_or_default()
+    };
     let mut untold = Vec::new();
-    forgetting.retain(|link| match forget(link) {
-        Ok(()) => false,
-        Err(why) => {
-            untold.push(why);
-            true
+    let mut forgotten = Vec::new();
+    for link in pending {
+        match forget(&link) {
+            Ok(()) => forgotten.push(link),
+            Err(why) => untold.push(why),
         }
-    });
-    if forgetting.is_empty() {
-        remove(&forgetting_path(home))?;
-        return Ok(None);
     }
-    write(&forgetting_path(home), &forgetting)?;
-    Ok(Some(untold.join("; ")))
+    if !forgotten.is_empty() {
+        let _lock = lock_link(home.paths().home())?;
+        let mut current: Vec<Link> = read(&path)?.unwrap_or_default();
+        current.retain(|link| !forgotten.iter().any(|gone| gone.same(link)));
+        if current.is_empty() {
+            remove(&path)?;
+        } else {
+            write(&path, &current)?;
+        }
+    }
+    Ok((!untold.is_empty()).then(|| untold.join("; ")))
 }
 
 /// Remove the file at `path`, if it's there.
@@ -464,6 +885,15 @@ fn digest(text: &str) -> String {
 /// connected to its relay, since when, or why not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkStanding {
+    #[serde(default)]
+    pub process: u32,
+    #[serde(default)]
+    pub generation: Option<String>,
+    #[serde(default)]
+    pub home: Option<String>,
+    /// The access mode reported by the running service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_sign_in: Option<bool>,
     /// The address of the link it says this of: its relay's, or where runx
     /// serves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -472,6 +902,14 @@ pub struct LinkStanding {
     pub connected_since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+impl LinkStanding {
+    /// Only the handler for the currently served home can acknowledge a link.
+    pub fn current(&self, workspace: &WorkspaceEnv, process: u32) -> bool {
+        self.process == process
+            && matches!(read_link(workspace), Ok(Some(link)) if self.home.as_ref() == Some(&link.home) && self.generation == link.generation)
+    }
 }
 
 /// The home's person a linked client acts for.
@@ -588,6 +1026,7 @@ pub fn hold(
     person: HomePerson,
     told: LinkTold,
     app: App,
+    policy: BrowserPolicy,
 ) -> LinkHolder {
     let kick = Arc::new(Notify::new());
     let woken = Arc::clone(&kick);
@@ -596,7 +1035,7 @@ pub fn hold(
     let attended = Arc::clone(&attending);
     port.port.handle.spawn(async move {
         let link = Linked {
-            notifier: Notifier::new(notify_path(&home)),
+            policy,
             home,
             standing,
             app,
@@ -607,8 +1046,11 @@ pub fn hold(
             last_told: Arc::default(),
         };
         let mut wait = Duration::from_secs(1);
+        let mut notifier: Option<Arc<Notifier>> = None;
         loop {
-            let held = match read_link(&link.home) {
+            let held = match lock_link(link.home.paths().home())
+                .and_then(|_guard| read_link(&link.home))
+            {
                 Ok(Some(held)) => held,
                 Ok(None) => {
                     let _ = std::fs::remove_file(&link.standing);
@@ -621,16 +1063,35 @@ pub fn hold(
                     continue;
                 }
             };
+            if matches!(held.carried, Carried::Relay { .. }) && sign_in::SignIn::configured() {
+                link.stands(
+                    Some(&held),
+                    None,
+                    Some("Browser sign-in requires a served link.".to_owned()),
+                );
+                woken.notified().await;
+                continue;
+            }
+            // A reconnect does not change who owns in-flight push deliveries.
+            let owner = notifier
+                .take()
+                .filter(|owner| owner.bound.same(&held))
+                .unwrap_or_else(|| Notifier::new(notify_path(&link.home), &held));
             let held_until = match &held.carried {
                 Carried::Relay { relay, secret } => {
-                    link.connect(&held, relay, secret, &woken).await
+                    link.connect(&held, relay, secret, &woken, Arc::clone(&owner))
+                        .await
                 }
-                Carried::Served { serve } => link.serve_at(&held, serve, &woken).await,
+                Carried::Served { serve } => {
+                    link.serve_at(&held, serve, &woken, Arc::clone(&owner))
+                        .await
+                }
             };
+            notifier = Some(owner);
             match held_until {
                 Ok(()) => wait = Duration::from_secs(1),
                 Err(why) => {
-                    link.stands(Some(&held.carried), None, Some(why));
+                    link.stands(Some(&held), None, Some(why));
                     // Tried again sooner when something changes here.
                     let _ = tokio::time::timeout(wait, woken.notified()).await;
                     wait = (wait * 2).min(Duration::from_secs(60));
@@ -646,12 +1107,12 @@ pub fn hold(
 /// reach, and the notifier that tells the person what waits.
 #[derive(Clone)]
 struct Linked {
+    policy: BrowserPolicy,
     home: WorkspaceEnv,
     standing: PathBuf,
     app: App,
     person: HomePerson,
     control: Control,
-    notifier: Arc<Notifier>,
     attending: Attending,
     told: LinkTold,
     /// What it last said, so it says each change once.
@@ -661,12 +1122,8 @@ struct Linked {
 impl Linked {
     /// How the link `carried` stands, written for runx's words to read, and
     /// said once each time it changes.
-    fn stands(
-        &self,
-        carried: Option<&Carried>,
-        connected_since: Option<String>,
-        why: Option<String>,
-    ) {
+    fn stands(&self, bound: Option<&Link>, connected_since: Option<String>, why: Option<String>) {
+        let carried = bound.map(|link| &link.carried);
         let line = match (carried, &why) {
             (Some(Carried::Served { serve }), None) => format!("serving its link at {serve}"),
             (Some(Carried::Served { serve }), Some(why)) => {
@@ -682,6 +1139,10 @@ impl Linked {
         let _ = write(
             &self.standing,
             &LinkStanding {
+                process: std::process::id(),
+                generation: bound.and_then(|link| link.generation.clone()),
+                home: bound.map(|link| link.home.clone()),
+                browser_sign_in: carried.map(|_| sign_in::SignIn::configured()),
                 at: carried.map(|carried| match carried {
                     Carried::Relay { relay, .. } => relay.clone(),
                     Carried::Served { serve } => serve.clone(),
@@ -705,15 +1166,16 @@ impl Linked {
         }
     }
 
-    /// The handler for `link`'s clients, serving the app runx carries.
-    fn handler(&self, link: &Link) -> Arc<Handler> {
-        Handler::new(self.clone(), link, self.app, Arc::clone(&self.notifier))
-    }
-
     /// Whether `link` is still this home's link, and the notifier told what
     /// waits if that changed since `announced`.
-    async fn still(&self, link: &Link, announced: &mut Option<Vec<Attention>>) -> bool {
-        if !matches!(read_link(&self.home), Ok(Some(now)) if now.same(link)) {
+    async fn still(
+        &self,
+        link: &Link,
+        handler: &Handler,
+        announced: &mut Option<Vec<Attention>>,
+    ) -> bool {
+        let current = lock_link(self.home.paths().home()).and_then(|_guard| read_link(&self.home));
+        if !matches!(current, Ok(Some(now)) if now.same(link)) {
             return false;
         }
         let waiting = self
@@ -724,7 +1186,7 @@ impl Linked {
         if let Some(waiting) = waiting
             && announced.as_ref() != Some(&waiting)
         {
-            if let Err(why) = self.notifier.attention(waiting.clone()).await {
+            if let Err(why) = handler.notifier.attention(waiting.clone()).await {
                 self.say(format!("telling its browsers what waits: {why}"));
             }
             *announced = Some(waiting);
@@ -734,19 +1196,27 @@ impl Linked {
 
     /// Serve the link at `address`, until it changes: the app runx carries,
     /// linking, and each client's sessions.
-    async fn serve_at(&self, link: &Link, address: &str, woken: &Notify) -> Result<(), String> {
+    async fn serve_at(
+        &self,
+        link: &Link,
+        address: &str,
+        woken: &Notify,
+        notifier: Arc<Notifier>,
+    ) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(address)
             .await
             .map_err(|error| error.to_string())?;
-        let handler = self.handler(link);
+        let handler = Handler::new(self.clone(), link, self.app, notifier);
         let accepting = tokio::spawn(Arc::clone(&handler).accept(listener));
         let since = iso8601_from_unix_millis(wall_millis());
-        self.stands(Some(&link.carried), Some(since), None);
+        let refusal = handler.configuration_error();
+        self.stands(Some(link), refusal.is_none().then_some(since), refusal);
         let mut announced = None;
-        while self.still(link, &mut announced).await {
+        while self.still(link, &handler, &mut announced).await {
             woken.notified().await;
         }
         accepting.abort();
+        let _ = accepting.await;
         handler.close_all();
         Ok(())
     }
@@ -760,6 +1230,7 @@ impl Linked {
         relay: &str,
         secret: &str,
         woken: &Notify,
+        notifier: Arc<Notifier>,
     ) -> Result<(), String> {
         let address = format!(
             "{}/link/homes/{}",
@@ -783,18 +1254,18 @@ impl Linked {
             .await
             .map_err(|error| format!("reaching {relay}: {error}"))?;
         self.stands(
-            Some(&link.carried),
+            Some(link),
             Some(iso8601_from_unix_millis(wall_millis())),
             None,
         );
-        let handler = self.handler(link);
+        let handler = Handler::new(self.clone(), link, self.app, notifier);
         let (mut out, mut incoming) = socket.split();
         let (sends, mut sending) = mpsc::channel::<Value>(SENDING);
         let answering = Answering::default();
         let mut told = BTreeSet::new();
         let mut announced = None;
         let ended = loop {
-            if !self.still(link, &mut announced).await {
+            if !self.still(link, &handler, &mut announced).await {
                 break Ok(());
             }
             // Every live code the relay hasn't heard of.
@@ -841,14 +1312,15 @@ impl Linked {
     }
 
     /// Serve session `session` for `client`: its control server over an
-    /// in-memory pipe, each line it writes said through `sends` as the
+    /// admitted queue, each response said through `sends` as the
     /// session's.
     fn serve(
         &self,
         session: String,
         client: &Client,
         sends: mpsc::Sender<Value>,
-    ) -> mpsc::Sender<String> {
+        handler: std::sync::Weak<Handler>,
+    ) -> mpsc::Sender<(String, Option<String>)> {
         use rmcp::ServiceExt as _;
         let server = self.control.session(Answerers {
             person: Some(Actor::Person {
@@ -861,40 +1333,40 @@ impl Linked {
                 proof: ActorProof::ClientKey,
             },
         });
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
-        let (reads, mut writes) = tokio::io::split(ours);
-        let (to_server, mut queued) = mpsc::channel::<String>(WAITING_EACH);
+        let (to_server, mut queued) = mpsc::channel::<(String, Option<String>)>(WAITING_EACH);
+        let receiving = session.clone();
+        // The control server pulls from this queue directly. Admission and
+        // transfer happen in the same poll, with no intermediate byte pipe.
+        let incoming = futures_util::stream::poll_fn(move |cx| {
+            use std::task::Poll;
+            let (text, ticket) = match queued.poll_recv(cx) {
+                Poll::Ready(Some(item)) => item,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            };
+            let Some(owner) = handler.upgrade() else {
+                return Poll::Ready(None);
+            };
+            let message =
+                serde_json::from_str::<rmcp::service::RxJsonRpcMessage<rmcp::RoleServer>>(&text)
+                    .ok();
+            if !owner.session_admitted(&receiving, ticket.as_deref()) {
+                owner.close(&receiving);
+                return Poll::Ready(None);
+            }
+            Poll::Ready(message)
+        });
+        let outgoing = futures_util::sink::unfold(
+            (sends.clone(), session.clone()),
+            |(send, id), message: rmcp::service::TxJsonRpcMessage<rmcp::RoleServer>| async move {
+                send.send(json!({"session": id, "message": message}))
+                    .await?;
+                Ok::<_, mpsc::error::SendError<Value>>((send, id))
+            },
+        );
         tokio::spawn(async move {
-            if let Ok(running) = server.serve(tokio::io::split(theirs)).await {
+            if let Ok(running) = server.serve((Box::pin(outgoing), incoming)).await {
                 let _ = running.waiting().await;
-            }
-        });
-        tokio::spawn(async move {
-            while let Some(body) = queued.recv().await {
-                if writes
-                    .write_all(format!("{body}\n").as_bytes())
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            // The session closed: its server hears its input end, and ends
-            // with what it watched. The duplex ends only once shut, since its
-            // other half reads on until the server goes.
-            let _ = writes.shutdown().await;
-        });
-        tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(reads).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Ok(message) = serde_json::from_str::<Value>(&line)
-                    && sends
-                        .send(json!({"session": session, "message": message}))
-                        .await
-                        .is_err()
-                {
-                    break;
-                }
             }
             let _ = sends.send(json!({"close": session})).await;
         });
@@ -1065,10 +1537,220 @@ mod tests {
                 relay: relay.to_owned(),
                 secret: format!("secret-{home}"),
             },
+            generation: None,
             home: home.to_owned(),
             key: None,
             codes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_returning_address_retires_the_old_handler_and_only_publishes_after_commit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let home = crate::WorkspaceEnv::from_admitted(BTreeMap::from([
+            (
+                "RUNX_HOME".to_owned(),
+                root.path().join("home").display().to_string(),
+            ),
+            ("RUNX_CWD".to_owned(), root.path().display().to_string()),
+        ]))?;
+        let issue = |port: u16| {
+            let address = format!("127.0.0.1:{port}");
+            super::issue_code(
+                &home,
+                Some(&super::Through::Serve(address.clone())),
+                || Ok(()),
+                || Ok(None),
+            )
+        };
+        issue(47950)?;
+        let old = super::read_link(&home)?.ok_or("first")?;
+        issue(47951)?;
+        issue(47950)?;
+        let new = super::read_link(&home)?.ok_or("last")?;
+        assert_eq!(old.home, new.home);
+        assert_eq!(old.key, new.key);
+        assert!(!old.same(&new));
+        assert!(super::issue_code(&home, None, || Err("retired".into()), || Ok(None)).is_err());
+        assert_eq!(super::read_link(&home)?, Some(new));
+        std::fs::write(super::forgetting_path(&home), b"unreadable queue")?;
+        let issued = super::issue_code(&home, None, || Ok(()), || Ok(None))?;
+        assert!(issued.untold.is_some());
+        assert!(issued.code.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_workspace_commit_restores_transport_and_enrollments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let home = crate::WorkspaceEnv::from_admitted(BTreeMap::from([
+            (
+                "RUNX_HOME".into(),
+                root.path().join("home").display().to_string(),
+            ),
+            ("RUNX_CWD".into(), root.path().display().to_string()),
+        ]))?;
+        let old = relayed("http://127.0.0.1:9", "original");
+        let _guard = super::lock_link(home.paths().home())?;
+        super::write(&super::link_path(&home), &old)?;
+        for file in super::dependents(home.paths().home()) {
+            super::write(&file, &"enrollment")?;
+        }
+        let new = relayed("http://127.0.0.1:10", "replacement");
+        std::fs::create_dir_all(home.paths().home().join("always-on/workspaces.json"))?;
+        let result = super::commit_link(&home, &new, true, || Ok(()), Some(vec![home.location()]));
+        assert!(result.is_err());
+        assert_eq!(super::read_link(&home)?, Some(old));
+        assert_eq!(
+            super::read::<Vec<super::Link>>(&super::forgetting_path(&home))?,
+            Some(vec![new])
+        );
+        for file in super::dependents(home.paths().home()) {
+            assert_eq!(super::read::<String>(&file)?.as_deref(), Some("enrollment"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_retirement_never_displaces_the_readable_queue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let path = dir.join("link-forgetting.json");
+        let mut kept = relayed("http://127.0.0.1:9", "kept");
+        let length = serde_json::to_vec_pretty(&[&kept])?.len();
+        kept.home
+            .push_str(&"x".repeat(usize::try_from(super::FILE_MOST)? - length));
+        super::remember_at(dir, kept.clone())?;
+        let next = relayed("http://127.0.0.1:9", "next");
+        assert!(super::remember_at(dir, next.clone()).is_err());
+        assert!(
+            super::begin_transition(
+                dir,
+                Some(next.clone()),
+                &relayed("http://127.0.0.1:10", "new"),
+                true,
+                false
+            )
+            .is_err()
+        );
+        assert!(!dir.join("link-retiring.json").exists());
+        assert_eq!(super::read::<Vec<super::Link>>(&path)?, Some(vec![kept]));
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_replacement_recovers_from_the_committed_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let old = relayed("http://127.0.0.1:9", "old");
+        let new = relayed("http://127.0.0.1:10", "new");
+        let path = dir.join("link.json");
+        super::write(&path, &old)?;
+        for file in super::dependents(dir) {
+            super::write(&file, &"kept")?;
+        }
+        {
+            let _guard = super::lock_link(dir)?;
+            let abandoned = relayed("http://127.0.0.1:10", "abandoned");
+            super::begin_transition(dir, Some(old.clone()), &abandoned, true, false)?;
+        }
+        {
+            let _guard = super::lock_link(dir)?;
+            for file in super::dependents(dir) {
+                assert_eq!(super::read::<String>(&file)?.as_deref(), Some("kept"));
+            }
+            super::begin_transition(dir, Some(old.clone()), &new, true, false)?;
+            super::write(&path, &new)?;
+        }
+        let _guard = super::lock_link(dir)?;
+        assert!(
+            super::dependents(dir)
+                .iter()
+                .all(|f| !f.exists() && !f.with_extension("retiring").exists())
+        );
+        assert_eq!(
+            super::read::<Vec<super::Link>>(&dir.join("link-forgetting.json"))?,
+            Some(vec![relayed("http://127.0.0.1:10", "abandoned"), old])
+        );
+        assert_eq!(super::read::<super::Link>(&path)?, Some(new));
+        Ok(())
+    }
+
+    #[test]
+    fn the_workspace_rename_decides_an_interrupted_link_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const STEP: &str = "RUNX_TEST_INTERRUPTED_LINK_STEP";
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "only the isolated child exits at an injected commit boundary"
+        )]
+        let step = std::env::var(STEP);
+        if let Ok(point) = step {
+            let point = point.parse::<u8>()?;
+            let dir = std::env::current_dir()?;
+            let _guard = super::lock_link(&dir)?;
+            let path = dir.join("link.json");
+            let old = relayed("http://127.0.0.1:9", "old");
+            assert_eq!(super::read::<super::Link>(&path)?, Some(old.clone()));
+            super::write(&super::list_stage(&dir), &vec!["after"])?;
+            super::begin_transition(
+                &dir,
+                Some(old),
+                &relayed("http://127.0.0.1:10", "new"),
+                true,
+                true,
+            )?;
+            if point >= 1 {
+                super::write(&path, &relayed("http://127.0.0.1:10", "new"))?;
+            }
+            if point >= 2 {
+                super::publish_workspace(&dir)?;
+            }
+            // No Rust unwinding or rollback. The next process recovers.
+            std::process::exit(72);
+        }
+        for point in 0..=2 {
+            let root = tempfile::tempdir()?;
+            let dir = root.path();
+            std::fs::create_dir(dir.join("always-on"))?;
+            let old = relayed("http://127.0.0.1:9", "old");
+            let new = relayed("http://127.0.0.1:10", "new");
+            let path = dir.join("link.json");
+            let workspace = dir.join("always-on/workspaces.json");
+            let client = dir.join("clients.json");
+            super::write(&path, &old)?;
+            super::write(&client, &"first")?;
+            super::write(&workspace, &vec!["before"])?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "link::tests::the_workspace_rename_decides_an_interrupted_link_change",
+                ])
+                .env(STEP, point.to_string())
+                .current_dir(dir)
+                .status()?;
+            assert_eq!(status.code(), Some(72));
+            let _guard = super::lock_link(dir)?;
+            let committed = point == 2;
+            assert_eq!(
+                super::read::<super::Link>(&path)?,
+                Some(if committed { new.clone() } else { old.clone() })
+            );
+            assert_eq!(
+                super::read::<Vec<String>>(&workspace)?.ok_or("list")?,
+                vec![if committed { "after" } else { "before" }]
+            );
+            assert_eq!(client.exists(), !committed);
+            assert_eq!(
+                super::read::<Vec<super::Link>>(&dir.join("link-forgetting.json"))?,
+                Some(vec![if committed { old } else { new }])
+            );
+        }
+        Ok(())
     }
 
     /// Unlinking tells the relay to forget the home, with its secret, and
@@ -1121,6 +1803,8 @@ mod tests {
         let issued = super::issue_code(
             &home,
             Some(&super::Through::Serve("127.0.0.1:47950".to_owned())),
+            || Ok(()),
+            || Ok(None),
         )?;
         let request = heard.join().map_err(|_| "the relay")??;
         assert!(request.starts_with("DELETE /link/homes/h_3 "), "{request}");

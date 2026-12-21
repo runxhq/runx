@@ -27,6 +27,7 @@ pub(crate) type Drive = Arc<dyn Fn(&WorkspaceEnv, Executed) + Send + Sync>;
 /// What the always-on runx serves its clients: the home whose served
 /// workspaces it shows, and what it does with a command's answered run.
 pub(crate) struct Host {
+    policy: runx_runtime::link::BrowserPolicy,
     home: WorkspaceEnv,
     drive: Drive,
     /// What hears that a command was answered here.
@@ -54,8 +55,14 @@ impl ControlHost for Host {
 }
 
 impl Host {
-    pub(crate) fn new(home: WorkspaceEnv, drive: Drive, answered: Answered) -> Self {
+    pub(crate) fn new(
+        home: WorkspaceEnv,
+        drive: Drive,
+        answered: Answered,
+        policy: runx_runtime::link::BrowserPolicy,
+    ) -> Self {
         Self {
+            policy,
             home,
             drive,
             answered,
@@ -78,7 +85,7 @@ impl Host {
         if uri == SETTINGS.uri {
             // Settings read the home's config, which no commit moves.
             return one(
-                serde_json::to_value(crate::settings::settings_view(&self.home)?),
+                serde_json::to_value(crate::settings::settings_view(&self.home, &self.policy)?),
                 ViewMoves::Files,
             );
         }

@@ -16,7 +16,10 @@ use runx_runtime::{Instances, KernelStore, WorkspaceEnv};
 /// # Errors
 ///
 /// Returns why its config, a workspace's store or its link couldn't be read.
-pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String> {
+pub(crate) fn settings_view(
+    home: &WorkspaceEnv,
+    policy: &runx_runtime::link::BrowserPolicy,
+) -> Result<SettingsView, String> {
     let config = runx_runtime::load_runx_config_file(&home.paths().config_file())
         .map_err(|error| error.to_string())?;
     let mut at = Position::new();
@@ -142,7 +145,7 @@ pub(crate) fn settings_view(home: &WorkspaceEnv) -> Result<SettingsView, String>
         unready_models,
         workspaces,
         connections,
-        clients: runx_runtime::link::linked_clients(home)?,
+        clients: policy.linked_clients(home)?,
         link: crate::link::link_status(home)?,
     })
 }

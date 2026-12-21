@@ -21,15 +21,16 @@ type Down = Extract<LinkState, { ok: false }>["why"];
 const QUIET_MS = 45_000;
 
 /** What a relay's coded refusal says about the way to runx; anything else is runx's own answer. */
-const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked" };
+const DOWN: Record<string, Down> = { link_runx_offline: "offline", link_runx_silent: "silent", link_session_closed: "unlinked", link_home_unknown: "unlinked", link_sign_in_required: "signed_out", link_sign_in_refused: "signed_out", link_sign_in_unavailable: "unverified", link_session_unproven: "unverified", link_session_unsealed: "unverified" };
 
 /** A source on runx's MCP, which can also ask a method of its own: the link's notifications. */
-export type McpSource = Source & { ask(method: string, params: object): Promise<any> };
+export type McpSource = Source & { close(): void; ask(method: string, params: object): Promise<any> };
 
 export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): McpSource {
   const send = options.fetch ?? fetch.bind(globalThis);
   let session: string | null = null;
   let ready: Promise<void> | null = null;
+  const lifetime = new AbortController();
   let begun = 0;
   let next = 1;
   const watchers = new Map<string, Set<() => void>>();
@@ -60,7 +61,9 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   /** Sends to the relay; a relay it can't reach is said, and refused. */
   async function reach(init: RequestInit): Promise<Response> {
-    try { return await send(endpoint, { ...init, credentials: "include" }); }
+    lifetime.signal.throwIfAborted();
+    const signal = init.signal ? AbortSignal.any([init.signal, lifetime.signal]) : lifetime.signal;
+    try { return await send(endpoint, { ...init, signal, credentials: "include" }); }
     catch (error) {
       if ((error as Error)?.name === "AbortError") throw error;
       down("unreachable", "the relay can't be reached");
@@ -115,12 +118,16 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   async function post(message: Message): Promise<Message | null> {
     const body = JSON.stringify(message);
+    const sent = session;
     const response = await reach({ method: "POST", headers: headers(body), body });
     // runx no longer knows the session: it's begun again. A new session closed at once is a client runx doesn't know.
-    if (session && (response.status === 404 || (response.status === 410 && message.method !== "initialize"))) { forgetSession(); throw new Gone(); }
+    if (sent && message.method !== "initialize" && (response.status === 404 || response.status === 410)) {
+      if (session === sent) forgetSession();
+      throw new Gone();
+    }
     if (!response.ok && response.status !== 202) throw await refusal(response);
     settle({ ok: true });
-    session = response.headers.get("mcp-session-id") ?? session;
+    if (message.method === "initialize") session = response.headers.get("mcp-session-id");
     if (message.id == null) return null;
     let answer: Message | null = null;
     await messages(response, (got) => { if (got.id === message.id) { answer = got; return true; } notice(got); });
@@ -132,14 +139,27 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
     if (method !== "initialize") await begin();
     let answer: Message;
     try { answer = (await post({ jsonrpc: "2.0", id: next++, method, params }))!; }
-    catch (error) { if (error instanceof Gone && again) return request(method, params, false); throw error; }
+    catch (error) {
+      if (!(error instanceof Gone)) throw error;
+      if (again && ["ping", "tools/list", "resources/read", "resources/subscribe", "resources/unsubscribe", "runx/notify/read"].includes(method)) {
+        return request(method, params, false);
+      }
+      everyView();
+      throw new Refused("The session closed before runx answered. Check the result before trying again.");
+    }
     if (answer.error) throw new Refused(answer.error.message);
     return answer.result;
   }
 
   /** The session every request goes in, begun once; one that fails to begin is tried again next time. */
   function begin(): Promise<void> {
-    return (ready ??= start().catch((error) => { ready = null; throw error; }));
+    if (ready) return ready;
+    const starting = start().catch((error) => {
+      if (ready === starting) ready = null;
+      throw error;
+    });
+    ready = starting;
+    return starting;
   }
   async function start(): Promise<void> {
     await request("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "runx-app", version: "0.12" } });
@@ -159,8 +179,9 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
       for (let wait = 1000; !stop.signal.aborted; wait = Math.min(wait * 2, 30000)) {
         try {
           await begin();
+          const sent = session;
           const response = await reach({ method: "GET", headers: headers(null), signal: stop.signal });
-          if (response.status === 404 || response.status === 410) { forgetSession(); wait = 500; }
+          if (response.status === 404 || response.status === 410) { if (sent === session) forgetSession(); wait = 500; }
           else if (!response.ok) await refusal(response);
           else {
             wait = 1000;
@@ -178,6 +199,13 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   return {
     kind: "runx",
+    close() {
+      lifetime.abort();
+      listening?.abort();
+      listeners.clear();
+      watchers.clear();
+      forgetSession();
+    },
     ask: (method, params) => request(method, params),
     async read<T>(uri: string): Promise<readonly T[]> {
       const result = await request("resources/read", { uri });

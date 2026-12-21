@@ -54,7 +54,7 @@ export function createUi(hash = typeof location === "undefined" ? "" : location.
         person was looking at when they came, which goes with the next words, where they came from, which Esc goes
         back to, and what they've said that runx hasn't yet answered for, which the thread draws from the moment it's
         sent. */
-    talk: { workspace: signal(""), about: signal<string | null>(null), run: signal<string | null>(null), from: signal(""), sending: signal<{ readonly workspace: string; readonly text: string; readonly about?: string; readonly at: number } | null>(null) },
+    talk: { workspace: signal(""), about: signal<string | null>(null), run: signal<string | null>(null), from: signal(""), sending: signal<{ readonly workspace: string; readonly text: string; readonly about?: string; readonly at: number; readonly shown: ReadonlySet<string> } | null>(null) },
     loops: { filter: signal("all") },
     loop: { days: signal(7) },
     run: { round: signal(0) },

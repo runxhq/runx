@@ -87,7 +87,9 @@ export function sealed(link: Link, send: typeof fetch = fetch.bind(globalThis)):
     const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, encoder.encode(openingWords(time, point, body)));
     for (const [name, value] of Object.entries({ "runx-home": link.home, "runx-client": link.client, "runx-time": time, "runx-signature": base64url(signature), "runx-seal": point })) headers.set(name, value);
     const response = await send(input, { ...init, headers });
-    if (response.status !== 200) return response;
+    if (response.status !== 200) return response.ok
+      ? coded(502, "link_session_unsealed", "runx didn't prove this session")
+      : response;
     const id = response.headers.get("mcp-session-id"), theirs = response.headers.get("runx-seal"), signed = response.headers.get("runx-seal-signature");
     if (!id || !theirs || !signed) return coded(502, "link_session_unsealed", "runx opened the session without sealing it");
     const said = transcript(link.home, link.client, id, point, theirs);
@@ -168,7 +170,13 @@ export function sealed(link: Link, send: typeof fetch = fetch.bind(globalThis)):
       response = await send(input, { ...init, headers });
     }
     if (response.status === 404 || response.status === 410 || method === "DELETE") sessions.delete(id);
-    if (response.status !== 200) return response;
+    if (!response.ok) return response;
+    if (method === "DELETE" && response.status === 204) return response;
+    if (method === "POST" && response.status === 202 && JSON.parse(String(init.body)).id == null
+      && !(await response.clone().text())) return response;
+    if (response.status !== 200 || (method === "GET" && !response.body)) {
+      return coded(502, "link_message_unopened", "runx didn't seal its answer");
+    }
     return method === "POST" ? answered(response, session, id) : streamed(response, session, id);
   };
 }

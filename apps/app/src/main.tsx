@@ -10,6 +10,7 @@ import { render } from "preact";
 import { createNotify, runxTeller, type Teller } from "./notify/teller.js";
 import { createPush } from "./notify/push.js";
 import { forgetLink, readLink, type Link } from "./runx/link.js";
+import { enrollBrowser, signInMode, signInUrl, signOut, type SignIn } from "./runx/sign-in.js";
 import { mcpSource } from "./runx/mcp.js";
 import { sealed } from "./runx/seal.js";
 import type { Source } from "./runx/source.js";
@@ -35,31 +36,121 @@ const worker: Promise<ServiceWorkerRegistration | null> = "serviceWorker" in nav
     .then(() => navigator.serviceWorker.ready).catch(() => null)
   : Promise.resolve(null);
 
-async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }) {
+async function start(source: Source, teller: Teller, cache: ViewCache, scope: string, extra: { here?: string; linked?: Linked; fixtures?: Fixtures }, denied?: () => void, signal?: AbortSignal) {
   const kept = await cache.load(scope);
+  if (signal?.aborted) return;
   const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
-  source.link?.((state) => { ui.link.value = state; });
+  source.link?.((state) => {
+    if (!state.ok && denied && (state.why === "signed_out" || state.why === "unverified" || (extra.linked?.signIn && state.why === "unlinked"))) {
+      return denied();
+    }
+    ui.link.value = state;
+  });
+  if (signal?.aborted) return;
   const clock = createClock(views, !!extra.fixtures);
   const app: App = { source, views, ui, draftScope: scope, commands: createCommands(source, views, ui), ...clock, day: createDay(clock.now, !!extra.fixtures), push: createPush(worker), notify: createNotify(teller), tools: createTools(source, ui), ...extra };
-  render(<AppRoot app={app} />, root);
+  if (!signal?.aborted) render(<AppRoot app={app} />, root);
 }
 
-function drawRunx(made: Link) {
-  const scope = `link:${made.home}:${made.client}`, cache = indexedCache(__BUILD__);
+async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
+  const scope = `link:${made.home}:${made.client}`, cache = signIn ? memoryCache() : indexedCache(__BUILD__);
   const source = mcpSource(`${made.relay}/link/mcp`, { fetch: sealed(made) });
-  void start(source, runxTeller(source.ask), cache, scope, {
+  const lifecycle = new AbortController();
+  const changes = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("runx-sign-in") : null;
+  const generation = signIn?.challenge;
+  function hide() {
+    if (lifecycle.signal.aborted) return;
+    lifecycle.abort();
+    source.close();
+    if (changes) changes.onmessage = null;
+    changes?.close();
+    render(null, root);
+  }
+  function denied() {
+    if (lifecycle.signal.aborted) return;
+    changes?.postMessage({ rejected: made.client, generation });
+    hide();
+    // A reply can belong to an evicted transport or a previous login.
+    // Only a confirmed account change or sign-out discards scoped drafts.
+    drawSignIn(undefined, "Checking how to open this home…");
+    void signInMode().then((mode) => {
+      if (!mode || "pairing" in mode) {
+        if (mode && !signIn && mode.home === made.home) return drawSignIn(undefined, "Try again to check access.");
+        return drawLink();
+      }
+      if (!mode.role) return drawSignIn(mode, "Sign in again to open this home.");
+      drawSignIn(undefined, "Your connection changed. Try again to check access.");
+    }).catch(() => drawSignIn(undefined, "runx couldn’t check your access. Try again."));
+  }
+  if (changes) {
+    changes.onmessage = ({ data }) => {
+      if (data?.retired) {
+        if (data.home !== made.home || data.retired !== made.client) return;
+        // Retirement applies across renewals. If a genuinely newer login
+        // raced the message, restore it only through a fresh mode check.
+        hide();
+        drawSignIn(undefined, "This browser signed out. Reload to check access.");
+        if (data.generation !== generation) {
+          void signInMode().then((current) => {
+            if (current && "role" in current && current.role && current.client === made.client
+              && current.home === made.home && current.challenge !== data.generation) location.reload();
+          }).catch(() => {});
+        }
+        return;
+      }
+      if (data?.rejected && (data.rejected !== made.client || data.generation !== generation)) return;
+      if (data?.admitted === made.client) return;
+      hide();
+      drawSignIn(undefined, "This browser’s sign-in changed. Reload to check access.");
+    };
+    if (signIn) changes.postMessage({ admitted: made.client });
+  }
+  window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(); location.reload(); } }, { signal: lifecycle.signal });
+  // Some relays have no policy endpoint. Prove this exact home before rendering.
+  if (proveRelay) {
+    try { await source.ask("ping", {}); }
+    catch (error) {
+      if (lifecycle.signal.aborted) return;
+      hide();
+      throw error;
+    }
+  }
+  async function logout() {
+    if (!signIn) return;
+    if (changes?.onmessage) {
+      changes.postMessage({ rejected: made.client, generation });
+      changes.onmessage = null;
+    }
+    hide();
+    render(<div class="pal link"><p role="status">Signing out…</p></div>, root);
+    try {
+      await signOut(made, signIn);
+      forgetDrafts(scope);
+      await cache.forget(scope);
+      history.replaceState(null, "", pairingUrl(false));
+      drawSignIn(signIn);
+    } catch {
+      render(<div class="pal link"><div class="pbox"><div class="lk">
+        <p role="alert">Sign-out could not be confirmed. Retry before leaving this browser.</p>
+        <button type="button" class="btn go" onClick={() => void logout()}>Retry sign-out</button>
+      </div></div></div>, root);
+    }
+  }
+  return start(source, runxTeller(source.ask), cache, scope, {
     here: made.client,
     linked: {
       client: made.client,
-      relink() { location.assign(pairingUrl(true)); },
+      relink() { location.assign(signIn ? signInUrl() : pairingUrl(true)); },
+      signIn: !!signIn,
       async unlink() {
+        if (signIn) return logout();
         await forgetLink();
         forgetDrafts(scope);
         await cache.forget(scope);
         location.replace(pairingUrl(true));
       },
     },
-  });
+  }, denied, lifecycle.signal);
 }
 
 function pairingUrl(pairing: boolean) {
@@ -76,6 +167,18 @@ function drawLink(previous?: Link) {
   };
   render(<LinkScreen relay={relay} linked={resume}
     cancel={previous ? () => resume(previous) : undefined} />, root);
+}
+
+function drawSignIn(mode?: SignIn, error?: string) {
+  render(<div class="pal link"><div class="pbox"><div class="lk">
+    <h1>Sign in to runx</h1>
+    {error && <p class="said" role="alert">{error}</p>}
+    <div class="link-actions">
+      {mode
+        ? <a class="btn go" href={signInUrl()}>Continue with {mode.label}</a>
+        : <button class="btn go" type="button" onClick={() => location.reload()}>Try again</button>}
+    </div>
+  </div></div></div>, root);
 }
 
 /** The fixture the address asks for, in development only: one of the situations, else the first. */
@@ -97,7 +200,30 @@ if (fixture != null) {
     },
   });
 } else {
+  let mode: SignIn | null = null;
   const linked = await readLink();
-  if (linked && !params.has("link")) drawRunx(linked);
-  else drawLink(linked);
+  const paired = linked && !linked.signedIn && !params.has("link") ? linked : undefined;
+  // Never paint a previous pairing’s cached workspace before checking the home’s policy.
+  try {
+    const access = await signInMode();
+    if (access && "label" in access) {
+      mode = access;
+      const failed = params.get("signin");
+      if (failed === "denied") drawSignIn(mode, "This account doesn't have access to this runx home.");
+      else if (failed) drawSignIn(mode, "runx couldn't verify that sign-in. Try again.");
+      else if (typeof BroadcastChannel === "undefined") {
+        drawSignIn(undefined, "This home needs a browser that can sign out all tabs together. Enable BroadcastChannel to continue.");
+      } else if (mode.role && !params.has("link")) {
+        const { link: made, mode: enrolled } = await enrollBrowser(mode, linked);
+        if (linked?.signedIn && (linked.client !== made.client || linked.home !== made.home)) {
+          forgetDrafts(`link:${linked.home}:${linked.client}`);
+        }
+        await drawRunx(made, enrolled);
+      }
+      else drawSignIn(mode);
+    } else if (paired && (!access || access.home === paired.home)) await drawRunx(paired, undefined, !access);
+    else drawLink(access && linked?.home === access.home && !linked.signedIn ? linked : undefined);
+  } catch (error) {
+    drawSignIn(mode ?? undefined, error instanceof Error ? error.message : "runx couldn't open this home.");
+  }
 }

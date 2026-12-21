@@ -851,11 +851,10 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
 .c-hint { display: flex; justify-content: center; gap: 16px; margin-top: 9px; color: var(--mut); font-size: 11px; }
 .c-hint kbd { margin-right: 5px; }
 
-/* Talk to runx, the screen: the head every screen has, the thread, and the composer at its foot. With nothing said yet
-   the composer stands in the middle of the screen. */
-.talk { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100vh; min-height: 0; }
-.talk .ph { border-bottom-color: transparent; }
-.talk.none { grid-template-rows: auto minmax(0, 1fr) auto minmax(0, 1.3fr); }
+/* The thread scrolls above the composer. With no messages, the composer sits near the middle. */
+.talk { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; min-height: 0; }
+.talk.none { grid-template-rows: minmax(0, 1fr) auto minmax(0, 1.3fr); }
+.t-workspaces { overflow-x: auto; margin-bottom: 8px; padding: 1px; }
 .t-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .thread { display: flex; flex-direction: column; gap: 26px; width: 100%; max-width: 780px; min-height: 100%; margin: 0 auto; padding: 18px var(--gut) 28px; justify-content: flex-end; list-style: none; }
 .t-foot { position: relative; width: 100%; max-width: 780px; margin: 0 auto; padding: 0 var(--gut) 16px; }
@@ -1019,15 +1018,24 @@ ul.plain li { display: flex; align-items: baseline; gap: 8px; min-width: 0; colo
 .finds h3 { display: flex; gap: 8px; font-size: 11.5px; font-weight: 600; color: var(--amber); }
 .finds p { font-size: 12.5px; color: var(--sec); }
 .finds p b { margin-right: 8px; font-weight: 600; color: var(--text); }
-.round { padding: 12px 16px; border-radius: 10px; box-shadow: 0 0 0 1px var(--hair); cursor: pointer; }
+.round { border-radius: 10px; box-shadow: 0 0 0 1px var(--hair); min-width: 0; }
 .round:hover { box-shadow: 0 0 0 1px var(--line); }
 .round.on { box-shadow: 0 0 0 1.5px var(--text); }
 .round.wait { box-shadow: 0 0 0 1.5px var(--orange); }
-.round header { display: flex; align-items: center; gap: 12px; }
-.round .rn { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; background: color-mix(in oklch, var(--text) 7%, transparent); font: 600 11px var(--mono); }
-.round header code { font-weight: 600; font-size: 12.5px; }
-.round header em { font: 400 11px var(--mono); color: var(--mut); }
-.round header em:first-of-type { margin-left: auto; }
+.round-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 16px; border-radius: 10px; text-align: left; cursor: pointer; }
+.round-head .rn { display: grid; place-items: center; flex: 0 0 20px; height: 20px; border-radius: 5px; background: color-mix(in oklch, var(--text) 7%, transparent); font: 600 11px var(--mono); }
+.round-head code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 12.5px; }
+.round-meta { display: flex; align-items: center; gap: 12px; margin-left: auto; white-space: nowrap; }
+.round-meta em { font: 400 11px var(--mono); color: var(--mut); }
+.round-head > .ic { flex: 0 0 12px; width: 12px; height: 12px; color: var(--mut); }
+.round-head[aria-expanded="true"] > .ic { rotate: 90deg; }
+.round-body { padding: 0 16px 12px; }
+.round-body > .facts { margin: 0 0 4px 32px; }
+.round-body > .trail:empty { display: none; }
+@media (max-width: 520px) {
+  .round-head, .round-meta { gap: 8px; }
+  .round-meta .round-tokens { display: none; }
+}
 .round .text { max-width: 720px; margin: 10px 0 6px 32px; font-size: 14px; line-height: 1.55; text-wrap: pretty; }
 .round .text .t-says { max-width: none; gap: 8px; font-size: inherit; line-height: inherit; }
 .round .trail { margin: 8px 0 0 32px; }
@@ -1629,6 +1637,14 @@ button.rd-head:hover { background: color-mix(in oklch, var(--text) 3%, transpare
 .rd .rd-row.open > .rd-head .rd-says, .rd-what > b + .rd-says { -webkit-line-clamp: 1; font-size: 12.5px; color: var(--mut); }
 /* Beside a request and under a call, a row is detail to check: smaller, in at most two lines. */
 .view .rd-says, .fold .rd-says { -webkit-line-clamp: 2; font-size: 12.5px; }
+.rd .rd-row > .rd-head { min-height: 44px; align-items: center; padding-block: 8px; }
+.rd .rd-row > .rd-head .rd-what { display: flex; align-items: center; gap: 12px; }
+.rd .rd-row > .rd-head :is(.rd-n, .ic) { flex-shrink: 0; margin-top: 0; }
+.rd .rd-row > .rd-head :is(.rd-what > b, .rd-says) { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.rd .rd-row > .rd-head .rd-what > b { flex: 0 1 auto; }
+.rd .rd-row > .rd-head .rd-what > b i { margin-left: 7px; }
+.rd .rd-row > .rd-head .rd-says { flex: 1; }
+.rd .rd-row > .rd-head .rd-came { white-space: inherit; }
 .rd-lines code { padding: 1px 4px; border-radius: 4px; background: color-mix(in oklch, var(--text) 6%, transparent); font: 400 12.5px var(--mono); }
 .rd-diff { font: 500 11.5px var(--mono); }
 .rd-diff i + i { margin-left: 6px; }
@@ -1662,6 +1678,7 @@ button.rd-head:hover { background: color-mix(in oklch, var(--text) 3%, transpare
 .rd-table th[scope="row"] { max-width: 46ch; padding-right: 12px; font-weight: 500; color: var(--sec); white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 /* What it asked: an answer's row is led by what it was given, a yes, a no or changes asked. */
 .run-asked .rd-says { -webkit-line-clamp: 1; font-size: 12px; color: var(--mut); }
+.run-asked .rd-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-row.wait .rd-head > .ic { rotate: none; color: var(--orange-ink); }
 .asked-as { display: grid; gap: 14px; max-width: 720px; }
 .asked-as .blk { padding-top: 0; }

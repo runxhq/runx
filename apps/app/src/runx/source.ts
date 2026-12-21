@@ -142,10 +142,10 @@ export const answered = (done: Pick<Executed, "said" | "not_on">): string[] => [
 
 /** How the way to runx stands: answering, or why not, since when.
     `offline`: runx isn't connected to its relay. `silent`: runx didn't answer in time.
-    `unlinked`: runx no longer knows this client. `unreachable`: the relay can't be reached. */
+    `unlinked`: runx no longer knows this client. `signed_out`: the home requires a fresh sign-in. `unverified`: the home cannot check access. `unreachable`: the relay can't be reached. */
 export type LinkState =
   | { readonly ok: true }
-  | { readonly ok: false; readonly why: "offline" | "silent" | "unlinked" | "unreachable"; readonly said: string; readonly since: number };
+  | { readonly ok: false; readonly why: "offline" | "silent" | "unlinked" | "signed_out" | "unverified" | "unreachable"; readonly said: string; readonly since: number };
 
 /** A command as runx serves it: its name and the schema of what it takes. */
 export type ToolSpec = { readonly name: string; readonly description?: string; readonly inputSchema: import("../forms/schema.js").Schema };

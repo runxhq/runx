@@ -34,14 +34,45 @@ test("a linked tab starts while the previous build holds its view cache open", a
   });
 
   const linked = await context.newPage();
+  let status = 200;
+  let releaseProbe: () => void = () => {};
+  let sawProbe = () => {};
+  const requested = new Promise<void>((resolve) => { sawProbe = resolve; });
+  const waiting = new Promise<void>((resolve) => { releaseProbe = resolve; });
+  await linked.route("**/link/sign-in", async (route) => {
+    sawProbe();
+    await waiting;
+    if (status === 200) return route.fulfill({ json: { pairing: true, home: "test-home" } });
+    await route.fulfill({ status, contentType: "text/html", body: "<p>Legacy relay</p>" });
+  });
+  let uncertain = false;
   await linked.route("**/link/mcp", (route) => route.fulfill({
     status: 503,
-    json: { code: "link_runx_offline", error: "runx is offline" },
+    json: { code: uncertain ? "link_sign_in_unavailable" : "link_runx_offline", error: "runx is offline" },
   }));
-  await linked.goto("./#talk");
-  await expect(linked.getByRole("heading", { name: "Talk to runx" })).toBeVisible();
-  await expect(linked.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
+  await linked.goto("./#talk", { waitUntil: "commit" });
+  await requested;
+  const talk = linked.getByRole("region", { name: "Talk to runx" });
+  await expect(talk).toHaveCount(0);
+  releaseProbe();
+  await expect(talk).toBeVisible();
   await page.close();
+  uncertain = true;
   await linked.reload();
-  await expect(linked.getByRole("heading", { name: "Talk to runx" })).toBeVisible();
+  await expect(linked.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(talk).toHaveCount(0);
+  uncertain = false;
+  await linked.getByRole("button", { name: "Try again" }).click();
+  await expect(talk).toBeVisible();
+  for (status of [404, 405, 503]) {
+    await linked.reload();
+    await expect(linked.getByRole("alert")).toBeVisible();
+    await expect(talk).toHaveCount(0);
+  }
+  await linked.route("**/link/sign-in", (route) => route.fulfill({
+    json: { label: "Example", home: "test-home", role: null, client: null },
+  }));
+  await linked.reload();
+  await expect(linked.getByRole("link", { name: "Continue with Example" })).toBeVisible();
+  await expect(talk).toHaveCount(0);
 });

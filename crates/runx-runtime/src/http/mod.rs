@@ -468,6 +468,18 @@ fn test_request_body_matches(
     }
 }
 
+#[cfg(feature = "link")]
+pub(crate) fn identity_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: RetryableCell<reqwest::Client> = RetryableCell::new();
+    CLIENT
+        .get_or_try_init(|| {
+            let mut config = TransportProfile::PublicStandard.config();
+            config.no_proxy = true;
+            build_http_client(config)
+        })
+        .cloned()
+}
+
 fn build_http_client(config: TransportConfig) -> Result<reqwest::Client, String> {
     // reqwest is built with `rustls-no-provider`, so the process needs a
     // default crypto provider before a TLS client can be constructed.
@@ -888,7 +900,10 @@ fn validate_header(header: &RuntimeHttpHeader) -> Result<(), RuntimeHttpError> {
     Ok(())
 }
 
-fn validate_http_url(value: &str, allow_private_networks: bool) -> Result<(), RuntimeHttpError> {
+pub(crate) fn validate_http_url(
+    value: &str,
+    allow_private_networks: bool,
+) -> Result<(), RuntimeHttpError> {
     let url = Url::parse(value)?;
     match url.scheme() {
         "http" | "https" => validate_public_host(&url, allow_private_networks),
