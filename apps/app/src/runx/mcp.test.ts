@@ -114,6 +114,29 @@ function fakeRelay() {
 }
 
 describe("the way to runx, kept", () => {
+  it("renews a concurrently closed session once without rejecting its browser", async () => {
+    const relay = fakeRelay();
+    const held: ((response: Response) => void)[] = [];
+    const source = mcpSource("https://relay.example/link/mcp", {
+      fetch: async (url, init) => {
+        const id = new Headers(init?.headers).get("mcp-session-id");
+        if (id === "s-1" && JSON.parse(String(init?.body)).method === "resources/read") {
+          return new Promise<Response>((resolve) => held.push(resolve));
+        }
+        return relay.fetch(url, init);
+      },
+    });
+    const states: string[] = [];
+    source.link!((state) => states.push(state.ok ? "ok" : state.why));
+    await source.ask("ping", {});
+    const reads = [source.read("runx://today"), source.read("runx://loops")];
+    await Promise.resolve();
+    expect(held).toHaveLength(2);
+    for (const release of held) release(Response.json({ code: "link_session_closed" }, { status: 410 }));
+    expect(await Promise.all(reads)).toEqual([[{ session: "s-2" }], [{ session: "s-2" }]]);
+    expect(states).toEqual(["ok"]);
+    source.close();
+  });
   it("says runx is offline, and that it's back, beginning a session that failed to begin", async () => {
     const relay = fakeRelay();
     relay.set("offline");

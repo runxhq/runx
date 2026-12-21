@@ -45,9 +45,10 @@ test("a linked tab starts while the previous build holds its view cache open", a
     if (status === 200) return route.fulfill({ json: { pairing: true, home: "test-home" } });
     await route.fulfill({ status, contentType: "text/html", body: "<p>Legacy relay</p>" });
   });
+  let uncertain = false;
   await linked.route("**/link/mcp", (route) => route.fulfill({
     status: 503,
-    json: { code: "link_runx_offline", error: "runx is offline" },
+    json: { code: uncertain ? "link_sign_in_unavailable" : "link_runx_offline", error: "runx is offline" },
   }));
   await linked.goto("./#talk", { waitUntil: "commit" });
   await requested;
@@ -56,6 +57,13 @@ test("a linked tab starts while the previous build holds its view cache open", a
   releaseProbe();
   await expect(talk).toBeVisible();
   await page.close();
+  uncertain = true;
+  await linked.reload();
+  await expect(linked.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(talk).toHaveCount(0);
+  uncertain = false;
+  await linked.getByRole("button", { name: "Try again" }).click();
+  await expect(talk).toBeVisible();
   for (status of [404, 405, 503]) {
     await linked.reload();
     await expect(linked.getByRole("alert")).toBeVisible();

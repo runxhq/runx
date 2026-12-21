@@ -40,7 +40,7 @@ async function start(source: Source, teller: Teller, cache: ViewCache, scope: st
   const kept = await cache.load(scope);
   const views = createViewStore({ source, cache, scope, kept }), ui = createUi();
   source.link?.((state) => {
-    if (!state.ok && denied && (state.why === "signed_out" || (extra.linked?.signIn && (state.why === "unlinked" || state.why === "unverified")))) {
+    if (!state.ok && denied && (state.why === "signed_out" || state.why === "unverified" || (extra.linked?.signIn && state.why === "unlinked"))) {
       return denied(state.why === "unverified");
     }
     ui.link.value = state;
@@ -56,7 +56,7 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
   // A relay can lack a policy endpoint. Confirm the sealed connection to
   // this exact home before allowing any of its local state to render.
   if (proveRelay) await source.ask("ping", {});
-  const changes = signIn && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("runx-sign-in") : null;
+  const changes = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("runx-sign-in") : null;
   function hide(preserve = false) {
     source.close();
     if (changes) changes.onmessage = null;
@@ -82,11 +82,9 @@ async function drawRunx(made: Link, signIn?: SignIn, proveRelay = false) {
       hide(data?.uncertain === true);
       drawSignIn(undefined, "This browser’s sign-in changed. Reload to check access.");
     };
-    changes.postMessage(made.client);
+    if (signIn) changes.postMessage(made.client);
   }
-  if (signIn) {
-    window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(true); location.reload(); } });
-  }
+  window.addEventListener("pageshow", (event) => { if (event.persisted) { hide(true); location.reload(); } });
   async function logout() {
     if (changes?.onmessage) {
       changes.postMessage(null);

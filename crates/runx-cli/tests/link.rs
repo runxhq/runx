@@ -2043,6 +2043,9 @@ fn service_commands_reconcile_the_record_with_the_lock() -> TestResult {
     assert!(!runx(root, &["on"]).output()?.status.success());
     fs::remove_file(&lock)?;
     fs::create_dir(&lock)?;
+    let unknown = runx(root, &["status"]).output()?;
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("checking the service lock"));
     fs::remove_file(dir.join("state.json"))?;
     let failed = runx(root, &["on"]).output()?;
     assert!(!failed.status.success());
@@ -2223,11 +2226,14 @@ fn served_sign_in_enforces_grants_on_the_live_control_session() -> TestResult {
         403
     );
     let key = client_key()?;
+    let mode = browser.ask("GET", "/link/sign-in", &[], b"")?.json()?;
+    let challenge = mode["challenge"].as_str().ok_or("challenge")?;
+    let proof = seal::encode(&key.sign(format!("runx.browser.enroll\n{challenge}").as_bytes())?);
     let enrolled = browser.ask(
         "POST",
         "/link/sign-in/client",
         &[("origin", origin.to_owned())],
-        json!({"key": key.public(), "previous": null})
+        json!({"key": key.public(), "proof":proof,"previous": null})
             .to_string()
             .as_bytes(),
     )?;

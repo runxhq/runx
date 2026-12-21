@@ -259,6 +259,7 @@ struct Flow {
 #[serde(deny_unknown_fields)]
 struct Enrollment {
     key: String,
+    proof: String,
     previous: Option<String>,
 }
 
@@ -552,9 +553,10 @@ impl SignIn {
     ) -> ResponseResult {
         match (&method, uri.path()) {
             (&Method::GET, LOGIN) => {
-                let login = self
-                    .ticket(&headers)
-                    .map(|ticket| self.admission(&ticket))
+                let ticket = self.ticket(&headers);
+                let login = ticket
+                    .as_ref()
+                    .map(|ticket| self.admission(ticket))
                     .transpose()
                     .map_err(|_| unavailable())?
                     .flatten();
@@ -565,9 +567,12 @@ impl SignIn {
                 let client = login
                     .and_then(|(login, _)| login.client)
                     .map(|client| client.id);
+                let challenge = ticket
+                    .filter(|_| role.is_some())
+                    .map(|ticket| digest(&ticket));
                 let mut response = json_response(
                     StatusCode::OK,
-                    &json!({ "label": self.label, "role": role, "client": client, "home": home }),
+                    &json!({ "label": self.label, "role": role, "client": client, "home": home, "challenge": challenge }),
                 );
                 if role.is_none()
                     && (cookie(&headers, PENDING_COOKIE)
@@ -909,7 +914,12 @@ impl SignIn {
             .ok_or_else(required)?;
         let runx = runx.ok_or_else(unavailable)?;
         let enrollment: Enrollment = serde_json::from_slice(body).map_err(|_| invalid_key())?;
+        // The public key is visible to other devices. Only a signature
+        // bound to this login can transfer its push enrollment.
+        let words = format!("runx.browser.enroll\n{}", digest(&ticket));
         if enrollment.key.len() > 180
+            || enrollment.proof.len() > 100
+            || !seal::signed_by(&enrollment.key, words.as_bytes(), &enrollment.proof)
             || !seal::decode(&enrollment.key).is_some_and(|bytes| {
                 seal::point(&bytes).is_some() && seal::encode(&bytes) == enrollment.key
             })
@@ -929,20 +939,28 @@ impl SignIn {
         );
         let client = self.change_logins(|logins| {
             let login = logins.get(&ticket).ok_or_else(required)?;
-            if let Some(client) = &login.client
-                && client.key == enrollment.key
+            let same = login
+                .client
+                .as_ref()
+                .is_some_and(|client| client.key == enrollment.key);
+            if !same
+                && login.client.as_ref().map(|client| &client.id) != enrollment.previous.as_ref()
             {
-                return Ok(client.id.clone());
-            }
-            if login.client.as_ref().map(|client| &client.id) != enrollment.previous.as_ref() {
                 return Err(refused(
                     StatusCode::CONFLICT,
                     "Another tab enrolled this browser. Reload to use its link.",
                 ));
             }
             logins.retain(|key, known| {
-                key == &ticket || known.client.as_ref().is_none_or(|kept| kept.id != id)
+                key == &ticket
+                    || known
+                        .client
+                        .as_ref()
+                        .is_none_or(|kept| kept.key != enrollment.key && kept.id != id)
             });
+            if same {
+                return Ok(id);
+            }
             let login = logins.get_mut(&ticket).ok_or_else(required)?;
             login.client = Some(Client {
                 id: id.clone(),
@@ -1253,6 +1271,68 @@ mod tests {
             starts: Semaphore::new(1),
             exchanges: Semaphore::new(EXCHANGES),
         })
+    }
+
+    #[test]
+    fn only_the_key_holder_can_displace_another_accounts_enrollment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let access = sign_in_fixture(dir.path())?;
+        write(&access.grants, &json!({"issuer":access.issuer}))?;
+        let key = seal::SigningKey::from_pkcs8(&seal::SigningKey::generate()?)?;
+        for subject in ["one", "two"] {
+            let cookie = format!("browser_{subject}");
+            let binding = format!("binding_{subject}");
+            let ticket = digest(&cookie);
+            lock(&access.logins).insert(
+                ticket.clone(),
+                Login {
+                    flow: Some(digest(&binding)),
+                    issued: now(),
+                    pending_verification: false,
+                    binding: access.binding.clone(),
+                    subject: subject.into(),
+                    expires: now() + 600,
+                    authenticated: None,
+                    staff_claim: true,
+                    admin_claim: false,
+                    client: None,
+                },
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                http::header::COOKIE,
+                format!("{LOGIN_COOKIE}={cookie}; {PENDING_COOKIE}={binding}").parse()?,
+            );
+            let enroll = |challenge: &str| -> Result<bool, String> {
+                let words = format!("runx.browser.enroll\n{challenge}");
+                let proof = seal::encode(&key.sign(words.as_bytes())?);
+                let body = json!({"key":key.public(),"proof":proof});
+                Ok(access
+                    .enroll(
+                        &headers,
+                        body.to_string().as_bytes(),
+                        "test-home",
+                        Some(key.public()),
+                    )
+                    .is_ok())
+            };
+            if subject == "two" {
+                let first = access
+                    .current_client(&digest("browser_one"))?
+                    .ok_or("first")?;
+                assert!(!enroll(&digest(&digest("browser_one")))?);
+                assert!(access.admits_push(&first.id));
+                assert!(enroll(&digest(&ticket))?);
+                assert!(!access.admits_push(&first.id));
+            } else {
+                assert!(enroll(&digest(&ticket))?);
+            }
+        }
+        let saved: BTreeMap<String, Login> = read(&access.saved)?.ok_or("saved")?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[&digest("browser_two")].subject, "two");
+        Ok(())
     }
 
     #[test]

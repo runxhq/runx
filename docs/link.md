@@ -305,6 +305,12 @@ sessions for the same home and issuer configuration. During a provider exchange,
 the home keeps enrolled clients visible in Settings. Restarting before all
 outstanding claims have been reconciled requires a fresh sign-in.
 Renewing with the same issuer identity and browser key preserves its enrollment.
+A signed-in mode response includes a challenge bound to the login. To enroll,
+sign the UTF-8 text `runx.browser.enroll`, one newline and the challenge with
+the browser key (ECDSA P-256, SHA-256). Send the base64url signature as
+`proof` with `key` and `previous` to `POST /link/sign-in/client`. A verified
+enrollment retires any earlier account using that browser key, including
+when the previous account’s cookies have been lost.
 The app checks `GET /link/sign-in` to establish its browser cookie before
 opening the provider. A second start replaces the first one in that browser.
 Signing out revokes the runx session, rotates the browser cookie and cancels

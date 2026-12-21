@@ -518,10 +518,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             );
         }
         if upgrading && !active(&bell) {
-            {
-                let _transition = runx_runtime::link::lock_service(workspace.paths().home())?;
-                std::fs::remove_file(dir.join("state.json")).map_err(|e| e.to_string())?;
-            }
+            super::clear_serving(&dir)?;
             log("a new runx binary is in place: starting it");
             // The model runx serves stops, and the new runx starts it.
             if let Some(model) = model.take() {
@@ -764,10 +761,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         model.stop();
     }
     drop(watch);
-    {
-        let _transition = runx_runtime::link::lock_service(workspace.paths().home())?;
-        std::fs::remove_file(dir.join("state.json")).map_err(|e| e.to_string())?;
-    }
+    super::clear_serving(&dir)?;
     log("off");
     Ok(String::new())
 }

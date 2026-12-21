@@ -3,6 +3,7 @@ import { base64url, keepLink, makeKeys, readLink, type Link } from "./link.js";
 const SIGN_IN = "/link/sign-in";
 export type SignIn = {
   readonly label: string;
+  readonly challenge: string | null;
   readonly home: string;
   readonly role: "staff" | "superadmin" | null;
   readonly client: string | null;
@@ -43,10 +44,13 @@ export async function enrollBrowser(mode: SignIn, kept?: Link): Promise<Link> {
       ? saved.keys
       : await makeKeys();
     const key = base64url(await crypto.subtle.exportKey("spki", keys.publicKey));
+    if (!current.challenge) throw new Error("runx couldn't confirm this browser’s sign-in.");
+    const words = new TextEncoder().encode(`runx.browser.enroll\n${current.challenge}`);
+    const proof = base64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, words));
     const response = await fetch(`${SIGN_IN}/client`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ key, previous: current.client }),
+      body: JSON.stringify({ key, proof, previous: current.client }),
       signal: AbortSignal.timeout(8000),
     });
     if (response.status === 409) throw new Error("Another tab enrolled this browser. Reload to use its link.");

@@ -389,6 +389,30 @@ pub fn issue_code(
         held => (None, held.is_some()),
     };
     let registering = kept.is_none() && matches!(wanted, Reach::Relay(_));
+    if registering {
+        // Never acquire another remote registration with a broken local
+        // retry store. Give old retirements a chance to free space first.
+        let _ = tell(home)?;
+        let _guard = lock_link(home.paths().home())?;
+        if read_link(home)? != before {
+            return Err("The link changed. Try again.".to_owned());
+        }
+        let path = forgetting_path(home);
+        let mut pending = read::<Vec<Link>>(&path)?.unwrap_or_default();
+        if let Some(old) = before
+            .as_ref()
+            .filter(|link| matches!(link.carried, Carried::Relay { .. }))
+        {
+            pending.push(old.clone());
+        }
+        if serde_json::to_vec_pretty(&pending)
+            .map_err(|e| e.to_string())?
+            .len() as u64
+            >= FILE_MOST
+        {
+            return Err("The relay retirement queue is full.".into());
+        }
+    }
     let mut link = match (kept, &wanted) {
         // Served at another address: the same home, its clients and codes.
         (Some(held), Reach::Served(serve)) => Link {
@@ -416,7 +440,11 @@ pub fn issue_code(
     };
     // The list and transport have a single writer lock. Registration with
     // a remote relay is already complete and no network I/O occurs here.
-    let guard = lock_link(home.paths().home())?;
+    let guard = match lock_link(home.paths().home()) {
+        Ok(guard) => guard,
+        Err(why) if registering => return Err(abandon(home, &link, why)),
+        Err(why) => return Err(why),
+    };
     let result = (|| {
         if read_link(home)? != before {
             return Err("The link changed. Try again.".to_owned());
@@ -450,10 +478,13 @@ pub fn issue_code(
     let code = match result {
         Ok(code) => code,
         Err(why) => {
-            if registering && !matches!(read_link(home),Ok(Some(active)) if active.same(&link)) {
-                remember_at(home.paths().home(), link)?;
+            if registering && read_link(home)?.is_none_or(|active| !active.same(&link)) {
+                let recorded = remember_at(home.paths().home(), link.clone());
                 drop(guard);
-                tell(home)?;
+                if recorded.is_err() {
+                    return Err(abandon(home, &link, why));
+                }
+                let _ = tell(home);
             }
             return Err(why);
         }
@@ -465,6 +496,21 @@ pub fn issue_code(
         reach: wanted,
         untold,
     })
+}
+
+// Registration completed but the writer could not persist its cleanup.
+// Never wait on a network request while holding the home lock.
+fn abandon(home: &WorkspaceEnv, link: &Link, why: String) -> String {
+    if let Err(remote) = forget(link) {
+        let result = lock_link(home.paths().home())
+            .and_then(|_guard| remember_at(home.paths().home(), link.clone()));
+        if let Err(local) = result {
+            return format!(
+                "{why} Relay retirement failed ({remote}) and could not be recorded ({local})."
+            );
+        }
+    }
+    why
 }
 
 /// A changed workspace list is the final publication. Its staged file
@@ -566,10 +612,13 @@ fn begin_transition(
     }
     if rollback {
         queue_retirement(&retries, &retries.with_extension("rollback"), replacement)?;
+    } else if retry.is_some() {
+        let previous = read::<Vec<Link>>(&retries)?.unwrap_or_default();
+        write(&retries.with_extension("rollback"), &previous)?;
     }
     let change = Transition {
         retry: retry.is_some(),
-        rollback,
+        rollback: rollback || retry.is_some(),
         prior,
         retire,
         workspace,
@@ -596,6 +645,11 @@ fn begin_transition(
             Err(e) => return Err(e.to_string()),
         }
         std::fs::rename(&file, file.with_extension("retiring")).map_err(|e| e.to_string())?;
+    }
+    // The retirement that accompanies a successful change must be
+    // installed before the link or workspace can become authoritative.
+    if change.retry {
+        std::fs::rename(retries.with_extension("next"), &retries).map_err(|e| e.to_string())?;
     }
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())
 }
@@ -631,19 +685,10 @@ fn recover_retirement(directory: &Path) -> Result<(), String> {
         }
     }
     let retries = directory.join("link-forgetting.json");
-    for (present, install, extension) in [
-        (change.retry, !restore, "next"),
-        (change.rollback, restore, "rollback"),
-    ] {
-        if present {
-            let queue = retries.with_extension(extension);
-            if !install {
-                remove(&queue)?;
-            } else if queue.try_exists().map_err(|e| e.to_string())? {
-                // If recovery itself stops after this rename, it is already installed.
-                std::fs::rename(queue, &retries).map_err(|e| e.to_string())?;
-            }
-        }
+    let rollback = retries.with_extension("rollback");
+    if change.rollback && restore && rollback.try_exists().map_err(|e| e.to_string())? {
+        // A second recovery after this rename finds the queue already restored.
+        std::fs::rename(&rollback, &retries).map_err(|e| e.to_string())?;
     }
     for file in change.backups(directory) {
         let backup = file.with_extension("retiring");
@@ -658,6 +703,12 @@ fn recover_retirement(directory: &Path) -> Result<(), String> {
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
     remove(&record)?;
     crate::durable::sync_directory(directory).map_err(|e| e.to_string())?;
+    if change.rollback && !restore {
+        let _ = remove(&rollback);
+    }
+    if change.retry && restore {
+        let _ = remove(&retries.with_extension("next"));
+    }
     if restore && change.workspace {
         remove(&staged)?;
     }

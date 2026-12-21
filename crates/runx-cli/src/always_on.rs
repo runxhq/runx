@@ -181,7 +181,32 @@ fn check_predecessor(dir: &Path) -> Result<(), String> {
 
 /// Whether one holds the home's lock now.
 fn running(dir: &Path) -> bool {
-    service_running(dir).unwrap_or(false)
+    service_status(dir).unwrap_or_else(|_| live_record(read_serving(dir).as_ref()).unwrap_or(false))
+}
+
+// A free or missing lock can belong to a replaced path. Keep an uncertain
+// observation distinct from a confirmed stop for callers that report it.
+fn service_status(dir: &Path) -> Result<bool, String> {
+    let held = service_running(dir)?;
+    if !held {
+        check_predecessor(dir)?;
+    }
+    Ok(held)
+}
+
+fn clear_serving(dir: &Path) -> Result<(), String> {
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let _guard = runx_runtime::link::lock_service(dir.parent().ok_or("missing runx home")?)?;
+    if serving_record(dir)?.is_some_and(|record| record.pid == std::process::id()) {
+        match std::fs::remove_file(dir.join("state.json")) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
 }
 
 fn service_running(dir: &Path) -> Result<bool, String> {
@@ -589,10 +614,7 @@ pub fn run_native_always_on(plan: AlwaysOnPlan, workspace: &WorkspaceEnv) -> Exi
 fn start(workspace: &WorkspaceEnv, at_login: Option<bool>, sim: bool) -> Result<String, String> {
     let dir = dir(workspace);
     std::fs::create_dir_all(&dir).map_err(|error| format!("making {}: {error}", dir.display()))?;
-    let active = service_running(&dir)?;
-    if !active {
-        check_predecessor(&dir)?;
-    }
+    let active = service_status(&dir)?;
     let login = crate::at_login::settle(&dir, at_login, login_unit(workspace))?
         .map(|line| format!("{line}\n"))
         .unwrap_or_default();
@@ -671,7 +693,11 @@ const ON_WITHIN: StdDuration = StdDuration::from_secs(5);
 const OFF_WITHIN: StdDuration = StdDuration::from_secs(60);
 
 fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
-    let dir = dir(workspace);
+    stop_within(dir(workspace), OFF_WITHIN)
+}
+
+fn stop_within(dir: std::path::PathBuf, within: StdDuration) -> Result<String, String> {
+    let draining = "runx is finishing the wake it's in. Its shutdown could not be confirmed.";
     let held = service_running(&dir)?;
     let serving = serving_record(&dir)?;
     // A removed or replaced lock file is not evidence that its previous
@@ -697,16 +723,15 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     // only that it's ending.
     #[cfg(unix)]
     {
-        let ended = runx_runtime::ended_within(serving.pid, OFF_WITHIN)
+        let ended = runx_runtime::ended_within(serving.pid, within)
             .map_err(|error| format!("watching runx end: {error}"))?;
         if ended && (service_running(&dir)? || live_record(serving_record(&dir)?.as_ref())?) {
             return Err("Another runx is active.".into());
         }
-        Ok(if ended {
-            "runx is off\n".to_owned()
-        } else {
-            "runx is finishing the wake it's in, then goes off\n".to_owned()
-        })
+        if !ended {
+            return Err(draining.into());
+        }
+        Ok("runx is off\n".to_owned())
     }
     #[cfg(not(unix))]
     {
@@ -724,12 +749,40 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
                 let _ = freed.send(());
             }
         });
-        Ok(match off.recv_timeout(OFF_WITHIN) {
-            Ok(()) if serving_record(&dir)?.is_none() => "runx is off\n".to_owned(),
-            Ok(()) => return Err("Could not confirm runx stopped.".into()),
-            Err(_) => "runx is finishing the wake it's in, then goes off\n".to_owned(),
-        })
+        match off.recv_timeout(within) {
+            Ok(()) if serving_record(&dir)?.is_none() => Ok("runx is off\n".to_owned()),
+            Ok(()) => Err("Could not confirm runx stopped.".into()),
+            Err(_) => Err(draining.into()),
+        }
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn an_acknowledgment_does_not_confirm_shutdown() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    std::fs::write(dir.join("token"), "test")?;
+    let record = serde_json::json!({"pid":std::process::id(),"port":server.local_addr()?.port(),"started_at":"test"});
+    std::fs::write(dir.join("state.json"), record.to_string())?;
+    let ack = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut channel, _) = server.accept()?;
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut one = [0; 1];
+            std::io::Read::read_exact(&mut channel, &mut one)?;
+            bytes.push(one[0]);
+        }
+        assert!(String::from_utf8_lossy(&bytes).contains("Authorization: Bearer test"));
+        channel.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+    });
+    assert!(
+        stop_within(dir.to_path_buf(), StdDuration::from_millis(20))
+            .is_err_and(|why| why.contains("could not be confirmed"))
+    );
+    ack.join().map_err(|_| "service failed")??;
+    Ok(())
 }
 
 /// Prove mode agreement before registration, and check the same service at

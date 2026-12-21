@@ -55,7 +55,7 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
   let client: string | null = null;
   const enrollments: string[] = [];
   await context.route("**/link/sign-in", (route) => route.fulfill({ json: {
-    label: "Another issuer", home: "test-home", role: "staff", client,
+    label: "Another issuer", home: "test-home", role: "staff", challenge: "test", client,
   } }));
   await context.route("**/link/sign-in/client", async (route) => {
     client = "test-client";
@@ -101,7 +101,7 @@ for (const [status, code] of [
   let client: string | null = null;
   let retired = false;
   await context.route("**/link/sign-in", (route) => route.fulfill({ json: {
-    label: "Work", home: "before", role: "staff", client,
+    label: "Work", home: "before", role: "staff", challenge: "test", client,
   } }));
   await context.route("**/link/sign-in/client", (route) => {
     client = "private-device";

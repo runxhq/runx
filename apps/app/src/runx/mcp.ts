@@ -118,12 +118,16 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   async function post(message: Message): Promise<Message | null> {
     const body = JSON.stringify(message);
+    const sent = session;
     const response = await reach({ method: "POST", headers: headers(body), body });
     // runx no longer knows the session: it's begun again. A new session closed at once is a client runx doesn't know.
-    if (session && message.method !== "initialize" && (response.status === 404 || response.status === 410)) { forgetSession(); throw new Gone(); }
+    if (sent && message.method !== "initialize" && (response.status === 404 || response.status === 410)) {
+      if (session === sent) forgetSession();
+      throw new Gone();
+    }
     if (!response.ok && response.status !== 202) throw await refusal(response);
     settle({ ok: true });
-    session = response.headers.get("mcp-session-id") ?? session;
+    if (message.method === "initialize") session = response.headers.get("mcp-session-id");
     if (message.id == null) return null;
     let answer: Message | null = null;
     await messages(response, (got) => { if (got.id === message.id) { answer = got; return true; } notice(got); });
@@ -149,7 +153,13 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
 
   /** The session every request goes in, begun once; one that fails to begin is tried again next time. */
   function begin(): Promise<void> {
-    return (ready ??= start().catch((error) => { ready = null; throw error; }));
+    if (ready) return ready;
+    const starting = start().catch((error) => {
+      if (ready === starting) ready = null;
+      throw error;
+    });
+    ready = starting;
+    return starting;
   }
   async function start(): Promise<void> {
     await request("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "runx-app", version: "0.12" } });
@@ -169,8 +179,9 @@ export function mcpSource(endpoint: string, options: { fetch?: Fetch } = {}): Mc
       for (let wait = 1000; !stop.signal.aborted; wait = Math.min(wait * 2, 30000)) {
         try {
           await begin();
+          const sent = session;
           const response = await reach({ method: "GET", headers: headers(null), signal: stop.signal });
-          if (response.status === 404 || response.status === 410) { forgetSession(); wait = 500; }
+          if (response.status === 404 || response.status === 410) { if (sent === session) forgetSession(); wait = 500; }
           else if (!response.ok) await refusal(response);
           else {
             wait = 1000;
