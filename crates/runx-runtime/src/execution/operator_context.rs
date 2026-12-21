@@ -188,11 +188,19 @@ pub(crate) struct BlockedChain {
 
 pub(crate) fn load_skill_operator_context_chain_from_package(
     loaded: &crate::LoadedSkillPackage,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
     selected_method_name: Option<&str>,
     options: SkillOperatorContextOptions,
 ) -> Result<SkillOperatorContextChain, Box<BlockedChain>> {
     let mut blocked_at = None;
-    expand_chain(loaded, selected_method_name, options, &mut blocked_at).map_err(|error| {
+    expand_chain(
+        loaded,
+        packages,
+        selected_method_name,
+        options,
+        &mut blocked_at,
+    )
+    .map_err(|error| {
         Box::new(BlockedChain {
             node_path: blocked_at.unwrap_or_else(|| "entry".to_owned()),
             error,
@@ -202,6 +210,7 @@ pub(crate) fn load_skill_operator_context_chain_from_package(
 
 fn expand_chain(
     loaded: &crate::LoadedSkillPackage,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
     selected_method_name: Option<&str>,
     options: SkillOperatorContextOptions,
     blocked_at: &mut Option<String>,
@@ -220,7 +229,7 @@ fn expand_chain(
     let workspace =
         WorkspaceEnv::new(options.env.clone(), options.cwd.clone()).map_err(RuntimeError::from)?;
     let env = workspace.skill_env_for_skill(&skill_dir);
-    let mut state = ExpansionState::new(options);
+    let mut state = ExpansionState::new(options, packages);
     let entry = state.expand_method_node(NodeInput {
         node_path: "entry".to_owned(),
         package: local_package(&skill_dir, None),
@@ -244,7 +253,8 @@ fn expand_chain(
     })
 }
 
-struct ExpansionState {
+struct ExpansionState<'a> {
+    packages: Option<&'a crate::skill_package::AdmittedPackages>,
     options: SkillOperatorContextOptions,
     node_count: usize,
     content_bytes: usize,
@@ -267,9 +277,13 @@ struct NodeInput {
     depth: usize,
 }
 
-impl ExpansionState {
-    fn new(options: SkillOperatorContextOptions) -> Self {
+impl<'a> ExpansionState<'a> {
+    fn new(
+        options: SkillOperatorContextOptions,
+        packages: Option<&'a crate::skill_package::AdmittedPackages>,
+    ) -> Self {
         Self {
+            packages,
             options,
             node_count: 0,
             content_bytes: 0,
@@ -380,8 +394,14 @@ impl ExpansionState {
             let Some(target) = child.skill() else {
                 continue;
             };
-            let loaded =
-                load_step_skill(workflow_dir, &child, StepSkillLoadOptions::from_disk(env))?;
+            let loaded = load_step_skill(
+                workflow_dir,
+                &child,
+                StepSkillLoadOptions {
+                    env,
+                    packages: self.packages,
+                },
+            )?;
             // A skill step's child seals its receipt beneath the step's,
             // and a turn's or a script's beneath the call that started it.
             let (child_path, path) = match &step.kind {
@@ -838,7 +858,7 @@ mod tests {
         options: SkillOperatorContextOptions,
     ) -> Result<SkillOperatorContextChain, SkillRunError> {
         let loaded = crate::load_validated_skill_package(skill_path)?;
-        load_skill_operator_context_chain_from_package(&loaded, selected_method_name, options)
+        load_skill_operator_context_chain_from_package(&loaded, None, selected_method_name, options)
             .map_err(|blocked| blocked.error)
     }
 
@@ -885,6 +905,7 @@ mod tests {
             for method_name in manifest.methods.keys() {
                 if let Err(blocked) = load_skill_operator_context_chain_from_package(
                     &loaded,
+                    None,
                     Some(method_name),
                     SkillOperatorContextOptions::new(env.clone(), workspace.clone())
                         .with_effects(effects.clone()),

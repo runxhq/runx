@@ -1104,6 +1104,7 @@ fn bind_resolved(
     if !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(
             loaded,
+            Some(&packages),
             Some(&method.name),
             SkillOperatorContextOptions::new(
                 workspace.env().clone(),

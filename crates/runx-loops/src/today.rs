@@ -107,7 +107,14 @@ pub fn today_part(
                     .failures
                     .max(state.couldnts)
                     .max(state.outages)
-                    .max(state.goal.missed_in_a_row),
+                    .max(state.goal.missed_in_a_row)
+                    .max(
+                        state
+                            .goal
+                            .admission
+                            .as_ref()
+                            .map_or(0, |delay| delay.attempts),
+                    ),
                 retry_at: summary.retry_at.clone(),
                 paused: summary.state == LoopStateName::Paused,
             });

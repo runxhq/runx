@@ -4402,7 +4402,12 @@ fn a_day_read_again_with_nothing_moved_reads_the_same_however_long_its_history()
 /// answer. Each run can settle later, including across host restarts.
 #[test]
 fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
-    for (name, metered) in [("runx", false), ("another", false), ("runx", true)] {
+    for (name, metered, queued) in [
+        ("runx", false, false),
+        ("another", false, false),
+        ("runx", true, false),
+        ("runx", false, true),
+    ] {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         write_quiet_and_talker(root)?;
@@ -4473,6 +4478,9 @@ fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
         assert_eq!(messages[1]["answer"]["run"], second);
         drop(loops);
         for run in [&second, &first] {
+            if run == &first && queued {
+                break;
+            }
             let read = runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(
                 &env(root),
                 root,
@@ -4524,6 +4532,16 @@ fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
                     loops.moment(|r| loops.waiting(r, &first))?,
                     RunWaits::Person
                 );
+                if queued {
+                    loops.run_now(&conversation, &kam())?;
+                    loops.message(&conversation, &kam(), "third")?;
+                    assert!(loops.pass(&conversation, now)?.woke.is_none());
+                    assert_eq!(
+                        loops.moment(|r| loops.waiting(r, &first))?,
+                        RunWaits::Person
+                    );
+                    continue;
+                }
                 let today = today_part(&loops, "ws", &off(), range, None, now)?;
                 assert!(
                     today
@@ -4538,6 +4556,9 @@ fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
                     "you said: second"
                 );
             }
+        }
+        if queued {
+            continue;
         }
         let loops = reopen()?;
         let state = loops.state_now(&conversation)?;
@@ -4562,7 +4583,7 @@ fn conversation_keeps_decisions_on_their_own_messages() -> TestResult {
 
 #[test]
 fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResult {
-    for superseded in [false, true] {
+    for (superseded, manual) in [(false, false), (true, false), (true, true)] {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         write_counter(root, "none")?;
@@ -4570,6 +4591,23 @@ fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResul
         write_loop(root, "acme", &file)?;
         let acme = LoopName::new("acme")?;
         let now = runx_loops::now();
+        // The skipped step declares an envelope. The producing step returns
+        // plain criteria. Recovery must use its declaration from the package.
+        let profile = root.join("skills/counter/run.yaml");
+        let yaml = std::fs::read_to_string(&profile)?;
+        std::fs::write(
+            &profile,
+            yaml.replacen(
+                "      - id: verdict",
+                r#"      - id: alternate
+        when: {value: $steps.count.count, equals: -1}
+        tool: {module: counter.mjs, export: count}
+        outputs:
+          criteria: {packet: runx.criteria.v1}
+      - id: verdict"#,
+                1,
+            ),
+        )?;
         let script = root.join("skills/counter/counter.mjs");
         let source = std::fs::read_to_string(&script)?;
         std::fs::write(
@@ -4592,6 +4630,18 @@ fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResul
         } else {
             std::fs::rename(root.join("skills/counter"), root.join("removed"))?;
         }
+        if manual {
+            let error = loops
+                .check_now(&acme, &kam(), runx_loops::now())
+                .err()
+                .ok_or("expected superseded check")?;
+            assert!(error.to_string().contains("superseded"), "{error}");
+            let state = loops.state_now(&acme)?;
+            assert!(state.goal.checking.is_none() && state.goal.last.is_none());
+            assert!(!state.reservations.contains_key(&check.run));
+            assert_eq!(state.status, Status::Running);
+            continue;
+        }
         let pass = loops.pass(&acme, runx_loops::now())?;
         let state = loops.state_now(&acme)?;
         assert!(state.goal.checking.is_none(), "{pass:?}");
@@ -4611,5 +4661,117 @@ fn a_recovered_check_uses_its_own_evaluator_and_only_its_own_goal() -> TestResul
             assert!(matches!(state.status, Status::Stopped { .. }));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_missing_evaluator_waits_for_its_own_retry_deadline() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    let name = LoopName::new("acme")?;
+    let loops = open(root)?;
+    let now = runx_loops::now();
+    loops.start(&name, &kam(), now)?;
+    let due = now + Duration::days(1);
+    std::fs::rename(root.join("skills/counter"), root.join("away"))?;
+    let first = loops.pass(&name, due)?;
+    let retry = first.next.ok_or("missing check retry")?;
+    assert!(retry > due);
+    let view = loop_view(&loops, "ws", &name, &off(), due)?;
+    assert!(view.summary.retry_at.is_some());
+    let version = loops.state_now(&name)?.version;
+    drop(loops);
+    let loops = open(root)?;
+    std::fs::rename(root.join("away"), root.join("skills/counter"))?;
+    assert_eq!(loops.pass(&name, due)?.next, Some(retry));
+    assert_eq!(loops.state_now(&name)?.version, version);
+    loops.pass(&name, retry)?;
+    assert!(loops.state_now(&name)?.goal.last.is_some());
+    assert!(
+        loop_view(&loops, "ws", &name, &off(), retry)?
+            .summary
+            .retry_at
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_edit_does_not_authorize_a_deferred_revision_of_the_previous_file() -> TestResult {
+    for edit in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write_counter(root, "none")?;
+        let file = counter_loop("", "go_on");
+        write_loop(root, "acme", &file)?;
+        let loops = open(root)?;
+        let name = LoopName::new("acme")?;
+        let start = runx_loops::now();
+        let due = start + Duration::days(1);
+        loops.start(&name, &kam(), start)?;
+        loops.check_now(&name, &kam(), start)?;
+        loops.check_now(&name, &kam(), due)?;
+        assert!(loops.state_now(&name)?.goal.revise_owed.is_some());
+        drop(loops);
+        if edit {
+            write_loop(root, "acme", &file.replace("Tick for Acme.", "Tick again."))?;
+        }
+        let loops = open(root)?;
+        for i in 1..=3 {
+            loops.pass(&name, due + Duration::seconds(i))?;
+        }
+        let state = loops.state_now(&name)?;
+        assert!(state.goal.revise_owed.is_none());
+        assert_eq!(
+            state
+                .notices
+                .iter()
+                .filter(|n| n.text.starts_with("acme revised after a miss"))
+                .count(),
+            usize::from(!edit)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn time_spent_continuing_a_check_counts_towards_the_end() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_counter(root, "none")?;
+    let script = root.join("skills/counter/counter.mjs");
+    let source = std::fs::read_to_string(&script)?;
+    std::fs::write(
+        &script,
+        source.replace(
+            "const count = await seen(ctx, label);",
+            "await ctx.wait({ until: ctx.now() });\n  const count = await seen(ctx, label);",
+        ),
+    )?;
+    let now = runx_loops::now();
+    let due = now + Duration::hours(1);
+    let end = (due + Duration::milliseconds(1)).to_rfc3339();
+    write_loop(
+        root,
+        "acme",
+        &format!(
+            "{}on: [{{every: 1h}}]\nends: {end}\n",
+            counter_loop("", "go_on")
+        ),
+    )?;
+    let name = LoopName::new("acme")?;
+    let loops = open(root)?;
+    loops.start(&name, &kam(), now)?;
+    loops.pass(&name, now)?;
+    assert!(loops.check_now(&name, &kam(), now)?.is_none());
+    drop(loops);
+    let loops = open(root)?;
+    let pass = loops.pass(&name, due)?;
+    let state = loops.state_now(&name)?;
+    assert!(state.goal.last.is_some());
+    assert!(matches!(state.status, Status::Stopped { .. }));
+    assert!(pass.woke.is_none());
     Ok(())
 }

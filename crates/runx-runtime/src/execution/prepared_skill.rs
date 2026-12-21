@@ -585,6 +585,7 @@ fn resolve_prepared_context(
 
     match load_skill_operator_context_chain_from_package(
         loaded,
+        None,
         Some(&method.name),
         SkillOperatorContextOptions::new(request.env.clone(), request.cwd.clone())
             .with_effects(effects.clone()),

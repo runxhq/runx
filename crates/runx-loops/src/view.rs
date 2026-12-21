@@ -323,7 +323,14 @@ fn summary(
             .next(read, name, state, now)?
             .inspect(|next| read.observe_deadline((*next).into()))
             .map(stamp),
-        retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
+        retry_at: match (
+            loops.retry_at(read, name, state, now)?,
+            state.goal.admission.as_ref(),
+        ) {
+            (Some(wake), Some(check)) => Some(wake.min(check.retry_at)),
+            (wake, check) => wake.or_else(|| check.map(|delay| delay.retry_at)),
+        }
+        .map(stamp),
         failing: failing(name, state, &host.troubles),
         notice: state.notices.last().map(notice),
         proposals: state
@@ -447,6 +454,9 @@ pub(crate) fn state_name(
         }
         Status::Running if state.failures > 0 => {
             (LoopStateName::Failing, state.failed.as_ref().map(failed))
+        }
+        Status::Running if let Some(delay) = &state.goal.admission => {
+            (LoopStateName::CouldntRun, Some(delay.why.clone()))
         }
         Status::Running => (LoopStateName::Running, None),
     }
@@ -575,7 +585,7 @@ fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction
     can.push(LoopAction::Message);
     if matches!(state.status, Status::Paused { .. }) {
         can.push(LoopAction::Retry);
-        if state.live.is_none() {
+        if state.can_skip() {
             can.push(LoopAction::Skip);
         }
     }

@@ -218,6 +218,9 @@ impl Loops {
         if state.goal.checking.is_some() {
             return None;
         }
+        if let Some(delay) = &state.goal.admission {
+            return Some(delay.retry_at);
+        }
         let answered = state.last_answered_at.as_deref().and_then(instant);
         let Some(last) = state.goal.last_started.as_deref().and_then(instant) else {
             // Never checked: once a wake has answered, or a window after the
@@ -264,27 +267,46 @@ impl Loops {
         if Self::check_due(state, file).is_none_or(|due| due > now) {
             return Ok(());
         }
+        let revision = state.active_token();
         let started = self
             .evaluator(file, goal)
             .map_err(LoopError::Refused)
             .and_then(|evaluator| {
-                self.start_check(
-                    name,
-                    state,
-                    file,
-                    goal,
-                    &evaluator,
-                    &Actor::Runx,
-                    now,
-                    passed,
-                )
+                self.start_check(name, state, file, goal, &evaluator, &Actor::Runx, now)
             });
         match started {
-            // The loop can't run until it can be checked, said once.
-            Err(LoopError::Refused(why)) if state.couldnt.as_deref() != Some(why.as_str()) => {
-                self.couldnt(name, state, file, now, why, passed)
+            Ok(Some(_)) => self.settle_check(name, state, now, passed),
+            Ok(None) => Ok(()),
+            Err(LoopError::Refused(why)) => {
+                let (recorded, _) = self.decide(name, state, |state| {
+                    if revision.is_none()
+                        || state.active_token() != revision
+                        || state.status != Status::Running
+                        || Self::check_due(state, file).is_none_or(|due| due > now)
+                    {
+                        return Ok(Decision::answer(false));
+                    }
+                    let tries = state
+                        .goal
+                        .admission
+                        .as_ref()
+                        .map_or(1, |failed| failed.attempts.saturating_add(1));
+                    Ok(Decision::commit(
+                        vec![RecordEvent::Couldnt {
+                            why: why.clone(),
+                            at: stamp(now),
+                            retry_at: stamp(now + file.policy.retry_after(tries)),
+                            check: true,
+                            file: false,
+                        }],
+                        true,
+                    ))
+                })?;
+                if recorded {
+                    passed.couldnt = Some(why);
+                }
+                Ok(())
             }
-            Err(LoopError::Refused(_)) | Ok(_) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -308,7 +330,15 @@ impl Loops {
         let mut state = self.state_now(name)?;
         self.take_revision(name, &mut state, now)?;
         let mut passed = Passed::default();
-        if state.goal.checking.is_none() {
+        let superseded = || {
+            LoopError::Refused(format!(
+                "loop {name}'s check was superseded: check its current goal again"
+            ))
+        };
+        let revision = state.active_token();
+        let run = if let Some(check) = &state.goal.checking {
+            check.run.clone()
+        } else {
             let file = state.active_file().transpose()?.ok_or_else(|| {
                 LoopError::Refused(format!("loop {name}'s file doesn't validate"))
             })?;
@@ -329,23 +359,33 @@ impl Loops {
                 })
             })?;
             let evaluator = self.evaluator(&file, goal).map_err(LoopError::Refused)?;
-            self.start_check(
-                name,
-                &mut state,
-                &file,
-                goal,
-                &evaluator,
-                by,
-                now,
-                &mut passed,
-            )?;
-        }
+            self.start_check(name, &mut state, &file, goal, &evaluator, by, now)?
+                .or_else(|| {
+                    state
+                        .goal
+                        .checking
+                        .as_ref()
+                        .map(|checking| checking.run.clone())
+                })
+                .ok_or_else(superseded)?
+        };
         self.settle_check(name, &mut state, now, &mut passed)?;
-        Ok(if state.goal.checking.is_some() {
-            None
-        } else {
-            state.goal.last.clone()
-        })
+        if revision.is_none() || state.active_token() != revision {
+            return Err(superseded());
+        }
+        if let Some(checking) = &state.goal.checking {
+            return if checking.run == run && state.active.as_ref() == Some(&checking.revision) {
+                Ok(None)
+            } else {
+                Err(superseded())
+            };
+        }
+        state
+            .goal
+            .last
+            .filter(|check| check.run == run)
+            .map(Some)
+            .ok_or_else(superseded)
     }
 
     /// Start a check of `goal` over the window ending now, in the commit
@@ -362,15 +402,14 @@ impl Loops {
         evaluator: &Bound,
         by: &Actor,
         now: DateTime<Utc>,
-        passed: &mut Passed,
-    ) -> Result<bool, LoopError> {
+    ) -> Result<Option<String>, LoopError> {
         let expected = state.active_token();
         let (started, _) = self.decide(name, state, |state| {
             if expected.is_none()
                 || state.active_token() != expected
                 || (!by.is_person() && Self::check_due(state, file).is_none_or(|due| due > now))
             {
-                return Ok(Decision::answer(false));
+                return Ok(Decision::answer(None));
             }
             // None starts while one is under way, or on a loop running no
             // revision; and runx's own starts none on a loop stopped or
@@ -381,7 +420,7 @@ impl Loops {
                 .filter(|_| state.goal.checking.is_none())
                 .filter(|_| by.is_person() || state.status == Status::Running)
             else {
-                return Ok(Decision::answer(false));
+                return Ok(Decision::answer(None));
             };
             let window = Window {
                 from: stamp(now - goal.window.0),
@@ -470,7 +509,7 @@ impl Loops {
                 )? {
                     (Claim::Landed(_), after) => Decision::Claimed {
                         after,
-                        answer: true,
+                        answer: Some(run),
                     },
                     (Claim::Overtaken, _) => Decision::Overtaken,
                     (Claim::Failed(why), _) => {
@@ -481,9 +520,6 @@ impl Loops {
                 },
             )
         })?;
-        if started {
-            self.settle_check(name, state, now, passed)?;
-        }
         Ok(started)
     }
 
@@ -677,29 +713,38 @@ impl Loops {
         let run = &checking.run;
         let method = runx_runtime::skill_front::admitted_method(&self.env, &self.cwd, run)
             .map_err(|error| error.to_string())?;
-        let criteria_packet = method.workflow.steps.iter().any(|step| {
-            step.artifacts
-                .as_ref()
-                .is_some_and(|artifacts| artifacts.packets.contains_key(CRITERIA))
-        });
-        let read = |output: &str, packet: bool| -> Result<Value, String> {
-            let value = self
+        let read = |output: &str| -> Result<Value, String> {
+            let (step_id, value) = self
                 .last_output(run, output)
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("its evaluator returned no {output}"))?;
-            Ok(if packet {
+            let step = method
+                .workflow
+                .steps
+                .iter()
+                .find(|step| step.id == step_id)
+                .ok_or_else(|| format!("its evaluator has no step {step_id}"))?;
+            let packet = step
+                .artifacts
+                .as_ref()
+                .and_then(|artifacts| artifacts.packets.get(output));
+            if output == VERDICT && packet.map(|schema| schema.as_str()) != Some(VERDICT_SCHEMA) {
+                return Err(format!(
+                    "its evaluator's step {step_id} declared no {VERDICT_SCHEMA} verdict"
+                ));
+            }
+            Ok(if packet.is_some() {
                 value.get("data").cloned().unwrap_or(Value::Null)
             } else {
                 value
             })
         };
-        let verdict: Verdict = serde_json::from_value(read(VERDICT, true)?).map_err(|error| {
+        let verdict: Verdict = serde_json::from_value(read(VERDICT)?).map_err(|error| {
             format!("its evaluator's verdict isn't a {VERDICT_SCHEMA}: {error}")
         })?;
-        let criteria: Criteria =
-            serde_json::from_value(read(CRITERIA, criteria_packet)?).map_err(|error| {
-                format!("its evaluator's criteria aren't a runx.criteria.v1 set: {error}")
-            })?;
+        let criteria: Criteria = serde_json::from_value(read(CRITERIA)?).map_err(|error| {
+            format!("its evaluator's criteria aren't a runx.criteria.v1 set: {error}")
+        })?;
         let fixed = state
             .goal
             .criteria

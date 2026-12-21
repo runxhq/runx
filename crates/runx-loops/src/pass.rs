@@ -207,34 +207,42 @@ impl Loops {
         self.write_accepted(name, &mut state, now)?;
         let valid = self.take_revision(name, &mut state, now)?;
         // A stopped or paused loop still settles what its runs finish with.
-        let started =
-            (state.live.is_some() || !state.parked.is_empty()).then(std::time::Instant::now);
-        let elapsed = || started.map(since).unwrap_or_default();
-        let mut trouble = None;
-        for wake in state.parked.values().cloned().collect::<Vec<_>>() {
+        let started = (state.open_wakes().next().is_some()
+            || !state.people.is_empty()
+            || state.goal.checking.is_some())
+        .then(std::time::Instant::now);
+        let clock = || now + started.map(since).unwrap_or_default();
+        let mut errors = Vec::new();
+        // One missing continuation must not strand another. Each attempt
+        // sees the time spent driving those before it.
+        for wake in state
+            .parked
+            .values()
+            .chain(state.live.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+        {
             let run = wake.run.clone();
-            // One missing continuation must not strand independent replies.
             if let Err(error) = self.settle_wake(
                 name,
                 &mut state,
                 wake,
-                (now + elapsed(), chrono::Duration::zero()),
+                (clock(), chrono::Duration::zero()),
                 &mut passed,
             ) {
-                trouble.get_or_insert_with(|| {
-                    LoopError::Runtime(format!("could not continue {run}: {error}"))
-                });
+                errors.push(format!("could not continue {run}: {error}"));
             }
         }
-        self.settle_live(
-            name,
-            &mut state,
-            (now + elapsed(), chrono::Duration::zero()),
-            &mut passed,
-        )?;
-        let now = now + elapsed();
-        self.settle_people(name, &mut state, now, &mut passed, true)?;
-        self.settle_check(name, &mut state, now, &mut passed)?;
+        if let Err(error) = self.settle_people(name, &mut state, clock(), &mut passed, true) {
+            errors.push(error.to_string());
+        }
+        if let Some(check) = state.goal.checking.as_ref().map(|check| check.run.clone())
+            && let Err(error) = self.settle_check(name, &mut state, clock(), &mut passed)
+        {
+            errors.push(format!("could not continue {check}: {error}"));
+        }
+        let trouble = (!errors.is_empty()).then(|| LoopError::Runtime(errors.join("; ")));
+        let now = clock();
         // A file that doesn't validate starts nothing until it does: no wake
         // runs on the revision before it as if nothing were wrong.
         if !valid || state.invalid_file || state.removed {
@@ -426,6 +434,7 @@ impl Loops {
                     return Ok(Decision::answer(false));
                 }
                 Some(why) => RecordEvent::Couldnt {
+                    check: false,
                     why: why.clone(),
                     at: stamp(now),
                     retry_at: stamp(now),
@@ -598,16 +607,17 @@ impl Loops {
         name: &LoopName,
         state: &LoopState,
         file: &LoopFile,
-        wake: &Live,
     ) -> Result<Vec<(u64, InboxEvent)>, LoopError> {
         if self.conversation() != Some(name)
             || state.status != Status::Running
-            || state
-                .retry_through
-                .is_some_and(|through| through >= wake.from)
+            || state.retry_through.is_some()
         {
             return Ok(Vec::new());
         }
+        let after = state
+            .live
+            .as_ref()
+            .map_or(state.position, |live| live.through);
         let message = |event: &InboxEvent| {
             matches!(
                 event,
@@ -621,7 +631,7 @@ impl Loops {
             .inbox_after(
                 read,
                 name,
-                wake.through,
+                after,
                 file.policy.batch,
                 file.policy.batch_bytes,
             )?
@@ -631,34 +641,31 @@ impl Loops {
         if events.is_empty() {
             return Ok(events);
         }
-        let count = u32::try_from(wake.through - wake.from + 1).unwrap_or(u32::MAX);
-        if !self
-            .inbox_after(read, name, wake.from - 1, count, u64::MAX)?
-            .iter()
-            .all(|(_, event)| message(event))
-        {
-            return Ok(Vec::new());
+        for wake in state.open_wakes() {
+            let count = u32::try_from(wake.through - wake.from + 1).unwrap_or(u32::MAX);
+            let prior = self.inbox_after(read, name, wake.from - 1, count, u64::MAX)?;
+            if prior.last().map(|(at, _)| *at) != Some(wake.through)
+                || !prior.iter().all(|(_, event)| message(event))
+            {
+                return Ok(Vec::new());
+            }
+            let standing = self.standing(read, &wake.run)?;
+            let (waits, judged) = self.waits(read, &standing)?;
+            let mut human = false;
+            for request in &standing.waiting {
+                match &request.request {
+                    ResolutionRequest::Approval { .. } | ResolutionRequest::Input { .. } => {
+                        human |= !judged.answered.contains(request.address.as_str());
+                    }
+                    ResolutionRequest::Turn { .. } => {}
+                    _ => return Ok(Vec::new()),
+                }
+            }
+            if waits != RunWaits::Person || !human {
+                return Ok(Vec::new());
+            }
         }
-        let standing = self.standing(read, &wake.run)?;
-        if self.waits(read, &standing)?.0 == RunWaits::Person
-            && standing.waiting.iter().all(|request| {
-                matches!(
-                    request.request,
-                    ResolutionRequest::Approval { .. }
-                        | ResolutionRequest::Input { .. }
-                        | ResolutionRequest::Turn { .. }
-                )
-            })
-            && standing.waiting.iter().any(|request| {
-                matches!(
-                    request.request,
-                    ResolutionRequest::Approval { .. } | ResolutionRequest::Input { .. }
-                )
-            })
-        {
-            return Ok(events);
-        }
-        Ok(Vec::new())
+        Ok(events)
     }
 
     // Existing reservations belong to their original runs and billing days.
@@ -708,16 +715,16 @@ impl Loops {
             }
             return Ok(events);
         }
-        match &state.live {
-            Some(wake) => self.following_messages(read, name, state, file, wake),
-            None => self.inbox_after(
-                read,
-                name,
-                state.position,
-                file.policy.batch,
-                file.policy.batch_bytes,
-            ),
+        if state.open_wakes().next().is_some() {
+            return self.following_messages(read, name, state, file);
         }
+        self.inbox_after(
+            read,
+            name,
+            state.position,
+            file.policy.batch,
+            file.policy.batch_bytes,
+        )
     }
 
     fn retry_deadline(
@@ -1096,30 +1103,6 @@ impl Loops {
         )
     }
 
-    /// Record that the loop couldn't run, and when it's tried again.
-    pub(crate) fn couldnt(
-        &self,
-        name: &LoopName,
-        state: &mut LoopState,
-        file: &LoopFile,
-        now: DateTime<Utc>,
-        why: String,
-        passed: &mut Passed,
-    ) -> Result<(), LoopError> {
-        let revision = state.active_token();
-        self.decide(name, state, |state| {
-            if revision.is_none() || state.active_token() != revision {
-                return Ok(Decision::answer(()));
-            }
-            Ok(Decision::commit(
-                vec![Self::couldnt_record(state, file, now, &why)],
-                (),
-            ))
-        })?;
-        passed.couldnt = Some(why);
-        Ok(())
-    }
-
     /// That the loop at `state` couldn't run at `now`, and when it's tried
     /// again: its backoff from how many times in a row it couldn't.
     fn couldnt_record(
@@ -1130,6 +1113,7 @@ impl Loops {
     ) -> RecordEvent {
         let tries = state.couldnts.saturating_add(1);
         RecordEvent::Couldnt {
+            check: false,
             why: why.to_owned(),
             at: stamp(now),
             retry_at: stamp(now + file.policy.retry_after(tries)),
@@ -1227,11 +1211,11 @@ impl Loops {
                 let decisions = decisions_of(&live.run, decided, ended);
                 let (settled, _) = self.decide(name, state, |state| {
                     // Settled once, by whoever reads it live first.
-                    let foreground = state.live.as_ref().is_some_and(|now| now.run == live.run);
-                    if !foreground && !state.parked.contains_key(&live.run) {
+                    // Another host may have handed past it while we drove it.
+                    let Some(live) = state.open_wakes().find(|wake| wake.run == live.run) else {
                         return Ok(Decision::answer(false));
-                    }
-                    let (failures, outages) = state.attempts(live.from);
+                    };
+                    let (failures, outages) = state.attempts(live);
                     let mut record = vec![RecordEvent::Settled {
                         run: live.run.clone(),
                         ending: ending.clone(),
@@ -1276,11 +1260,10 @@ impl Loops {
                             }),
                         _ => None,
                     };
-                    // A loop the person stopped stays stopped: a pause is for
-                    // one that runs, and the stop outranks it.
-                    let can_pause = !moved && !matches!(state.status, Status::Stopped { .. });
-                    if let Some(why) = pause.filter(|_| can_pause)
-                    {
+                    // Preserve an overlapping batch's decision across a stop.
+                    // The stop outranks the pause until the next start.
+                    let can_pause = !moved && (live.overlapping || !matches!(state.status, Status::Stopped { .. }));
+                    if let Some(why) = pause.filter(|_| can_pause) {
                         record.push(RecordEvent::Paused {
                             why,
                             at: stamp(ended),
@@ -1330,75 +1313,99 @@ impl Loops {
         passed: &mut Passed,
         drives: bool,
     ) -> Result<(), LoopError> {
+        let began = std::time::Instant::now();
+        let mut errors = Vec::new();
         for person in state.people.values().cloned().collect::<Vec<_>>() {
-            let Some(file) = state
-                .revisions
-                .get(&person.revision)
-                .map(|(bytes, _)| LoopFile::parse(bytes.as_bytes()))
-                .transpose()?
-            else {
-                continue;
-            };
-            // A person's run is taken further as a wake is: when the time it
-            // waits for came, a model's turn waits, or the process driving it
-            // died.
-            let mut judged = self.judge(&person.run)?;
-            let mut ended = now;
-            if drives
-                && let Judged::Open(waiting) = &judged
-                && self.drives_on(waiting, now)
+            let run = person.run.clone();
+            if let Err(error) =
+                self.settle_person(name, state, now + since(began), passed, drives, person)
             {
-                let began = std::time::Instant::now();
-                self.drive_on(&person.run, waiting)?;
-                ended += since(began);
-                judged = self.judge(&person.run)?;
+                errors.push(format!("could not continue {run}: {error}"));
             }
-            if let Judged::Open(RunWaits::Until(at)) = &judged {
-                passed.people_until = Some(passed.people_until.map_or(*at, |next| next.min(*at)));
-            }
-            if let Judged::Ended {
-                ending,
-                result,
-                spent,
-                decided,
-                ..
-            } = judged
-            {
-                // A person's run of a method takes no message.
-                let proposals = crate::proposals::checked(
-                    self,
-                    &crate::proposals::Ran {
-                        run: &person.run,
-                        told: false,
-                    },
-                    &person.revision,
-                    &file,
-                    &result,
-                    ended,
-                )?;
-                let decisions = decisions_of(&person.run, decided, ended);
-                let (settled, _) = self.decide(name, state, |state| {
-                    // Settled once, by whoever reads it ended first.
-                    if state.people.values().all(|now| now.run != person.run) {
-                        return Ok(Decision::answer(false));
-                    }
-                    let mut record = vec![RecordEvent::Settled {
-                        run: person.run.clone(),
-                        ending: ending.clone(),
-                        through: None,
-                        changed: proposals.changed,
-                        spent_micro_usd: spent,
-                        retry_at: None,
-                        at: stamp(ended),
-                    }];
-                    record.extend(decisions.iter().cloned());
-                    record.extend(asks_done(state, &proposals.events, &stamp(ended)));
-                    record.extend(proposals.events.iter().cloned());
-                    Ok(Decision::commit(record, true))
-                })?;
-                if settled {
-                    passed.settled.push((person.run, ending));
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(LoopError::Runtime(errors.join("; ")))
+        }
+    }
+
+    fn settle_person(
+        &self,
+        name: &LoopName,
+        state: &mut LoopState,
+        now: DateTime<Utc>,
+        passed: &mut Passed,
+        drives: bool,
+        person: crate::state::PersonRun,
+    ) -> Result<(), LoopError> {
+        let Some(file) = state
+            .revisions
+            .get(&person.revision)
+            .map(|(bytes, _)| LoopFile::parse(bytes.as_bytes()))
+            .transpose()?
+        else {
+            return Ok(());
+        };
+        // A person's run is taken further as a wake is: when the time it
+        // waits for came, a model's turn waits, or the process driving it
+        // died.
+        let mut judged = self.judge(&person.run)?;
+        let mut ended = now;
+        if drives
+            && let Judged::Open(waiting) = &judged
+            && self.drives_on(waiting, now)
+        {
+            let began = std::time::Instant::now();
+            self.drive_on(&person.run, waiting)?;
+            ended += since(began);
+            judged = self.judge(&person.run)?;
+        }
+        if let Judged::Open(RunWaits::Until(at)) = &judged {
+            passed.people_until = Some(passed.people_until.map_or(*at, |next| next.min(*at)));
+        }
+        if let Judged::Ended {
+            ending,
+            result,
+            spent,
+            decided,
+            ..
+        } = judged
+        {
+            // A person's run of a method takes no message.
+            let proposals = crate::proposals::checked(
+                self,
+                &crate::proposals::Ran {
+                    run: &person.run,
+                    told: false,
+                },
+                &person.revision,
+                &file,
+                &result,
+                ended,
+            )?;
+            let decisions = decisions_of(&person.run, decided, ended);
+            let (settled, _) = self.decide(name, state, |state| {
+                // Settled once, by whoever reads it ended first.
+                if state.people.values().all(|now| now.run != person.run) {
+                    return Ok(Decision::answer(false));
                 }
+                let mut record = vec![RecordEvent::Settled {
+                    run: person.run.clone(),
+                    ending: ending.clone(),
+                    through: None,
+                    changed: proposals.changed,
+                    spent_micro_usd: spent,
+                    retry_at: None,
+                    at: stamp(ended),
+                }];
+                record.extend(decisions.iter().cloned());
+                record.extend(asks_done(state, &proposals.events, &stamp(ended)));
+                record.extend(proposals.events.iter().cloned());
+                Ok(Decision::commit(record, true))
+            })?;
+            if settled {
+                passed.settled.push((person.run, ending));
             }
         }
         Ok(())
@@ -1667,14 +1674,18 @@ impl Loops {
     /// moment `read` reads.
     fn loop_output(&self, read: &Read<'_>, run: &str) -> Result<Value, LoopError> {
         Ok(match self.last_output_at(read, run, "loop")? {
-            Some(found) => json!({ "loop": found }),
+            Some((_, found)) => json!({ "loop": found }),
             None => Value::Null,
         })
     }
 
     /// The last output named `key` a step of run `run` itself recorded, as
-    /// the step holds it: a packet in its envelope.
-    pub(crate) fn last_output(&self, run: &str, key: &str) -> Result<Option<Value>, LoopError> {
+    /// the step holds it, together with the producing step id.
+    pub(crate) fn last_output(
+        &self,
+        run: &str,
+        key: &str,
+    ) -> Result<Option<(String, Value)>, LoopError> {
         // Every page of the run is read at one moment.
         self.moment(|read| self.last_output_at(read, run, key))
     }
@@ -1686,7 +1697,7 @@ impl Loops {
         read: &Read<'_>,
         run: &str,
         key: &str,
-    ) -> Result<Option<Value>, LoopError> {
+    ) -> Result<Option<(String, Value)>, LoopError> {
         let mut cursor: Option<String> = None;
         let mut found = None;
         loop {
@@ -1703,16 +1714,18 @@ impl Loops {
                     continue;
                 }
                 if let runx_contracts::RunEventFact::Step {
+                    step_id,
                     succeeded: true,
                     output,
                     ..
                 } = &record.event
                     && let Some(value) = output.get(key)
                 {
-                    found = Some(
+                    found = Some((
+                        step_id.to_string(),
                         serde_json::to_value(value)
                             .map_err(|error| LoopError::json("a run's output", &error))?,
-                    );
+                    ));
                 }
             }
             if !page.more {
@@ -1720,7 +1733,7 @@ impl Loops {
             }
             cursor = Some(page.cursor.as_str().to_owned());
         }
-        Ok(found.filter(|found| !found.is_null()))
+        Ok(found.filter(|(_, value)| !value.is_null()))
     }
 
     /// Why runx can't work turns on `model` now, for a run that `metered`
@@ -2247,7 +2260,7 @@ impl Loops {
                     "loop {name}'s failed batch changed: read it again"
                 )));
             }
-            if skip && state.live.is_some() && state.decision().is_none() {
+            if skip && state.live.is_some() && !state.can_skip() {
                 return Err(LoopError::Refused(format!(
                     "loop {name}'s wake is still open: answer or close its run with `runx resume`, then skip"
                 )));
@@ -2931,6 +2944,29 @@ mod tests {
         let root = temp.path();
         let giving_way = crate::GivingWay::default();
         let loops = counter_loops(root)?.served(std::sync::Arc::clone(&giving_way));
+        if move_source {
+            let dir = root.join("skills/counter");
+            let child = dir.join("child");
+            std::fs::create_dir_all(&child)?;
+            std::fs::write(
+                child.join("SKILL.md"),
+                "---\nname: child\ndescription: Digest a value.\n---\n\nDigest.\n",
+            )?;
+            std::fs::copy(dir.join("run.yaml"), child.join("run.yaml"))?;
+            std::fs::write(
+                dir.join("run.yaml"),
+                r#"minimum_runx: 0.12.0
+methods:
+  tick:
+    steps:
+      - id: nested
+        skill: ./child
+        outputs:
+          digest: {}
+        result_as: digest
+"#,
+            )?;
+        }
         let name = LoopName::new("acme")?;
         let now = Utc::now();
         loops.start(&name, &kam(), now)?;
@@ -3019,7 +3055,7 @@ mod tests {
         let mut slow = loops.state_now(&name)?;
         let old_file = slow.active_file().ok_or("missing first revision")??;
         loops.fire(&name, &mut slow, &old_file, start)?;
-        std::fs::write(&script, original)?;
+        std::fs::write(&script, &original)?;
         loops.pass(&name, start + chrono::Duration::minutes(59))?;
         let fresh = loops.state_now(&name)?;
         assert_ne!(fresh.active, slow.active);
@@ -3041,6 +3077,18 @@ mod tests {
             loops.inbox_version(loops.store(), &name)?,
             initial,
             "removed clock added an event"
+        );
+        drop(loops);
+        let loops = counter_loops(root)?;
+        std::fs::write(&script, format!("{original}on: [{{every: 1h}}]\n"))?;
+        let restored = start + chrono::Duration::hours(6);
+        loops.start(&name, &kam(), restored)?;
+        let pass = loops.pass(&name, restored)?;
+        assert!(pass.woke.is_none());
+        assert_eq!(loops.inbox_version(loops.store(), &name)?, initial);
+        assert_eq!(
+            pass.next.map(stamp),
+            Some(stamp(restored + chrono::Duration::hours(1)))
         );
         Ok(())
     }
@@ -3336,6 +3384,7 @@ mod tests {
         failed.apply(
             2,
             &RecordEvent::Couldnt {
+                check: false,
                 why: "not ready".into(),
                 retry_at: stamp(retry),
                 file: false,
@@ -3398,9 +3447,45 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_person_run_does_not_strand_an_independent_wake()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(temp.path())?;
+        let now = crate::now();
+        let revision = loops
+            .start(&name, &kam(), now)?
+            .active
+            .ok_or("no revision")?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Ran {
+                run: "missing-run".into(),
+                method: "other".into(),
+                by: kam(),
+                revision,
+                reserved_micro_usd: 2,
+                day: "today".into(),
+                at: stamp(now),
+                goal: None,
+            }],
+        )?;
+        loops.run_now(&name, &kam())?;
+        for _ in 0..2 {
+            let error = loops.pass(&name, now).err().ok_or("expected missing run")?;
+            assert!(error.to_string().contains("missing-run"), "{error}");
+            let state = loops.state_now(&name)?;
+            assert_eq!(state.answered_through(), 1);
+            assert_eq!(state.reservations.len(), 1);
+            assert!(state.reservations.contains_key("missing-run"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retry_and_skip_only_address_the_selected_message_after_reopen()
     -> Result<(), Box<dyn std::error::Error>> {
-        for both_fail in [false, true] {
+        for (first_done, both_fail) in [(false, false), (false, true), (true, false)] {
             let temp = tempfile::tempdir()?;
             let name = LoopName::new("acme")?;
             let reopen = || counter_loops(temp.path()).map(|loops| loops.conversing(name.clone()));
@@ -3446,16 +3531,25 @@ mod tests {
                 asks: None,
                 at: stamp(now),
             };
-            let mut facts = vec![
-                claim("a", 1),
-                claim("b", 2),
-                result("b", (!both_fail).then_some(2)),
-            ];
-            if both_fail {
-                facts.push(pause("b"));
+            let mut facts = vec![claim("a", 1), claim("b", 2)];
+            if first_done {
+                facts.push(result("a", Some(1)));
+                loops.note(&name, facts)?;
+                loops.stop(&name, &kam(), "hold", now)?;
+                loops.note(&name, vec![result("b", None), pause("b")])?;
+                assert!(matches!(
+                    loops.state_now(&name)?.status,
+                    Status::Stopped { .. }
+                ));
+                loops.start(&name, &kam(), now)?;
+            } else {
+                facts.push(result("b", (!both_fail).then_some(2)));
+                if both_fail {
+                    facts.push(pause("b"));
+                }
+                facts.extend([result("a", None), pause("a")]);
+                loops.note(&name, facts)?;
             }
-            facts.extend([result("a", None), pause("a")]);
-            loops.note(&name, facts)?;
             drop(loops);
 
             let loops = reopen()?;
@@ -3463,8 +3557,13 @@ mod tests {
             let blocked = loops.pass(&name, now)?;
             assert!(blocked.woke.is_none());
             let state = loops.state_now(&name)?;
-            assert_eq!(state.answered_through(), 0);
-            assert_eq!(state.decision().ok_or("first pause")?.wake.run, "a");
+            assert_eq!(state.answered_through(), u64::from(first_done));
+            assert_eq!(
+                state.decision().ok_or("first pause")?.wake.run,
+                if first_done { "b" } else { "a" }
+            );
+            assert!(loops.retry(&name, &Actor::run("other"), now).is_err());
+            assert!(loops.skip(&name, &Actor::run("other"), now).is_err());
             if both_fail {
                 let state = loops.skip(&name, &kam(), now)?;
                 assert_eq!(state.answered_through(), 1);
@@ -3480,7 +3579,7 @@ mod tests {
             let batch = loops.moment(|read| loops.pending_batch(read, &name, &state, &file))?;
             assert_eq!(
                 batch.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
-                vec![if both_fail { 2 } else { 1 }]
+                vec![if first_done || both_fail { 2 } else { 1 }]
             );
             assert!(loops.pass(&name, now)?.woke.is_some());
             let after = loops.state_now(&name)?;

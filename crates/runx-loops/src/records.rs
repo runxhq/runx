@@ -372,6 +372,9 @@ pub enum RecordEvent {
         why: String,
         at: String,
         retry_at: String,
+        /// A goal check and an inbox wake retry independently.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
         /// Whether its file doesn't validate, which a valid file clears.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         file: bool,

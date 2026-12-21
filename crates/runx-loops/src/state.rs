@@ -32,11 +32,20 @@ pub enum Status {
 /// `through`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
+    /// A wake stays part of a handover even if all its siblings finish first.
+    pub(crate) overlapping: bool,
     pub run: String,
     pub from: u64,
     pub through: u64,
     pub revision: String,
     pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckDelay {
+    pub why: String,
+    pub retry_at: DateTime<Utc>,
+    pub attempts: u32,
 }
 
 /// An overlapping batch that needs another attempt. Its range, failure
@@ -201,6 +210,8 @@ impl LastCheck {
 /// answer holds, and what counts toward a miss.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GoalState {
+    /// A check refused before a run started. Only that check backs off.
+    pub(crate) admission: Option<CheckDelay>,
     pub checking: Option<Checking>,
     /// The digest of the goal the checks below judged: a goal edited since
     /// starts them over.
@@ -359,13 +370,18 @@ impl LoopState {
 
     /// Once wakes overlap, only an earlier attempt on this exact batch
     /// contributes to its failure ladder.
-    pub(crate) fn attempts(&self, from: u64) -> (u32, u32) {
-        if self.parked.is_empty() && self.batches.is_empty() {
+    pub(crate) fn attempts(&self, wake: &Live) -> (u32, u32) {
+        if !wake.overlapping {
             return (self.failures, self.outages);
         }
         self.batches
-            .get(&from)
+            .get(&wake.from)
             .map_or((0, 0), |batch| (batch.failures, batch.outages))
+    }
+
+    pub(crate) fn can_skip(&self) -> bool {
+        matches!(self.status, Status::Paused { .. })
+            && (self.live.is_none() || self.decision().is_some())
     }
 
     fn show_batch(&mut self) {
@@ -440,7 +456,11 @@ impl LoopState {
         {
             self.status = Status::Paused { why, asks: None };
         }
-        if self.failures == 0 && self.couldnts == 0 && self.outages == 0 {
+        if self.failures == 0
+            && self.couldnts == 0
+            && self.outages == 0
+            && self.goal.admission.is_none()
+        {
             self.troubled_since = None;
         }
     }
@@ -485,6 +505,24 @@ impl LoopState {
         }
     }
 
+    /// Only continuously active timers retain their coverage. An edit that
+    /// needs approval changes nothing here until the person starts it.
+    fn activate(&mut self, revision: &str) {
+        if self.active.as_deref() != Some(revision) {
+            self.goal.revise_owed = None;
+            self.goal.admission = None;
+            if let Some(file) = self.file_of(revision) {
+                self.frontiers.retain(|id, _| {
+                    file.on
+                        .iter()
+                        .any(|trigger| trigger.is_clock() && trigger.id() == *id)
+                });
+            }
+        }
+        self.active = Some(revision.to_owned());
+        self.pending = None;
+    }
+
     fn fold(&mut self, version: u64, event: &RecordEvent) {
         self.version = version;
         match event {
@@ -514,8 +552,7 @@ impl LoopState {
                     }
                     // A revision that doesn't widen what the loop may do is
                     // the one it runs from here; one that does waits.
-                    self.active = Some(digest.clone());
-                    self.pending = None;
+                    self.activate(digest);
                 } else {
                     self.pending = Some(digest.clone());
                 }
@@ -543,8 +580,7 @@ impl LoopState {
                 self.started_at = Some(at.clone());
                 self.setup.remove(revision);
                 self.status = Status::Running;
-                self.active = Some(revision.clone());
-                self.pending = None;
+                self.activate(revision);
                 self.failures = 0;
                 self.outages = 0;
                 self.outage = None;
@@ -572,6 +608,9 @@ impl LoopState {
             RecordEvent::Removed { .. } => {
                 self.removed = true;
                 self.last_removal = version;
+                self.goal.revise_owed = None;
+                self.goal.admission = None;
+                self.frontiers.clear();
                 self.setup.clear();
                 self.connections.clear();
             }
@@ -607,6 +646,9 @@ impl LoopState {
                         .find(|batch| batch.wake.run == *run)
                 {
                     batch.pause = Some(why.clone());
+                    if matches!(self.status, Status::Stopped { .. }) {
+                        return;
+                    }
                 }
                 self.status = Status::Paused {
                     why: why.clone(),
@@ -624,12 +666,14 @@ impl LoopState {
             } => {
                 // Only a successfully admitted conversation message can
                 // claim the next batch while the previous one is open.
-                if let Some(previous) = self.live.take() {
+                if let Some(mut previous) = self.live.take() {
+                    previous.overlapping = true;
                     self.position = self.position.max(previous.through);
                     self.parked.insert(previous.run.clone(), previous);
                     self.retry_through = None;
                 }
                 self.live = Some(Live {
+                    overlapping: !self.parked.is_empty() || self.batches.contains_key(from),
                     run: run.clone(),
                     from: *from,
                     through: *through,
@@ -653,6 +697,7 @@ impl LoopState {
             } => {
                 // A check sits beside the wakes and the person's runs, and
                 // takes nothing of theirs.
+                self.goal.admission = None;
                 self.goal.checking = Some(Checking {
                     run: run.clone(),
                     revision: revision.clone(),
@@ -710,12 +755,11 @@ impl LoopState {
                     return;
                 }
                 self.people.retain(|_, person| person.run != *run);
-                let concurrent = !self.parked.is_empty() || !self.batches.is_empty();
                 let wake = self
                     .parked
                     .remove(run)
                     .or_else(|| self.live.take_if(|live| live.run == *run));
-                if concurrent && let Some(wake) = wake.as_ref() {
+                if let Some(wake) = wake.as_ref().filter(|wake| wake.overlapping) {
                     // Assignment may already have passed this wake. Keep the
                     // exact gap until this batch moves or the person skips it.
                     self.position = self.position.max(wake.through);
@@ -731,18 +775,11 @@ impl LoopState {
                         } else {
                             0
                         };
-                        let pause = match ending {
-                            Ending::Refused { reason, .. } => Some(reason.clone()),
-                            Ending::FailedAfterChange { .. } => {
-                                Some("a run failed after a change: retry or skip it".to_owned())
-                            }
-                            _ => None,
-                        };
                         self.batches.insert(
                             wake.from,
                             FailedBatch {
                                 wake: wake.clone(),
-                                pause,
+                                pause: None,
                                 failures,
                                 outages,
                                 last: Last {
@@ -958,6 +995,26 @@ impl LoopState {
             RecordEvent::Couldnt {
                 why,
                 retry_at,
+                check: true,
+                at,
+                ..
+            } => {
+                let attempts = self
+                    .goal
+                    .admission
+                    .as_ref()
+                    .map_or(1, |failed| failed.attempts.saturating_add(1));
+                self.goal.admission = instant(retry_at).map(|retry_at| CheckDelay {
+                    why: why.clone(),
+                    retry_at,
+                    attempts,
+                });
+                self.troubled_since.get_or_insert_with(|| at.clone());
+            }
+            RecordEvent::Couldnt {
+                why,
+                retry_at,
+                check: false,
                 file,
                 at,
             } => {

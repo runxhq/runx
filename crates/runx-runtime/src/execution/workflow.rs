@@ -103,6 +103,7 @@ impl<'a> StepSkillLoadOptions<'a> {
     }
 
     /// How admission loads child skills: from disk, as they are.
+    #[cfg(test)]
     pub(crate) fn from_disk(env: &'a BTreeMap<String, String>) -> Self {
         Self {
             env,
