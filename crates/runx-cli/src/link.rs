@@ -76,13 +76,9 @@ pub fn run_native_link(plan: LinkPlan, workspace: &WorkspaceEnv) -> ExitCode {
 /// asked, or registering this home with the relay the first time, and say
 /// how its links stand.
 fn link(workspace: &WorkspaceEnv, through: Option<&Through>) -> Result<String, String> {
-    // Served first: a workspace runx can't serve is linked to nothing.
-    crate::always_on::serve_workspace(workspace)?;
-    crate::always_on::prepare_link(workspace)?;
-    let issued = runx_runtime::link::issue_code(workspace, through)?;
-    // The always-on runx serves the link, or holds the relay's connection
-    // and tells it the code.
-    crate::always_on::start_for_link(workspace)?;
+    let publish = crate::always_on::prepare_link(workspace)?;
+    let issued = runx_runtime::link::issue_code(workspace, through, publish)?;
+    crate::always_on::ring(workspace);
     let untold = issued.untold.map_or_else(String::new, |why| {
         format!(
             "A relay this home left hasn't forgotten it yet ({why}): the next `runx link` or `runx unlink` tells it again.\n"

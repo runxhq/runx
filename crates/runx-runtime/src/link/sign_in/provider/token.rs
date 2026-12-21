@@ -132,6 +132,7 @@ pub(super) fn verify(
         return None;
     }
     Some(Identity {
+        issued: claims.iat,
         subject: claims.sub,
         claims: claims.additional,
         expires: claims.exp,

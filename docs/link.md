@@ -301,7 +301,10 @@ A successful sign-in opens a runx session with an HttpOnly cookie and a browser
 key. The issuer's access token stays out of the app and is discarded after the
 code exchange. runx reuses the active session on reload up to eight hours or
 the ID token's expiry, whichever is sooner. A restart preserves unexpired
-sessions for the same home and issuer configuration. Renewing with the same
+sessions for the same home and issuer configuration. During a provider exchange,
+the home retires the previous disk snapshot until all outstanding claims have
+been reconciled. A restart in that interval requires a fresh sign-in.
+Renewing with the same
 issuer identity and browser key preserves its enrollment. Signing out revokes
 the runx session and cancels pending sign-in in that browser. When a verified
 renewal loses a staff or administrator claim, earlier sessions for that person
@@ -319,7 +322,7 @@ verify it with a designated superadmin and confirm that ordinary staff is refuse
 Set the sign-in configuration on both the service and the shell that manages
 its link. In configured mode `runx link --serve` sets the listening address
 and clears outstanding pairing codes. Open the registered HTTPS origin to
-sign in. If the shell and service disagree on the sign-in mode, linking
+sign in. If the shell and service disagree on the sign-in configuration, linking
 stops before replacing the current transport. Restart the service with the
 intended settings before trying again.
 

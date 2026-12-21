@@ -150,7 +150,11 @@ struct Client {
 
 // Serialize CLI link retirement with all dependent service commits. Never
 // hold this lock across an await or during notification delivery.
-fn lock_link(directory: &Path) -> Result<std::fs::File, String> {
+///
+/// # Errors
+///
+/// Returns a filesystem error if the home cannot coordinate link changes.
+pub fn lock_link(directory: &Path) -> Result<std::fs::File, String> {
     crate::private_file::ensure_private_directory(directory).map_err(|e| e.to_string())?;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -163,9 +167,13 @@ fn lock_link(directory: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-/// The access mode selected by this process, independent of workspace settings.
-pub fn browser_sign_in() -> bool {
-    sign_in::SignIn::configured()
+/// The access configuration this process is ready to serve.
+///
+/// # Errors
+///
+/// Returns the local configuration fault before a transport is replaced.
+pub fn link_policy(home: &WorkspaceEnv) -> Result<String, String> {
+    sign_in::SignIn::policy(home)
 }
 
 fn link_path(home: &WorkspaceEnv) -> PathBuf {
@@ -306,8 +314,11 @@ pub struct Issued {
 ///
 /// Returns why the relay couldn't be reached or refused, the address isn't
 /// one to serve at, or the link's file couldn't be written.
-pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issued, String> {
-    let _lock = lock_link(home.paths().home())?;
+pub fn issue_code(
+    home: &WorkspaceEnv,
+    through: Option<&Through>,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<Issued, String> {
     let held = read_link(home)?;
     let wanted = match (through, &held) {
         (Some(Through::Serve(address)), _) => Reach::Served(served_address(address)?.to_string()),
@@ -328,6 +339,9 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
     if managed && !matches!(wanted, Reach::Served(_)) {
         return Err("Browser sign-in requires a served link. Use runx link --serve.".into());
     }
+    // Relay registration can block. Recheck the exact local generation
+    // (including pending codes) before committing after that network call.
+    let before = held.clone();
     let (kept, left) = match held {
         Some(held) if held.carries(&wanted) => (Some(held), false),
         held => (None, held.is_some()),
@@ -359,15 +373,22 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
             sign_in::SignIn::open(home, &link)?.ok_or("Browser sign-in is unavailable.")?;
         config.validate_grants()?;
     }
-    // Reached another way now: the link it leaves is let go as unlinking
-    // lets it go, once the new one is made, so nothing of this home rests
-    // where it's no longer reached. A relay left before and not told yet is
-    // told again either way.
-    let untold = if left {
-        unlink_locked(home)?
+    let _lock = lock_link(home.paths().home())?;
+    let publish = if read_link(home)? == before {
+        publish()
     } else {
-        tell(home, read(&forgetting_path(home))?.unwrap_or_default())?
+        Err("The link changed. Try again.".to_owned())
     };
+    if let Err(why) = publish {
+        drop(_lock);
+        if !before.as_ref().is_some_and(|prior| prior.same(&link)) {
+            forget(&link)?;
+        }
+        return Err(why);
+    }
+    if left {
+        unlink_locked(home)?;
+    }
     let code = if managed {
         link.codes.clear();
         None
@@ -383,6 +404,8 @@ pub fn issue_code(home: &WorkspaceEnv, through: Option<&Through>) -> Result<Issu
         Some(code)
     };
     write(&link_path(home), &link)?;
+    drop(_lock);
+    let untold = tell(home)?;
     Ok(Issued {
         code,
         reach: wanted,
@@ -430,10 +453,12 @@ fn register(relay: &str) -> Result<Link, String> {
 /// Returns why its link's files couldn't be changed.
 pub fn unlink(home: &WorkspaceEnv) -> Result<Option<String>, String> {
     let _lock = lock_link(home.paths().home())?;
-    unlink_locked(home)
+    unlink_locked(home)?;
+    drop(_lock);
+    tell(home)
 }
 
-fn unlink_locked(home: &WorkspaceEnv) -> Result<Option<String>, String> {
+fn unlink_locked(home: &WorkspaceEnv) -> Result<(), String> {
     // A relayed link is set aside first, beside any relay not told before,
     // so nothing dials it and a relay not told now is told later.
     let mut forgetting = read::<Vec<Link>>(&forgetting_path(home))?.unwrap_or_default();
@@ -450,26 +475,33 @@ fn unlink_locked(home: &WorkspaceEnv) -> Result<Option<String>, String> {
     remove(&clients_path(home))?;
     sign_in::SignIn::forget(home)?;
     remove(&notify_path(home))?;
-    tell(home, forgetting)
+    Ok(())
 }
 
 /// Tell each relay this home left to forget it, and keep each that couldn't
 /// be told set aside: why not, if any couldn't.
-fn tell(home: &WorkspaceEnv, mut forgetting: Vec<Link>) -> Result<Option<String>, String> {
+fn tell(home: &WorkspaceEnv) -> Result<Option<String>, String> {
+    let path = forgetting_path(home);
+    let pending: Vec<Link> = read(&path)?.unwrap_or_default();
     let mut untold = Vec::new();
-    forgetting.retain(|link| match forget(link) {
-        Ok(()) => false,
-        Err(why) => {
-            untold.push(why);
-            true
+    let mut forgotten = Vec::new();
+    for link in pending {
+        match forget(&link) {
+            Ok(()) => forgotten.push(link),
+            Err(why) => untold.push(why),
         }
-    });
-    if forgetting.is_empty() {
-        remove(&forgetting_path(home))?;
-        return Ok(None);
     }
-    write(&forgetting_path(home), &forgetting)?;
-    Ok(Some(untold.join("; ")))
+    if !forgotten.is_empty() {
+        let _lock = lock_link(home.paths().home())?;
+        let mut current: Vec<Link> = read(&path)?.unwrap_or_default();
+        current.retain(|link| !forgotten.iter().any(|gone| gone.same(link)));
+        if current.is_empty() {
+            remove(&path)?;
+        } else {
+            write(&path, &current)?;
+        }
+    }
+    Ok((!untold.is_empty()).then(|| untold.join("; ")))
 }
 
 /// Remove the file at `path`, if it's there.
@@ -679,6 +711,7 @@ pub fn hold(
             last_told: Arc::default(),
         };
         let mut wait = Duration::from_secs(1);
+        let mut notifier: Option<Arc<Notifier>> = None;
         loop {
             let held = match read_link(&link.home) {
                 Ok(Some(held)) => held,
@@ -693,12 +726,31 @@ pub fn hold(
                     continue;
                 }
             };
+            if matches!(held.carried, Carried::Relay { .. }) && sign_in::SignIn::configured() {
+                link.stands(
+                    Some(&held),
+                    None,
+                    Some("Browser sign-in requires a served link.".to_owned()),
+                );
+                woken.notified().await;
+                continue;
+            }
+            // A reconnect does not change who owns in-flight push deliveries.
+            let owner = notifier
+                .take()
+                .filter(|owner| owner.bound.same(&held))
+                .unwrap_or_else(|| Notifier::new(notify_path(&link.home), &held));
             let held_until = match &held.carried {
                 Carried::Relay { relay, secret } => {
-                    link.connect(&held, relay, secret, &woken).await
+                    link.connect(&held, relay, secret, &woken, Arc::clone(&owner))
+                        .await
                 }
-                Carried::Served { serve } => link.serve_at(&held, serve, &woken).await,
+                Carried::Served { serve } => {
+                    link.serve_at(&held, serve, &woken, Arc::clone(&owner))
+                        .await
+                }
             };
+            notifier = Some(owner);
             match held_until {
                 Ok(()) => wait = Duration::from_secs(1),
                 Err(why) => {
@@ -775,16 +827,6 @@ impl Linked {
         }
     }
 
-    /// The handler for `link`'s clients, serving the app runx carries.
-    fn handler(&self, link: &Link) -> Arc<Handler> {
-        Handler::new(
-            self.clone(),
-            link,
-            self.app,
-            Notifier::new(notify_path(&self.home), link),
-        )
-    }
-
     /// Whether `link` is still this home's link, and the notifier told what
     /// waits if that changed since `announced`.
     async fn still(
@@ -814,11 +856,17 @@ impl Linked {
 
     /// Serve the link at `address`, until it changes: the app runx carries,
     /// linking, and each client's sessions.
-    async fn serve_at(&self, link: &Link, address: &str, woken: &Notify) -> Result<(), String> {
+    async fn serve_at(
+        &self,
+        link: &Link,
+        address: &str,
+        woken: &Notify,
+        notifier: Arc<Notifier>,
+    ) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind(address)
             .await
             .map_err(|error| error.to_string())?;
-        let handler = self.handler(link);
+        let handler = Handler::new(self.clone(), link, self.app, notifier);
         let accepting = tokio::spawn(Arc::clone(&handler).accept(listener));
         let since = iso8601_from_unix_millis(wall_millis());
         self.stands(Some(link), Some(since), handler.configuration_error());
@@ -841,6 +889,7 @@ impl Linked {
         relay: &str,
         secret: &str,
         woken: &Notify,
+        notifier: Arc<Notifier>,
     ) -> Result<(), String> {
         let address = format!(
             "{}/link/homes/{}",
@@ -868,7 +917,7 @@ impl Linked {
             Some(iso8601_from_unix_millis(wall_millis())),
             None,
         );
-        let handler = self.handler(link);
+        let handler = Handler::new(self.clone(), link, self.app, notifier);
         let (mut out, mut incoming) = socket.split();
         let (sends, mut sending) = mpsc::channel::<Value>(SENDING);
         let answering = Answering::default();
@@ -1203,6 +1252,7 @@ mod tests {
         let issued = super::issue_code(
             &home,
             Some(&super::Through::Serve("127.0.0.1:47950".to_owned())),
+            || Ok(()),
         )?;
         let request = heard.join().map_err(|_| "the relay")??;
         assert!(request.starts_with("DELETE /link/homes/h_3 "), "{request}");

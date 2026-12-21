@@ -68,6 +68,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Identity {
+    pub issued: i64,
     pub subject: String,
     pub claims: BTreeMap<String, Value>,
     pub expires: i64,

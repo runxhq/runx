@@ -234,6 +234,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         .write(true)
         .open(dir.join("lock"))
         .map_err(|error| format!("opening its lock: {error}"))?;
+    let transition = runx_runtime::link::lock_link(workspace.paths().home())?;
     if lock.try_lock_exclusive().is_err() {
         return Ok(status_line(workspace) + "\n");
     }
@@ -246,6 +247,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             return Err(format!("clearing stale service state: {error}"));
         }
     }
+    drop(transition);
     // While it serves, stores' connections are held between the calls that
     // reach them, and as it ends, however it ends, each is let go.
     let _holding = runx_runtime::Holding::begin();
@@ -321,7 +323,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         watch.hear(move |heard| heard_from_os(heard, &told, &moved, &ringer));
     }
     let serving = Serving {
-        browser_sign_in: Some(runx_runtime::link::browser_sign_in()),
+        link_policy: runx_runtime::link::link_policy(workspace).ok(),
         pid: std::process::id(),
         port: port_number,
         started_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),

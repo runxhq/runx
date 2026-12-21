@@ -115,7 +115,7 @@ fn managed_browser(client: &str) -> bool {
 /// what was told is never read and written by two at once.
 pub(crate) struct Notifier {
     path: PathBuf,
-    bound: super::Link,
+    pub(super) bound: super::Link,
     work: tokio::sync::Mutex<()>,
     state: std::sync::Mutex<State>,
 }

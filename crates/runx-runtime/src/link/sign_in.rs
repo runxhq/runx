@@ -28,13 +28,14 @@ const ADMIN: &str = "/link/sign-in/admin";
 const ADMIN_SCOPE: &str = "runx.browser.superadmin";
 const PROOF_FOR: i64 = 60;
 pub(super) const BROWSER_CLIENT: &str = "browser_client";
+const EXCHANGES: usize = 4;
 const LOGIN_MOST: usize = 256;
 const PENDING_MOST: usize = 128;
 const FRESH_FOR: i64 = 300;
 const FLOW_FOR: i64 = 300;
 const SESSION_FOR: i64 = 28_800;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     issuer: String,
@@ -50,11 +51,18 @@ struct Config {
     admin_claim: Option<Claim>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Claim {
     key: String,
     value: String,
+}
+
+struct Configured {
+    config: Config,
+    origins: Vec<String>,
+    client_secret: Option<ClientSecret>,
+    origin: String,
 }
 
 impl Claim {
@@ -115,6 +123,33 @@ impl Grants {
     }
 }
 
+// Only a pending exchange in this process can race a verified withdrawal.
+// Retain the latest evidence for the entire lifetime of such an exchange.
+struct Claims {
+    issued: i64,
+    until: i64,
+    staff: bool,
+    admin: bool,
+}
+
+impl Claims {
+    fn observe(&mut self, issued: i64, at: i64, staff: bool, admin: bool) -> bool {
+        if issued < self.issued {
+            return false;
+        }
+        if issued == self.issued {
+            self.staff &= staff;
+            self.admin &= admin;
+        } else {
+            self.issued = issued;
+            self.staff = staff;
+            self.admin = admin;
+        }
+        self.until = at + FLOW_FOR;
+        true
+    }
+}
+
 struct Flow {
     state: String,
     expires: i64,
@@ -144,6 +179,7 @@ pub(super) struct SignIn {
     saved: PathBuf,
     flows: Mutex<BTreeMap<String, Flow>>,
     logins: Mutex<BTreeMap<String, Login>>,
+    claims: Mutex<BTreeMap<String, Claims>>,
     starts: Semaphore,
     exchanges: Semaphore,
 }
@@ -173,7 +209,7 @@ impl SignIn {
         clippy::disallowed_methods,
         reason = "The service process owns browser identity and secrets. Workspace dotenv values cannot configure this boundary."
     )]
-    pub fn open(home: &WorkspaceEnv, link: &super::Link) -> Result<Option<Self>, String> {
+    fn load() -> Result<Option<Configured>, String> {
         let file = match std::env::var(SIGN_IN) {
             Ok(file) => file,
             Err(std::env::VarError::NotPresent) => return Ok(None),
@@ -207,7 +243,6 @@ impl SignIn {
             return Err("The configured issuer must have no query.".to_owned());
         }
         https(&issuer_url)?;
-        let issuer = config.issuer.clone();
         let origin = exact_origin(&config.public_origin)?;
         let mut origins = vec![issuer_url.origin().ascii_serialization()];
         for extra in &config.additional_origins {
@@ -225,6 +260,40 @@ impl SignIn {
                     .ok_or_else(|| "The configured identity client secret is missing.".to_owned())
             })
             .transpose()?;
+        Ok(Some(Configured {
+            config,
+            origins,
+            client_secret,
+            origin,
+        }))
+    }
+
+    pub fn policy(home: &WorkspaceEnv) -> Result<String, String> {
+        let Some(loaded) = Self::load()? else {
+            return Ok("pairing".to_owned());
+        };
+        Self::read_grants(
+            &home.paths().home().join("browser-access.json"),
+            &loaded.config.issuer,
+        )?;
+        let _saved: Option<BTreeMap<String, Login>> =
+            read(&home.paths().home().join("browser-sessions.json"))?;
+        // Only the digest of the public configuration is advertised. The
+        // service has also resolved any required secret in its own environment.
+        Ok(digest(&json!(loaded.config).to_string()))
+    }
+
+    pub fn open(home: &WorkspaceEnv, link: &super::Link) -> Result<Option<Self>, String> {
+        let Some(Configured {
+            config,
+            origins,
+            client_secret,
+            origin,
+        }) = Self::load()?
+        else {
+            return Ok(None);
+        };
+        let issuer = config.issuer.clone();
         let grants = home.paths().home().join("browser-access.json");
         let saved = home.paths().home().join("browser-sessions.json");
         let claim_bytes =
@@ -262,8 +331,9 @@ impl SignIn {
             logins: Mutex::new(read(&saved)?.unwrap_or_default()),
             saved,
             flows: Mutex::default(),
+            claims: Mutex::default(),
             starts: Semaphore::new(4),
-            exchanges: Semaphore::new(4),
+            exchanges: Semaphore::new(EXCHANGES),
         }))
     }
 
@@ -276,19 +346,23 @@ impl SignIn {
     }
 
     fn grants(&self) -> Result<Grants, String> {
-        let grants: Grants =
-            read(&self.grants)?.ok_or("Browser access has not been configured.")?;
-        if grants.issuer != self.issuer {
+        Self::read_grants(&self.grants, &self.issuer)
+    }
+
+    fn read_grants(path: &std::path::Path, issuer: &str) -> Result<Grants, String> {
+        let grants: Grants = read(path)?.ok_or("Browser access has not been configured.")?;
+        if grants.issuer != issuer {
             return Err("The browser access policy belongs to a different issuer.".to_owned());
         }
         Ok(grants)
     }
 
     fn admission(&self, ticket: &str) -> Option<(Login, Role)> {
+        let held = lock(&self.logins);
+        let login = held.get(ticket)?.clone();
         if !self.still_linked() {
             return None;
         }
-        let login = lock(&self.logins).get(ticket)?.clone();
         if login.binding != self.binding || login.expires <= now() {
             return None;
         }
@@ -313,9 +387,12 @@ impl SignIn {
         let Ok(grants) = self.grants() else {
             return Vec::new();
         };
+        let held = lock(&self.logins);
+        if !self.still_linked() {
+            return Vec::new();
+        }
         let at = now();
-        lock(&self.logins)
-            .values()
+        held.values()
             .filter(|login| {
                 login.binding == self.binding && login.expires > at && grants.role(login).is_some()
             })
@@ -324,11 +401,12 @@ impl SignIn {
     }
 
     pub fn admits_push(&self, client: &str) -> bool {
+        let held = lock(&self.logins);
         if !self.still_linked() {
             return false;
         }
         let at = now();
-        let login = lock(&self.logins)
+        let login = held
             .values()
             .find(|login| {
                 login.binding == self.binding
@@ -373,7 +451,13 @@ impl SignIn {
             (&Method::GET, "/link/sign-in/start") => {
                 let back = query(&uri, "return")
                     .map_or_else(|| "/app/".to_owned(), |hash| destination(&hash));
-                self.start(back, None, Self::ticket(&headers)).await
+                self.start(
+                    back,
+                    None,
+                    Self::ticket(&headers),
+                    cookie(&headers, PENDING_COOKIE),
+                )
+                .await
             }
             (&Method::GET, "/link/sign-in/admin/start") => {
                 let ticket = Self::ticket(&headers).ok_or_else(required)?;
@@ -386,6 +470,7 @@ impl SignIn {
                     format!("{ADMIN}?challenge={wanted}"),
                     Some(ticket.clone()),
                     Some(ticket),
+                    cookie(&headers, PENDING_COOKIE),
                 )
                 .await
             }
@@ -418,35 +503,54 @@ impl SignIn {
         destination: String,
         step_up: Option<String>,
         previous: Option<String>,
+        pending_cookie: Option<String>,
     ) -> ResponseResult {
         self.grants().map_err(|_| unavailable())?;
         let _permit = self.starts.try_acquire().map_err(|_| unavailable())?;
-        let (url, state, pending) = self
-            .provider
-            .start(step_up.as_ref().map(|_| FRESH_FOR))
-            .await
-            .map_err(|_| unavailable())?;
+        let freshness = step_up.as_ref().map(|_| FRESH_FOR);
         let browser = mint("oidc").map_err(|_| unavailable())?;
-        let mut flows = lock(&self.flows);
-        let started = now();
-        flows.retain(|_, flow| flow.expires > started);
-        if flows.len() >= PENDING_MOST
-            && let Some((oldest, _)) = flows.iter().min_by_key(|(_, flow)| flow.expires)
+        let key = digest(&browser);
         {
-            let expired = oldest.clone();
-            flows.remove(&expired);
+            let mut flows = lock(&self.flows);
+            let started = now();
+            // Replace pending authority for this browser, including an exchange
+            // which already left for the provider and has not returned yet.
+            let prior = pending_cookie.as_deref().map(digest);
+            flows.retain(|key, flow| {
+                flow.expires > started
+                    && Some(key) != prior.as_ref()
+                    && (previous.is_none() || flow.previous != previous)
+            });
+            if flows.len() >= PENDING_MOST
+                && let Some((oldest, _)) = flows.iter().min_by_key(|(_, flow)| flow.expires)
+            {
+                let expired = oldest.clone();
+                flows.remove(&expired);
+            }
+            flows.insert(
+                key.clone(),
+                Flow {
+                    state: String::new(),
+                    expires: started + FLOW_FOR,
+                    destination,
+                    pending: None,
+                    previous,
+                    step_up,
+                },
+            );
         }
-        flows.insert(
-            digest(&browser),
-            Flow {
-                state: digest(state.secret()),
-                expires: started + FLOW_FOR,
-                destination,
-                pending: Some(pending),
-                previous,
-                step_up,
-            },
-        );
+        let result = self.provider.start(freshness).await;
+        let mut flows = lock(&self.flows);
+        let Ok((url, state, pending)) = result else {
+            flows.remove(&key);
+            return Err(unavailable());
+        };
+        let flow = flows
+            .get_mut(&key)
+            .filter(|flow| flow.expires > now())
+            .ok_or_else(required)?;
+        flow.pending = Some(pending);
+        flow.state = digest(state.secret());
         Ok(redirect(url.as_str(), PENDING_COOKIE, &browser, FLOW_FOR))
     }
 
@@ -468,104 +572,139 @@ impl SignIn {
         if issuer.is_some_and(|issuer| issuer != self.issuer) {
             return Ok(failed());
         }
-        let _permit = self.exchanges.try_acquire().map_err(|_| unavailable())?;
+
         // Claim the exchange once. Keep its browser binding revocable even
         // while the provider is responding, then commit under the same guard
         // as logout. Neither lock is held over a network call.
         let key = digest(&browser);
-        let pending = {
+        let (pending, permit) = {
             let mut flows = lock(&self.flows);
-            flows
+            let _held = lock(&self.logins);
+            let Some(flow) = flows
                 .get_mut(&key)
                 .filter(|flow| flow.expires > now() && flow.state == digest(&state))
-                .and_then(|flow| flow.pending.take())
-        };
-        let Some(pending) = pending else {
-            return Ok(failed());
+                .filter(|flow| flow.pending.is_some())
+            else {
+                return Ok(failed());
+            };
+            let permit = self.exchanges.try_acquire().map_err(|_| unavailable())?;
+            let pending = flow.pending.take().ok_or_else(unavailable)?;
+            {
+                // A provider may now withdraw a claim. Retire the on-disk
+                // snapshot first, so a failed write or process exit can
+                // never load a superseded grant on the next start.
+                let _lock = super::lock_link(self.saved.parent().ok_or_else(unavailable)?)
+                    .map_err(|_| unavailable())?;
+                if !self.still_linked() {
+                    return Err(unavailable());
+                }
+                super::remove(&self.saved).map_err(|_| unavailable())?;
+            }
+            (pending, permit)
         };
         let result = self.provider.finish(pending, code).await;
         let mut flows = lock(&self.flows);
         let at = now();
-        let Some(flow) = flows.remove(&key).filter(|flow| flow.expires > at) else {
-            return Ok(failed());
-        };
+        let flow = flows
+            .remove(&key)
+            .filter(|flow| flow.expires > at && flow.previous == previous);
         let Ok(identity) = result else {
+            self.change_logins(|_| {
+                drop(permit);
+                Ok(())
+            })?;
             return Ok(failed());
         };
-        if flow.previous != previous {
-            return Ok(failed());
-        }
-        let step_up = flow.step_up.is_some();
-        let client = match flow.step_up {
-            Some(ticket) => {
-                if previous.as_ref() != Some(&ticket)
-                    || identity
+        let step_up = flow.as_ref().and_then(|flow| flow.step_up.as_ref());
+        let mut valid = flow.is_some();
+        let client = step_up.and_then(|ticket| {
+            let prior = self.admission(ticket).filter(|(prior, role)| {
+                previous.as_ref() == Some(ticket)
+                    && prior.subject == identity.subject
+                    && *role == Role::Superadmin
+                    && identity
                         .authenticated
-                        .is_none_or(|time| time < at - FRESH_FOR)
-                {
-                    return Ok(failed());
-                }
-                match self.admission(&ticket) {
-                    Some((prior, Role::Superadmin)) if prior.subject == identity.subject => {
-                        prior.client
-                    }
-                    _ => return Ok(failed()),
-                }
-            }
-            None => None,
-        };
-        let staff_claim = self
+                        .is_some_and(|time| time >= at - FRESH_FOR)
+            });
+            valid &= prior.is_some();
+            prior.and_then(|(login, _)| login.client)
+        });
+        let staff = self
             .staff_claim
             .as_ref()
             .is_some_and(|claim| claim.matches(&identity));
-        let admin_claim = self
+        let admin = self
             .admin_claim
             .as_ref()
             .is_none_or(|claim| claim.matches(&identity));
+        let mut claims = lock(&self.claims);
+        claims.retain(|_, known| known.until >= at);
+        let latest = claims.entry(identity.subject.clone()).or_insert(Claims {
+            issued: identity.issued,
+            until: at + FLOW_FOR,
+            staff,
+            admin,
+        });
+        valid &= latest.observe(identity.issued, at, staff, admin);
         let login = Login {
             binding: self.binding.clone(),
             subject: identity.subject,
             flow: Some(key),
             expires: (at + SESSION_FOR).min(identity.expires),
             authenticated: identity.authenticated,
-            staff_claim,
-            admin_claim,
+            staff_claim: latest.staff,
+            admin_claim: latest.admin,
             client,
         };
-        let grants = self.grants().map_err(|_| unavailable())?;
-        let role = grants.role(&login);
-        let denied =
-            login.expires <= at || role.is_none() || (step_up && role != Some(Role::Superadmin));
-        let ticket = mint("browser").map_err(|_| unavailable())?;
+        let grants = self.grants().ok();
+        let role = grants.as_ref().and_then(|policy| policy.role(&login));
+        let denied = login.expires <= at
+            || role.is_none()
+            || (step_up.is_some() && role != Some(Role::Superadmin));
+        let ticket = mint("browser").ok();
         let lifetime = login.expires - at;
         let issued = self.change_logins(|logins| {
-            // A verified identity can withdraw a claim on every older login.
-            // It must never grant another browser additional authority.
+            drop(permit);
+            // A withdrawal is authoritative even if local policy is unreadable,
+            // the browser signed out or the requested step-up cannot complete.
             logins.retain(|_, old| {
                 if old.binding != login.binding || old.subject != login.subject {
                     return true;
                 }
                 old.staff_claim &= login.staff_claim;
                 old.admin_claim &= login.admin_claim;
-                grants.role(old).is_some()
+                grants
+                    .as_ref()
+                    .is_some_and(|policy| policy.role(old).is_some())
             });
-            if let Some(previous) = previous
-                && (!denied || step_up)
-            {
-                logins.remove(&previous);
+            if !valid {
+                return Ok(false);
             }
+            if let Some(old) = previous.as_ref()
+                && (!denied || step_up.is_some())
+            {
+                logins.remove(old);
+                flows.retain(|_, pending| pending.previous != previous);
+            }
+            let Some(ticket) = &ticket else {
+                return Ok(false);
+            };
             if denied || logins.len() >= LOGIN_MOST {
                 return Ok(false);
             }
-            logins.insert(digest(&ticket), login);
+            logins.insert(digest(ticket), login);
             Ok(true)
         })?;
+        if grants.is_none() {
+            return Err(unavailable());
+        }
+        let Some(flow) = flow.filter(|_| valid) else {
+            return Ok(failed());
+        };
         if denied {
             return Ok(redirect("/app/?signin=denied", PENDING_COOKIE, "", 0));
         }
-        if !issued {
-            return Err(unavailable());
-        }
+        let ticket = ticket.filter(|_| issued).ok_or_else(unavailable)?;
         let mut response = redirect(&flow.destination, LOGIN_COOKIE, &ticket, lifetime);
         response.headers_mut().append(
             http::header::SET_COOKIE,
@@ -721,9 +860,13 @@ impl SignIn {
         current.retain(|_, login| login.binding == self.binding && login.expires > at);
         let result = change(&mut current)?;
         if !self.still_linked() {
+            held.clear();
             return Err(unavailable());
         }
-        if write(&self.saved, &current).is_err() {
+        // The last outstanding provider exchange publishes the reconciled
+        // snapshot. During an exchange every other change remains live only.
+        if self.exchanges.available_permits() == EXCHANGES && write(&self.saved, &current).is_err()
+        {
             // A failed revocation must not leave its predecessor usable.
             // Invalidate all live tickets until a fresh sign-in is persisted.
             held.clear();
@@ -890,8 +1033,9 @@ mod tests {
             saved: dir.join("browser-sessions.json"),
             flows: Mutex::default(),
             logins: Mutex::default(),
+            claims: Mutex::default(),
             starts: Semaphore::new(1),
-            exchanges: Semaphore::new(1),
+            exchanges: Semaphore::new(EXCHANGES),
         })
     }
 
@@ -977,6 +1121,21 @@ mod tests {
         );
         assert_eq!(admin("admin")?, StatusCode::UNAUTHORIZED);
         Ok(())
+    }
+
+    #[test]
+    fn older_or_conflicting_evidence_cannot_restore_a_claim() {
+        let mut claims = Claims {
+            issued: 11,
+            until: 50,
+            staff: true,
+            admin: false,
+        };
+        assert!(!claims.observe(10, 12, true, true));
+        assert!(claims.observe(11, 12, true, true));
+        assert!(!claims.admin);
+        assert!(claims.observe(12, 12, true, true));
+        assert!(claims.admin);
     }
 
     #[test]
@@ -1135,6 +1294,7 @@ mod tests {
                     back.to_owned(),
                     upgrade.then(|| prior.clone()),
                     upgrade.then(|| prior.clone()),
+                    None,
                 )
                 .await
                 .map_err(|_| "start refused")?;
@@ -1191,7 +1351,10 @@ mod tests {
                     assert!(!saved.contains_key(&prior));
                     assert!(!lock(&sign_in.logins).contains_key(&prior));
                 } else {
-                    assert!(!sign_in.saved.exists(), "{case}");
+                    let saved: BTreeMap<String, Login> =
+                        read(&sign_in.saved)?.ok_or("missing reconciled state")?;
+                    assert_eq!(saved.len(), 1, "{case}");
+                    assert!(saved.contains_key(&prior), "{case}");
                 }
             }
         }
@@ -1225,7 +1388,10 @@ mod tests {
             });
             Ok(http::Response::new(body.to_string().into_bytes()))
         });
-        let Ok(start) = sign_in.start("/app/#talk".to_owned(), None, None).await else {
+        let Ok(start) = sign_in
+            .start("/app/#talk".to_owned(), None, None, None)
+            .await
+        else {
             return Err("the fixture should start sign-in".into());
         };
         let url = Url::parse(start.headers()[http::header::LOCATION].to_str()?)?;
@@ -1240,10 +1406,16 @@ mod tests {
             .map(|(ticket, _)| ticket)
             .ok_or("missing browser binding")?;
         let second = sign_in
-            .start("/app/".to_owned(), None, None)
+            .start("/app/".to_owned(), None, None, None)
             .await
             .map_err(|_| "second start")?;
         let id = response_cookie(&second, PENDING_COOKIE).ok_or("missing cookie")?;
+        let replacement = sign_in
+            .start("/app/".to_owned(), None, None, Some(id.clone()))
+            .await
+            .map_err(|_| "replacing pending exchange")?;
+        assert!(!lock(&sign_in.flows).contains_key(&digest(&id)));
+        let id = response_cookie(&replacement, PENDING_COOKIE).ok_or("missing replacement")?;
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::COOKIE,
@@ -1259,7 +1431,9 @@ mod tests {
             2
         );
         assert!(!lock(&sign_in.flows).contains_key(&digest(&id)));
-        let busy = sign_in.exchanges.try_acquire()?;
+        let busy = sign_in
+            .exchanges
+            .try_acquire_many(u32::try_from(EXCHANGES)?)?;
         let refused = sign_in
             .callback(
                 Some(state.to_string()),

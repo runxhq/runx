@@ -105,10 +105,10 @@ fn dir(workspace: &WorkspaceEnv) -> PathBuf {
     workspace.paths().home().join("always-on")
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Serving {
     #[serde(default)]
-    browser_sign_in: Option<bool>,
+    link_policy: Option<String>,
     pid: u32,
     port: u16,
     started_at: String,
@@ -612,31 +612,29 @@ fn stop(workspace: &WorkspaceEnv) -> Result<String, String> {
     })
 }
 
-/// Ask the running process about its mode before changing either transport.
-pub(crate) fn prepare_link(workspace: &WorkspaceEnv) -> Result<(), String> {
+/// Prove mode agreement before registration, and check the same service at
+/// commit under the lock shared with service startup.
+pub(crate) fn prepare_link(
+    workspace: &WorkspaceEnv,
+) -> Result<impl FnOnce() -> Result<(), String> + '_, String> {
+    let policy = runx_runtime::link::link_policy(workspace)?;
     let dir = dir(workspace);
     if !running(&dir) {
         start(workspace, None, false)?;
     }
-    if !running(&dir)
-        || read_serving(&dir).and_then(|s| s.browser_sign_in)
-            != Some(runx_runtime::link::browser_sign_in())
-    {
-        return Err(
-            "Check browser sign-in configuration and restart the serving process before linking."
-                .to_owned(),
-        );
-    }
-    Ok(())
-}
-
-/// Come on, if runx is off, so it holds the link; and take a new code now.
-pub(crate) fn start_for_link(workspace: &WorkspaceEnv) -> Result<(), String> {
-    if !running(&dir(workspace)) {
-        start(workspace, None, false)?;
-    }
-    ring(workspace);
-    Ok(())
+    let why = "Check browser sign-in configuration and restart the serving process before linking.";
+    let service = read_serving(&dir)
+        .filter(|s| running(&dir) && s.link_policy.as_ref() == Some(&policy))
+        .ok_or(why)?;
+    Ok(move || {
+        if !running(&dir)
+            || read_serving(&dir).as_ref() != Some(&service)
+            || runx_runtime::link::link_policy(workspace)? != policy
+        {
+            return Err(why.to_owned());
+        }
+        serve_workspace(workspace)
+    })
 }
 
 fn log(line: &str) {
