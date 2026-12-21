@@ -9,7 +9,7 @@ import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 
 import { useApp, useCore, useView } from "../../store/app.js";
-import { uri, type Call, type LoopMessage, type LoopView, type RunView, type ScheduleLane, type Wake } from "../../runx/views.js";
+import { uri, type Call, type LoopMessage, type LoopView, type RunView, type ScheduleLane, type WaitingRun, type Wake } from "../../runx/views.js";
 import { Icon } from "../../ui/icons.js";
 import { qid } from "../../ui/marks.js";
 import { BEHIND, OUTCOME, SETUP_FIRST, WAITS } from "../../ui/labels.js";
@@ -109,6 +109,13 @@ function Doing({ workspace, run, wake }: { readonly workspace: string; readonly 
   return <>{call ? <><code>{targetOf(call)}</code>{call.subject ? <span>{` ${call.subject}`}</span> : null}</> : <b class="shim">Thinking</b>}<i>{" "}<Elapsed since={since} /></i></>;
 }
 
+// Today contains only the requests the host has handed to the person.
+// A managed turn is still ordinary work. Never obscure a separate human ask.
+export function heldTurn(waiting: readonly WaitingRun[] | undefined, workspace: string, run: string): boolean {
+  const requests = waiting?.find(w => w.workspace === workspace && w.run === run)?.requests;
+  return !!requests?.length && requests.every(q => q.waited.request.kind === "turn");
+}
+
 /** Where a turn's run stands, on the line that opens to its progress. While runx works it, the line says what it's
     doing now and counts how long, and its progress is open, each step landing as it ends. A run that waits says what
     on: the person, whose answer is asked under it, or something of runx's. One that ended says how long it worked,
@@ -116,12 +123,12 @@ function Doing({ workspace, run, wake }: { readonly workspace: string; readonly 
     only replied, whatever its reply says it did. Its progress folds away once the run stops working, unless the
     person opened or shut it. */
 function Work({ workspace, loop, run, wake, said, answering, reply, replied }: { readonly workspace: string; readonly loop: string; readonly run: string; readonly wake: Wake | undefined; readonly said: number; readonly answering: boolean; readonly reply?: string; readonly replied?: string }) {
-  const { now } = useApp(), { loopAt } = useCore(), [chosen, setChosen] = useState<boolean | null>(null);
+  const { now } = useApp(), { loopAt, today } = useCore(), [chosen, setChosen] = useState<boolean | null>(null);
   // A run that still answers is at work unless its wake says it waits on something.
   const waits = answering ? wake?.open ?? "nothing" : undefined, working = waits === "nothing", open = chosen ?? working;
   const head = () => {
     if (working) return <><Spin /><Doing workspace={workspace} run={run} wake={wake} /></>;
-    if (waits === "person") return <><i class="dot you" /><b>{OUTCOME.waiting}</b>{wake?.waiting_since ? <i>{` since ${when(instant(wake.waiting_since), now.value)}`}</i> : null}</>;
+    if (waits === "person") return <><i class="dot you" /><b>{heldTurn(today?.waiting, workspace, run) ? "Waiting for a model driver" : OUTCOME.waiting}</b>{wake?.waiting_since ? <i>{` since ${when(instant(wake.waiting_since), now.value)}`}</i> : null}</>;
     if (waits) {
       // The time it waits for is its loop's to say: its wake says only that it waits for one.
       const live = loopAt(workspace, loop)?.live, until = waits === "time" && live?.run === run ? live.until : undefined;
@@ -229,7 +236,10 @@ function Queued({ workspace, at }: { readonly workspace: string; readonly at: nu
   const retried = (loop?.state === "failing" || loop?.state === "couldnt_run") && loop.last ? instant(loop.last.at) : undefined;
   const stuck = loop?.why && loop.state !== "running" && loop.state !== "new" && !(retried !== undefined && at > retried) ? loop.why : undefined;
   // A turn still open holds the next message until it ends, so what that turn waits on is why this one waits.
-  const behind = loop?.live ? BEHIND[loop.live.waits_on] : undefined;
+  const live = loop?.live;
+  const behind = live?.waits_on === "person" && heldTurn(today?.waiting, workspace, live.run)
+    ? "until a model driver continues the previous reply or you stop that run."
+    : live ? BEHIND[live.waits_on] : undefined;
   const why = (setup ?? stuck ?? behind ?? overdue?.why)?.replace(/\.$/, "");
   // What a turn before it waits on reads on from the word itself: "Queued until the current reply finishes."
   const detail = why ? (behind && !setup && !stuck ? ` ${why}.` : ` · ${why}.`) : "";
