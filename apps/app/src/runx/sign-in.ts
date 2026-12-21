@@ -10,7 +10,7 @@ export type SignIn = {
 
 export async function signInMode(): Promise<SignIn | null> {
   const response = await fetch(SIGN_IN, { cache: "no-store", signal: AbortSignal.timeout(8000) });
-  if (response.status === 404) return null;
+  if (response.status === 404 || response.status === 405) return null;
   // Vite's local router serves its HTML shell to an unknown path.
   if (import.meta.env.DEV && response.ok && !response.headers.get("content-type")?.includes("application/json")) return null;
   if (!response.ok) throw new Error("Runx couldn't check how this home signs in.");

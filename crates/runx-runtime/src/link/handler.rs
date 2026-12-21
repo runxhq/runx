@@ -264,7 +264,10 @@ impl Handler {
             }
             (Method::POST, "/link/clients") => self.link_client(&body),
             (Method::POST, "/link/mcp") => match header(&parts.headers, "mcp-session-id") {
-                Some(session) => self.message(&parts.headers, &session, &body).await,
+                Some(session) => {
+                    self.message(&parts.headers, &session, &body, ticket.as_deref())
+                        .await
+                }
                 None => {
                     self.open_session(&parts.headers, &body, ticket.as_deref())
                         .await
@@ -499,8 +502,8 @@ impl Handler {
                 .is_ok_and(|answer| answer.get("error").is_some()),
             Ok(None) | Err(_) => true,
         };
-        let mut response = self.answered(&session, answered);
-        if refused {
+        let mut response = self.answered(&session, answered, ticket);
+        if refused || response.status() == StatusCode::UNAUTHORIZED {
             self.close(&session);
         } else {
             let headers = response.headers_mut();
@@ -518,7 +521,13 @@ impl Handler {
 
     /// `POST /link/mcp` in `session`: one message, sealed by its client under
     /// a number it never used before.
-    async fn message(&self, headers: &HeaderMap, session: &str, body: &[u8]) -> Response<Body> {
+    async fn message(
+        &self,
+        headers: &HeaderMap,
+        session: &str,
+        body: &[u8],
+        ticket: Option<&str>,
+    ) -> Response<Body> {
         let plain = {
             let mut open = self.open();
             match opened(&mut open, headers, session, &Method::POST, body) {
@@ -532,10 +541,10 @@ impl Handler {
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         if method.starts_with("runx/notify/") {
             let answer = self.notified(session, method, &message).await;
-            return self.answered(session, Ok(Some(answer.to_string())));
+            return self.answered(session, Ok(Some(answer.to_string())), ticket);
         }
         let answered = self.ask(session, &message, text).await;
-        self.answered(session, answered)
+        self.answered(session, answered, ticket)
     }
 
     /// Hand `message`, as `text`, to `session`'s server: its answer, if it
@@ -612,7 +621,18 @@ impl Handler {
         &self,
         session: &str,
         answered: Result<Option<String>, Response<Body>>,
+        ticket: Option<&str>,
     ) -> Response<Body> {
+        // A grant may have been withdrawn while a tool or notification was
+        // running. Never deliver that reply or try the command a second time.
+        if let Some(ticket) = ticket {
+            let client = self.open().get(session).map(|held| held.client.id.clone());
+            if !matches!((&self.sign_in, client), (Ok(Some(sign_in)), Some(client)) if sign_in.admits_client(ticket, &client))
+            {
+                self.close(session);
+                return sign_in::required();
+            }
+        }
         let text = match answered {
             Ok(Some(text)) => text,
             Ok(None) => return with_session(empty_response(StatusCode::ACCEPTED), session),

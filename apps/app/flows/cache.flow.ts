@@ -34,10 +34,13 @@ test("a linked tab starts while the previous build holds its view cache open", a
   });
 
   const linked = await context.newPage();
-  let status = 405;
+  let status = 404;
   let releaseProbe: () => void = () => {};
+  let sawProbe = () => {};
+  const requested = new Promise<void>((resolve) => { sawProbe = resolve; });
   const waiting = new Promise<void>((resolve) => { releaseProbe = resolve; });
   await linked.route("**/link/sign-in", async (route) => {
+    sawProbe();
     await waiting;
     await route.fulfill({ status, contentType: "text/html", body: "<p>Legacy relay</p>" });
   });
@@ -45,17 +48,24 @@ test("a linked tab starts while the previous build holds its view cache open", a
     status: 503,
     json: { code: "link_runx_offline", error: "runx is offline" },
   }));
-  try {
-    await linked.goto("./#talk");
-    await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
-  } finally {
-    releaseProbe();
-  }
-  await expect(linked.getByRole("heading", { name: "Link runx" })).toHaveCount(0);
+  await linked.goto("./#talk", { waitUntil: "commit" });
+  await requested;
+  const talk = linked.getByRole("region", { name: "Talk to runx" });
+  await expect(talk).toHaveCount(0);
+  releaseProbe();
+  await expect(talk).toBeVisible();
   await page.close();
+  status = 405;
   await linked.reload();
-  await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
-  status = 200;
+  await expect(talk).toBeVisible();
+  status = 503;
   await linked.reload();
-  await expect(linked.getByRole("region", { name: "Talk to runx" })).toBeVisible();
+  await expect(linked.getByRole("alert")).toBeVisible();
+  await expect(talk).toHaveCount(0);
+  await linked.route("**/link/sign-in", (route) => route.fulfill({
+    json: { label: "Example", home: "test-home", role: null, client: null },
+  }));
+  await linked.reload();
+  await expect(linked.getByRole("link", { name: "Continue with Example" })).toBeVisible();
+  await expect(talk).toHaveCount(0);
 });

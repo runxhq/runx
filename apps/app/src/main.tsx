@@ -115,7 +115,7 @@ if (fixture != null) {
   let mode: SignIn | null = null;
   const linked = await readLink();
   const paired = linked && !linked.signedIn && !params.has("link") ? linked : undefined;
-  if (paired) await drawRunx(paired);
+  // Never paint a previous pairing’s cached workspace before checking the home’s policy.
   try {
     mode = await signInMode();
     if (mode) {
@@ -124,8 +124,9 @@ if (fixture != null) {
       else if (failed) drawSignIn(mode, "Runx couldn't verify that sign-in. Try again.");
       else if (mode.role && !params.has("link")) await drawRunx(await enrollBrowser(mode, linked), mode);
       else drawSignIn(mode);
-    } else if (!paired) drawLink(linked);
+    } else if (paired) await drawRunx(paired);
+    else drawLink(linked?.signedIn ? undefined : linked);
   } catch (error) {
-    if (!paired || mode) drawSignIn(mode ?? undefined, error instanceof Error ? error.message : "Runx couldn't open this home.");
+    drawSignIn(mode ?? undefined, error instanceof Error ? error.message : "Runx couldn't open this home.");
   }
 }
