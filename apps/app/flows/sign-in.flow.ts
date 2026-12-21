@@ -83,11 +83,12 @@ test("a signed-in browser enrolls once across two tabs and reopens Talk", async 
 
   let logout = 0;
   await page.route("**/link/sign-in/logout", async (route) => {
-    const { proof, challenge: signed } = route.request().postDataJSON();
+    const { home, client: retiring, proof, challenge: signed } = route.request().postDataJSON();
+    expect([home, retiring]).toEqual(["test-home", "test-client"]);
     const valid = await page.evaluate(async ({ key, proof, challenge }) => {
       const bytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
       const publicKey = await crypto.subtle.importKey("spki", bytes(key), { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
-      return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, bytes(proof), new TextEncoder().encode(`runx.browser.logout\n${challenge}`));
+      return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, bytes(proof), new TextEncoder().encode(`runx.browser.logout\ntest-home\ntest-client\n${challenge}`));
     }, { key: enrollments[0], proof, challenge: signed });
     expect(valid).toBe(true);
     if (signed !== challenge) return route.fulfill({ status: 409, json: { code: "link_logout_renewed", challenge } });

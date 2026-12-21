@@ -70,12 +70,12 @@ export async function signOut(link: Link, mode: SignIn) {
     // Prove this key first. Only the current enrollment can issue a renewed
     // challenge, and no challenge here grants access to the home.
     const request = async (challenge: string) => {
-      const words = new TextEncoder().encode(`runx.browser.logout\n${challenge}`);
+      const words = new TextEncoder().encode(`runx.browser.logout\n${link.home}\n${link.client}\n${challenge}`);
       const proof = base64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, link.keys.privateKey, words));
       return fetch(`${SIGN_IN}/logout`, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client: link.client, challenge, proof }),
+        body: JSON.stringify({ home: link.home, client: link.client, challenge, proof }),
       });
     };
     let challenge = mode.challenge;

@@ -197,6 +197,10 @@ struct Login {
 }
 
 impl Login {
+    fn current(&self, binding: &str, at: i64) -> bool {
+        self.binding == binding && self.expires > at
+    }
+
     fn withdraw(&mut self, issued: i64, staff: bool, admin: bool) {
         if self.issued <= issued {
             self.staff_claim &= staff;
@@ -261,6 +265,7 @@ struct Flow {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Logout {
+    home: String,
     client: String,
     challenge: String,
     proof: String,
@@ -522,9 +527,7 @@ impl SignIn {
         }
         let at = now();
         held.values()
-            .filter(|login| {
-                login.binding == self.binding && login.expires > at && grants.role(login).is_some()
-            })
+            .filter(|login| login.current(&self.binding, at) && grants.role(login).is_some())
             .filter_map(|login| login.client.clone())
             .collect()
     }
@@ -538,8 +541,7 @@ impl SignIn {
         let login = held
             .values()
             .find(|login| {
-                login.binding == self.binding
-                    && login.expires > at
+                login.current(&self.binding, at)
                     && login.client.as_ref().is_some_and(|kept| kept.id == client)
             })
             .cloned();
@@ -691,7 +693,9 @@ impl SignIn {
             let started = now();
             let owner = lock(&self.logins)
                 .iter()
-                .find(|(_, login)| login.flow.as_ref() == Some(&key) && login.expires > started)
+                .find(|(_, login)| {
+                    login.flow.as_ref() == Some(&key) && login.current(&self.binding, started)
+                })
                 .map(|(id, _)| id.clone());
             // Replace pending authority for this browser, including an exchange
             // which already left for the provider and has not returned yet.
@@ -1047,7 +1051,10 @@ impl SignIn {
                             .map(|client| (id, client))
                     });
                     if let Some((id, client)) = owner {
-                        let words = format!("runx.browser.logout\n{}", logout.challenge);
+                        let words = format!(
+                            "runx.browser.logout\n{}\n{}\n{}",
+                            logout.home, logout.client, logout.challenge
+                        );
                         if logout.challenge.len() > 100
                             || !seal::signed_by(&client.key, words.as_bytes(), &logout.proof)
                             || ticket.as_ref().is_some_and(|current| {
@@ -1107,6 +1114,11 @@ impl SignIn {
     }
 
     fn logout(&self, headers: &HeaderMap, logout: Option<&Logout>) -> ResponseResult {
+        // Only the home that issued the enrollment can confirm retirement,
+        // even on an idempotent retry after the login is already gone.
+        if logout.is_some_and(|request| request.home != self.bound.home) {
+            return Err(required());
+        }
         if !self.retire_browser(headers, logout)? {
             return Err(required());
         }
@@ -1197,7 +1209,7 @@ impl SignIn {
         };
         let mut current = held.clone();
         let at = now();
-        current.retain(|_, login| login.binding == self.binding && login.expires > at);
+        current.retain(|_, login| login.current(&self.binding, at));
         let result = change(&mut current)?;
         if !self.still_linked_locked().unwrap_or(false) {
             held.clear();
@@ -1439,6 +1451,7 @@ mod tests {
         let ticket = digest("browser_two");
         let client = access.current_client(&ticket)?.ok_or("client")?.id;
         let mut logout = Logout {
+            home: access.bound.home.clone(),
             client,
             challenge: digest("before-renewal"),
             proof: "invalid".to_owned(),
@@ -1447,7 +1460,13 @@ mod tests {
         assert!(access.admits_push(&logout.client));
         std::fs::remove_file(&access.grants)?;
         logout.proof = seal::encode(
-            &key.sign(format!("runx.browser.logout\n{}", logout.challenge).as_bytes())?,
+            &key.sign(
+                format!(
+                    "runx.browser.logout\n{}\n{}\n{}",
+                    logout.home, logout.client, logout.challenge
+                )
+                .as_bytes(),
+            )?,
         );
         let renewed = access
             .logout(&HeaderMap::new(), Some(&logout))
@@ -1457,10 +1476,26 @@ mod tests {
         assert!(lock(&access.logins).contains_key(&ticket));
         logout.challenge = digest(&ticket);
         logout.proof = seal::encode(
-            &key.sign(format!("runx.browser.logout\n{}", logout.challenge).as_bytes())?,
+            &key.sign(
+                format!(
+                    "runx.browser.logout\n{}\n{}\n{}",
+                    logout.home, logout.client, logout.challenge
+                )
+                .as_bytes(),
+            )?,
         );
         assert!(access.logout(&HeaderMap::new(), Some(&logout)).is_ok());
         assert!(!access.admits_push(&logout.client));
+        assert!(access.logout(&HeaderMap::new(), Some(&logout)).is_ok());
+        logout.home = "another-home".into();
+        assert_eq!(
+            access
+                .logout(&HeaderMap::new(), Some(&logout))
+                .err()
+                .ok_or("wrong home")?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         assert!(
             read::<BTreeMap<String, Login>>(&access.saved)?.is_some_and(|saved| saved.is_empty())
         );
@@ -1635,6 +1670,14 @@ mod tests {
                     .contains_key(&ticket)
             );
         }
+        let original = access.binding.clone();
+        access.binding = "reconfigured".to_owned();
+        access
+            .start("/app/".to_owned(), None, None, Some(browser.clone()))
+            .await
+            .map_err(|_| "start after policy change")?;
+        assert_eq!(lock(&access.flows)[&digest(&browser)].owner, None);
+        access.binding = original;
         headers.insert(
             http::header::COOKIE,
             format!("{LOGIN_COOKIE}=old; {PENDING_COOKIE}={browser}").parse()?,
