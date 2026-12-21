@@ -6,6 +6,7 @@
 import "./app.css";
 import "@preact/signals";
 import { render } from "preact";
+import { useLayoutEffect, useState } from "preact/hooks";
 
 import { createNotify, runxTeller, type Teller } from "./notify/teller.js";
 import { createPush } from "./notify/push.js";
@@ -169,13 +170,23 @@ function drawLink(previous?: Link) {
     cancel={previous ? () => resume(previous) : undefined} />, root);
 }
 
+function SignInLink({ label }: { label: string }) {
+  const [href, setHref] = useState(() => signInUrl());
+  useLayoutEffect(() => {
+    const moved = () => setHref(signInUrl());
+    addEventListener("hashchange", moved);
+    return () => removeEventListener("hashchange", moved);
+  }, []);
+  return <a class="btn go" href={href}>Continue with {label}</a>;
+}
+
 function drawSignIn(mode?: SignIn, error?: string) {
   render(<div class="pal link"><div class="pbox"><div class="lk">
     <h1>Sign in to runx</h1>
     {error && <p class="said" role="alert">{error}</p>}
     <div class="link-actions">
       {mode
-        ? <a class="btn go" href={signInUrl()}>Continue with {mode.label}</a>
+        ? <SignInLink label={mode.label} />
         : <button class="btn go" type="button" onClick={() => location.reload()}>Try again</button>}
     </div>
   </div></div></div>, root);
