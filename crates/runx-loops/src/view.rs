@@ -348,7 +348,7 @@ fn summary(
         open,
         waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
         can: can(state, startable, loops.conversation() == Some(name)),
-        goal: runs.and_then(|file| goal(state, file)),
+        goal: runs.and_then(|file| goal(state, file, now)),
         ends: runs.map(ends).transpose()?.flatten(),
     })
 }
@@ -369,7 +369,7 @@ fn ends(file: &LoopFile) -> Result<Option<LoopEnds>, LoopError> {
 /// The loop's goal, when its file has one: its words, and how its last
 /// check came out, since when. A check of a goal edited since says nothing
 /// of this one, which is then unchecked.
-fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
+fn goal(state: &LoopState, file: &LoopFile, now: DateTime<Utc>) -> Option<LoopGoal> {
     let goal = file.goal.as_ref()?;
     let current = state.goal.of.as_deref() == Some(goal.digest().as_str());
     let last = state.goal.last.as_ref().filter(|_| current);
@@ -422,9 +422,13 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
                 from: missed.from.clone(),
                 until: missed.until.clone(),
             }),
-        next_check: (state.status == Status::Running)
+        next_check: (state.status == Status::Running && state.active_token().is_some())
             .then(|| Loops::check_due(state, file))
             .flatten()
+            .filter(|due| {
+                file.end()
+                    .is_ok_and(|end| end.is_none_or(|end| (*due).max(now) < end))
+            })
             .map(stamp),
     })
 }

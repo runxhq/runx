@@ -140,7 +140,8 @@ pub use tools::native::{NativeCapabilitySnapshot, native_capability_snapshot};
 pub mod adapters;
 pub use identity::stream_owner;
 pub use input_contract::{
-    check_method_inputs, check_method_launch, method_is_read_only, setup_method_inputs,
+    check_method_inputs, check_method_launch, materialize_method_inputs, method_is_read_only,
+    setup_method_inputs,
 };
 pub use kernel::host_streams::{
     HostAppend, HostEvents, HostName, HostRecord, HostStreamError, HostStreams,

@@ -40,8 +40,11 @@ pub use shipped_loop::{OWN_PACKAGE, ShippedLoop, method_commands, shipped_loop};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Signature {
-    Discover,
-    Retained(Option<Arc<str>>),
+    Source(Option<Arc<str>>),
+    Retained {
+        document: Option<Arc<str>>,
+        covered: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -66,13 +69,21 @@ pub struct LoadedSkillPackage {
 }
 
 impl LoadedSkillPackage {
-    pub(crate) fn signature_document(&self) -> Result<Option<Arc<str>>, RuntimeError> {
+    pub(crate) fn signature_document(&self) -> Option<&str> {
         match &self.signature {
-            Signature::Retained(document) => Ok(document.clone()),
-            Signature::Discover => crate::registry::signature::read_signature(&self.package_root)
-                .map(|doc| doc.map(Arc::from))
-                .map_err(|reason| RuntimeError::failed("reading the package signature", reason)),
+            Signature::Retained { document, .. } | Signature::Source(document) => {
+                document.as_deref()
+            }
         }
+    }
+
+    /// Only the original admission determines what its recorded closure
+    /// digest covered. The package signature is verified in either case.
+    pub(crate) fn signature_in_digest(&self) -> Option<&str> {
+        if matches!(self.signature, Signature::Retained { covered: false, .. }) {
+            return None;
+        }
+        self.signature_document()
     }
 
     /// A local manual is below its declaring workflow. Revalidate the
@@ -111,7 +122,10 @@ impl LoadedSkillPackage {
             profile_path,
             package: Arc::new(package),
             resolved_packet_schemas: Arc::default(),
-            signature: Signature::Discover,
+            signature: Signature::Retained {
+                document: None,
+                covered: true,
+            },
         })
     }
 
@@ -383,13 +397,17 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         .filter(|path| package.manifest_at(path).is_some());
     let resolved_packet_schemas =
         crate::packet_schemas::hydrate_packet_contracts(&mut package, &package_root, None)?;
+    // The signature belongs to this exact load. Both the closure key and
+    // the retained identity must observe the same envelope (or absence).
+    let signature = crate::registry::signature::read_signature(&package_root)
+        .map_err(|reason| RuntimeError::failed("reading the package signature", reason))?;
     let loaded = LoadedSkillPackage {
         directory,
         package_root,
         profile_path,
         package: Arc::new(package),
         resolved_packet_schemas: Arc::new(resolved_packet_schemas),
-        signature: Signature::Discover,
+        signature: Signature::Source(signature.map(Arc::from)),
     };
     // Kept only when nothing moved while it was read: a file written between
     // the stamp and its read would otherwise stand for bytes it isn't.
@@ -454,7 +472,10 @@ pub(crate) fn own_loaded(
         profile_path,
         package: Arc::new(package),
         resolved_packet_schemas: Arc::new(resolved_packet_schemas),
-        signature: Signature::Discover,
+        signature: Signature::Retained {
+            document: None,
+            covered: true,
+        },
     })
 }
 

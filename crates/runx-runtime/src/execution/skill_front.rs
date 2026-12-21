@@ -474,11 +474,33 @@ pub(crate) fn bind_skill_run(
         };
         return bind_pinned(request, overrides, effects, &paths, pins);
     }
-    let recorded = match &request.run_id {
-        Some(run_id) => started_under(&paths, run_id)?,
-        None => None,
-    };
-    let pins = match &recorded {
+    let recorded = request_started(&paths, request)?;
+    let pins = request_pins(
+        recorded.as_deref(),
+        expected_package_digest,
+        expected_closure_digest,
+    )?;
+    bind_pinned(request, overrides, effects, &paths, pins)
+}
+
+/// Prepared and direct submissions with an existing id both continue the
+/// recorded run. Consult its record before selecting any package bytes.
+pub(super) fn request_started(
+    paths: &crate::RunxPaths,
+    request: &SkillRunRequest,
+) -> Result<Option<Box<crate::execution::run_record::Started>>, SkillRunError> {
+    match &request.run_id {
+        Some(run_id) => started_under(paths, run_id),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn request_pins<'a>(
+    recorded: Option<&'a crate::execution::run_record::Started>,
+    expected_package_digest: Option<&'a str>,
+    expected_closure_digest: Option<&'a str>,
+) -> Result<crate::skill_package::kept::Pins<'a>, SkillRunError> {
+    Ok(match recorded {
         Some(started) => {
             if expected_package_digest.is_some_and(|pinned| pinned != started.package_digest)
                 || expected_closure_digest.is_some_and(|pinned| pinned != started.closure_digest)
@@ -495,8 +517,7 @@ pub(crate) fn bind_skill_run(
             continuation: false,
             bundled: None,
         },
-    };
-    bind_pinned(request, overrides, effects, &paths, pins)
+    })
 }
 
 /// Bind the request's skill against `pins`, its kept closure when they're

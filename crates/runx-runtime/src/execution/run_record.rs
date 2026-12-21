@@ -183,7 +183,10 @@ pub(crate) fn stranded_by(
     }
     Ok(Some(Stranded {
         started_by: started.implementation.runtime.to_string(),
-        why: IN_FLIGHT.to_owned(),
+        why: format!(
+            "{}. Check the outcome before closing this run so its loop can wake again.",
+            crate::implementation::IN_FLIGHT
+        ),
     }))
 }
 
@@ -197,12 +200,6 @@ pub(crate) fn retry_due(due_at: Option<&str>) -> chrono::DateTime<chrono::Utc> {
             due.with_timezone(&chrono::Utc)
         })
 }
-
-/// Why a run an earlier runx started, with an act in flight, goes on only
-/// under that runx.
-const IN_FLIGHT: &str = "an earlier runx started it while an act of its was under way, and \
-    runx doesn't know how that act ended, so it goes on only under the runx that started it: \
-    close it, and its loop wakes again";
 
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]

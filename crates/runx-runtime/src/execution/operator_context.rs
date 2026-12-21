@@ -835,7 +835,7 @@ fn resolve_referenced_local_tool(
     if let Some(owner) = owner.filter(|owner| !owner.package.tools.is_empty()) {
         let local = owner.directory.join("tools");
         if !options.tool_roots.contains(&local) {
-            options.tool_roots.push(local);
+            options.tool_roots.insert(0, local);
         }
     }
     match crate::tools::inspect::resolve_tool_document(&options, owner) {
@@ -1533,13 +1533,17 @@ methods:
         )?;
         env.extend(crate::registry::signature::testing::trusting("acme")?);
         let fresh = package(&moved, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
-        let Err(error) = fresh.bind("main", &env, &paths, Pins::default()) else {
-            return Err("a changed signature reused the old closure".into());
-        };
-        assert!(
-            error.to_string().contains("retained package identities"),
-            "{error}"
-        );
+        let signed = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        assert_ne!(binding.closure_digest, signed.closure_digest);
+        let original = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        assert!(!crate::identity::carries_skill_signature(&original.loaded));
+        // Neither signed nor unsigned source on disk proves who was admitted.
+        let records = paths.project().join("kept/closures");
+        fs::rename(&records, paths.project().join("aside"))?;
+        assert!(package(&moved, paths.project(), pins).is_err());
+        fs::rename(paths.project().join("aside"), records)?;
         loaded
             .bind("main", &env, &paths, pins)
             .map_err(|e| e.to_string())?;

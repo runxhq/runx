@@ -143,6 +143,10 @@ struct ExecutionPackageBinding {
     skill: String,
     method: String,
     package_digest: String,
+    #[serde(skip)]
+    signature: Option<String>,
+    #[serde(skip)]
+    guidance_signatures: BTreeMap<String, String>,
     source_kind: ExecutionPackageSourceKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     input_packet_schemas: Vec<PacketSchemaBinding>,
@@ -252,7 +256,7 @@ pub(super) fn inspect_method_closure(
     for loaded in packages.values_mut() {
         if matches!(
             loaded.signature,
-            crate::skill_package::Signature::Retained(_)
+            crate::skill_package::Signature::Retained { .. }
         ) {
             continue;
         }
@@ -262,9 +266,12 @@ pub(super) fn inspect_method_closure(
         if matches!(bound.identity, PackageIdentity::Bundled { .. }) {
             continue;
         }
-        let document = loaded.signature_document()?;
+        let document = loaded.signature_document().map(Arc::from);
         let loaded = Arc::make_mut(loaded);
-        loaded.signature = crate::skill_package::Signature::Retained(document);
+        loaded.signature = crate::skill_package::Signature::Retained {
+            document,
+            covered: true,
+        };
         if bound.own {
             let signed = crate::identity::signed_skill(
                 loaded,
@@ -1049,6 +1056,7 @@ impl<'a> ClosureInspector<'a> {
             })
             .collect::<Result<Vec<_>, SkillInspectionError>>()?;
         let mut guidance = BTreeMap::new();
+        let mut guidance_signatures = BTreeMap::new();
         if let Some(env) = self.env {
             for step in &method.workflow.steps {
                 for reference in step
@@ -1096,6 +1104,10 @@ impl<'a> ClosureInspector<'a> {
                             kind: crate::skill_package::ChildKind::Guidance,
                         });
                     }
+                    if let Some(document) = nested.signature_in_digest() {
+                        guidance_signatures
+                            .insert(reference.clone(), sha256_prefixed(document.as_bytes()));
+                    }
                     guidance.insert(reference.clone(), nested.package.package_digest.clone());
                     walk.closure
                         .packages
@@ -1107,6 +1119,10 @@ impl<'a> ClosureInspector<'a> {
         walk.closure
             .package_bindings
             .insert(ExecutionPackageBinding {
+                signature: loaded
+                    .signature_in_digest()
+                    .map(|doc| sha256_prefixed(doc.as_bytes())),
+                guidance_signatures,
                 guidance,
                 skill: loaded.package.skill.name.clone(),
                 method: method_name.clone(),
@@ -1677,6 +1693,17 @@ fn closure_digest(
         append_digest_field(&mut canonical, binding.skill.as_bytes());
         append_digest_field(&mut canonical, binding.method.as_bytes());
         append_digest_field(&mut canonical, binding.package_digest.as_bytes());
+        // Project source and a registry installation may carry identical
+        // code but distinct publishers, permissions and stream ownership.
+        if let Some(signature) = &binding.signature {
+            append_digest_field(&mut canonical, b"signature");
+            append_digest_field(&mut canonical, signature.as_bytes());
+        }
+        for (reference, digest) in &binding.guidance_signatures {
+            append_digest_field(&mut canonical, b"signed guidance");
+            append_digest_field(&mut canonical, reference.as_bytes());
+            append_digest_field(&mut canonical, digest.as_bytes());
+        }
         for (reference, digest) in &binding.guidance {
             append_digest_field(&mut canonical, b"guidance");
             append_digest_field(&mut canonical, reference.as_bytes());
@@ -1797,6 +1824,8 @@ mod tests {
             skill: "notes".to_owned(),
             method: "jot".to_owned(),
             package_digest: package.as_str().to_owned(),
+            signature: None,
+            guidance_signatures: BTreeMap::new(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),
             external_output_schemas: Vec::new(),

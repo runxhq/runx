@@ -66,8 +66,8 @@ impl std::fmt::Display for BindError {
 /// The package a binding starts from, in the project whose runx directory
 /// is `project`. Pinned to a closure that's kept, it's the kept root, with
 /// the kept packages its children are read from, and nothing of what's on
-/// disk now is read; otherwise, as for a run from before closures were kept,
-/// it's the package at `directory` as it is.
+/// disk now is read. A fresh run or a pinned bundled copy loads its source.
+/// A lost project record cannot establish the identity of a replacement.
 pub(crate) fn package(
     directory: &Path,
     project: &Path,
@@ -75,6 +75,16 @@ pub(crate) fn package(
 ) -> Result<Bound, BindError> {
     match kept(project, pins)? {
         Some(bound) => Ok(bound),
+        None if pins.continuation
+            && pins.closure_digest.is_some()
+            && pins.bundled.is_none()
+            && super::own_package(directory).is_none() =>
+        {
+            Err(BindError::Kept(RuntimeError::failed(
+                "continuing a skill",
+                "missing retained closure: restore the original project record and package files",
+            )))
+        }
         None => Ok(Bound {
             loaded: Arc::new(
                 super::load_validated_skill_package(directory).map_err(BindError::Load)?,
@@ -146,7 +156,7 @@ impl Bound {
             }
         };
         if fresh
-            && pins.closure_digest.is_none()
+            && !pins.continuation
             && let Some(closure_digest) = &binding.closure_digest
         {
             keep(project, closure_digest, &self.loaded, &binding.packages)
@@ -161,6 +171,10 @@ impl Bound {
 #[serde(deny_unknown_fields)]
 struct Record {
     schema: String,
+    /// Earlier records kept signatures separately from their closure key.
+    /// The recorded key must remain the same throughout a continuation.
+    #[serde(default)]
+    covers_signatures: bool,
     root: PathBuf,
     packages: Vec<Package>,
 }
@@ -263,6 +277,19 @@ fn keep(
     if bundled(&root.package_root) {
         return Ok(());
     }
+    // Reconcile and publish under one lock. A competing process must
+    // inspect the published record before upgrading its retained metadata.
+    let locks = project.join(KEPT_DIR).join("locks");
+    std::fs::create_dir_all(&locks).map_err(io(format!("making {}", locks.display())))?;
+    let lock_path = locks.join(hex(closure_digest));
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(io(format!("opening {}", lock_path.display())))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(io(format!("locking {}", lock_path.display())))?;
     let previous = match std::fs::read(&record_path) {
         Ok(bytes) => Some(
             serde_json::from_slice::<Record>(&bytes)
@@ -342,8 +369,7 @@ fn keep(
             let package = &packages.packages[directory];
             if kept.signature
                 != package
-                    .signature_document()?
-                    .as_deref()
+                    .signature_document()
                     .map(|document| file_digest(document.as_bytes()))
             {
                 return Err(incompatible());
@@ -379,8 +405,7 @@ fn keep(
             files.insert(path.clone(), kept_file(bytes)?);
         }
         let signature = package
-            .signature_document()?
-            .as_deref()
+            .signature_document()
             .map(|document| kept_file(document.as_bytes()))
             .transpose()?;
         let packets = package
@@ -427,6 +452,7 @@ fn keep(
     }
     let record = Record {
         schema: SCHEMA.to_owned(),
+        covers_signatures: true,
         root: paths
             .get(&root.directory)
             .cloned()
@@ -456,7 +482,10 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
     let invalid = |why: String| {
         RuntimeError::failed(
             format!("the kept closure {closure_digest}"),
-            format!("{why}; delete {} to bind from disk", record_path.display()),
+            format!(
+                "{why}; restore the original {} and its retained files",
+                record_path.display()
+            ),
         )
     };
     let record: Record = serde_json::from_slice(&bytes)
@@ -581,7 +610,10 @@ fn read(project: &Path, closure_digest: &str) -> Result<Option<Kept>, RuntimeErr
                 profile_path,
                 package: Arc::new(package),
                 resolved_packet_schemas: Arc::new(resolved_packet_schemas),
-                signature: super::Signature::Retained(kept_signature),
+                signature: super::Signature::Retained {
+                    document: kept_signature,
+                    covered: record.covers_signatures,
+                },
             }),
         );
     }

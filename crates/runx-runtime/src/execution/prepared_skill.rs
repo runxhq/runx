@@ -310,12 +310,12 @@ impl PreparedSkillRun {
         }
         let paths = crate::paths::RunxPaths::resolve(&self.request.env, &self.request.cwd);
         // Its execution binds what it prepared, refused if that drifted.
-        let pins = crate::skill_package::kept::Pins {
-            package_digest: Some(&self.package_digest),
-            closure_digest: self.closure_digest(),
-            continuation: false,
-            bundled: None,
-        };
+        let recorded = super::skill_front::request_started(&paths, &self.request)?;
+        let pins = super::skill_front::request_pins(
+            recorded.as_deref(),
+            Some(&self.package_digest),
+            self.closure_digest(),
+        )?;
         let drift = |message: String| {
             SkillRunError::Invalid(format!(
                 "skill execution binding drift at execution boundary: {message}"
@@ -366,12 +366,12 @@ pub(crate) fn prepare_skill_run_with_effects(
 ) -> Result<PreparedSkillRun, SkillRunError> {
     strip_untrusted_prepared_env(&mut request.env);
     let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
-    let pins = crate::skill_package::kept::Pins {
-        package_digest: entry.package_digest.as_deref(),
-        closure_digest: entry.closure_digest.as_deref(),
-        continuation: false,
-        bundled: None,
-    };
+    let recorded = super::skill_front::request_started(&paths, &request)?;
+    let pins = super::skill_front::request_pins(
+        recorded.as_deref(),
+        entry.package_digest.as_deref(),
+        entry.closure_digest.as_deref(),
+    )?;
     let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
         .map_err(super::skill_front::bind_error)?;
     let loaded = std::sync::Arc::clone(&bound.loaded);

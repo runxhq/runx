@@ -630,7 +630,7 @@ impl Loops {
         state: &LoopState,
         now: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
-        if state.status != Status::Running {
+        if state.status != Status::Running || state.active_token().is_none() {
             return Ok(None);
         }
         match state.active_file().transpose()? {
@@ -866,7 +866,8 @@ impl Loops {
         state: &LoopState,
         now: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>, LoopError> {
-        if matches!(state.status, Status::Paused { .. })
+        if state.active_token().is_none()
+            || matches!(state.status, Status::Paused { .. })
             || state.decision().is_some()
             || (state.retry_at.is_none() && state.admission().is_none())
         {
@@ -1028,6 +1029,7 @@ impl Loops {
                     state,
                     file,
                     now + since(preparing),
+                    from,
                     through,
                     &why,
                 )],
@@ -1060,6 +1062,7 @@ impl Loops {
                 state,
                 file,
                 now + since(preparing),
+                from,
                 through,
                 &why,
             )];
@@ -1263,10 +1266,13 @@ impl Loops {
         state: &LoopState,
         file: &LoopFile,
         now: DateTime<Utc>,
+        from: u64,
         through: u64,
         why: &str,
     ) -> RecordEvent {
-        let tries = state.couldnts.saturating_add(1);
+        let tries = state
+            .admission_for(from)
+            .map_or(1, |delay| delay.attempts.saturating_add(1));
         RecordEvent::Couldnt {
             through: Some(through),
             check: false,
@@ -2555,7 +2561,16 @@ impl Loops {
         // Only this method belongs to the command. The scheduler owns
         // continuation and trouble reporting for unrelated methods.
         if let Some(person) = state.people.get(method).cloned() {
-            self.settle_person(name, &mut state, now, &mut Passed::default(), here, person)?;
+            // Collect an already terminal run only. Driving an open run here
+            // could finish it and turn a retry into a second admission.
+            self.settle_person(
+                name,
+                &mut state,
+                now + since(began),
+                &mut Passed::default(),
+                false,
+                person,
+            )?;
         }
         // A loop that isn't ready takes its file's revision first: the start
         // is decided on the record that holds it.
@@ -2584,46 +2599,49 @@ impl Loops {
             let now = now + since(began);
             self.person_run_at(name, state, method, given, by, now, driven, (&told, &goal))
         })?;
-        match started {
-            PersonRun::Held => Ok(None),
-            PersonRun::Open { run } if !here => Ok(Some((PersonRunStart::Opened(run), None))),
+        let (start, run, result) = match started {
+            PersonRun::Held => return Ok(None),
+            PersonRun::Open { run } if !here => {
+                return Ok(Some((PersonRunStart::Opened(run), None)));
+            }
             PersonRun::Open { run } => {
                 let admitted = self.moment(|read| self.standing(read, &run))?.run;
                 let path = self.cwd.join(admitted.skill_path.as_str());
-                self.orchestrator
+                let result = self
+                    .orchestrator
                     .run_skill_with_binding(
                         &self.continuation(&path, &run)?,
                         Some(admitted.method.as_str()),
                         Some(admitted.package_digest.as_str()),
                         Some(admitted.closure_digest.as_str()),
                     )
-                    .map(|result| Some((PersonRunStart::Opened(run), Some(result))))
-                    .map_err(|error| LoopError::Runtime(error.to_string()))
+                    .map_err(|error| LoopError::Runtime(error.to_string()))?;
+                (PersonRunStart::Opened(run.clone()), run, result)
             }
             PersonRun::Started { run, result } => {
                 let result = result.map_err(LoopError::Runtime)?;
                 if !here {
-                    // Its host's pass takes it from here.
                     return Ok(Some((PersonRunStart::Started(run), None)));
                 }
-                if let Some(person) = state
-                    .people
-                    .get(method)
-                    .filter(|person| person.run == run)
-                    .cloned()
-                {
-                    self.settle_person(
-                        name,
-                        &mut state,
-                        now,
-                        &mut Passed::default(),
-                        true,
-                        person,
-                    )?;
-                }
-                Ok(Some((PersonRunStart::Started(run), Some(result))))
+                (PersonRunStart::Started(run.clone()), run, result)
             }
+        };
+        if let Some(person) = state
+            .people
+            .get(method)
+            .filter(|person| person.run == run)
+            .cloned()
+        {
+            self.settle_person(
+                name,
+                &mut state,
+                now + since(began),
+                &mut Passed::default(),
+                false,
+                person,
+            )?;
         }
+        Ok(Some((start, Some(result))))
     }
 
     /// What the person's start of `method` on loop `name` decides at
@@ -2691,7 +2709,11 @@ impl Loops {
             check_review(admitted.workflow.effects == Some(runx_contracts::Effects::None))?;
             let inputs = with_defaults(&admitted.inputs.keys().cloned().collect());
             if !(here && given.is_empty()) {
-                let supplied = stored_inputs(&inputs)?;
+                let supplied =
+                    runx_runtime::materialize_method_inputs(&admitted, stored_inputs(&inputs)?)
+                        .map_err(|error| {
+                            LoopError::Refused(format!("{} cannot reopen: {error}", live.run))
+                        })?;
                 let same_inputs = runx_runtime::run_record::run_has_inputs(
                     &self.env, &self.cwd, &live.run, &supplied,
                 )
@@ -2707,6 +2729,11 @@ impl Loops {
             return Ok(Decision::answer(PersonRun::Open {
                 run: live.run.clone(),
             }));
+        }
+        if state.active_token().is_none() {
+            return Err(LoopError::Refused(format!(
+                "loop {name} has no active revision for a new run"
+            )));
         }
         let bound = self
             .bind(&Calls {
@@ -3112,6 +3139,59 @@ mod tests {
         let state = loops.state_now(&loop_name)?;
         assert!(matches!(state.status, Status::Stopped { .. }));
         assert!(state.live.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_inline_retry_drives_only_the_id_that_was_submitted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let loops = counter_loops(root)?;
+        let name = LoopName::new("acme")?;
+        let profile = root.join("skills/counter/run.yaml");
+        let written = std::fs::read_to_string(&profile)?;
+        std::fs::write(
+            &profile,
+            format!(
+                "{written}  review:\n    launches: [loop_action]\n    effects: none\n    inputs: {{label: {{type: string, default: reviewed}}}}\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {{value: $input.label}}\n"
+            ),
+        )?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        let PersonRunStart::Started(id) =
+            loops.person_start(&name, "review", Map::new(), &kam(), now)?
+        else {
+            return Err("missing new run".into());
+        };
+        let state = loops.state_now(&name)?;
+        assert_eq!(
+            loops.person_start(&name, "review", Map::new(), &kam(), now)?,
+            PersonRunStart::Opened(id.clone())
+        );
+        let changed = Map::from_iter([("label".into(), Value::from("other"))]);
+        assert!(
+            loops
+                .person_run(&name, "review", changed, &kam(), now)
+                .is_err()
+        );
+        assert_eq!(state.version, loops.state_now(&name)?.version);
+        let start = loops
+            .start_person_run(&name, "review", &Map::new(), &kam(), now, Driven::Here)?
+            .0;
+        assert_eq!(start, PersonRunStart::Opened(id.clone()));
+        let settled = loops.state_now(&name)?;
+        assert!(settled.people.is_empty());
+        assert_eq!(settled.settled.len(), 1);
+        assert_eq!(settled.last().ok_or("no settlement")?.run, id);
+        loops.remove(&name, &kam(), now)?;
+        let version = loops.state_now(&name)?.version;
+        assert!(
+            loops
+                .person_start(&name, "review", Map::new(), &kam(), now)
+                .is_err()
+        );
+        assert_eq!(loops.state_now(&name)?.version, version);
         Ok(())
     }
 
@@ -3779,7 +3859,18 @@ methods:
         let original = std::fs::read(&file)?;
         std::fs::write(&file, "invalid: [")?;
         assert!(loops.pass(&name, now)?.couldnt.is_some());
-        assert!(loops.state_now(&name)?.invalid_file);
+        let invalid = loops.state_now(&name)?;
+        assert!(invalid.invalid_file);
+        assert!(
+            loops
+                .moment(|read| loops.retry_at(read, &name, &invalid, now))?
+                .is_none()
+        );
+        assert!(
+            loops
+                .moment(|read| loops.next(read, &name, &invalid, now))?
+                .is_none()
+        );
         std::fs::write(&file, original)?;
         let second = loops.pass(&name, now)?;
         let again = loops.state_now(&name)?;
@@ -4374,6 +4465,28 @@ methods:
             loops.start(&name, &kam(), now)?.status,
             Status::Paused { .. }
         ));
+        // Before retries named a batch, declining Done appended
+        // Answered and Resumed in the same commit.
+        loops.note(
+            &name,
+            vec![
+                RecordEvent::Answered {
+                    id: "done".into(),
+                    accepted: false,
+                    by: kam(),
+                    words: None,
+                    changes: false,
+                    writes: None,
+                    at: stamp(now),
+                },
+                RecordEvent::Resumed {
+                    by: kam(),
+                    batch: None,
+                    at: stamp(now),
+                },
+            ],
+        )?;
+        assert!(loops.state_now(&name)?.decision().is_some());
         assert!(loops.pass(&name, now)?.woke.is_none());
         loops.retry(&name, &kam(), now)?;
         assert!(loops.pass(&name, now)?.woke.is_some());

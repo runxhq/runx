@@ -447,9 +447,11 @@ impl LoopState {
     }
 
     pub(crate) fn admission(&self) -> Option<&WakeDelay> {
+        // A retry cannot displace a foreground wake. While it waits, the
+        // only admissible range starts after the last assignment.
         let from = self
             .decision()
-            .or_else(|| self.next_batch())
+            .or_else(|| self.next_batch().filter(|_| self.live.is_none()))
             .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from);
         self.admission_for(0).or_else(|| self.admission_for(from))
     }
@@ -669,6 +671,7 @@ impl LoopState {
     }
 
     fn fold(&mut self, version: u64, event: &RecordEvent) {
+        let paired = version == self.version;
         self.version = version;
         match event {
             RecordEvent::Revision { digest, bytes, .. } => {
@@ -760,7 +763,10 @@ impl LoopState {
                 let target = batch.or_else(|| {
                     self.decision()
                         .filter(|b| {
-                            !b.wake.overlapping
+                            // A legacy decline or skip wrote Resumed beside
+                            // the original decision in the same commit.
+                            !paired
+                                && !b.wake.overlapping
                                 && matches!(self.status, Status::Paused { asks: None, .. })
                         })
                         .map(|b| b.wake.from)

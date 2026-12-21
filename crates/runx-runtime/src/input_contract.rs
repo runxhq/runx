@@ -397,8 +397,20 @@ pub fn check_method_inputs(
     inputs: &JsonObject,
 ) -> Result<(), String> {
     let definition = read_method(skill_path, method)?;
-    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, inputs)
-        .map(|_| ())
+    materialize_method_inputs(&definition, inputs.clone()).map(|_| ())
+}
+
+/// Apply the admitted method's defaults and validate its complete inputs.
+///
+/// # Errors
+///
+/// Returns the contract failure if these inputs cannot start this method.
+pub fn materialize_method_inputs(
+    definition: &runx_parser::SkillMethodDefinition,
+    mut inputs: JsonObject,
+) -> Result<JsonObject, String> {
+    apply_defaults(&definition.inputs, &mut inputs);
+    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, &inputs)
         .map_err(|error| error.into_runtime_error().to_string())
 }
 

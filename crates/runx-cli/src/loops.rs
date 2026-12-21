@@ -332,7 +332,6 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
         AcceptArgs, Command, DeclineArgs, LoopArgs, LoopStartArgs, MessageArgs, StopArgs,
     };
     let loops = open(workspace)?;
-    let now = runx_loops::now();
     let command = match &plan.action {
         LoopAction::List => None,
         LoopAction::New {
@@ -385,7 +384,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
                     method,
                     inputs.clone(),
                     &crate::person::actor(workspace)?,
-                    now,
+                    runx_loops::now(),
                 )
                 .map_err(|error| error.to_string())?;
             crate::always_on::ring(workspace);
@@ -452,7 +451,7 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
     let said = match command {
         Some(command) => {
             let by = crate::person::answerers(workspace)?;
-            let executed = crate::commands::execute(&command, workspace, &by, now)
+            let executed = crate::commands::execute(&command, workspace, &by, runx_loops::now())
                 .map_err(|refused| refused.why)?;
             if !executed.setup.is_empty() {
                 let name = match &command {

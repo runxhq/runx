@@ -167,7 +167,7 @@ const WEEK = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const holds = (q: RawRequest) => q.kind !== "proposal" && q.kind !== "pairing";
 /** runx's why for a run an earlier runx started. */
-const STRANDED = "an earlier runx started it while an act of its was under way, and runx doesn't know how that act ended, so it goes on only under the runx that started it: close it, and its loop wakes again";
+const STRANDED = "a run with an act in flight resumes only under the implementation that started it. Check the outcome before closing this run so its loop can wake again.";
 
 /** Why an answer to questions is refused, as runx's check_answer says it: `{<id>: {option?, text?}}`, each an option
     of its question or, where it takes them, words of the person's own, and every required one answered. */

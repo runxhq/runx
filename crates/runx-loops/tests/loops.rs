@@ -481,7 +481,9 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() 
         .late
         .as_ref()
         .ok_or("the late wake says nothing")?;
-    assert_eq!(late.due.as_str(), "2026-11-17T03:00:00.000Z");
+    assert_eq!(at(late.due.as_str())?, anchor + Duration::hours(3));
+    let next_clock =
+        (anchor + Duration::hours(4)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     assert_eq!(
         late.away.as_ref().map(|away| away.from.as_str()),
         Some("2026-11-17T01:10:00.000Z")
@@ -501,7 +503,7 @@ fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() 
         coming,
         [
             (WakeKind::Proposed, proposed.as_str()),
-            (WakeKind::Clock, "2026-11-17T04:00:00.000Z")
+            (WakeKind::Clock, next_clock.as_str())
         ]
     );
     assert_eq!(
@@ -4777,6 +4779,28 @@ fn a_missing_evaluator_waits_for_its_own_retry_deadline() -> TestResult {
     let changed = loops.state_now(&name)?;
     assert!(changed.version > version);
     assert!(changed.goal.last.is_none());
+    let stop = due + Duration::seconds(10);
+    write_loop(
+        root,
+        "acme",
+        &format!(
+            "{}\nends: {}\n",
+            counter_loop("", "go_on"),
+            stop.to_rfc3339()
+        ),
+    )?;
+    loops.pass(&name, due)?;
+    let summary = loop_view(&loops, "ws", &name, &off(), due)?.summary;
+    assert!(
+        summary
+            .goal
+            .ok_or("goal missing after shortening")?
+            .next_check
+            .is_none()
+    );
+    write_loop(root, "acme", &counter_loop("", "go_on"))?;
+    loops.start(&name, &kam(), due)?;
+    assert_eq!(loops.pass(&name, due)?.next, Some(retry));
     loops.pass(&name, retry)?;
     assert!(loops.state_now(&name)?.goal.last.is_some());
     assert!(

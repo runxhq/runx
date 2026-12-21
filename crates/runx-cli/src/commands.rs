@@ -231,6 +231,8 @@ pub(crate) fn execute(
     by: &Answerers,
     now: DateTime<Utc>,
 ) -> Result<Executed, ControlRefusal> {
+    let began = std::time::Instant::now();
+    let clock = || now + chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
     let giver = Giver::of(command, by)?;
     let loops = crate::loops::open(workspace)?;
     let loop_name = |name: &LoopNameText| {
@@ -581,7 +583,7 @@ pub(crate) fn execute(
             // Started for its loop's host to drive, so whoever gave it never
             // waits on it: the ring below wakes that host's pass.
             let run = loops
-                .person_start(&name, method.as_str(), given, &giver.actor(), now)
+                .person_start(&name, method.as_str(), given, &giver.actor(), clock())
                 .map_err(|error| ControlRefusal {
                     field: error.field().map(str::to_owned).or_else(|| {
                         matches!(error, runx_loops::LoopError::Unknown(_))
@@ -662,7 +664,10 @@ pub(crate) fn execute(
         }
         Command::LoopCheck(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            match loops.check_now(&name, &giver.actor(), now).map_err(fail)? {
+            match loops
+                .check_now(&name, &giver.actor(), clock())
+                .map_err(fail)?
+            {
                 Some(last) => checked(&name, &last),
                 None => format!("{name}'s goal is being checked"),
             }
