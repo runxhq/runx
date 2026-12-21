@@ -507,15 +507,27 @@ fn send(dir: &Path, word: &str) -> bool {
 /// which only its user reads. Whether runx took it.
 fn send_request(dir: &Path, word: &str, body: &[u8]) -> Result<(), String> {
     let serving = read_serving(dir).ok_or("runx has no service record")?;
-    request_service(dir, &serving, word, body)
+    request_service(dir, &serving, word, body).map_err(|failure| match failure {
+        ServiceFailure::Refused(why) | ServiceFailure::NoReply(why) => why,
+    })
 }
 
-fn request_service(dir: &Path, serving: &Serving, word: &str, body: &[u8]) -> Result<(), String> {
-    let token = std::fs::read_to_string(dir.join("token")).map_err(|e| e.to_string())?;
+enum ServiceFailure {
+    Refused(String),
+    NoReply(String),
+}
+
+fn request_service(
+    dir: &Path,
+    serving: &Serving,
+    word: &str,
+    body: &[u8],
+) -> Result<(), ServiceFailure> {
+    let token = std::fs::read_to_string(dir.join("token"))
+        .map_err(|e| ServiceFailure::NoReply(e.to_string()))?;
     let token = token.trim();
-    // A word counts once runx answers it: a request whose client is gone
-    // before then is never taken.
-    let answer=TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
+    let mut answer = Vec::new();
+    let received = TcpStream::connect((Ipv4Addr::LOCALHOST, serving.port))
         .and_then(|mut stream| {
             stream.set_read_timeout(Some(ON_WITHIN))?;
             stream.set_write_timeout(Some(ON_WITHIN))?;
@@ -526,19 +538,30 @@ fn request_service(dir: &Path, serving: &Serving, word: &str, body: &[u8]) -> Re
             let mut request = header.into_bytes();
             request.extend_from_slice(body);
             stream.write_all(&request)?;
-            let mut answer = Vec::new();
-            std::io::Read::read_to_end(&mut stream, &mut answer)?;
-            Ok(answer)
-        })
-        .map_err(|e|e.to_string())?;
+            std::io::Read::read_to_end(&mut stream, &mut answer)
+        });
+    // A refusal still counts if the stream broke after its status line.
+    let reply = String::from_utf8_lossy(&answer);
+    if let Some((status, _)) = reply.split_once("\r\n")
+        && status.starts_with("HTTP/1.1 ")
+        && !status.starts_with("HTTP/1.1 2")
+    {
+        let why = reply
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.trim())
+            .filter(|body| !body.is_empty())
+            .unwrap_or(status);
+        return Err(ServiceFailure::Refused(format!(
+            "runx refused {word}: {why}"
+        )));
+    }
+    received.map_err(|e| ServiceFailure::NoReply(e.to_string()))?;
     if answer.starts_with(b"HTTP/1.1 2") {
         return Ok(());
     }
-    let reply = String::from_utf8_lossy(&answer);
-    let why = reply
-        .split_once("\r\n\r\n")
-        .map_or("no service reply", |(_, body)| body.trim());
-    Err(format!("runx refused {word}: {why}"))
+    Err(ServiceFailure::NoReply(format!(
+        "runx refused {word}: no service reply"
+    )))
 }
 
 /// The address loop webhooks are taken at: `http://127.0.0.1:<port>`, once
@@ -712,14 +735,22 @@ fn stop_within(dir: std::path::PathBuf, within: StdDuration) -> Result<String, S
         return Ok("runx is off\n".to_owned());
     }
     let serving = serving.ok_or("runx has no service record")?;
-    if let Err(why) = request_service(&dir, &serving, "off", &[]) {
-        if service_running(&dir)?
-            || live_record(Some(&serving))?
-            || live_record(serving_record(&dir)?.as_ref())?
-        {
-            return Err(why);
+    match request_service(&dir, &serving, "off", &[]) {
+        Ok(()) => {}
+        Err(ServiceFailure::Refused(why)) => return Err(why),
+        // Retirement precedes the wake that stops the HTTP server. It can
+        // close before the reply arrives. A retiring or cleared record
+        // warrants the same exit check as an acknowledged stop.
+        Err(ServiceFailure::NoReply(why)) => {
+            if let Some(current) = serving_record(&dir)?
+                && (current.pid != serving.pid
+                    || current.port != serving.port
+                    || current.started_at != serving.started_at
+                    || (!current.draining && live_record(Some(&current))?))
+            {
+                return Err(why);
+            }
         }
-        return Ok("runx is off\n".to_owned());
     }
     // It's off once its process ended, its port and every file it held
     // closed with it, as the OS tells: the lock it lets go of first says
@@ -761,30 +792,89 @@ fn stop_within(dir: std::path::PathBuf, within: StdDuration) -> Result<String, S
 }
 
 #[cfg(all(test, unix))]
+fn receive_off(server: &TcpListener) -> std::io::Result<TcpStream> {
+    let (mut channel, _) = server.accept()?;
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\r\n\r\n") {
+        let mut one = [0; 1];
+        std::io::Read::read_exact(&mut channel, &mut one)?;
+        bytes.push(one[0]);
+    }
+    assert!(bytes.starts_with(b"POST /off "));
+    assert!(String::from_utf8_lossy(&bytes).contains("Authorization: Bearer test"));
+    Ok(channel)
+}
+
+#[cfg(all(test, unix))]
 #[test]
 fn an_acknowledgment_does_not_confirm_shutdown() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
-    let dir = root.path();
-    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    std::fs::write(dir.join("token"), "test")?;
-    let record = serde_json::json!({"pid":std::process::id(),"port":server.local_addr()?.port(),"started_at":"test"});
-    std::fs::write(dir.join("state.json"), record.to_string())?;
-    let ack = std::thread::spawn(move || -> std::io::Result<()> {
-        let (mut channel, _) = server.accept()?;
-        let mut bytes = Vec::new();
-        while !bytes.ends_with(b"\r\n\r\n") {
-            let mut one = [0; 1];
-            std::io::Read::read_exact(&mut channel, &mut one)?;
-            bytes.push(one[0]);
-        }
-        assert!(String::from_utf8_lossy(&bytes).contains("Authorization: Bearer test"));
-        channel.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-    });
-    assert!(
-        stop_within(dir.to_path_buf(), StdDuration::from_millis(20))
-            .is_err_and(|why| why.contains("could not be confirmed"))
-    );
-    ack.join().map_err(|_| "service failed")??;
+    let ack = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let refusal = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nretirement failed";
+    for (draining, reply, reason) in [
+        (false, ack, "could not be confirmed"),
+        (true, "", "could not be confirmed"),
+        (true, refusal, "runx refused off: retirement failed"),
+        (false, "", "no service reply"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        std::fs::write(dir.join("token"), "test")?;
+        let record = serde_json::json!({"pid":std::process::id(),"port":server.local_addr()?.port(),"started_at":"test","draining":draining});
+        std::fs::write(dir.join("state.json"), record.to_string())?;
+        let ack = std::thread::spawn(move || -> std::io::Result<()> {
+            let mut channel = receive_off(&server)?;
+            channel.write_all(reply.as_bytes())
+        });
+        let result = stop_within(dir.to_path_buf(), StdDuration::from_millis(20));
+        ack.join().map_err(|_| "service failed")??;
+        assert!(result.is_err_and(|why| why.contains(reason)));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_lost_reply_during_shutdown_still_waits_for_exit() -> Result<(), Box<dyn std::error::Error>> {
+    for cleared in [false, true] {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let lock = std::fs::File::create(dir.join("lock"))?;
+        lock.lock_exclusive()?;
+        std::fs::write(dir.join("token"), "test")?;
+        // Keep a real process alive until after the connection closes.
+        let mut child = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let pid = child.id();
+        let mut record =
+            serde_json::json!({"pid":pid,"port":server.local_addr()?.port(),"started_at":"test"});
+        let state = dir.join("state.json");
+        std::fs::write(&state, record.to_string())?;
+        let retire = std::thread::spawn(move || -> std::io::Result<()> {
+            let channel = receive_off(&server)?;
+            if cleared {
+                std::fs::remove_file(&state)?;
+            } else {
+                record["draining"] = serde_json::Value::Bool(true);
+                std::fs::write(&state, record.to_string())?;
+            }
+            drop(channel);
+            std::thread::sleep(StdDuration::from_millis(50));
+            if !cleared {
+                std::fs::remove_file(&state)?;
+            }
+            drop(lock);
+            assert!(child.wait()?.success());
+            Ok(())
+        });
+        let result = stop_within(dir.to_path_buf(), StdDuration::from_secs(5));
+        let ended = runx_runtime::ended_within(pid, StdDuration::ZERO)?;
+        retire.join().map_err(|_| "service failed")??;
+        assert_eq!(result?, "runx is off\n");
+        assert!(ended);
+    }
     Ok(())
 }
 
