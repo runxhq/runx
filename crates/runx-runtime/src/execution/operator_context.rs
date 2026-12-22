@@ -1741,10 +1741,7 @@ methods:
         write_file(&path, manifest)?;
         let mut env = BTreeMap::new();
         crate::paths::isolate(&mut env, &root);
-        env.insert(
-            "RUNX_TOOL_ROOTS".into(),
-            child.join("tools").display().to_string(),
-        );
+        env.insert("RUNX_TOOL_ROOTS".into(), "child/tools".to_owned());
         let paths = crate::RunxPaths::resolve(&env, &root);
         let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
         let parent = fresh
@@ -1755,7 +1752,7 @@ methods:
             tool: "example.record".into(),
             source: None,
             search_from_directory: entry.clone(),
-            tool_roots: vec![child.join("tools")],
+            tool_roots: vec!["child/tools".into()],
             allow_explicit_manifest_path: false,
         };
         let read = |options: &crate::tools::ToolInspectOptions,
@@ -1778,6 +1775,35 @@ methods:
         assert!(own.packages.owner_of(&entry.join("run.yaml")).is_none());
         options.search_from_directory = child.clone();
         assert_eq!(read(&options, &own.packages)?, replacement);
+        use crate::execution::prepared_skill::{PreparedContext, verify_prepared_artifact_at_use};
+        let parent_profile = entry.join("run.yaml");
+        let parent_bytes = fs::read(&parent_profile)?;
+        let prepared = PreparedContext {
+            digest: "caller".to_owned(),
+            artifact_guards: BTreeMap::from([
+                (
+                    path.display().to_string(),
+                    runx_contracts::sha256_prefixed(manifest.as_bytes()),
+                ),
+                (
+                    parent_profile.display().to_string(),
+                    runx_contracts::sha256_prefixed(&parent_bytes),
+                ),
+            ]),
+        };
+        let mut caller = env.clone();
+        PreparedContext::apply(Some(&prepared), &mut caller)?;
+        assert!(verify_prepared_artifact_at_use(&caller, &path, None).is_err());
+        let mut nested = caller.clone();
+        PreparedContext::for_loaded_packages(&mut nested, &own.packages)?;
+        verify_prepared_artifact_at_use(&nested, &path, None)?;
+        assert!(
+            verify_prepared_artifact_at_use(&nested, &parent_profile, Some(b"changed")).is_err()
+        );
+        assert!(verify_prepared_artifact_at_use(&caller, &path, None).is_err());
+        assert!(
+            verify_prepared_artifact_at_use(&nested, &path, Some(b"another revision")).is_err()
+        );
         let resume = Pins {
             closure_digest: own.closure_digest.as_deref(),
             continuation: true,

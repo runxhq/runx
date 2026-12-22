@@ -206,6 +206,7 @@ fn filesystem_paths_do_not_require_utf8() {
     assert_eq!(
         route_args(vec!["resume".into(), "gx_test".into(), path.clone(),]),
         RouterAction::RunResume(ResumePlan {
+            confirm_workspace: None,
             run_id: "gx_test".to_owned(),
             answers_path: Some(path_buf.clone()),
             receipt_dir: None,
@@ -767,6 +768,7 @@ fn routes_doctor_history_list_new_and_init_to_native_plans() {
             "-j",
         ]),
         RouterAction::RunResume(ResumePlan {
+            confirm_workspace: None,
             run_id: "run_123".to_owned(),
             answers_path: Some(PathBuf::from("answers.json")),
             receipt_dir: Some(PathBuf::from("receipts")),

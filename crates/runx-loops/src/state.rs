@@ -184,6 +184,7 @@ pub struct Reservation {
 /// A check of the loop's goal under way (§19.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checking {
+    lifetime: u64,
     pub run: String,
     pub(crate) origin: Option<String>,
     /// The revision of the loop's file it checks under.
@@ -359,6 +360,8 @@ pub struct LoopState {
     pub feeds_failing: BTreeMap<String, FeedFailing>,
     /// Each webhook's token digest, by its name.
     pub tokens: BTreeMap<String, String>,
+    /// A pre-start token without a recorded file needs fresh issuance.
+    pub(crate) unbound_tokens: BTreeMap<String, String>,
     /// Its goal's checks, when its file has a goal.
     pub goal: GoalState,
     /// When it last started.
@@ -485,6 +488,13 @@ impl LoopState {
             .or_else(|| self.next_batch().filter(|_| self.live.is_none()))
             .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from);
         self.admission_for(0).or_else(|| self.admission_for(from))
+    }
+
+    pub(crate) fn retired_check(&self) -> bool {
+        self.goal
+            .checking
+            .as_ref()
+            .is_some_and(|check| check.lifetime != self.last_removal)
     }
 
     pub(crate) fn current_check(&self) -> Option<&Checking> {
@@ -707,6 +717,9 @@ impl LoopState {
                 {
                     self.goal.admission = None;
                 }
+                self.feeds_failing.retain(|key,_|file.on.iter().any(|source|{
+                    matches!(source,crate::file::Trigger::Feed{connector,feed} if key==&format!("{connector}/{feed}"))
+                }));
                 self.frontiers.retain(|id, _| {
                     file.on
                         .iter()
@@ -820,6 +833,7 @@ impl LoopState {
                 self.started_at = None;
                 self.cursors.clear();
                 self.tokens.clear();
+                self.unbound_tokens.clear();
                 self.feeds_failing.clear();
                 self.batches.clear();
                 self.admissions.clear();
@@ -939,6 +953,7 @@ impl LoopState {
                 // takes nothing of theirs.
                 self.goal.admission = None;
                 self.goal.checking = Some(Checking {
+                    lifetime: self.last_removal,
                     origin: self.origin_token(),
                     run: run.clone(),
                     revision: revision.clone(),
@@ -1332,10 +1347,13 @@ impl LoopState {
             RecordEvent::Written { target, .. } => {
                 self.unwritten.retain(|writes| writes.target != *target);
             }
-            RecordEvent::Token { name, digest, .. } => {
+            RecordEvent::Token { name, digest, at } => {
                 // A token issued while no revision owned this name belongs
                 // to no loop. A new draft is recorded with its first token.
-                if !self.removed {
+                if self.removed {
+                    self.unbound_tokens.insert(name.clone(), at.clone());
+                } else {
+                    self.unbound_tokens.remove(name);
                     self.tokens.insert(name.clone(), digest.clone());
                 }
             }

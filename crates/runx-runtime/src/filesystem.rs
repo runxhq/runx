@@ -16,7 +16,7 @@ mod text;
 pub(crate) use text::edit_text;
 
 pub(crate) use effect::text_bundle_effect;
-pub(crate) use journal::{AppliedChange, Journal, applied_changes, recover};
+pub(crate) use journal::{AppliedChange, Journal, applied_changes, check_original_root, recover};
 
 use admission::{admit_file_target, admit_text_bundle, missing_parent_directories, snapshot_paths};
 use apply::{apply_admitted_bundle, bundle_report, rollback_paths};

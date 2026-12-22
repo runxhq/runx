@@ -201,6 +201,68 @@ pub(crate) fn retry_due(due_at: Option<&str>) -> chrono::DateTime<chrono::Utc> {
         })
 }
 
+/// Bind an earlier absolute start to the original execution directory
+/// explicitly verified by the operator. This never drives or answers it.
+///
+/// # Errors
+///
+/// Refuses a different workspace, closure, outstanding journal, child,
+/// sealed run, active driver or run already bound to a workspace.
+pub fn confirm_workspace(
+    paths: &crate::RunxPaths,
+    run_id: &str,
+    workspace: &std::path::Path,
+    closure_digest: &str,
+) -> Result<(), RunRecordError> {
+    let run_id = validate_run_id(run_id)?;
+    let invalid = |reason: &str| RunRecordError::Invalid {
+        run_id: run_id.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if !workspace.is_absolute()
+        || paths.workspace().canonicalize().ok().as_deref() != Some(workspace)
+    {
+        return Err(invalid(
+            "supply the original canonical workspace from that same workspace",
+        ));
+    }
+    let _driver = DriverLock::acquire(paths, run_id)?;
+    let store = KernelStore::for_project(paths)?;
+    let log = RunLog::open(Arc::clone(&store), run_id)?;
+    let Some(record) = log.load()? else {
+        return Err(invalid("missing start"));
+    };
+    let Origin::Run(mut started) = record.origin else {
+        return Err(invalid("only a top-level run can be confirmed"));
+    };
+    if record.sealed.is_some() {
+        return Err(invalid("a sealed run cannot be confirmed"));
+    }
+    if let Some(bundle) = &started.bundled
+        && crate::registry::bundled_name(std::path::Path::new(&started.skill_path), paths).as_ref()
+            != Some(bundle)
+    {
+        return Err(invalid(
+            "the original bundled installation does not belong to this home",
+        ));
+    }
+    let confirmation = || ConfirmedWorkspace {
+        workspace: workspace.to_path_buf(),
+        closure_digest: closure_digest.to_owned(),
+    };
+    started.confirm(confirmation()).map_err(invalid)?;
+    if !crate::filesystem::check_original_root(&store, run_id, workspace)
+        .map_err(|error| invalid(&error.to_string()))?
+    {
+        return Err(invalid("an unfinished change belongs to another workspace"));
+    }
+    log.append(
+        RunEvent::WorkspaceConfirmed(confirmation()),
+        Vec::new(),
+        Durability::Durable,
+    )
+}
+
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -221,6 +283,7 @@ enum RunEvent {
     Sealed(Box<SealedEvent>),
     Answered(Box<AnsweredEvent>),
     Standing(Box<StandingEvent>),
+    WorkspaceConfirmed(ConfirmedWorkspace),
 }
 
 impl StreamEvent for RunEvent {
@@ -244,6 +307,7 @@ impl StreamEvent for RunEvent {
             Self::Sealed(_) => "sealed",
             Self::Answered(_) => ANSWERED,
             Self::Standing(_) => "standing",
+            Self::WorkspaceConfirmed(_) => "workspace_confirmed",
         }
     }
 }
@@ -304,13 +368,13 @@ pub(crate) struct Started {
     pub skill: String,
     /// The path the skill was loaded from, for `runx resume`.
     pub skill_path: String,
-    /// An earlier writer marked relative project installations.
-    /// This cannot coexist with explicit workspace evidence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_relative: Option<bool>,
     /// The project owner's workspace, or the external workspace selected
-    /// when the run started. Absent only on records from earlier releases.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// when the run started. Only an earlier record can omit this field.
+    #[serde(
+        default,
+        deserialize_with = "read_workspace",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub execution_workspace: Option<std::path::PathBuf>,
     pub method: String,
     /// The invoked method's description from the admitted package.
@@ -367,14 +431,40 @@ pub(crate) struct Started {
     connections: runx_contracts::admission::ConnectionSelections,
 }
 
+fn read_workspace<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<std::path::PathBuf>, D::Error> {
+    let path = std::path::PathBuf::deserialize(decoder)?;
+    if path.is_absolute() || path == std::path::Path::new(".") {
+        Ok(Some(path))
+    } else {
+        Err(serde::de::Error::custom("invalid execution workspace"))
+    }
+}
+
+/// An operator confirmation is metadata, not an answer. It preserves
+/// both the original start and the position of every pending request.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmedWorkspace {
+    workspace: std::path::PathBuf,
+    closure_digest: String,
+}
+
 impl Started {
-    fn valid_workspace(&self) -> bool {
-        match (&self.execution_workspace, self.project_relative) {
-            (Some(_), Some(_)) => false,
-            (Some(path), None) => path.is_absolute() || path == std::path::Path::new("."),
-            (None, Some(true)) => !std::path::Path::new(&self.skill_path).is_absolute(),
-            (None, _) => true,
+    fn confirm(&mut self, confirmation: ConfirmedWorkspace) -> Result<(), &'static str> {
+        if self.execution_workspace.is_some()
+            || !std::path::Path::new(&self.skill_path).is_absolute()
+        {
+            return Err("only an earlier absolute start with no workspace can be confirmed");
         }
+        if self.closure_digest != confirmation.closure_digest
+            || !confirmation.workspace.is_absolute()
+        {
+            return Err("the original closure and absolute workspace must match");
+        }
+        self.execution_workspace = Some(confirmation.workspace);
+        Ok(())
     }
 
     /// A home bundle's absolute directory alone cannot identify which
@@ -2207,7 +2297,6 @@ impl RunLog {
         let event = Started {
             skill: started.skill.to_owned(),
             skill_path: started.skill_path.to_owned(),
-            project_relative: None,
             execution_workspace: started.execution_workspace,
             method: started.method.to_owned(),
             description: started.description.map(str::to_owned),
@@ -3545,6 +3634,7 @@ fn stands_still(event: &RunEvent) -> bool {
         event,
         RunEvent::Answered(_)
             | RunEvent::Standing(_)
+            | RunEvent::WorkspaceConfirmed(_)
             | RunEvent::Consumed(_)
             | RunEvent::SetupBound(_)
     )
@@ -3636,9 +3726,6 @@ impl RunRecord {
         };
         let (origin, inputs_digest, context, created_at) = match first {
             RunEvent::Started(started) => {
-                if !started.valid_workspace() {
-                    return Err(invalid("inconsistent execution workspace evidence"));
-                }
                 let digest = Some(started.inputs.clone());
                 let context = started
                     .context
@@ -3734,12 +3821,19 @@ impl RunRecord {
                 RunEvent::SetupChanged(_)
                     | RunEvent::SetupCompleted(_)
                     | RunEvent::SetupBound(_)
+                    | RunEvent::WorkspaceConfirmed(_)
                     | RunEvent::Sealed(_)
             )
         {
             return Err(invalid("a run cannot execute while its setup is pending"));
         }
         match event {
+            RunEvent::WorkspaceConfirmed(confirmation) => {
+                let Origin::Run(started) = &mut record.origin else {
+                    return Err(invalid("only a top-level start can be confirmed"));
+                };
+                started.confirm(confirmation).map_err(invalid)?;
+            }
             RunEvent::SetupBound(bindings) => record.connections.extend(bindings),
             RunEvent::SetupChanged(request) if record.setup.is_some() => {
                 record.setup = Some(request.read(store)?);

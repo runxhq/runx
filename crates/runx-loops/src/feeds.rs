@@ -20,6 +20,9 @@ use crate::{LoopError, Loops};
 /// One of a loop's feeds, as its file names it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Feed {
+    /// The source activation that commissioned this reader. Obtain the
+    /// complete feed from Loops::sources, including on a host restart.
+    pub activation: String,
     pub connector: String,
     pub feed: String,
 }
@@ -51,6 +54,8 @@ pub struct Sources {
 /// What one poll took into the inbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Polled {
+    /// The source changed during a read. Neither failure nor recovery.
+    pub superseded: bool,
     /// The events new to the inbox, a gap among them.
     pub taken: usize,
     /// More events follow at once.
@@ -61,9 +66,10 @@ impl Loops {
     /// What loop `name` takes events from, read once from its state.
     pub fn sources(&self, name: &LoopName) -> Result<Sources, LoopError> {
         let state = self.state_now(name)?;
-        if state.active_token().is_none()
-            || !matches!(state.status, Status::Running | Status::Paused { .. })
-        {
+        let Some(activation) = state.active_token() else {
+            return Ok(Sources::default());
+        };
+        if !matches!(state.status, Status::Running | Status::Paused { .. }) {
             return Ok(Sources::default());
         }
         let Some(file) = state.active_file().transpose()? else {
@@ -73,6 +79,7 @@ impl Loops {
         for trigger in &file.on {
             match trigger {
                 Trigger::Feed { connector, feed } => sources.feeds.push(Feed {
+                    activation: activation.clone(),
                     connector: connector.clone(),
                     feed: feed.clone(),
                 }),
@@ -158,7 +165,7 @@ impl Loops {
         let key = feed.key();
         let active = original.active_token();
         let current = |state: &crate::LoopState| {
-            active.is_some()
+            active.as_ref() == Some(&feed.activation)
                 && active == state.active_token()
                 && matches!(state.status, Status::Running | Status::Paused { .. })
                 && state
@@ -173,7 +180,10 @@ impl Loops {
             })
         });
         if !current(&original) || !named {
-            return Ok(Polled::default());
+            return Ok(Polled {
+                superseded: true,
+                ..Default::default()
+            });
         }
         let result = self
             .read_page(name, feed, wait, &original)
@@ -201,7 +211,10 @@ impl Loops {
             ))
         });
         if matches!(reported, Ok((_, false))) {
-            return Ok(Polled::default());
+            return Ok(Polled {
+                superseded: true,
+                ..Default::default()
+            });
         }
         Err(error)
     }
@@ -320,6 +333,7 @@ impl Loops {
             Ok(Decision::commit(facts, ()))
         })?;
         Ok(Polled {
+            superseded: false,
             taken,
             more: page.more,
         })

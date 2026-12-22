@@ -16,10 +16,7 @@ impl Loops {
         state: &mut crate::state::LoopState,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), LoopError> {
-        if state.removed
-            && let Some(check) = &state.goal.checking
-        {
-            self.close_check(&check.run)?;
+        if state.retired_check() {
             self.settle_check(name, state, now, &mut crate::pass::Passed::default())?;
         }
         Ok(())

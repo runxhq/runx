@@ -564,6 +564,19 @@ fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Fail
             why: failing.why.clone(),
         })
         .collect::<Vec<_>>();
+    if !state.unbound_tokens.is_empty()
+        && !state.removed
+        && let Some(Ok(file)) = state.active_file()
+    {
+        for trigger in &file.on {
+            if let crate::file::Trigger::Webhook { name: hook, .. } = trigger
+                && let Some(since) = state.unbound_tokens.get(hook)
+            {
+                failing.push(Failing{what:FailingWhat::Host,feed:None,since:since.clone(),
+                    why:format!("Webhook {hook} has no verified token for this file. Issue a new one with runx loop token {name} {hook}.")});
+            }
+        }
+    }
     for trouble in troubles
         .iter()
         .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))

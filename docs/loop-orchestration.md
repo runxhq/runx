@@ -315,14 +315,28 @@ shares a project outside its workspace must also keep its execution workspace.
 Before rollback or continuation, restore the original workspace and skill.
 A project that moved with its workspace keeps relative names.
 
-A previous host's explicit relative marker still identifies the project
-owner. An older absolute local installation alone cannot identify the
-workspace that owns its files. Reconcile any file changes, open requests
-and provider effects against the original project snapshot before starting
-a new run. Missing process tool selections also require reconciliation.
-For a previous home bundle with no execution workspace on record,
-an unfinished change can roll back only at its original journal root.
-Restore the original workspace before retrying a held recovery.
+An earlier absolute installation, including a bundle in the operator's
+home, does not identify the execution workspace. Check the original
+deployment, run id and closure digest against the stopped snapshot.
+From the verified workspace, an operator can record that one binding.
+
+```sh
+runx resume "$run" --confirm-workspace "$(pwd -P)" --closure-digest "$closure"
+```
+
+This appends a workspace confirmation. It leaves the approval, original
+start, inputs and run position untouched. Check the waiting request digests
+again before starting the host. Never confirm a guessed location. A
+different open journal root, a second confirmation, a driver in flight
+or a different closure prevents confirmation. Earlier readers cannot
+read this event. Keep the stopped snapshot for recovery.
+
+The released host wrote unprefixed provider IDs and no workspace marker.
+The upgrade retains those IDs and checks commit order. Intermediate
+development builds that experimented with prefixed IDs and a boolean
+marker were never published. Keep their test stores isolated from
+operational projects. Restore the pre-test snapshot before upgrading
+any disposable project opened with those builds.
 
 A dynamically loaded skill inherits its caller's tool search, without
 gaining access to the caller's other methods. If two paths to one child
@@ -346,7 +360,9 @@ Skip is available only for a known failed batch.
 Removal records the decision before deleting the file. If interrupted, the
 host finishes the deletion only when the original file still matches.
 While removal is pending the original cannot receive work or provide a
-revision for an edit. The host confirms the directory change before retiring
+revision for an edit. The host moves the entry into a private directory and verifies it again.
+If a second save prevents restoration, reconcile both named files.
+The host checks the directory change before retiring
 the deletion, even if the file is already absent. Removal accepts regular
 files only. Recreating a file starts a new lifetime, even with the same
 contents. Where directory flushes are unavailable, the removal record
@@ -358,9 +374,17 @@ identity can hold that loop while the host keeps serving other loops.
 Feed and webhook deliveries are bound to the activation that received
 them. A late poll cannot update a new loop's cursor or report a failure
 on its behalf. After a removal, issue a fresh webhook token for the new
-file. A token issued without a file after removal is invalid. A provider
+file. Older records cannot establish which file owned a token issued
+between removal and a new revision. The operator shows a reissue notice
+and the token stays disabled until replaced. A provider
 delivery ID can be reused only if its last delivery preceded the removal.
 This applies to deliveries accepted before the upgrade as well.
+
+Rust callers obtain each `Feed` with its activation from `Loops::sources`.
+Refresh the listing after a superseded poll. The poll reports neither a
+failure nor a successful read for that retired activation. A turn's
+`LoadStep` carries its reserved tool names so load responses and the
+turn use the same direct name for each revision.
 
 Use the same or a newer reader once the upgraded host accepts work. Older
 readers may reject the installation evidence on a new run or miss a pending

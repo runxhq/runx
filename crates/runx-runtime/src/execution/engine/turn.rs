@@ -2317,7 +2317,7 @@ where
                 &call.step,
                 &skill.method.workflow,
             ),
-            env: super::step_handlers::child_env(options, skill),
+            env: super::step_handlers::child_env(options, skill)?,
             chain,
             inherited: crate::execution::workflow::inherited_step_provenance(
                 &skill.method.workflow,
@@ -3432,6 +3432,12 @@ where
                 })
             }
             CallTarget::Load => StepKind::Load(LoadStep {
+                reserved_names: self
+                    .direct_tools(None)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|tool| tool.name.as_str().to_owned())
+                    .collect(),
                 target: load_target(input)?,
                 rules: self.scope.allowance.rules().copied().collect(),
                 held: self.held().map_err(|error| error.to_string())?,
@@ -3900,6 +3906,68 @@ where
     }
 
     /// The loads this turn completed, in order.
+    fn direct_tools(
+        &self,
+        visible: Option<&dyn Fn(u32) -> bool>,
+    ) -> Result<Vec<TurnTool>, RuntimeError> {
+        let allowance = &self.scope.allowance;
+        let mut tools = Vec::new();
+        for tool in &allowance.tools {
+            tools.push(self.named_tool(tool)?);
+        }
+        if !allowance.operations.is_empty() {
+            let connectors = self.connector_scope()?;
+            for allowed in &allowance.operations {
+                if let Some(tool) = self.operation_tool(&connectors, allowed)? {
+                    tools.push(tool);
+                }
+            }
+        }
+        for skill in allowance.named_skills() {
+            tools.push(self.skill_tool(CallTarget::Skill {
+                skill: skill.clone(),
+                method: None,
+                bound: None,
+            })?);
+        }
+        if allowance.rules().next().is_some() {
+            tools.push(offered(
+                "load",
+                "Load a skill or connector the turn's load rules admit: {skill, method?}, or {connector} by name. A skill's load answers with its manual (how to use it) and its methods, each with its purpose and inputs; it binds the method named, or the skill's only method, and with no method named a skill of several binds none, so read the manual and load again naming one. Each method or operation a load binds is a tool of this turn from then on. Binding a package below the rule's trust tier, or a project package that reaches a connector this turn does not, waits on the person's trust."
+                    .to_owned(),
+                load_schema()?,
+                CallTarget::Load,
+                false,
+            ));
+        }
+        // What a load added, as it described it when it bound it: a package
+        // that changed since is refused at its call, never re-read here.
+        let loads = match visible {
+            Some(visible) => self.loads_where(visible)?,
+            None => self.loads()?,
+        };
+        for load in loads {
+            tools.extend(load.tools.into_iter().filter(|tool| {
+                !matches!(&tool.target, CallTarget::Operation { requirement, operation }
+                if allowance.operations.iter().any(|allowed| {
+                    &allowed.requirement == requirement && &allowed.operation == operation
+                }))
+            }));
+        }
+        if allowance.asks {
+            tools.push(offered(
+                "ask_human",
+                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows, with your reason for asking them when you give one. The call stays pending until they answer."
+                    .to_owned(),
+                ask_schema()?,
+                CallTarget::Ask,
+                false,
+            ));
+        }
+        distinct_names(&mut tools, &[]);
+        Ok(tools)
+    }
+
     fn loads(&self) -> Result<Vec<TurnLoad>, RuntimeError> {
         self.loads_where(|_| true)
     }
@@ -4363,61 +4431,7 @@ where
         &self,
         visible: Option<&dyn Fn(u32) -> bool>,
     ) -> Result<Vec<TurnTool>, RuntimeError> {
-        let allowance = &self.ledger.scope.allowance;
-        let mut tools = Vec::new();
-        for tool in &allowance.tools {
-            tools.push(self.ledger.named_tool(tool)?);
-        }
-        if !allowance.operations.is_empty() {
-            let connectors = self.ledger.connector_scope()?;
-            for allowed in &allowance.operations {
-                if let Some(tool) = self.ledger.operation_tool(&connectors, allowed)? {
-                    tools.push(tool);
-                }
-            }
-        }
-        for skill in allowance.named_skills() {
-            tools.push(self.ledger.skill_tool(CallTarget::Skill {
-                skill: skill.clone(),
-                method: None,
-                bound: None,
-            })?);
-        }
-        if allowance.rules().next().is_some() {
-            tools.push(offered(
-                "load",
-                "Load a skill or connector the turn's load rules admit: {skill, method?}, or {connector} by name. A skill's load answers with its manual (how to use it) and its methods, each with its purpose and inputs; it binds the method named, or the skill's only method, and with no method named a skill of several binds none, so read the manual and load again naming one. Each method or operation a load binds is a tool of this turn from then on. Binding a package below the rule's trust tier, or a project package that reaches a connector this turn does not, waits on the person's trust."
-                    .to_owned(),
-                load_schema()?,
-                CallTarget::Load,
-                false,
-            ));
-        }
-        // What a load added, as it described it when it bound it: a package
-        // that changed since is refused at its call, never re-read here.
-        let loads = match visible {
-            Some(visible) => self.ledger.loads_where(visible)?,
-            None => self.ledger.loads()?,
-        };
-        for load in loads {
-            tools.extend(load.tools.into_iter().filter(|tool| {
-                !matches!(&tool.target, CallTarget::Operation { requirement, operation }
-                if allowance.operations.iter().any(|allowed| {
-                    &allowed.requirement == requirement && &allowed.operation == operation
-                }))
-            }));
-        }
-        if allowance.asks {
-            tools.push(offered(
-                "ask_human",
-                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows, with your reason for asking them when you give one. The call stays pending until they answer."
-                    .to_owned(),
-                ask_schema()?,
-                CallTarget::Ask,
-                false,
-            ));
-        }
-        distinct_names(&mut tools);
+        let mut tools = self.ledger.direct_tools(visible)?;
         // A script makes the calls listed so far, by their real names.
         if self.ledger.offers_script()? {
             let scriptable = self
@@ -5138,13 +5152,14 @@ fn offered(
 /// Give each tool a distinct name, clear of the host's controls: a repeat
 /// takes the first free `_<n>` suffix, shortening the name to keep it within
 /// the grammar.
-fn distinct_names(tools: &mut [TurnTool]) {
+pub(super) fn distinct_names(tools: &mut [TurnTool], reserved: &[String]) {
     let mut seen = std::collections::BTreeSet::from([
         TURN_STATUS_TOOL.to_owned(),
         TURN_READ_TOOL.to_owned(),
         TURN_COMPLETE_TOOL.to_owned(),
         TURN_FORWARD_TOOL.to_owned(),
     ]);
+    seen.extend(reserved.iter().cloned());
     for tool in tools {
         let base = tool.name.as_str().to_owned();
         let mut suffix = 1;
@@ -5399,7 +5414,7 @@ mod tests {
             tool("a_b"),
             tool("turn.status"),
         ];
-        distinct_names(&mut tools);
+        distinct_names(&mut tools, &[]);
         let names = tools
             .iter()
             .map(|tool| tool.name.as_str())

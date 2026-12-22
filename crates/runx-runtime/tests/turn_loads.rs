@@ -1644,7 +1644,7 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
         child.join("run.yaml"),
         initial.replace("$input.value", "replacement"),
     )?;
-    loaded(&turn.call(
+    let second = loaded(&turn.call(
         TURN,
         "load",
         None,
@@ -1663,12 +1663,14 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
         child.join("run.yaml"),
         initial.replace("$input.value", "third"),
     )?;
-    loaded(&turn.call(
+    let third = loaded(&turn.call(
         TURN,
         "load",
         None,
         input(serde_json::json!({"skill":"skills/notes","method":"jot"}))?,
     )?)?;
+    assert_eq!(second.tools[0].name.as_str(), "skill__notes__jot_2");
+    assert_eq!(third.tools[0].name.as_str(), "skill__notes__jot_3");
     let status = turn.status(TURN)?;
     let script = status
         .tools
@@ -1694,6 +1696,10 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
     drop(turn);
     std::fs::rename(&child, project.root.join("archive"))?;
     let reopened = project.open(&caller_id)?;
+    let direct = call(&reopened, second.tools[0].name.as_str(), value.clone())?;
+    assert_eq!(direct, first["loaded"]);
+    let newest = call(&reopened, third.tools[0].name.as_str(), value.clone())?;
+    assert_ne!(direct, newest);
     let reply = call(
         &reopened,
         "script",

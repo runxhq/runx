@@ -176,7 +176,7 @@ impl Loops {
         if state.removed
             && !state.removing()
             && let Some(token) = &state.removed_entry
-            && crate::edits::is_original(&name.path(self.cwd()), token).unwrap_or(true)
+            && crate::edits::removal_pending(&name.path(self.cwd()), token).unwrap_or(true)
         {
             let original = token.clone();
             std::sync::Arc::make_mut(&mut state).pending_unlink(original);

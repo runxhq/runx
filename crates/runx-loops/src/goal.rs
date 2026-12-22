@@ -613,9 +613,13 @@ impl Loops {
                 "loop {name}'s check names a revision with no goal"
             )));
         };
+        if state.retired_check() {
+            self.close_check(&checking.run)?;
+        }
         let mut judged = self.judge(&checking.run)?;
         let mut ended = now;
         if let Judged::Open(waiting) = &judged
+            && !state.retired_check()
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();

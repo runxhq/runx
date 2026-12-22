@@ -413,7 +413,15 @@ pub(crate) fn named_manifest(tool: &str) -> Result<PathBuf, ToolError> {
 
 fn resolve_tool_roots(options: &ToolInspectOptions) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    push_roots(&mut roots, options.tool_roots.iter().cloned());
+    // A configured relative root is relative to this workspace, even
+    // when the driver or a later host has a different process directory.
+    push_roots(
+        &mut roots,
+        options
+            .tool_roots
+            .iter()
+            .map(|path| crate::path_util::lexical_normalize(&options.root.join(path))),
+    );
     push_roots(&mut roots, [options.root.join("tools")]);
     let root = options.root.as_path();
     let mut current = options.search_from_directory.clone();

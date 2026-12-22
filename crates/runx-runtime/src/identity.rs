@@ -149,6 +149,12 @@ impl ChainLink {
         env: &BTreeMap<String, String>,
     ) -> Result<Self, String> {
         if loaded.package_root == self.root {
+            if loaded.package.package_digest != self.digest {
+                return Err(
+                    "a child at the same installation changed without an independent admission"
+                        .into(),
+                );
+            }
             return Ok(self.clone());
         }
         if runx_parser::registry_ref(reference).is_some() {

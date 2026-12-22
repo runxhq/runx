@@ -3316,28 +3316,66 @@ fn a_model_no_read_asks_for_is_let_go_and_worked_out_whole_again() {
 }
 
 #[test]
-fn an_earlier_relative_start_still_names_the_project_owner() {
+fn workspace_evidence_has_one_strict_representation() {
     let (_root, store) = store();
     let log = RunLog::open(store, "run_relative").unwrap();
     start(&log, &JsonObject::new());
-    let mut document = serde_json::to_value(log.started().unwrap().unwrap()).unwrap();
-    document["project_relative"] = serde_json::json!(true);
-    let old: super::Started = serde_json::from_value(document.clone()).unwrap();
-    assert!(old.valid_workspace());
-    assert_eq!(old.project_relative, Some(true));
-    document["execution_workspace"] = serde_json::json!(".");
-    let mixed: super::Started = serde_json::from_value(document.clone()).unwrap();
-    assert!(!mixed.valid_workspace());
-    document
-        .as_object_mut()
-        .unwrap()
-        .shift_remove("project_relative");
-    document["execution_workspace"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<super::Started>(document.clone()).is_err());
-    document
-        .as_object_mut()
-        .unwrap()
-        .shift_remove("execution_workspace");
-    document["project_relative"] = serde_json::json!("/other");
-    assert!(serde_json::from_value::<super::Started>(document).is_err());
+    let document = serde_json::to_value(log.started().unwrap().unwrap()).unwrap();
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!("relative"),
+    ] {
+        let mut malformed = document.clone();
+        malformed["execution_workspace"] = value;
+        assert!(serde_json::from_value::<super::Started>(malformed).is_err());
+    }
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!("/original"),
+    ] {
+        let mut malformed = document.clone();
+        malformed["project_relative"] = value;
+        malformed["execution_workspace"] = serde_json::json!(".");
+        assert!(serde_json::from_value::<super::Started>(malformed).is_err());
+    }
+}
+
+#[test]
+fn confirming_an_earlier_start_does_not_answer_the_approval() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let env = BTreeMap::from([("RUNX_CWD".into(), cwd.display().to_string())]);
+    let paths = crate::RunxPaths::resolve(&env, &cwd);
+    let store = KernelStore::for_project(&paths).unwrap();
+    let source = RunLog::open(Arc::clone(&store), "run_fixture").unwrap();
+    start(&source, &JsonObject::new());
+    let mut started = source.started().unwrap().unwrap();
+    started.skill_path = cwd.join("skills/triage").display().to_string();
+    let digest = started.closure_digest.clone();
+    let id = "run_original";
+    let log = RunLog::open(Arc::clone(&store), id).unwrap();
+    log.append_first(RunEvent::Started(started), vec![])
+        .unwrap();
+    log.record_request("send", 1, &approval("send.approval"), false)
+        .unwrap();
+    let pending = waiting_ids(&store, id);
+    assert!(!pending.is_empty());
+    assert!(confirm_workspace(&paths, id, &cwd, "wrong").is_err());
+    assert!(confirm_workspace(&paths, id, &cwd.join("other"), &digest).is_err());
+    {
+        let _driver = DriverLock::acquire(&paths, id).unwrap();
+        assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
+    }
+    confirm_workspace(&paths, id, &cwd, &digest).unwrap();
+    assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
+    assert_eq!(waiting_ids(&store, id), pending);
+    let reopened = RunLog::open(store, id).unwrap();
+    let confirmed = reopened.started().unwrap().unwrap();
+    assert_eq!(
+        confirmed.execution_workspace.as_deref(),
+        Some(cwd.as_path())
+    );
+    assert_eq!(confirmed.closure_digest, digest);
 }

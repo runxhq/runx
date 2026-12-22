@@ -213,6 +213,7 @@ mod tests {
         let workspace = std::path::Path::new("/work/acme");
         let name = runx_loops::LoopName::new("outreach")?;
         let feed = runx_loops::Feed {
+            activation: "original".into(),
             connector: "mail".to_owned(),
             feed: "events".to_owned(),
         };

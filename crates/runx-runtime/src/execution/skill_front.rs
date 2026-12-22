@@ -526,23 +526,16 @@ pub(super) fn same_installation(
     started: &crate::execution::run_record::Started,
 ) -> Result<bool, SkillRunError> {
     if let Some(original) = &started.execution_workspace {
-        return Ok(*original == paths.execution_workspace()
-            && paths.installation(directory) == started.skill_path);
-    }
-    if started.project_relative == Some(true) {
-        return Ok(paths.execution_workspace() == Path::new(".")
-            && paths.installation(directory) == started.skill_path);
-    }
-    if let Some(bundle) = &started.bundled {
-        // A home bundle has its own identity and is never selected from
-        // an external project by a shared absolute installation alone.
-        return Ok(paths.execution_workspace() == Path::new(".")
-            && paths.installation(directory) == started.skill_path
-            && crate::registry::bundled_name(directory, paths).as_ref() == Some(bundle));
+        let same_workspace = if original.is_absolute() {
+            paths.workspace().canonicalize().ok().as_ref() == Some(original)
+        } else {
+            *original == paths.execution_workspace()
+        };
+        return Ok(same_workspace && paths.installed(&started.skill_path) == directory);
     }
     if Path::new(&started.skill_path).is_absolute() {
         return Err(invalid(
-            "this earlier run records an absolute skill path but no execution workspace; reconcile the original workspace and any unfinished effects before starting a new run",
+            "this earlier run records an absolute skill path but no execution workspace; verify the original directory and closure before using runx resume --confirm-workspace",
         ));
     }
     if paths.named(directory) != started.skill_path {
@@ -868,10 +861,17 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
             // This callback runs only for an outstanding filesystem bundle.
             // Closing a run without one needs no package or source tree.
             let paths = workspace.paths();
-            let matches = same_installation(paths, &paths.installed(&started.skill_path), started)
-                .map_err(|error| RuntimeError::ContinuationRejected {
-                    reason: error.to_string(),
-                })?;
+            // When an older absolute start has no independent workspace
+            // marker, recovery itself checks every journal's original root.
+            let matches = if started.can_relocate() {
+                same_installation(paths, &paths.installed(&started.skill_path), started).map_err(
+                    |error| RuntimeError::ContinuationRejected {
+                        reason: error.to_string(),
+                    },
+                )?
+            } else {
+                true
+            };
             if !matches {
                 return Err(RuntimeError::ContinuationRejected {
                     reason: "the run belongs to another workspace or skill directory".into(),

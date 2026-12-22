@@ -1212,12 +1212,8 @@ impl Loops {
                     // Removed is committed together with the acceptance.
                     // Finish only the unlink it authorized, including on
                     // restart. A replacement belongs to a new lifetime.
-                    if let Some(token) = &writes.base
-                        && crate::edits::is_original(&path, token)?
-                        && let Err(error) = std::fs::remove_file(&path)
-                        && error.kind() != std::io::ErrorKind::NotFound
-                    {
-                        return Err(LoopError::io(format!("deleting {}", path.display()), error));
+                    if let Some(token) = &writes.base {
+                        crate::edits::unlink_original(&path, token)?;
                     }
                     // Even an absent file may be the result of an unlink
                     // interrupted before the containing directory was synced.

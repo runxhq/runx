@@ -101,6 +101,9 @@ pub struct ScriptStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoadStep {
+    /// Direct tool names already assigned in this turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved_names: Vec<String>,
     pub target: LoadTarget,
     /// The load rules of the turn's allowance.
     pub rules: Vec<runx_contracts::LoadRule>,

@@ -52,6 +52,11 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                 break;
             }
             match read {
+                Ok(polled) if polled.superseded => {
+                    // The listing replaces this activation, even when
+                    // both the loop and feed names are unchanged.
+                    pause(&bell, FEED_PACE, stopped_in);
+                }
                 Ok(polled) => {
                     if failing.take().is_some() {
                         log(&format!("{name} reads feed {feed} again"));

@@ -2237,7 +2237,14 @@ fn a_provider_returning_after_removal_cannot_deliver_to_an_identical_replacement
         let before = loops.state_now(&name)?.version;
         let feed = loops.sources(&name)?.feeds.remove(0);
         let result = loops.poll(&name, &feed, std::time::Duration::from_secs(50));
-        assert_eq!(result?, runx_loops::Polled::default());
+        assert!(result?.superseded);
+        let next = loops.sources(&name)?.feeds.remove(0);
+        assert_ne!(feed, next);
+        assert!(
+            loops
+                .poll(&name, &feed, std::time::Duration::ZERO)?
+                .superseded
+        );
         let after = loops.state_now(&name)?;
         assert!(after.version > before && !after.removed);
         assert!(after.cursors.is_empty() && after.feeds_failing.is_empty());
@@ -2375,6 +2382,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         serde_json::json!({"nothing": "a feed reads"}),
         serde_json::json!({"nothing": "a feed reads"}),
         serde_json::json!({"events": [], "cursor": "1", "more": false, "gap": false}),
+        serde_json::json!({"nothing": "a feed reads"}),
     ]);
     let effects = runx_runtime::RuntimeEffectRegistry::with_effect(
         runx_runtime::OperationEffect::with_http_transport(wire.clone()),
@@ -2449,6 +2457,16 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         loops.state_now(&acme)?.feeds_failing.is_empty(),
         "a read that works clears it"
     );
+    assert!(loops.poll(&acme, &feeds[0], wait).is_err());
+    write_loop(
+        root,
+        "acme",
+        "calls: ./skills/ticker#tick\nbrief: Count mail.\ninputs: {label: acme}\n",
+    )?;
+    loops.start(&acme, &kam(), Utc::now())?;
+    assert!(loops.state_now(&acme)?.feeds_failing.is_empty());
+    assert!(loops.sources(&acme)?.feeds.is_empty());
+    assert!(loops.poll(&acme, &feeds[0], wait)?.superseded);
     Ok(())
 }
 

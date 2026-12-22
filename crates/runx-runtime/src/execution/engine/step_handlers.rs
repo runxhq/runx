@@ -403,7 +403,7 @@ where
         }
         return run_purchase_step(paid, StepHandlerCtx { inputs, ..request });
     }
-    let env = child_env(&request.runtime.options, &skill);
+    let env = child_env(&request.runtime.options, &skill)?;
     crate::execution_environment::resolve_environment(&skill.environment, &env, &skill.directory)?;
     run_nested_workflow_skill_step(StepHandlerCtx { inputs, ..request }, skill, env)
 }
@@ -430,14 +430,17 @@ pub(super) fn paid_method(
 pub(crate) fn child_env(
     options: &crate::execution::engine::RuntimeOptions,
     skill: &LoadedStepSkill,
-) -> BTreeMap<String, String> {
+) -> Result<BTreeMap<String, String>, RuntimeError> {
     let mut env = options.env.clone();
+    if let Some(admitted) = skill.admitted.as_ref() {
+        crate::execution::prepared_skill::PreparedContext::for_loaded_packages(&mut env, admitted)?;
+    }
     merge_inferred_tool_roots(
         &mut env,
         &skill.directory,
         skill.admitted.as_ref().or(options.packages.as_ref()),
     );
-    env
+    Ok(env)
 }
 
 /// A call that reaches a method the registry sells: the kernel buys it
@@ -791,6 +794,21 @@ pub(crate) fn child_chain_at(
     let signed = skill.registry.as_ref().map(|registry| &registry.signed);
     let refused =
         |reason: String| crate::execution::engine::identity_refused(&skill.directory, &reason);
+    // An explicit load carries its own verified package identity. A
+    // directory can be loaded again after its owner or bytes changed.
+    if let Some(admitted) = &skill.admitted {
+        let identity = admitted
+            .identity(&package.package_root)
+            .ok_or_else(|| refused("loaded package has no admitted identity".into()))?;
+        let link = crate::identity::ChainLink::of(identity, &package).map_err(refused)?;
+        let inherits = chain
+            .last()
+            .is_none_or(|parent| parent.package == link.package);
+        if chain.last() != Some(&link) {
+            chain.push(link);
+        }
+        return Ok((chain, inherits));
+    }
     let Some(parent) = chain.last() else {
         // A step no package runs reaches a package that binds by itself.
         let identity = match signed {
@@ -802,7 +820,7 @@ pub(crate) fn child_chain_at(
             true,
         ));
     };
-    if package.package_root == parent.root {
+    if package.package_root == parent.root && package.package.package_digest == parent.digest {
         return Ok((chain, true));
     }
     let link = parent

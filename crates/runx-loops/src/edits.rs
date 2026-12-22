@@ -23,7 +23,7 @@ pub(crate) fn removal_file(path: &std::path::Path) -> Result<Option<(String, Vec
 
 /// Replay can encounter a replacement of another kind. It is not
 /// eligible for the original file's deletion.
-pub(crate) fn is_original(path: &std::path::Path, expected: &str) -> Result<bool, LoopError> {
+fn is_original(path: &std::path::Path, expected: &str) -> Result<bool, LoopError> {
     let Some((observed, _)) = observe_removal(path, false)? else {
         return Ok(false);
     };
@@ -35,6 +35,120 @@ pub(crate) fn is_original(path: &std::path::Path, expected: &str) -> Result<bool
         )));
     }
     Ok(observed == expected)
+}
+
+// Move an entry into a private directory beside the loop, on the
+// same filesystem. Only a verified entry there can be unlinked. A crash
+// after the rename is recovered from the committed removal token.
+fn claim_directory(path: &std::path::Path, token: &str) -> std::path::PathBuf {
+    let id = digest(
+        format!(
+            "{}:{token}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )
+        .as_bytes(),
+    );
+    path.with_file_name(format!(
+        ".runx-removing-{}",
+        id.trim_start_matches("sha256:")
+    ))
+}
+
+pub(crate) fn removal_pending(path: &std::path::Path, expected: &str) -> Result<bool, LoopError> {
+    let directory = claim_directory(path, expected);
+    match std::fs::symlink_metadata(&directory) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => is_original(path, expected),
+        Err(error) => Err(LoopError::io(
+            format!("checking {}", directory.display()),
+            error,
+        )),
+    }
+}
+
+pub(crate) fn unlink_original(path: &std::path::Path, expected: &str) -> Result<(), LoopError> {
+    use std::fs;
+    use std::io::ErrorKind;
+    let directory = claim_directory(path, expected);
+    let claimed = directory.join("entry");
+    let failed = |error| {
+        LoopError::io(
+            format!(
+                "recovering removal of {} in {}",
+                path.display(),
+                directory.display()
+            ),
+            error,
+        )
+    };
+    let sync = |dir: &std::path::Path| runx_runtime::durable::sync_directory(dir).map_err(failed);
+    let parent = path
+        .parent()
+        .ok_or_else(|| LoopError::Invalid("loop file has no parent directory".into()))?;
+    let exists = |entry: &std::path::Path| match fs::symlink_metadata(entry) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(error)),
+    };
+    if let Some(meta) = exists(&directory)? {
+        if !meta.is_dir() {
+            return Err(LoopError::Refused(format!(
+                "expected a private removal directory at {}",
+                directory.display()
+            )));
+        }
+        if exists(&claimed)?.is_none() {
+            fs::remove_dir(&directory).map_err(failed)?;
+        }
+    }
+    if exists(&claimed)?.is_none() {
+        if !is_original(path, expected)? {
+            return Ok(());
+        }
+        let mut create = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create.mode(0o700);
+        }
+        create.create(&directory).map_err(failed)?;
+        sync(parent)?;
+        if let Err(error) = fs::rename(path, &claimed) {
+            fs::remove_dir(&directory).map_err(failed)?;
+            if error.kind() == ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(failed(error));
+        }
+    }
+    sync(&directory)?;
+    sync(parent)?;
+    // Renaming changes Unix ctime. The stable part still includes the
+    // file and volume IDs, birth time, modification time and contents.
+    let stable = |token: &str| {
+        token
+            .split_once('/')
+            .map_or(token, |(stable, _)| stable)
+            .to_owned()
+    };
+    if observe_removal(&claimed, false)?.is_none_or(|(token, _)| stable(&token) != stable(expected))
+    {
+        // Never replace a newer editor save. Leave both files available
+        // for reconciliation if another save or a crash intervened.
+        if exists(&claimed)?.is_some_and(|m| m.is_file()) && fs::hard_link(&claimed, path).is_ok() {
+            sync(parent)?;
+        } else {
+            return Err(LoopError::Refused(format!(
+                "another entry was preserved at {}; reconcile it with {} before retrying",
+                claimed.display(),
+                path.display()
+            )));
+        }
+    }
+    fs::remove_file(&claimed).map_err(failed)?;
+    sync(&directory)?;
+    fs::remove_dir(&directory).map_err(failed)?;
+    Ok(())
 }
 
 fn observe_removal(
@@ -72,16 +186,16 @@ fn observe_removal(
         metadata.created().ok()
     );
     #[cfg(unix)]
-    {
+    let token = {
         use std::os::unix::fs::MetadataExt;
-        identity.push_str(&format!(
-            ":{}:{}:{}:{}",
-            metadata.dev(),
-            metadata.ino(),
+        identity.push_str(&format!(":{}:{}", metadata.dev(), metadata.ino()));
+        format!(
+            "{}/{}:{}",
+            digest(identity.as_bytes()),
             metadata.ctime(),
             metadata.ctime_nsec()
-        ));
-    }
+        )
+    };
     #[cfg(windows)]
     let token = {
         let info = winapi_util::file::information(&file).map_err(failed)?;
@@ -98,8 +212,10 @@ fn observe_removal(
         ));
         format!("win:{}", digest(identity.as_bytes()))
     };
-    #[cfg(not(windows))]
-    let token = digest(identity.as_bytes());
+    #[cfg(not(any(windows, unix)))]
+    let token = return Err(LoopError::Refused(
+        "cannot verify the file identity for removal on this platform".into(),
+    ));
     Ok(Some((token, bytes)))
 }
 
@@ -570,6 +686,46 @@ mod tests {
             serde_json::Value::Object(merged),
             json!({"audience": "teams of 50 to 500", "mail": {"connector": "nitrosend", "arrives": {"feed": "mail.events"}}})
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+    #[test]
+    fn recovery_checks_the_file_actually_claimed() -> Result<(), Box<dyn std::error::Error>> {
+        for (replace, conflict) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("acme.yaml");
+            std::fs::write(&path, b"original")?;
+            let (token, _) = removal_file(&path)?.ok_or("missing original")?;
+            let claim = claim_directory(&path, &token);
+            std::fs::create_dir(&claim)?;
+            if replace {
+                std::fs::rename(&path, dir.path().join("old"))?;
+                std::fs::write(&path, b"replacement")?;
+            }
+            std::fs::rename(&path, claim.join("entry"))?;
+            if conflict {
+                std::fs::write(&path, b"newest")?;
+            }
+            assert!(removal_pending(&path, &token)?);
+            let result = unlink_original(&path, &token);
+            if conflict {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read(&path)?, b"newest");
+                assert_eq!(std::fs::read(claim.join("entry"))?, b"replacement");
+            } else {
+                result?;
+                assert!(!claim.exists());
+                if replace {
+                    assert_eq!(std::fs::read(&path)?, b"replacement");
+                } else {
+                    assert!(!path.exists());
+                }
+            }
+        }
         Ok(())
     }
 }

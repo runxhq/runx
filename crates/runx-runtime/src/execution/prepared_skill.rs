@@ -65,6 +65,28 @@ impl PreparedContext {
         }))
     }
 
+    /// A dynamically loaded method has its own verified closure. Rebind
+    /// the guards on its package files in the child's environment only.
+    /// Inherited tools outside that closure keep their original guards.
+    pub(crate) fn for_loaded_packages(
+        env: &mut BTreeMap<String, String>,
+        packages: &crate::skill_package::AdmittedPackages,
+    ) -> Result<(), RuntimeError> {
+        let Some(mut prepared) = Self::from_env(env)? else {
+            return Ok(());
+        };
+        for (key, digest) in &mut prepared.artifact_guards {
+            let path = Path::new(key);
+            if let Some(owner) = packages.owner_of(path)
+                && packages.holds(&owner.directory)
+                && let Some(content) = owner.file_at(path)
+            {
+                *digest = sha256_prefixed(content);
+            }
+        }
+        Self::apply(Some(&prepared), env)
+    }
+
     /// Carry `context` into a run's environment, in place of whatever the
     /// environment held.
     pub(crate) fn apply(

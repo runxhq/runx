@@ -1251,7 +1251,7 @@ pub(super) fn project(
             approvals: standing.approvals,
             by: standing.by,
         },
-        RunEvent::Consumed(_) => return Ok(None),
+        RunEvent::Consumed(_) | RunEvent::WorkspaceConfirmed(_) => return Ok(None),
         RunEvent::Answered(answered) => RunEventFact::Answered {
             address: answered.request_id.into(),
             request_digest: answered.request_digest.into(),

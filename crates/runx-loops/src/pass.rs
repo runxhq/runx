@@ -231,8 +231,7 @@ impl Loops {
         // before left it.
         let mut state = self.state_now(name)?;
         let mut errors = Vec::new();
-        if state.removed
-            && state.goal.checking.is_some()
+        if state.retired_check()
             && let Err(error) = self.finish_removed_check(name, &mut state, clock())
         {
             errors.push(format!("could not close removed check: {error}"));
@@ -244,7 +243,7 @@ impl Loops {
             errors.push(format!("could not publish accepted changes: {error}"));
         }
         // An unfinished removal owns its continuations, never a new admission.
-        let valid = if state.removed && state.goal.checking.is_some() {
+        let valid = if state.retired_check() {
             false
         } else {
             self.take_revision(name, &mut state, clock())?
@@ -272,7 +271,7 @@ impl Loops {
         if let Err(error) = self.settle_people(name, &mut state, clock(), &mut passed, true) {
             errors.push(error.to_string());
         }
-        if !state.removed
+        if !state.retired_check()
             && let Some(check) = state.goal.checking.as_ref().map(|check| check.run.clone())
             && let Err(error) = self.settle_check(name, &mut state, clock(), &mut passed)
         {
@@ -3805,6 +3804,56 @@ methods:
     }
 
     #[test]
+    fn an_interrupted_goal_stays_retired_when_a_replacement_claims_the_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let path = name.path(temp.path());
+        let now = crate::now();
+        let source = std::fs::read_to_string(&path)? + "on: [{webhook: hook}]\n";
+        std::fs::write(&path, &source)?;
+        loops.start(&name, &kam(), now)?;
+        let revision = digest(source.as_bytes());
+        loops.note(
+            &name,
+            vec![RecordEvent::Ran {
+                run: "still_open".into(),
+                revision,
+                method: "measure".into(),
+                by: Actor::Runx,
+                day: "today".into(),
+                reserved_micro_usd: 17,
+                at: stamp(now),
+                goal: Some(crate::GoalRun::Check {
+                    window: crate::Window {
+                        from: stamp(now),
+                        until: stamp(now),
+                    },
+                    subject: serde_json::from_value(
+                        json!({"ref":"runx:loop:acme","revision":"earlier"}),
+                    )?,
+                }),
+            }],
+        )?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: None,
+            }],
+        )?;
+        loops.rotate_token(&name, None, &digest(b"new"))?;
+        loops.start(&name, &kam(), now)?;
+        let state = loops.state_now(&name)?;
+        assert!(!state.removed && state.retired_check());
+        assert!(state.current_check().is_none());
+        assert!(state.reservations.contains_key("still_open"));
+        Ok(())
+    }
+
+    #[test]
     fn a_token_written_without_a_loop_has_no_owner() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let loops = counter_loops(temp.path())?;
@@ -3821,9 +3870,28 @@ methods:
                 at: stamp(now),
             }],
         )?;
-        std::fs::write(&path, bytes)?;
+        let source = String::from_utf8(bytes)? + "on: [{webhook: hook}]\n";
+        std::fs::write(&path, source)?;
         loops.start(&name, &kam(), now)?;
         assert!(loops.state_now(&name)?.tokens.is_empty());
+        let host = crate::Host {
+            status: runx_contracts::views::HostStatus {
+                on: false,
+                status: "off".into(),
+            },
+            troubles: vec![],
+        };
+        let view =
+            || loops.moment(|read| crate::loop_view(&loops, read, "work", &name, &host, now));
+        assert!(
+            view()?
+                .summary
+                .failing
+                .iter()
+                .any(|f| f.why.contains("runx loop token acme hook"))
+        );
+        loops.rotate_token(&name, None, &digest(b"fresh"))?;
+        assert!(view()?.summary.failing.is_empty());
         Ok(())
     }
 
