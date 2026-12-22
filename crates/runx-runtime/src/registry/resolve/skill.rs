@@ -230,7 +230,7 @@ pub fn resolve_skill_submission(
         && let Some((resolved, definition)) =
             recorded_submission(skill_ref, method, id, workspace, options, false)?
     {
-        return Ok((resolved, Some(definition)));
+        return Ok((resolved, definition));
     }
     resolve_skill_method_details(skill_ref, method, workspace.cwd(), options)
         .map(|resolved| (resolved, None))
@@ -255,7 +255,10 @@ pub fn resolve_project_submission(
         command_options(workspace.env()),
         true,
     )? {
-        return Ok((resolved.runnable_path, definition));
+        return Ok((
+            resolved.runnable_path,
+            definition.ok_or("a manual has no control method")?,
+        ));
     }
     let path = resolve_skill_method_path(skill_ref, method, workspace.cwd(), workspace.env())?;
     let definition = crate::input_contract::read_method(&path, method)?;
@@ -269,12 +272,14 @@ fn recorded_submission(
     workspace: &crate::WorkspaceEnv,
     options: SkillResolverOptions<'_>,
     control: bool,
-) -> Result<Option<(ResolvedSkillRef, runx_parser::SkillMethodDefinition)>, String> {
+) -> Result<Option<(ResolvedSkillRef, Option<runx_parser::SkillMethodDefinition>)>, String> {
     let cwd = workspace.cwd();
     let paths = workspace.paths();
-    if !control
-        && !crate::execution::run_record::sealed_head(paths, id)
-            .map_err(|error| error.to_string())?
+    // Look up both open and completed IDs before dependency acquisition.
+    if !paths
+        .project()
+        .join(crate::kernel::store::KERNEL_STORE_FILE)
+        .is_file()
     {
         return Ok(None);
     }
@@ -283,15 +288,6 @@ fn recorded_submission(
     else {
         return Ok(None);
     };
-    // A plain manual has no method of its own. It is parsed as a
-    // manual and checked against the original bundled agent turn by
-    // the runtime, including its guidance, inputs and act.
-    if method.is_none()
-        && started.bundled.as_deref() == Some(crate::skill_front::plain::AGENT)
-        && started.method == crate::skill_front::plain::METHOD
-    {
-        return Ok(None);
-    }
     if method.is_some_and(|asked| asked != started.method) {
         return Err("a repeated submission must retain its original method".into());
     }
@@ -308,18 +304,59 @@ fn recorded_submission(
     ]
     .into_iter()
     .find_map(|path| recorded(&path));
+    let reserved = crate::registry::is_bundled_reference(&raw);
+    let local = if literal.is_none() && !reserved {
+        resolve_workspace_skill(skill_ref, &parsed.skill_id, cwd, &options)?
+    } else {
+        None
+    };
     let mut resolved = if let Some(path) = literal {
         local_resolved(SkillRefKind::ExplicitPath, path)
-    } else if crate::registry::is_bundled_reference(&raw) {
-        return Ok(None);
-    } else if let Some(mut entry) =
-        resolve_workspace_skill(skill_ref, &parsed.skill_id, cwd, &options)?
-    {
-        let Some(directory) = recorded(&entry.runnable_path) else {
+    } else if let Some(mut entry) = local {
+        if let Some(directory) = recorded(&entry.runnable_path) {
+            entry.runnable_path = directory;
+        } else if method.is_none()
+            && options.expected_digest.is_none()
+            && started.bundled.as_deref() == Some(crate::skill_front::plain::AGENT)
+            && started.method == crate::skill_front::plain::METHOD
+        {
+            // Read the manual as data. Its guidance and original caller
+            // inputs are checked by the runtime against the agent's turn.
+            let manual = crate::load_validated_skill_package(&entry.runnable_path)
+                .map_err(|e| e.to_string())?;
+            if manual.manifest().is_some() {
+                return Err("the submitted skill is no longer a manual".into());
+            }
+            return Ok(Some((entry, None)));
+        } else {
             return Err("submission names a different installation".into());
-        };
-        entry.runnable_path = directory;
+        }
         entry
+    } else if let Some(bundle) = started.bundled.as_deref()
+        && runx_parser::registry_ref(&raw).is_none()
+        && (parsed.skill_id == bundle
+            || bundle.strip_prefix("runx/") == Some(parsed.skill_id.as_str()))
+    {
+        let directory = recorded(&paths.installed(&started.skill_path))
+            .ok_or("missing recorded bundled installation")?;
+        if crate::registry::bundled_name(&directory, paths).as_deref() != Some(bundle)
+            || parsed
+                .version
+                .as_deref()
+                .is_some_and(|v| directory.file_name() != Some(std::ffi::OsStr::new(v)))
+        {
+            return Err("the requested bundle does not match the original installation".into());
+        }
+        let mut entry = local_resolved(SkillRefKind::Bundled, directory);
+        entry.skill_id = Some(bundle.to_owned());
+        entry.version = entry
+            .runnable_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        entry
+    } else if reserved {
+        return Err("submission names a different bundled skill".into());
     } else if options.expected_digest.is_none()
         && parsed.version.is_some()
         && let Some(directory) = installed_reference(&raw, paths)?
@@ -327,7 +364,11 @@ fn recorded_submission(
     {
         local_resolved(SkillRefKind::Installed, path)
     } else {
-        return Ok(None);
+        // A registry assertion still needs the registry's own provenance.
+        if options.expected_digest.is_some() || runx_parser::registry_ref(&raw).is_some() {
+            return Ok(None);
+        }
+        return Err("submission does not name the admitted skill".into());
     };
     if options.expected_digest.is_some() {
         return Err("a local submission cannot establish a registry digest".into());
@@ -335,7 +376,7 @@ fn recorded_submission(
     crate::skill_package::check_submitted_source(&resolved.runnable_path, &started.package_digest)
         .map_err(|error| error.to_string())?;
     let loaded = if control {
-        crate::skill_front::submitted_package(paths, &started, workspace.env(), None)
+        crate::skill_front::submitted_package(paths, &started, None)
             .map_err(|error| error.to_string())?
     } else {
         crate::skill_package::kept::declaration(paths, &started)
@@ -346,7 +387,7 @@ fn recorded_submission(
         .and_then(|manifest| manifest.methods.get(&started.method))
         .ok_or("missing recorded method")?;
     resolved.package_digest = Some(started.package_digest);
-    Ok(Some((resolved, declaration.clone())))
+    Ok(Some((resolved, Some(declaration.clone()))))
 }
 
 /// The package `skill_ref` names, as [`resolve_skill_ref_details`] resolves
@@ -578,36 +619,30 @@ fn resolve_skill_ref(
     if let Some(resolved) = resolve_workspace_skill(skill_ref, &parsed.skill_id, cwd, &options)? {
         return Ok(Some(resolved));
     }
-    if runx_parser::registry_ref(&raw_ref).is_some() {
-        if split_skill_id(&parsed.skill_id).is_err() {
-            return Err(format!(
-                "Registry ref '{raw_ref}' names no publisher. A registry ref is '<publisher>/<name>'; run a root name as `runx skill {}`.",
-                parsed.skill_id
-            ));
-        }
-        if use_installed && parsed.version.is_some() {
-            let paths = crate::RunxPaths::resolve(options.env, cwd);
-            if let Some(directory) =
-                crate::execution::workflow::installed_registry_skill(&raw_ref, &paths)
-                    .map_err(|error| error.to_string())?
-            {
-                return Ok(Some(local_resolved(SkillRefKind::Installed, directory)));
-            }
-        }
-        return resolve_registry_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, options)
-            .map(Some)
-            .map_err(String::from);
+    let registry = runx_parser::registry_ref(&raw_ref).is_some();
+    if registry && split_skill_id(&parsed.skill_id).is_err() {
+        return Err(format!(
+            "Registry ref '{raw_ref}' names no publisher. A registry ref is '<publisher>/<name>'; run a root name as `runx skill {}`.",
+            parsed.skill_id
+        ));
     }
-
-    if is_bare_skill_ref(skill_ref) {
+    if !registry && is_bare_skill_ref(skill_ref) {
         return resolve_bare_skill_ref(&raw_ref, cwd, options);
     }
-
     if is_explicit_registry_ref(&raw_ref, &parsed.skill_id) {
-        if let Some(resolved) =
-            resolve_bundled_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, &options)?
+        if !registry
+            && let Some(resolved) =
+                resolve_bundled_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, &options)?
         {
             return Ok(Some(resolved));
+        }
+        if use_installed
+            && options.expected_digest.is_none()
+            && parsed.version.is_some()
+            && let Some(directory) =
+                installed_reference(&raw_ref, &crate::RunxPaths::resolve(options.env, cwd))?
+        {
+            return Ok(Some(local_resolved(SkillRefKind::Installed, directory)));
         }
         return resolve_registry_skill(&parsed.skill_id, parsed.version.as_deref(), cwd, options)
             .map(Some)
@@ -941,6 +976,22 @@ mod tests {
         available_skill_method("acme/talk@0.1.0", "run", cwd, &env)?;
         available_skill_method("registry:acme/talk@0.1.0", "run", cwd, &env)?;
         assert!(available_skill_method("acme/talk@0.1.1", "run", cwd, &env).is_err());
+        for reference in ["acme/talk@0.1.0", "registry:acme/talk@0.1.0"] {
+            let resolved = super::resolve_skill_ref(
+                std::path::Path::new(reference),
+                cwd,
+                super::command_options(&env),
+                true,
+            )?
+            .ok_or("missing installation")?;
+            assert_eq!(
+                resolved
+                    .runnable_path
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?,
+                installed.canonicalize().map_err(|e| e.to_string())?
+            );
+        }
         let reserved =
             crate::registry::safe_skill_package_parts("runx/talk@0.1.0", "runx/talk", None)
                 .iter()

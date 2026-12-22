@@ -1568,18 +1568,14 @@ fn write_workflow_receipts(
     run: &WorkflowRun,
     record: &std::sync::Arc<KernelStore>,
 ) -> Result<(), SkillRunError> {
-    let sealed = run
-        .steps
-        .iter()
-        .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
-        .chain([&run.receipt]);
-    receipts
-        .write_sealed_receipts(
-            sealed,
-            &workspace.receipt_path(request.receipt_dir.as_deref()),
-            record,
-        )
-        .map_err(Into::into)
+    super::write_recorded_receipts(
+        receipts,
+        workspace,
+        request.receipt_dir.as_deref(),
+        &run.steps,
+        &run.receipt,
+        record,
+    )
 }
 
 #[cfg(test)]

@@ -75,16 +75,6 @@ pub(super) fn run_troubled(
     run: &str,
     why: Option<String>,
 ) {
-    // An independent close can retire this drive while its error
-    // travels back to the host. Only the host opens this registration.
-    let why = why.filter(|_| {
-        !WorkspaceEnv::load_located(location).is_ok_and(|workspace| {
-            crate::workspace::read_now(&workspace, |read| {
-                runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), run)
-            })
-            .is_ok_and(|standing| standing.run.state == runx_contracts::RunState::Sealed)
-        })
-    });
     trouble(
         bell,
         Trouble {
@@ -100,6 +90,43 @@ pub(super) fn run_troubled(
         why,
         None,
     );
+}
+
+/// A close from any channel rings the host. Check only its registered
+/// standalone failures. A seal retires a diagnostic once its receipt
+/// copies are safe, even when the failing drive committed the seal.
+pub(super) fn reconcile_sealed(bell: &Ringer) {
+    let (home, runs) = {
+        let Ok(state) = bell.0.lock() else {
+            return;
+        };
+        let runs = state
+            .troubles
+            .values()
+            .filter_map(|issue| Some((issue.location.clone(), issue.run.clone()?)))
+            .collect::<Vec<_>>();
+        (state.home.clone(), runs)
+    };
+    if runs.is_empty() {
+        return;
+    }
+    let Ok(registered) = super::workspaces(&home) else {
+        return;
+    };
+    for (location, run) in runs {
+        if !registered.contains(&location) {
+            continue;
+        }
+        let Ok(workspace) = WorkspaceEnv::load_located(&location) else {
+            continue;
+        };
+        let why = match runx_runtime::skill_front::restore_sealed_receipts(&workspace, &run) {
+            Ok(false) => continue,
+            Ok(true) => None,
+            Err(error) => Some(format!("run {run} can't restore receipts: {error}")),
+        };
+        run_troubled(bell, &location, &run, why);
+    }
 }
 
 /// The workspace index and watch paths are host diagnostics, independent

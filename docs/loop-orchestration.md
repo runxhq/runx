@@ -356,10 +356,23 @@ run stays closed even when its last request was for setup.
 Control clients use `resolve_project_submission` before
 `setup_declared_inputs` to check the original input contract and apply
 workspace defaults. A submission restating packet values requires retained
-evidence that proves those schemas belong to the admitted closure. If the
-evidence is incomplete, including when a bundled child would need to be
-installed, explicit comparison fails. Use `resume` with the run ID and
-an empty answer document to read the receipt without comparing new inputs.
+evidence that proves those schemas belong to the admitted closure.
+New retained closures save the ordered binding data used to calculate
+the existing digest. The reader checks this against the run's original
+digest before accepting external input schemas. It needs no current
+connector or installation of a bundled child. The package digest covers
+the package's own schemas. Earlier records stay in their original format.
+If external evidence is missing or inconsistent, comparison fails. Use
+`resume` with the run ID and an empty answer document to read the receipt.
+Older readers reject the new admission field. Restore the stopped backup
+before downgrading and reconcile any work since it was taken.
+
+After a close, a host observes the loop again even if its next timer is
+in the future. A host with a failed standalone run checks its own
+registration on a wake. The runtime's `restore_sealed_receipts` returns
+false for an open run. It can finish writing the recorded receipts of a
+sealed run without loading the skill. A failed receipt write remains
+visible until the copies can be restored.
 
 Use `available_skill_method` for read-only message routing. It looks for
 a local, installed or bundled method without acquiring a package. If a loop

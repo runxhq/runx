@@ -462,12 +462,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     }
     let (loaded, bound) = match started.as_deref().filter(|_| sealed) {
         Some(started) => (
-            super::skill_front::submitted_package(
-                &paths,
-                started,
-                &request.env,
-                Some(&request.inputs),
-            )?,
+            super::skill_front::submitted_package(&paths, started, Some(&request.inputs))?,
             None,
         ),
         None => {
@@ -502,6 +497,7 @@ pub(crate) fn prepare_skill_run_with_effects(
         selected_method_name.or_else(|| started.as_ref().map(|s| s.method.as_str())),
     )?
     .clone();
+    let original = request.inputs.clone();
     super::skill_front::restore_continuation_inputs(&mut request, run_log.as_ref(), &method)?;
     let binding = if let Some(bound) = bound {
         let binding = bound
@@ -531,7 +527,11 @@ pub(crate) fn prepare_skill_run_with_effects(
     crate::input_contract::apply_defaults(&method.inputs, &mut request.inputs);
     // Preparation reports the validated view. Execution still needs
     // the submission itself if another caller wins the ID meanwhile.
-    let supplied = request.inputs.clone();
+    let supplied = if started.is_some() {
+        original
+    } else {
+        request.inputs.clone()
+    };
     let input_failure = match crate::input_contract::materialize_present_method_inputs(
         &method.inputs,
         &request.inputs,

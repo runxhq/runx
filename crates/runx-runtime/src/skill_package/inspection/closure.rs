@@ -8,7 +8,7 @@ use std::sync::Arc;
 use runx_contracts::connector::{ConnectorName, Digest};
 use runx_contracts::{EnvironmentRequirements, JsonObject, JsonValue, sha256_prefixed};
 use runx_parser::{StepKind, ToolTarget, WorkflowStep};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::LoadedSkillPackage;
 use super::SkillInspectionError;
@@ -120,7 +120,7 @@ pub(crate) struct LocalClosure {
 }
 
 #[derive(Serialize)]
-struct Closure {
+struct Closure<'a> {
     digest: String,
     runx_version: String,
     fully_bound: bool,
@@ -129,8 +129,8 @@ struct Closure {
     skill_edges: Vec<String>,
     direct_external_skill_edges: Vec<DirectExternalSkillEdge>,
     unresolved_skill_edges: Vec<String>,
-    package_bindings: Vec<ExecutionPackageBinding>,
-    connector_bindings: Vec<ExecutionConnectorBinding>,
+    package_bindings: Vec<PackageView<'a>>,
+    connector_bindings: &'a [ExecutionConnectorBinding],
     turns: u64,
     declared_artifact: bool,
     profiles: Vec<String>,
@@ -138,50 +138,110 @@ struct Closure {
     environment: EnvironmentRequirements,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// The public inspection describes source locations. The durable
+/// admission below carries only the fields in the closure digest.
+#[derive(Serialize)]
+struct PackageView<'a> {
+    skill: &'a str,
+    method: &'a str,
+    package_digest: &'a str,
+    source_kind: ExecutionPackageSourceKind,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    input_packet_schemas: &'a Vec<PacketSchemaBinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    external_output_schemas: &'a Vec<PacketSchemaBinding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    guidance: &'a BTreeMap<String, String>,
+    source_path: &'a str,
+    source_files: &'a [String],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExecutionPackageBinding {
     skill: String,
     method: String,
     package_digest: String,
-    #[serde(skip)]
     signature: Option<String>,
-    #[serde(skip)]
     empty_tool_root: bool,
-    #[serde(skip)]
     workspace_tools: Option<bool>,
-    #[serde(skip)]
     tool_selection_digest: Option<String>,
-    #[serde(skip)]
     guidance_signatures: BTreeMap<String, String>,
+    #[serde(skip)]
     source_kind: ExecutionPackageSourceKind,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     input_packet_schemas: Vec<PacketSchemaBinding>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     external_output_schemas: Vec<PacketSchemaBinding>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     guidance: BTreeMap<String, String>,
+    #[serde(skip)]
     source_path: String,
+    #[serde(skip)]
     source_files: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExecutionConnectorBinding {
     connector: ConnectorName,
     manifest_digest: Digest,
     connector_digest: Digest,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ExecutionPackageSourceKind {
+    #[default]
     SourceRoot,
     Registry,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PacketSchemaBinding {
     packet: runx_contracts::PacketId,
     schema_digest: String,
+}
+
+/// Admission keeps the ordered inputs to the existing closure digest.
+/// Verify against the start, never a digest asserted by the kept file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Admission {
+    packages: Vec<ExecutionPackageBinding>,
+    connectors: Vec<ExecutionConnectorBinding>,
+}
+
+impl Admission {
+    pub(crate) fn proves(&self, expected: &str, root: &LoadedSkillPackage, method: &str) -> bool {
+        if closure_digest(&self.packages, &self.connectors, &[]) != expected {
+            return false;
+        }
+        let Some(definition) = root.manifest().and_then(|m| m.methods.get(method)) else {
+            return false;
+        };
+        let mut matched = false;
+        for binding in &self.packages {
+            if binding.skill != root.package.skill.name
+                || binding.method != method
+                || binding.package_digest != root.package.package_digest
+            {
+                continue;
+            }
+            matched = true;
+            for id in crate::packet_schemas::declared_input_packet_ids(&definition.inputs) {
+                let Some(entry) = root.resolved_packet_schemas.get(&id) else {
+                    return false;
+                };
+                if !binding
+                    .input_packet_schemas
+                    .iter()
+                    .any(|bound| bound.packet == id && bound.schema_digest == entry.schema.digest)
+                {
+                    return false;
+                }
+            }
+        }
+        matched
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -242,6 +302,7 @@ pub(super) type AdmittedClosure = (
     BTreeMap<PathBuf, PackageIdentity>,
     BTreeMap<String, PathBuf>,
     bool,
+    Admission,
 );
 
 pub(super) fn inspect_method_closure(
@@ -326,13 +387,15 @@ pub(super) fn inspect_method_closure(
     let may_need_launch_setup = closure.has_prerequisites
         || !closure.environment_required.is_empty()
         || !closure.connector_bindings.is_empty();
+    let (view, admission) = serialize_closure(closure)?;
     Ok((
-        serialize_closure(closure)?,
+        view,
         packages,
         children,
         identities,
         projects,
         may_need_launch_setup,
+        admission,
     ))
 }
 
@@ -648,37 +711,6 @@ pub(crate) struct ClosureInspector<'a> {
 }
 
 impl<'a> ClosureInspector<'a> {
-    /// Check a retained input contract without creating a binding. A
-    /// bundled child is never installed to compare an explicit retry.
-    /// If the retained packages alone cannot prove the closure, refuse it.
-    pub(crate) fn verify_retained(
-        loaded: Arc<LoadedSkillPackage>,
-        method: &str,
-        env: &'a BTreeMap<String, String>,
-        kept: &'a crate::skill_package::AdmittedPackages,
-        expected: &str,
-    ) -> Result<(), SkillInspectionError> {
-        let mut inspector = Self::new(loaded, Some(env), UnheldRegistryRefs::Reject)?;
-        inspector.identify = true;
-        inspector.kept = Some(kept);
-        inspector.bundled_apart = true;
-        let closure = inspector.inspect_root_method_accumulator(method)?;
-        if !closure.bundled_children.is_empty() || !closure.unresolved_skill_edges.is_empty() {
-            return Err(SkillInspectionError::ClosureNotFullyBound {
-                method: method.to_owned(),
-            });
-        }
-        let packages = closure.package_bindings.into_iter().collect::<Vec<_>>();
-        let connectors = closure.connector_bindings.into_keys().collect::<Vec<_>>();
-        if closure_digest(&packages, &connectors, &[]) != expected {
-            return Err(SkillInspectionError::ClosureInvalid {
-                method: method.to_owned(),
-                problem: "retained input evidence differs from the admitted closure",
-            });
-        }
-        Ok(())
-    }
-
     pub(crate) fn for_weighing(
         loaded: Arc<LoadedSkillPackage>,
         env: &'a BTreeMap<String, String>,
@@ -863,7 +895,7 @@ impl<'a> ClosureInspector<'a> {
         &mut self,
         method_name: &str,
     ) -> Result<JsonValue, SkillInspectionError> {
-        serialize_closure(self.inspect_root_method_accumulator(method_name)?)
+        serialize_closure(self.inspect_root_method_accumulator(method_name)?).map(|(view, _)| view)
     }
 
     fn inspect_root_method_accumulator(
@@ -1797,7 +1829,9 @@ fn canonical_directory(path: &Path, label: &'static str) -> Result<PathBuf, Skil
         })
 }
 
-fn serialize_closure(closure: ClosureAccumulator) -> Result<JsonValue, SkillInspectionError> {
+fn serialize_closure(
+    closure: ClosureAccumulator,
+) -> Result<(JsonValue, Admission), SkillInspectionError> {
     let environment = EnvironmentRequirements {
         required: closure.environment_required.iter().cloned().collect(),
         optional: closure
@@ -1826,8 +1860,21 @@ fn serialize_closure(closure: ClosureAccumulator) -> Result<JsonValue, SkillInsp
         skill_edges: closure.skill_edges.into_iter().collect(),
         direct_external_skill_edges: closure.direct_external_skill_edges.into_iter().collect(),
         unresolved_skill_edges,
-        package_bindings,
-        connector_bindings,
+        package_bindings: package_bindings
+            .iter()
+            .map(|p| PackageView {
+                skill: &p.skill,
+                method: &p.method,
+                package_digest: &p.package_digest,
+                source_kind: p.source_kind,
+                input_packet_schemas: &p.input_packet_schemas,
+                external_output_schemas: &p.external_output_schemas,
+                guidance: &p.guidance,
+                source_path: &p.source_path,
+                source_files: &p.source_files,
+            })
+            .collect(),
+        connector_bindings: &connector_bindings,
         turns: u64::try_from(closure.turns).unwrap_or(u64::MAX),
         declared_artifact: closure.declared_artifact,
         profiles: closure.profiles.into_iter().collect(),
@@ -1837,10 +1884,18 @@ fn serialize_closure(closure: ClosureAccumulator) -> Result<JsonValue, SkillInsp
         context: "serializing closure",
         source,
     })?;
-    serde_json::from_slice(&serialized).map_err(|source| SkillInspectionError::Json {
-        context: "projecting closure",
-        source,
-    })
+    let view =
+        serde_json::from_slice(&serialized).map_err(|source| SkillInspectionError::Json {
+            context: "projecting closure",
+            source,
+        })?;
+    Ok((
+        view,
+        Admission {
+            packages: package_bindings,
+            connectors: connector_bindings,
+        },
+    ))
 }
 
 /// The digest of what a closure binds: each package and method, each

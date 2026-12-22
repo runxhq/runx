@@ -230,17 +230,19 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
         if giving_way.load(Ordering::Acquire) {
             return;
         }
-        let advanced = !matches!(driven, Ok(false));
-        // A sealed observation also retires an earlier drive failure.
-        run_troubled(
-            &slot.bell,
-            location,
-            run,
-            driven
-                .err()
-                .map(|why| format!("run {run} can't go on: {why}")),
-        );
-        if advanced && let Ok(mut state) = slot.bell.0.lock() {
+        if !matches!(driven, Ok(false)) {
+            run_troubled(
+                &slot.bell,
+                location,
+                run,
+                driven
+                    .err()
+                    .map(|why| format!("run {run} can't go on: {why}")),
+            );
+        }
+        // A competing driver or close may have changed a loop's next
+        // deadline. A seal alone never proves its receipt writes succeeded.
+        if let Ok(mut state) = slot.bell.0.lock() {
             state.rung = true;
         }
     });

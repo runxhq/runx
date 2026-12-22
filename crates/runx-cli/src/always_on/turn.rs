@@ -532,6 +532,9 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             drop(lock);
             return Err(binary.replace(sim.is_some()));
         }
+        if rung && !upgrading {
+            super::troubles::reconcile_sealed(&bell);
+        }
         if prefer_run && dispatch_run(&bell) {
             prefer_run = false;
         }

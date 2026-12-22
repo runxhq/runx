@@ -6015,6 +6015,25 @@ fn a_resume_of_a_sealed_run_returns_its_seal_and_refuses_new_answers()
     );
     let receipt = serde_json::to_value(&sealed.output)?["receipt_id"].clone();
 
+    // The record can be sealed before the host's receipt copies reach
+    // storage. A closed run cannot retire that error until they do.
+    let copies = temp.path().join("blocked-receipts");
+    let env = BTreeMap::from([
+        ("RUNX_CWD".into(), temp.path().display().to_string()),
+        ("RUNX_RECEIPT_DIR".into(), copies.display().to_string()),
+    ]);
+    fs::write(&copies, "blocked")?;
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(env)?;
+    assert!(runx_runtime::skill_front::restore_sealed_receipts(&workspace, run_id).is_err());
+    fs::remove_file(&copies)?;
+    assert!(runx_runtime::skill_front::restore_sealed_receipts(
+        &workspace, run_id
+    )?);
+    assert!(copies.is_dir());
+    assert!(runx_runtime::skill_front::restore_sealed_receipts(
+        &workspace, run_id
+    )?);
+
     for (brought, approvals) in [
         ("nothing", Vec::new()),
         (

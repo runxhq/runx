@@ -14,11 +14,11 @@ use runx_contracts::{
 use runx_parser::{Operand, Source, StepKind, ToolTarget, WorkflowStep};
 
 use super::LoadedSkillPackage;
-pub(super) use closure::ClosureInspector;
 pub use closure::Fixtures;
 pub(crate) use closure::RegistryReferenceScope;
 use closure::inspect_local_closure;
 use closure::unheld_registry_refs;
+pub(super) use closure::{Admission, ClosureInspector};
 pub(crate) use closure::{CaseClosureTarget, LocalClosure};
 use closure::{UnheldRegistryRefs, inspect_closures, inspect_method_closure};
 use method::{fixture_examples, inspect_method};
@@ -962,6 +962,7 @@ pub(crate) fn inspect_loaded_skill_package(
 }
 
 pub(crate) struct InspectedClosureBinding {
+    pub(super) admission: Admission,
     pub(crate) digest: String,
     pub(crate) fully_bound: bool,
     pub(crate) may_need_launch_setup: bool,
@@ -986,7 +987,7 @@ pub(crate) fn inspect_loaded_closure_binding(
     started: Option<&str>,
     caller: Option<&super::InheritedTools>,
 ) -> Result<InspectedClosureBinding, SkillInspectionError> {
-    let (closure, packages, children, identities, projects, may_need_launch_setup) =
+    let (closure, packages, children, identities, projects, may_need_launch_setup, admission) =
         inspect_method_closure(loaded, selected_method, env, kept, started, caller)?;
     let closure = closure
         .as_object()
@@ -1011,6 +1012,7 @@ pub(crate) fn inspect_loaded_closure_binding(
             problem: "omitted digest",
         })?;
     Ok(InspectedClosureBinding {
+        admission,
         digest,
         fully_bound,
         may_need_launch_setup,

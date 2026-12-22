@@ -103,6 +103,29 @@ pub(crate) fn package_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<Pa
     packet_ids
 }
 
+/// An explicit retry checks the selected method. Other methods,
+/// tools and outputs need no live schema provider to read this result.
+pub(crate) fn hydrate_admitted_inputs(
+    package: &mut ValidatedSkillPackage,
+    root: &Path,
+    entries: &BTreeMap<std::path::PathBuf, PacketSchemaEntry>,
+    profile: &str,
+    method: &str,
+) -> Result<BTreeMap<PacketId, PacketSchemaEntry>, SkillPackageError> {
+    let schemas =
+        PacketSchemas::admitted(package, root, entries.values()).map_err(package_error)?;
+    let definition = package
+        .profiles
+        .get_mut(profile)
+        .and_then(|p| p.methods.get_mut(method))
+        .ok_or_else(|| SkillPackageError::invalid(profile, "missing admitted method"))?;
+    hydrate_inputs(&mut definition.inputs, method, &schemas)?;
+    Ok(declared_input_packet_ids(&definition.inputs)
+        .into_iter()
+        .filter_map(|id| schemas.get(&id).cloned().map(|entry| (id, entry)))
+        .collect())
+}
+
 fn hydrate_inputs(
     inputs: &mut runx_contracts::DeclaredInputs,
     declared_by: &str,

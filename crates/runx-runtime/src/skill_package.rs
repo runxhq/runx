@@ -375,6 +375,7 @@ impl AdmittedPackages {
 /// fully bound, and every package the closure binds.
 #[derive(Clone)]
 pub(crate) struct ExecutionBinding {
+    admission: Arc<inspection::Admission>,
     pub(crate) closure_digest: Option<String>,
     pub(crate) packages: AdmittedPackages,
 }
@@ -474,6 +475,7 @@ fn verify_binding(
         }
     }
     Ok(ExecutionBinding {
+        admission: Arc::new(closure.admission),
         closure_digest: closure.fully_bound.then_some(closure.digest),
         packages: AdmittedPackages {
             inherited_tools,

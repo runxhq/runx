@@ -1366,10 +1366,16 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
         receipt_dir: Some(temp.path().join("receipts")),
         run_id: Some("run_plain_repeat".into()),
         answers: None,
-        inputs: JsonObject::from([(
-            "note".to_owned(),
-            runx_contracts::JsonValue::String("notes/today.md".to_owned()),
-        )]),
+        inputs: JsonObject::from([
+            (
+                "note".to_owned(),
+                runx_contracts::JsonValue::String("notes/today.md".to_owned()),
+            ),
+            (
+                "paths".to_owned(),
+                runx_contracts::JsonValue::Array(Vec::new()),
+            ),
+        ]),
         env,
         cwd: temp.path().to_path_buf(),
         drive: DrivePolicy::inline(Some(3))?,
@@ -1416,6 +1422,11 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
         result.receipt_ids
     );
     let mut changed = request.clone();
+    changed.inputs.shift_remove("paths");
+    assert!(
+        host.run_skill_with_binding(&changed, None, None, None)
+            .is_err()
+    );
     changed.inputs.clear();
     assert!(
         host.run_skill_with_binding(&changed, None, None, None)

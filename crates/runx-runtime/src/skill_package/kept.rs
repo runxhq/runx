@@ -125,33 +125,6 @@ pub(crate) struct Bound {
 }
 
 impl Bound {
-    pub(crate) fn verify_inputs(
-        &self,
-        started: &crate::execution::run_record::Started,
-        env: &BTreeMap<String, String>,
-    ) -> Result<(), BindError> {
-        let Some(kept) = self.kept.as_ref() else {
-            return Err(BindError::Kept(RuntimeError::failed(
-                "checking submitted inputs",
-                "missing admitted closure",
-            )));
-        };
-        if self.loaded.package.package_digest != started.package_digest {
-            return Err(BindError::Kept(RuntimeError::failed(
-                "checking submitted inputs",
-                "wrong admitted package",
-            )));
-        }
-        super::inspection::ClosureInspector::verify_retained(
-            Arc::clone(&self.loaded),
-            &started.method,
-            env,
-            kept,
-            &started.closure_digest,
-        )
-        .map_err(BindError::Binding)
-    }
-
     /// Bind its `method` against `pins`. Bound fresh and fully, the closure
     /// is kept under the project `paths` names, so whatever continues the run
     /// binds this code. A fresh binding is made once a process and given
@@ -212,8 +185,7 @@ impl Bound {
             && !pins.continuation
             && let Some(closure_digest) = &binding.closure_digest
         {
-            keep(project, closure_digest, &self.loaded, &binding.packages)
-                .map_err(BindError::Kept)?;
+            keep(project, closure_digest, &self.loaded, &binding).map_err(BindError::Kept)?;
         }
         Ok(binding)
     }
@@ -234,6 +206,10 @@ struct Record {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     placements: BTreeMap<PathBuf, BTreeMap<PathBuf, PathBuf>>,
     packages: Vec<Package>,
+    /// Ordered digest fields from the original binding. Old records
+    /// retain their own representation, including on a placement edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admission: Option<super::inspection::Admission>,
 }
 
 /// One package as a closure admitted it: where, and the digest of each file.
@@ -394,8 +370,9 @@ fn keep(
     project: &Path,
     closure_digest: &str,
     root: &LoadedSkillPackage,
-    packages: &AdmittedPackages,
+    binding: &ExecutionBinding,
 ) -> Result<(), RuntimeError> {
+    let packages = &binding.packages;
     let record_path = closure_path(project, closure_digest);
     let bundled = |package_root: &Path| {
         matches!(
@@ -597,7 +574,7 @@ fn keep(
             signature,
         });
     }
-    if let Some(mut record) = previous {
+    let admission = if let Some(mut record) = previous {
         for old in &mut record.packages {
             let fresh = kept
                 .iter()
@@ -615,8 +592,12 @@ fn keep(
             }
         }
         kept = record.packages;
-    }
+        record.admission
+    } else {
+        Some(binding.admission.as_ref().clone())
+    };
     let record = Record {
+        admission,
         schema: SCHEMA.to_owned(),
         covers_signatures: true,
         placements,
@@ -639,6 +620,31 @@ fn keep(
 enum Selection<'a> {
     Execution(Option<&'a Path>),
     Declaration(&'a Path),
+    Inputs(&'a Path, &'a str),
+}
+
+/// Verify the selected input contracts using retained files only.
+pub(crate) fn input_declaration(
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+    root: &LoadedSkillPackage,
+) -> Result<Arc<LoadedSkillPackage>, RuntimeError> {
+    let loaded = read(
+        paths.project(),
+        &started.closure_digest,
+        Selection::Inputs(&root.directory, &started.method),
+    )?
+    .ok_or_else(|| RuntimeError::failed("checking inputs", "missing retained closure"))?
+    .root;
+    if loaded.package.package_digest != started.package_digest
+        || loaded.profile_path != root.profile_path
+    {
+        return Err(RuntimeError::failed(
+            "checking inputs",
+            "the admitted package changed",
+        ));
+    }
+    Ok(loaded)
 }
 
 /// A seal needs the verified declaration, never an executable placement.
@@ -719,9 +725,15 @@ fn read(
         Some(base) => base.join(path),
         None => placed(project, path),
     };
-    let declaration = matches!(selection, Selection::Declaration(_));
+    let declaration = !matches!(selection, Selection::Execution(_));
+    let inputs = match selection {
+        Selection::Inputs(_, method) => Some(method),
+        _ => None,
+    };
     let location = match selection {
-        Selection::Declaration(directory) | Selection::Execution(Some(directory)) => {
+        Selection::Declaration(directory)
+        | Selection::Inputs(directory, _)
+        | Selection::Execution(Some(directory)) => {
             let path = if let Some(base) = &original_base {
                 let normalized = crate::path_util::lexical_normalize(directory);
                 normalized
@@ -868,7 +880,7 @@ fn read(
         // and receipts. Interpret the selected method's declaration without
         // hydrating the input contracts of other methods.
         let resolved_packet_schemas =
-            if declaration {
+            if declaration && inputs.is_none() {
                 Default::default()
             } else {
                 let load = |path: &Path,
@@ -907,11 +919,21 @@ fn read(
                         load,
                     )?,
                 };
-                crate::packet_schemas::hydrate_packet_contracts(
-                    &mut package,
-                    &package_root,
-                    Some(&packets),
-                )?
+                if let Some(method) = inputs {
+                    crate::packet_schemas::hydrate_admitted_inputs(
+                        &mut package,
+                        &package_root,
+                        &packets,
+                        profile_path.as_deref().unwrap_or(runx_parser::PROFILE_FILE),
+                        method,
+                    )?
+                } else {
+                    crate::packet_schemas::hydrate_packet_contracts(
+                        &mut package,
+                        &package_root,
+                        Some(&packets),
+                    )?
+                }
             };
         packages.insert(
             directory.clone(),
@@ -948,6 +970,22 @@ fn read(
         .get(&placed_here(record.root))
         .cloned()
         .ok_or_else(|| invalid("it names no package at its root".to_owned()))?;
+    if let Some(method) = inputs {
+        // The package digest authenticates its own documents. External
+        // schemas must match the original closure's digest inputs.
+        let external = root
+            .resolved_packet_schemas
+            .keys()
+            .any(|id| !root.package.packets.contains_key(id));
+        if external
+            && !record
+                .admission
+                .as_ref()
+                .is_some_and(|a| a.proves(closure_digest, &root, method))
+        {
+            return Err(invalid("cannot verify the original external input schemas; use an empty resume to read the result".into()));
+        }
+    }
     Ok(Some(Kept {
         root,
         packages: AdmittedPackages {

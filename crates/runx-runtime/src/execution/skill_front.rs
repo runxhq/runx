@@ -543,7 +543,6 @@ fn check_source(
 pub(crate) fn submitted_package(
     paths: &crate::RunxPaths,
     started: &crate::execution::run_record::Started,
-    env: &BTreeMap<String, String>,
     supplied: Option<&JsonObject>,
 ) -> Result<std::sync::Arc<crate::LoadedSkillPackage>, SkillRunError> {
     let root = crate::skill_package::kept::declaration(paths, started)?;
@@ -558,12 +557,9 @@ pub(crate) fn submitted_package(
     if !uses_packet || started.bundled.is_some() {
         return Ok(root);
     }
-    let pins = started_pins(started);
-    let bound = crate::skill_package::kept::kept(paths.project(), pins, Some(&root.directory))
-        .map_err(bind_error)?
-        .ok_or_else(|| invalid("the sealed submission has no admitted packet bindings"))?;
-    bound.verify_inputs(started, env).map_err(bind_error)?;
-    Ok(bound.loaded)
+    Ok(crate::skill_package::kept::input_declaration(
+        paths, started, &root,
+    )?)
 }
 
 /// Match a submitted package, including the manual whose turn was
@@ -613,7 +609,7 @@ pub(crate) fn continuation_directory(
     let same = |path: &Path| paths.named(path) == paths.named(&recorded);
     if same(supplied)
         || supplied == paths.installed(&started.skill_path)
-        || (sealed
+        || (!supplied.is_dir()
             && matches!(
                 supplied.file_name().and_then(|name| name.to_str()),
                 Some("SKILL.md" | runx_parser::PROFILE_FILE)
@@ -906,7 +902,7 @@ pub(crate) fn submitted_run(
         record.sealed.is_some(),
     )?;
     check_source(request, &directory, started)?;
-    let loaded = submitted_package(&paths, started, &request.env, None)?;
+    let loaded = submitted_package(&paths, started, None)?;
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
@@ -1006,6 +1002,87 @@ pub(crate) struct Continuation<'a> {
     pub(crate) closure_digest: Option<&'a str>,
 }
 
+fn receipt_steps(
+    record: &super::run_record::RunRecord,
+    log: &super::run_record::RunLog,
+) -> Result<Vec<super::engine::StepRun>, SkillRunError> {
+    use super::run_record::Replayed;
+    let mut steps = record
+        .facts
+        .iter()
+        .filter_map(|fact| match fact {
+            Replayed::Step(run) => Some(run.as_ref().clone()),
+            Replayed::Skipped(_) => None,
+        })
+        .collect::<Vec<_>>();
+    // The run seals now, so the receipts its steps hold by digest are read.
+    for step in &mut steps {
+        step.read_recorded_nested(log.store())
+            .map_err(crate::execution::run_record::RunRecordError::from)?;
+    }
+    Ok(steps)
+}
+
+/// Restore a sealed standalone run's receipt copies from its record.
+/// Returns false while the run is open. No step, answer or package is
+/// needed to finish a write that failed after the seal committed.
+///
+/// # Errors
+/// Reports unreadable records, missing nested receipts or a failed write.
+pub fn restore_sealed_receipts(
+    workspace: &WorkspaceEnv,
+    run_id: &str,
+) -> Result<bool, SkillRunError> {
+    use super::run_record::{Origin, RunLog, RunRecordError, validate_run_id};
+    let id = validate_run_id(run_id)?;
+    if !super::run_record::sealed_head(workspace.paths(), id)? {
+        return Ok(false);
+    }
+    let store = crate::kernel::store::KernelStore::for_project(workspace.paths())
+        .map_err(RunRecordError::from)?;
+    let log = RunLog::open(store, id)?.reading();
+    let record = log.load()?.ok_or_else(|| invalid("missing sealed run"))?;
+    if !matches!(record.origin, Origin::Run(_)) {
+        return Err(invalid("a child run has no standalone receipt copies"));
+    }
+    let sealed = record
+        .sealed
+        .as_ref()
+        .ok_or_else(|| invalid("missing run seal"))?;
+    let steps = receipt_steps(&record, &log)?;
+    let receipts =
+        ReceiptServices::resolve(workspace).map_err(|error| invalid(error.to_string()))?;
+    write_recorded_receipts(
+        &receipts,
+        workspace,
+        None,
+        &steps,
+        &sealed.receipt,
+        log.store(),
+    )?;
+    Ok(true)
+}
+
+fn write_recorded_receipts(
+    receipts: &ReceiptServices,
+    workspace: &WorkspaceEnv,
+    directory: Option<&Path>,
+    steps: &[super::engine::StepRun],
+    receipt: &runx_contracts::Receipt,
+    store: &std::sync::Arc<crate::kernel::store::KernelStore>,
+) -> Result<(), SkillRunError> {
+    receipts
+        .write_sealed_receipts(
+            steps
+                .iter()
+                .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
+                .chain([receipt]),
+            &workspace.receipt_path(directory),
+            store,
+        )
+        .map_err(Into::into)
+}
+
 /// Seal run `run_id` with its host's close, from its record alone: any run
 /// that is not sealed, whether it waits at an act or stopped between steps.
 /// Nothing is bound first, so a package or closure that changed
@@ -1013,7 +1090,7 @@ pub(crate) struct Continuation<'a> {
 /// unconfirmed stays unconfirmed. The close holds the run's driver lock, so
 /// a live driver refuses it.
 pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, SkillRunError> {
-    use crate::execution::run_record::{Origin, Replayed, RunLog, validate_run_id};
+    use crate::execution::run_record::{Origin, RunLog, validate_run_id};
 
     let Some(answers) = continuation.answers else {
         return Err(invalid("a close names its outcome"));
@@ -1098,19 +1175,7 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
             )
         },
     )?;
-    let mut steps = record
-        .facts
-        .iter()
-        .filter_map(|fact| match fact {
-            Replayed::Step(run) => Some(run.as_ref().clone()),
-            Replayed::Skipped(_) => None,
-        })
-        .collect::<Vec<_>>();
-    // The run seals now, so the receipts its steps hold by digest are read.
-    for step in &mut steps {
-        step.read_recorded_nested(log.store())
-            .map_err(crate::execution::run_record::RunRecordError::from)?;
-    }
+    let steps = receipt_steps(&record, &log)?;
     let receipt = crate::receipts::workflow_receipt_with_ending(
         RunScope {
             run_id,
@@ -1130,30 +1195,14 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     // would be, and its agent's otherwise.
     let closed_by = answers.by.person.as_ref().unwrap_or(&answers.by.agent);
     log.record_closed(&receipt, &result, closed_by)?;
-    let request = SkillRunRequest {
-        current_context: Vec::new(),
-        historical_context: Vec::new(),
-        run_authority: None,
-        act: None,
-        skill_path: workspace.paths().installed(&started.skill_path),
-        receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
-        run_id: Some(run_id.to_owned()),
-        answers: None,
-        inputs: JsonObject::new(),
-        env: continuation.env.clone(),
-        cwd: continuation.cwd.to_path_buf(),
-        drive: continuation.drive,
-    };
-    receipts
-        .write_sealed_receipts(
-            steps
-                .iter()
-                .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
-                .chain([&receipt]),
-            &workspace.receipt_path(request.receipt_dir.as_deref()),
-            log.store(),
-        )
-        .map_err(SkillRunError::from)?;
+    write_recorded_receipts(
+        &receipts,
+        &workspace,
+        continuation.receipt_dir,
+        &steps,
+        &receipt,
+        log.store(),
+    )?;
     Ok(sealed_output(
         &started.skill,
         &started.method,
@@ -1325,7 +1374,7 @@ pub(crate) fn replay_seal(
         WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
     let paths = workspace.paths();
     let directory = continuation_directory(paths, &request.skill_path, started, true)?;
-    let loaded = submitted_package(paths, started, &request.env, Some(&request.inputs))?;
+    let loaded = submitted_package(paths, started, Some(&request.inputs))?;
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("missing recorded method declaration"))?;

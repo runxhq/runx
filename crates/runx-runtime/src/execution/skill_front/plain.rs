@@ -75,7 +75,19 @@ pub(super) fn sealed_turn(
         guidance.origin.created_at.as_str(),
         || super::recorded_directory(paths, started, true),
     )?;
-    if turn.current_context != record.context.current
+    let agent = crate::skill_package::kept::declaration(paths, started)?;
+    let definition = agent
+        .manifest()
+        .and_then(|m| m.methods.get(METHOD))
+        .ok_or_else(|| invalid("missing recorded agent method"))?;
+    let inputs = crate::input_contract::materialize_complete_method_inputs(
+        &definition.inputs,
+        &definition.input_constraints,
+        &turn.inputs,
+    )
+    .map_err(|error| error.into_runtime_error())?;
+    if inputs != record.inputs
+        || turn.current_context != record.context.current
         || turn.historical_context != record.context.historical
         || turn.act != started.act
     {
