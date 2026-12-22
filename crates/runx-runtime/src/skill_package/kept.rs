@@ -611,7 +611,7 @@ fn keep(
 
 enum Selection<'a> {
     Execution(Option<&'a Path>),
-    Declaration(&'a Path, &'a str),
+    Declaration(&'a Path),
 }
 
 /// A seal needs the verified declaration, never an executable placement.
@@ -628,7 +628,7 @@ pub(crate) fn declaration(
         read(
             paths.project(),
             &started.closure_digest,
-            Selection::Declaration(&paths.installed(&started.skill_path), &started.method),
+            Selection::Declaration(&paths.installed(&started.skill_path)),
         )?
         .ok_or_else(|| RuntimeError::failed("reading a sealed run", "missing retained closure"))?
         .root
@@ -692,13 +692,9 @@ fn read(
         Some(base) => base.join(path),
         None => placed(project, path),
     };
-    let selected = match selection {
-        Selection::Declaration(_, method) => Some(method),
-        Selection::Execution(_) => None,
-    };
-    let declaration = selected.is_some();
+    let declaration = matches!(selection, Selection::Declaration(_));
     let location = match selection {
-        Selection::Declaration(directory, _) | Selection::Execution(Some(directory)) => {
+        Selection::Declaration(directory) | Selection::Execution(Some(directory)) => {
             let path = if let Some(base) = &original_base {
                 let normalized = crate::path_util::lexical_normalize(directory);
                 normalized
@@ -844,72 +840,52 @@ fn read(
         // A sealed result already holds its materialized inputs, outputs
         // and receipts. Interpret the selected method's declaration without
         // hydrating the input contracts of other methods.
-        let profile = profile_path.as_deref().unwrap_or(runx_parser::PROFILE_FILE);
-        let required = selected
-            .and_then(|method| package.manifest_at(profile)?.methods.get(method))
-            .map(|method| crate::packet_schemas::declared_input_packet_ids(&method.inputs));
-        let resolved_packet_schemas = if required.as_ref().is_some_and(|ids| ids.is_empty()) {
-            Default::default()
-        } else {
-            let load =
-                |path: &Path,
-                 digest: &str|
-                 -> Result<crate::packet_schemas::PacketSchemaEntry, RuntimeError> {
-                    if sources.get(path).is_some_and(|source| source != digest) {
-                        return Err(invalid(format!(
-                            "packet at {} disagrees with its owning package",
-                            path.display()
-                        )));
-                    }
-                    let bytes = std::fs::read(file_path(project, digest))
-                        .map_err(io(format!("reading packet {}", path.display())))?;
-                    if file_digest(&bytes) != digest {
-                        return Err(invalid("packet doesn't match its digest".into()));
-                    }
-                    let source = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
-                    let entry =
-                        crate::packet_schemas::packet_schema_entry(path.to_path_buf(), source)
-                            .map_err(|e| invalid(e.to_string()))?
-                            .ok_or_else(|| invalid("invalid retained packet".into()))?;
-                    Ok(entry)
-                };
-            let packets = match bindings {
-                Some(entries) => entries
-                    .into_iter()
-                    .filter(|(path, _)| {
-                        required.as_ref().is_none_or(|ids| {
-                            ids.iter()
-                                .any(|id| id.file_name().is_some_and(|name| path.ends_with(name)))
+        let resolved_packet_schemas =
+            if declaration {
+                Default::default()
+            } else {
+                let load = |path: &Path,
+                    digest: &str|
+         -> Result<crate::packet_schemas::PacketSchemaEntry, RuntimeError> {
+            if sources.get(path).is_some_and(|source| source != digest) {
+                return Err(invalid(format!(
+                    "packet at {} disagrees with its owning package",
+                    path.display()
+                )));
+            }
+            let bytes = std::fs::read(file_path(project, digest))
+                .map_err(io(format!("reading packet {}", path.display())))?;
+            if file_digest(&bytes) != digest {
+                return Err(invalid("packet doesn't match its digest".into()));
+            }
+            let source = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
+            let entry = crate::packet_schemas::packet_schema_entry(path.to_path_buf(), source)
+                .map_err(|e| invalid(e.to_string()))?
+                .ok_or_else(|| invalid("invalid retained packet".into()))?;
+            Ok(entry)
+        };
+                let packets = match bindings {
+                    Some(entries) => entries
+                        .into_iter()
+                        .map(|(path, digest)| {
+                            let path = placed_here(path);
+                            let entry = load(&path, &digest)?;
+                            Ok((path, entry))
                         })
-                    })
-                    .map(|(path, digest)| {
-                        let path = placed_here(path);
-                        let entry = load(&path, &digest)?;
-                        Ok((path, entry))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?,
-                None => crate::packet_schemas::enclosing_bindings(
-                    &package,
-                    &package_root,
-                    &sources,
-                    load,
-                )?,
-            };
-            match selected {
-                Some(method) => crate::packet_schemas::hydrate_method_inputs(
-                    &mut package,
-                    &package_root,
-                    profile,
-                    method,
-                    &packets,
-                )?,
-                None => crate::packet_schemas::hydrate_packet_contracts(
+                        .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?,
+                    None => crate::packet_schemas::enclosing_bindings(
+                        &package,
+                        &package_root,
+                        &sources,
+                        load,
+                    )?,
+                };
+                crate::packet_schemas::hydrate_packet_contracts(
                     &mut package,
                     &package_root,
                     Some(&packets),
-                )?,
-            }
-        };
+                )?
+            };
         packages.insert(
             directory.clone(),
             Arc::new(LoadedSkillPackage {

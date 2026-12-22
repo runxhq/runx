@@ -462,7 +462,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     }
     let (loaded, bound) = match started.as_deref().filter(|_| sealed) {
         Some(started) => (
-            crate::skill_package::kept::declaration(&paths, started)?,
+            super::skill_front::submitted_package(&paths, started, &request)?,
             None,
         ),
         None => {

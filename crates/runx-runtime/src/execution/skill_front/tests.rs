@@ -744,16 +744,15 @@ fn a_contending_submission_is_checked_again_under_the_driver()
         method: Some("run".into()),
         ..Default::default()
     };
-    let bound = super::bind_skill_run(
+    let error = super::bind_skill_run(
         &pending,
         &overrides,
         &crate::RuntimeEffectRegistry::default(),
         Some(digest),
         None,
-    )?;
-    let error = bound
-        .submit(&pending)
-        .expect_err("omitted authority cannot take over an ID");
+    )
+    .and_then(|bound| bound.submit(&pending))
+    .expect_err("omitted authority cannot take over an ID");
     assert!(
         error.to_string().contains("original run authority"),
         "{error}"

@@ -33,10 +33,7 @@ pub(crate) fn missing_required(
 /// type and schema, is its value. One it doesn't accept gives it nothing: it
 /// is how a step with nothing to forward says so, as an absent field is, and
 /// a required input given it is missing.
-pub(crate) fn given<'a>(
-    input: &SkillInput,
-    supplied: Option<&'a JsonValue>,
-) -> Option<&'a JsonValue> {
+fn given<'a>(input: &SkillInput, supplied: Option<&'a JsonValue>) -> Option<&'a JsonValue> {
     supplied.filter(|value| !matches!(value, JsonValue::Null) || accepts_null(input))
 }
 
@@ -429,6 +426,19 @@ pub fn setup_method_inputs(
 ) -> Result<JsonObject, crate::RuntimeError> {
     let error = |why| crate::RuntimeError::failed("setup inputs".to_owned(), why);
     let definition = read_method(skill_path, method).map_err(error)?;
+    setup_declared_inputs(&definition, inputs, workspace)
+}
+
+/// Apply workspace defaults and validate inputs using a verified declaration.
+///
+/// # Errors
+/// Returns the invalid input or workspace settings that prevent setup.
+pub fn setup_declared_inputs(
+    definition: &runx_parser::SkillMethodDefinition,
+    inputs: &JsonObject,
+    workspace: Option<&crate::paths::RunxPaths>,
+) -> Result<JsonObject, crate::RuntimeError> {
+    let error = |why| crate::RuntimeError::failed("setup inputs".to_owned(), why);
     let mut inputs = inputs.clone();
     if let Some(paths) = workspace {
         let schema = definition.input_schema();
@@ -512,7 +522,7 @@ pub fn method_is_read_only(skill_path: &std::path::Path, method: &str) -> Result
     Ok(read_method(skill_path, method)?.workflow.effects == Some(runx_contracts::Effects::None))
 }
 
-fn read_method(
+pub(crate) fn read_method(
     skill_path: &std::path::Path,
     method: &str,
 ) -> Result<runx_parser::SkillMethodDefinition, String> {

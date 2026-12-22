@@ -165,9 +165,7 @@ pub fn available_skill_method(
             .cloned()
             .ok_or_else(absent);
     } else {
-        crate::execution::workflow::installed_registry_skill(reference, &paths)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(absent)?
+        installed_reference(reference, &paths)?.ok_or_else(absent)?
     };
     let loaded =
         crate::load_validated_skill_package(&directory).map_err(|error| error.to_string())?;
@@ -176,6 +174,25 @@ pub fn available_skill_method(
         .and_then(|m| m.methods.get(method))
         .cloned()
         .ok_or_else(absent)
+}
+
+/// Both publisher/name and registry:publisher/name can select the
+/// installed copy, after respecting workspace and bundled precedence.
+fn installed_reference(
+    reference: &str,
+    paths: &crate::RunxPaths,
+) -> Result<Option<PathBuf>, String> {
+    let qualified;
+    let reference = if runx_parser::registry_ref(reference).is_some() {
+        reference
+    } else if split_skill_id(&parse_registry_ref(reference).skill_id).is_ok() {
+        qualified = format!("registry:{reference}");
+        &qualified
+    } else {
+        return Ok(None);
+    };
+    crate::execution::workflow::installed_registry_skill(reference, paths)
+        .map_err(|e| e.to_string())
 }
 
 /// Resolve the package and hydrate only the method that will run.
@@ -207,60 +224,107 @@ pub fn resolve_skill_submission(
     workspace: &crate::WorkspaceEnv,
     options: SkillResolverOptions<'_>,
 ) -> Result<(ResolvedSkillRef, Option<runx_parser::SkillMethodDefinition>), String> {
-    let cwd = workspace.cwd();
-    if let Some(run_id) = run_id {
-        let paths = crate::RunxPaths::resolve(options.env, cwd);
-        if crate::execution::run_record::sealed_head(&paths, run_id)
-            .map_err(|error| error.to_string())?
-            && let (Some(started), true) = crate::skill_front::started_under(&paths, run_id)
-                .map_err(|error| error.to_string())?
-        {
-            let raw = skill_ref.to_string_lossy();
-            let parsed = parse_registry_ref(&raw);
-            let local = if runx_parser::registry_ref(&raw).is_none()
-                && !crate::registry::is_bundled_reference(&raw)
-            {
-                resolve_workspace_skill(skill_ref, &parsed.skill_id, cwd, &options)?
-            } else {
-                None
-            };
-            let candidates = [
-                workspace.typed_path(skill_ref),
-                paths.in_workspace(skill_ref),
-            ];
-            // Only a recorded path selects this branch. A registry or
-            // bundled reference still has to establish its own identity.
-            if let Some(directory) = candidates
-                .iter()
-                .chain(local.iter().map(|entry| &entry.runnable_path))
-                .find_map(|supplied| {
-                    crate::skill_front::continuation_directory(&paths, supplied, &started, true)
-                        .ok()
-                })
-            {
-                if options.expected_digest.is_some() {
-                    return Err("a local submission cannot establish a registry digest".into());
-                }
-                if method.is_some_and(|asked| asked != started.method) {
-                    return Err("a sealed run must retain its original method".into());
-                }
-                crate::skill_package::check_submitted_source(&directory, &started.package_digest)
-                    .map_err(|error| error.to_string())?;
-                let loaded = crate::skill_package::kept::declaration(&paths, &started)
-                    .map_err(|error| error.to_string())?;
-                let declaration = loaded
-                    .manifest()
-                    .and_then(|manifest| manifest.methods.get(&started.method))
-                    .ok_or("missing recorded method")?;
-                let mut resolved = local
-                    .filter(|entry| entry.runnable_path == directory)
-                    .unwrap_or_else(|| local_resolved(SkillRefKind::ExplicitPath, directory));
-                resolved.package_digest = Some(started.package_digest);
-                return Ok((resolved, Some(declaration.clone())));
-            }
-        }
+    if let Some(id) = run_id
+        && let Some((resolved, definition)) =
+            recorded_submission(skill_ref, method, id, workspace, options)?
+    {
+        return Ok((resolved, Some(definition)));
     }
-    resolve_skill_method_details(skill_ref, method, cwd, options).map(|resolved| (resolved, None))
+    resolve_skill_method_details(skill_ref, method, workspace.cwd(), options)
+        .map(|resolved| (resolved, None))
+}
+
+/// Read a control submission's admitted declaration before resolving
+/// dependencies for a fresh launch.
+///
+/// # Errors
+/// Returns why the submission or method could not be verified.
+pub fn resolve_project_submission(
+    workspace: &crate::WorkspaceEnv,
+    skill_ref: &Path,
+    method: &str,
+    run_id: &str,
+) -> Result<(PathBuf, runx_parser::SkillMethodDefinition), String> {
+    if let Some((resolved, definition)) = recorded_submission(
+        skill_ref,
+        Some(method),
+        run_id,
+        workspace,
+        command_options(workspace.env()),
+    )? {
+        return Ok((resolved.runnable_path, definition));
+    }
+    let path = resolve_skill_method_path(skill_ref, method, workspace.cwd(), workspace.env())?;
+    let definition = crate::input_contract::read_method(&path, method)?;
+    Ok((path, definition))
+}
+
+fn recorded_submission(
+    skill_ref: &Path,
+    method: Option<&str>,
+    id: &str,
+    workspace: &crate::WorkspaceEnv,
+    options: SkillResolverOptions<'_>,
+) -> Result<Option<(ResolvedSkillRef, runx_parser::SkillMethodDefinition)>, String> {
+    let cwd = workspace.cwd();
+    let paths = workspace.paths();
+    if !crate::execution::run_record::sealed_head(paths, id).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let (Some(started), true) =
+        crate::skill_front::started_under(paths, id).map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    if method.is_some_and(|asked| asked != started.method) {
+        return Err("a sealed run must retain its original method".into());
+    }
+    let raw = skill_ref.to_string_lossy();
+    let parsed = parse_registry_ref(&raw);
+    // An explicit directory (including one since removed) wins before
+    // searching a same-named, possibly ambiguous workspace installation.
+    let recorded =
+        |path: &Path| crate::skill_front::continuation_directory(paths, path, &started, true).ok();
+    let literal = [
+        workspace.typed_path(skill_ref),
+        paths.in_workspace(skill_ref),
+    ]
+    .into_iter()
+    .find_map(|path| recorded(&path));
+    let mut resolved = if let Some(path) = literal {
+        local_resolved(SkillRefKind::ExplicitPath, path)
+    } else if crate::registry::is_bundled_reference(&raw) {
+        return Ok(None);
+    } else if let Some(mut entry) =
+        resolve_workspace_skill(skill_ref, &parsed.skill_id, cwd, &options)?
+    {
+        let Some(directory) = recorded(&entry.runnable_path) else {
+            return Err("submission names a different installation".into());
+        };
+        entry.runnable_path = directory;
+        entry
+    } else if options.expected_digest.is_none()
+        && parsed.version.is_some()
+        && let Some(directory) = installed_reference(&raw, paths)?
+        && let Some(path) = recorded(&directory)
+    {
+        local_resolved(SkillRefKind::Installed, path)
+    } else {
+        return Ok(None);
+    };
+    if options.expected_digest.is_some() {
+        return Err("a local submission cannot establish a registry digest".into());
+    }
+    crate::skill_package::check_submitted_source(&resolved.runnable_path, &started.package_digest)
+        .map_err(|error| error.to_string())?;
+    let loaded = crate::skill_package::kept::declaration(paths, &started)
+        .map_err(|error| error.to_string())?;
+    let declaration = loaded
+        .manifest()
+        .and_then(|manifest| manifest.methods.get(&started.method))
+        .ok_or("missing recorded method")?;
+    resolved.package_digest = Some(started.package_digest);
+    Ok(Some((resolved, declaration.clone())))
 }
 
 /// The package `skill_ref` names, as [`resolve_skill_ref_details`] resolves
@@ -845,6 +909,16 @@ mod tests {
         std::fs::write(own.join("run.yaml"),"minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n").map_err(|e|e.to_string())?;
         available_skill_method("registry:acme/talk@0.1.0", "run", cwd, &env)?;
         assert!(!paths.added_skills().exists());
+        let installed =
+            crate::registry::safe_skill_package_parts("acme/talk@0.1.0", "acme/talk", None)
+                .iter()
+                .fold(paths.added_skills(), |dir, part| dir.join(part));
+        std::fs::create_dir_all(installed.parent().ok_or("no parent")?)
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(own, installed).map_err(|e| e.to_string())?;
+        available_skill_method("acme/talk@0.1.0", "run", cwd, &env)?;
+        available_skill_method("registry:acme/talk@0.1.0", "run", cwd, &env)?;
+        assert!(available_skill_method("acme/talk@0.1.1", "run", cwd, &env).is_err());
         Ok(())
     }
 

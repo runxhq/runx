@@ -85,29 +85,6 @@ pub(crate) fn hydrate_standalone_tool_input_contracts(
     )
 }
 
-/// Read the recorded method inputs without binding or validating
-/// examples, tools or any other method of a completed package.
-pub(crate) fn hydrate_method_inputs(
-    package: &mut ValidatedSkillPackage,
-    root: &Path,
-    profile: &str,
-    method: &str,
-    retained: &BTreeMap<std::path::PathBuf, PacketSchemaEntry>,
-) -> Result<BTreeMap<PacketId, PacketSchemaEntry>, SkillPackageError> {
-    let schemas =
-        PacketSchemas::admitted(package, root, retained.values()).map_err(package_error)?;
-    let definition = package
-        .profiles
-        .get_mut(profile)
-        .and_then(|m| m.methods.get_mut(method))
-        .ok_or_else(|| SkillPackageError::invalid(profile, "missing recorded method"))?;
-    hydrate_inputs(&mut definition.inputs, method, &schemas)?;
-    Ok(declared_input_packet_ids(&definition.inputs)
-        .into_iter()
-        .filter_map(|id| schemas.get(&id).cloned().map(|entry| (id, entry)))
-        .collect())
-}
-
 fn inputs_use_packets(inputs: &runx_contracts::DeclaredInputs) -> bool {
     inputs.values().any(|input| input.packet.is_some())
 }

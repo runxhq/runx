@@ -1280,43 +1280,36 @@ fn submit_skill(
         .as_ref()
         .map(|brief| skill_brief(brief, submission, giver, now))
         .transpose()?;
-    let path = runx_runtime::registry::resolve::resolve_skill_method_path(
+    let (path, definition) = runx_runtime::registry::resolve::resolve_project_submission(
+        workspace,
         std::path::Path::new(args.skill.as_str()),
         args.method.as_str(),
-        workspace.cwd(),
-        workspace.env(),
+        &id,
     )
     .map_err(|why| ControlRefusal {
         why,
         field: Some("/skill".to_owned()),
     })?;
-    runx_runtime::check_method_launch(
-        &path,
-        args.method.as_str(),
-        runx_contracts::views::SkillLaunch::Run,
-    )
-    .map_err(|why| ControlRefusal {
-        why,
-        field: Some("/method".to_owned()),
-    })?;
-    let inputs = runx_runtime::setup_method_inputs(
-        &path,
-        args.method.as_str(),
-        &args.inputs,
-        Some(workspace.paths()),
-    )
-    .map_err(|error| match error {
-        runx_runtime::RuntimeError::InputContract { path, message, .. } if path != "/" => {
-            ControlRefusal {
-                why: message,
-                field: Some(format!("/inputs{path}")),
-            }
-        }
-        _ => ControlRefusal {
-            why: error.to_string(),
-            field: Some("/inputs".to_owned()),
-        },
-    })?;
+    definition
+        .require_launch(runx_contracts::views::SkillLaunch::Run)
+        .map_err(|why| ControlRefusal {
+            why,
+            field: Some("/method".to_owned()),
+        })?;
+    let inputs =
+        runx_runtime::setup_declared_inputs(&definition, &args.inputs, Some(workspace.paths()))
+            .map_err(|error| match error {
+                runx_runtime::RuntimeError::InputContract { path, message, .. } if path != "/" => {
+                    ControlRefusal {
+                        why: message,
+                        field: Some(format!("/inputs{path}")),
+                    }
+                }
+                _ => ControlRefusal {
+                    why: error.to_string(),
+                    field: Some("/inputs".to_owned()),
+                },
+            })?;
     let mut authority = runx_runtime::saved_authorities::standing(workspace.paths())
         .map_err(|error| error.to_string())?;
     if let Some(limit) = args.max_spend_micro_usd {

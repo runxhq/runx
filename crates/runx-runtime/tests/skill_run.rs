@@ -6402,7 +6402,7 @@ fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
     )?;
     fs::write(
         support.join("run.yaml"),
-        "minimum_runx: 0.12.0\nmethods:\n  check:\n    inputs:\n      plan: {packet: acme/acme.plan.v1, optional: true}\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
+        "minimum_runx: 0.12.0\nmethods:\n  check:\n    inputs:\n      label: {type: string, optional: true}\n      plan: {packet: acme/acme.plan.v1, optional: true}\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
     )?;
     let host = LocalOrchestrator::default();
     let mut request = with_test_signing_env(gate.request("run_null_packet", None));
@@ -6414,12 +6414,40 @@ fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
     let digest = &package.package.package_digest;
     let result = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
     assert!(result.succeeded(), "{result:?}");
+    let mut full = request.clone();
+    full.run_id = Some("run_supplied_packet".into());
+    full.inputs.insert(
+        "label".into(),
+        runx_contracts::JsonValue::String("example".into()),
+    );
+    full.inputs.insert(
+        "plan".into(),
+        runx_contracts::JsonValue::Object(JsonObject::new()),
+    );
+    let completed = host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?;
+    assert!(completed.succeeded());
     fs::rename(&owner, gate.temp.path().join("aside"))?;
+    assert_eq!(
+        host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?
+            .receipt_ids,
+        completed.receipt_ids
+    );
+    full.inputs.shift_remove("plan");
+    assert!(
+        host.run_skill_with_binding(&full, Some("check"), Some(digest), None)
+            .is_err()
+    );
+    assert!(host.submit_skill(&full, "check", digest).is_err());
+    assert!(
+        host.prepare_skill(full, Some("check"), Default::default())
+            .is_err()
+    );
     let again = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
     assert_eq!(result.receipt_ids, again.receipt_ids);
     host.submit_skill(&request, "check", digest)?;
     request.skill_path = support.join("run.yaml");
     fs::remove_file(&request.skill_path)?;
+    assert!(host.submit_skill(&request, "check", digest).is_err());
     assert!(
         host.run_skill_with_binding(&request, Some("check"), Some(digest), None)
             .is_err()

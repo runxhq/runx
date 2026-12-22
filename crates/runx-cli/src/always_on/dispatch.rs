@@ -230,18 +230,18 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
         if giving_way.load(Ordering::Acquire) {
             return;
         }
-        if !matches!(driven, Ok(false)) {
-            run_troubled(
-                &slot.bell,
-                location,
-                run,
-                driven
-                    .err()
-                    .map(|why| format!("run {run} can't go on: {why}")),
-            );
-            if let Ok(mut state) = slot.bell.0.lock() {
-                state.rung = true;
-            }
+        let advanced = !matches!(driven, Ok(false));
+        // A sealed observation also retires an earlier drive failure.
+        run_troubled(
+            &slot.bell,
+            location,
+            run,
+            driven
+                .err()
+                .map(|why| format!("run {run} can't go on: {why}")),
+        );
+        if advanced && let Ok(mut state) = slot.bell.0.lock() {
+            state.rung = true;
         }
     });
     true
@@ -267,59 +267,32 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
         RunDriver::Managed => DrivePolicy::Inline { max_rounds: None },
         RunDriver::Attached | RunDriver::Unassigned => DrivePolicy::HostDriven,
     };
-    if crate::commands::is_skill_submission(run)
-        && matches!(started.state, RunState::Running | RunState::Stopped)
-        && started.driver == RunDriver::Managed
-    {
-        let result = orchestrator.run_skill_with_binding(
-            &runx_runtime::SkillRunRequest {
-                current_context: Vec::new(),
-                historical_context: Vec::new(),
-                run_authority: None,
-                act: None,
-                skill_path: workspace.paths().in_workspace(started.skill_path.as_str()),
-                receipt_dir: None,
-                run_id: Some(run.to_owned()),
-                answers: None,
-                inputs: runx_contracts::JsonObject::new(),
-                env: workspace.env().clone(),
-                cwd: workspace.cwd().to_path_buf(),
-                drive,
-            },
-            Some(started.method.as_str()),
-            Some(started.package_digest.as_str()),
-            Some(started.closure_digest.as_str()),
-        );
-        return match result {
-            Err(runx_runtime::orchestrator::OrchestratorError::SkillRun(error))
-                if matches!(
-                    error.runtime_error(),
-                    Some(runx_runtime::RuntimeError::RunRecord(
-                        runx_runtime::run_record::RunRecordError::Driven { .. }
-                    ))
-                ) =>
-            {
-                Ok(false)
-            }
-            result => result.map(|_| true).map_err(|error| error.to_string()),
-        };
+    let result = orchestrator.resume(&ResumeRequest {
+        run_id: run.to_owned(),
+        answers: runx_runtime::Answers {
+            document: Default::default(),
+            by: Answerers::runx(),
+        },
+        receipt_dir: None,
+        env: workspace.env().clone(),
+        cwd: workspace.cwd().to_path_buf(),
+        drive,
+        package_digest: Some(started.package_digest.as_str().to_owned()),
+        closure_digest: Some(started.closure_digest.as_str().to_owned()),
+    });
+    match result {
+        Err(runx_runtime::orchestrator::OrchestratorError::SkillRun(error))
+            if matches!(
+                error.runtime_error(),
+                Some(runx_runtime::RuntimeError::RunRecord(
+                    runx_runtime::run_record::RunRecordError::Driven { .. }
+                ))
+            ) =>
+        {
+            Ok(false)
+        }
+        result => result.map(|_| true).map_err(|error| error.to_string()),
     }
-    orchestrator
-        .resume(&ResumeRequest {
-            run_id: run.to_owned(),
-            answers: runx_runtime::Answers {
-                document: Default::default(),
-                by: Answerers::runx(),
-            },
-            receipt_dir: None,
-            env: workspace.env().clone(),
-            cwd: workspace.cwd().to_path_buf(),
-            drive,
-            package_digest: None,
-            closure_digest: None,
-        })
-        .map(|_| true)
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

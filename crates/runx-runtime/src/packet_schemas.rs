@@ -25,8 +25,7 @@ use crate::filesystem::{read_dir_sorted, read_to_string};
 mod input_contracts;
 
 pub(crate) use input_contracts::{
-    hydrate_method_inputs, hydrate_packet_contracts, hydrate_standalone_tool_input_contracts,
-    package_packet_ids,
+    hydrate_packet_contracts, hydrate_standalone_tool_input_contracts, package_packet_ids,
 };
 
 /// The packet owner at the execution boundary. A bound run sees only
