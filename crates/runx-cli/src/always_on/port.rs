@@ -329,6 +329,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the isolated test process receives the same temporary signing home as the host it replaces"
+    )]
     fn a_failed_close_rings_and_a_replacement_host_restores_the_seal() -> Tested {
         use crate::always_on::{dispatch, pause, troubles};
         use std::fs;
