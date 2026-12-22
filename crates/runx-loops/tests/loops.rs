@@ -303,7 +303,7 @@ fn a_loop_view_reads_its_next_wake_at_the_same_moment_as_its_state() -> TestResu
 
 #[test]
 fn a_blocked_receipt_copy_does_not_repeat_or_prevent_settlement() -> TestResult {
-    use runx_runtime::skill_front::{pending_receipt_exports, restore_sealed_receipts};
+    use runx_runtime::skill_front::{pending_receipt_exports, recover_receipt_export};
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     write_skill(root)?;
@@ -312,11 +312,10 @@ fn a_blocked_receipt_copy_does_not_repeat_or_prevent_settlement() -> TestResult 
         "blocked",
         "calls: ./skills/ticker#tick\nbrief: Count ticks.\ninputs: {label: acme}\n",
     )?;
-    let copies = root.join("copies");
-    std::fs::create_dir(&copies)?;
-    let mut settings = env(root);
-    settings.insert("RUNX_RECEIPT_DIR".into(), copies.display().to_string());
+    let settings = env(root);
     let workspace = runx_runtime::WorkspaceEnv::from_admitted(settings.clone())?;
+    let copies = workspace.paths().receipts().to_owned();
+    std::fs::create_dir_all(&copies)?;
     let loops = Loops::open(settings, root, orchestrator()?)?;
     let name = LoopName::new("blocked")?;
     let start = at("2026-11-17T00:00:00Z")?;
@@ -333,8 +332,21 @@ fn a_blocked_receipt_copy_does_not_repeat_or_prevent_settlement() -> TestResult 
     );
     assert_eq!(loops.state_now(&name)?.position, 1);
     drop(lock);
-    assert!(restore_sealed_receipts(&workspace, &run)?);
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(env(root))?;
+    assert!(recover_receipt_export(&workspace, &run)?);
     assert!(pending_receipt_exports(&workspace)?.is_empty());
+    // A late, already-dispatched repair cannot undo expiration.
+    let files = std::fs::read_dir(&copies)?
+        .filter_map(Result::ok)
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|v| v == "json"))
+        .collect::<Vec<_>>();
+    assert!(!files.is_empty());
+    for path in &files {
+        std::fs::remove_file(path)?;
+    }
+    assert!(recover_receipt_export(&workspace, &run)?);
+    assert!(files.iter().all(|p| !p.exists()));
     let again = loops.pass(&name, start + Duration::seconds(1))?;
     assert!(again.settled.is_empty() && again.woke.is_none());
     assert_eq!(loops.state_now(&name)?.position, 1);

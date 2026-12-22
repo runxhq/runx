@@ -131,21 +131,21 @@ pub(crate) fn registry_guidance(
     crate::load_validated_skill_package(&directory).map(std::sync::Arc::new)
 }
 
-/// A plain skill's manual, read from its directory, as the guidance a turn
-/// that works it is given whole (`skill_front::plain`).
+/// The exact manual selected for this turn, including its verified
+/// registry identity when the caller selected an installed skill.
 pub(crate) fn plain_skill_guidance(
-    directory: &Path,
+    package: &crate::LoadedSkillPackage,
+    registry: Option<&crate::registry::SignedPackage>,
     env: &BTreeMap<String, String>,
     created_at: &str,
 ) -> Result<ContextEntry, RuntimeError> {
-    load_context_skill_directory(
+    package_guidance(
         "skill",
-        &directory.display().to_string(),
-        directory,
-        false,
+        &package.directory.display().to_string(),
+        package,
+        registry,
         env,
         created_at,
-        None,
     )
 }
 
@@ -174,22 +174,41 @@ fn load_context_skill_directory(
         Some(owner) => owner.guidance(skill_dir)?,
         None => crate::load_validated_skill_package(skill_dir)?,
     };
-    let canonical_skill_path = package.package_root.join("SKILL.md");
     let signed = installed
         .then(|| crate::identity::registry_copy_identity(reference, &package, env))
         .transpose()
         .map_err(|reason| RuntimeError::step_failed(step_id.to_owned(), reason))?;
+    package_guidance(
+        step_id,
+        reference,
+        &package,
+        signed.as_ref(),
+        env,
+        created_at,
+    )
+}
+
+fn package_guidance(
+    step_id: &str,
+    reference: &str,
+    package: &crate::LoadedSkillPackage,
+    signed: Option<&crate::registry::SignedPackage>,
+    env: &BTreeMap<String, String>,
+    created_at: &str,
+) -> Result<ContextEntry, RuntimeError> {
+    let canonical_skill_path = package.package_root.join("SKILL.md");
     let mut data = JsonObject::new();
     insert_string(&mut data, "skill", reference);
-    match &signed {
+    match signed {
         Some(signed) => {
             insert_string(&mut data, "source", "runx-registry");
             insert_string(&mut data, "source_label", "runx registry");
             insert_string(&mut data, "skill_id", &signed.name);
             insert_string(&mut data, "version", &signed.version);
+            insert_string(&mut data, "content_digest", &signed.content_digest);
+            insert_string(&mut data, "registry_key_id", &signed.key_id);
             insert_string(&mut data, "digest", &package.package.manual_digest);
-            if let Some(bundle_digest) = crate::execution::workflow::package_files_digest(&package)
-            {
+            if let Some(bundle_digest) = crate::execution::workflow::package_files_digest(package) {
                 insert_string(&mut data, "bundle_digest", &bundle_digest);
             }
         }

@@ -299,10 +299,9 @@ pub(crate) fn tool_owner<'a>(
 }
 
 impl AdmittedPackages {
-    /// A generated purchase workflow has exactly one target, the verified
-    /// offered root. It cannot consult workspace overrides or a new install.
-    pub(crate) fn bind_purchase(
-        &mut self,
+    /// Check the actual root the caller selected before claiming work.
+    pub(crate) fn verify_purchase(
+        &self,
         root: &crate::LoadedSkillPackage,
         reference: &str,
     ) -> Result<(), String> {
@@ -311,18 +310,26 @@ impl AdmittedPackages {
         else {
             return Err("a registry purchase requires the admitted signed package".into());
         };
-        if reference != format!("registry:{}@{}", signed.name, signed.version) {
-            return Err("the purchase differs from the admitted package".into());
-        }
-        Arc::make_mut(&mut self.children).insert(
-            root.directory.clone(),
-            vec![Child {
-                reference: reference.to_owned(),
-                directory: root.directory.clone(),
-                kind: ChildKind::Installed,
-            }],
-        );
-        Ok(())
+        signed.check_selector(reference)
+    }
+
+    /// The synthetic purchase step calls its own verified root. Keep that
+    /// edge local to its runtime so it never shadows declared dependencies
+    /// while inspecting the original method or its guidance.
+    pub(crate) fn purchase_scope(&self, directory: &Path, reference: &str) -> Self {
+        let mut scope = self.clone();
+        Arc::make_mut(&mut scope.children)
+            .entry(directory.to_owned())
+            .or_default()
+            .insert(
+                0,
+                Child {
+                    reference: reference.to_owned(),
+                    directory: directory.to_owned(),
+                    kind: ChildKind::Installed,
+                },
+            );
+        scope
     }
 
     pub(crate) fn owner_of(&self, path: &Path) -> Option<&LoadedSkillPackage> {

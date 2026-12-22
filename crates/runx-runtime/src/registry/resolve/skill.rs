@@ -204,10 +204,7 @@ fn verified_installation(
     )
     .iter()
     .fold(added, |root, part| root.join(part));
-    if directory != loaded.directory
-        || crate::registry::signature::files_content_digest(&loaded.package.source.files)?
-            != signed.content_digest
-    {
+    if directory != loaded.directory {
         return Err(format!("{reference} is not the verified installed package"));
     }
     let mut entry = local_resolved(SkillRefKind::Installed, directory);
@@ -425,11 +422,50 @@ fn recorded_submission(
         && !reserved
         && (registry || crate::registry::bundled::available_bundle(&parsed.skill_id)?.is_none())
     {
-        let reference = canonical()?;
+        let requested = parse_registry_ref(&canonical()?);
+        let record = log
+            .load()
+            .map_err(|e| e.to_string())?
+            .ok_or("missing recorded turn")?;
+        let data = &record
+            .context
+            .current
+            .first()
+            .ok_or("missing recorded guidance")?
+            .data;
+        let value = |field: &str| {
+            data.get(field)
+                .and_then(|v| v.as_str())
+                .ok_or("no recorded registry identity for this manual")
+        };
+        let name = value("skill_id")?;
+        let version = value("version")?;
+        if value("source")? != "runx-registry"
+            || requested.skill_id != name
+            || requested.version.as_deref().is_some_and(|v| v != version)
+        {
+            return Err("the registry manual differs from the recorded turn".into());
+        }
+        let content = value("content_digest")?;
+        if options
+            .expected_digest
+            .is_some_and(|pin| !crate::registry::install::digest_matches(pin, content))
+        {
+            return Err("the registry digest differs from the admitted manual".into());
+        }
+        // Select the version that provided guidance, even if other versions
+        // are installed now. The command cannot redirect the stored path.
+        let reference = format!("registry:{name}@{version}");
         let directory = installed_reference(&reference, paths)?.ok_or("missing registry manual")?;
         let loaded = crate::load_validated_skill_package(&directory).map_err(|e| e.to_string())?;
         let mut entry = verified_installation(&reference, &loaded, paths, options.env)?;
-        check_digest(options.expected_digest, &loaded.package)?;
+        if entry
+            .signed
+            .as_ref()
+            .is_none_or(|signed| signed.content_digest != content)
+        {
+            return Err("the installed manual differs from the recorded package".into());
+        }
         // A manual provides guidance. Its digest is not the agent's pin.
         entry.package_digest = None;
         Some(entry)

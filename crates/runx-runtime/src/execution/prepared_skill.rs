@@ -479,12 +479,17 @@ pub(crate) fn prepare_skill_run_with_effects(
             (std::sync::Arc::clone(&bound.loaded), Some(bound))
         }
     };
-    super::skill_front::check_registry(&loaded, registry.as_ref(), &request.env)?;
+    crate::identity::check_registry(&loaded, registry.as_ref(), &request.env)
+        .map_err(SkillRunError::Invalid)?;
     // A plain skill runs as runx's agent's turn, its manual as guidance, and
     // is prepared as that run.
     let Some(manifest) = loaded.manifest().cloned() else {
-        let request =
-            super::skill_front::plain::as_agent_turn(&request, &loaded, selected_method_name)?;
+        let request = super::skill_front::plain::as_agent_turn(
+            &request,
+            &loaded,
+            selected_method_name,
+            registry.as_ref(),
+        )?;
         entry.package_digest = None;
         entry.closure_digest = None;
         return prepare_skill_run_with_effects(

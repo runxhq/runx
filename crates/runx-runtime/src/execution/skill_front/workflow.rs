@@ -631,7 +631,10 @@ impl BoundRun {
             effects: self.effects.clone(),
             run: log.clone(),
             call_stops: host.stops.clone().unwrap_or_default(),
-            packages: Some(self.packages.clone()),
+            packages: Some(match self.purchase() {
+                Some(reference) => self.packages.purchase_scope(&self.skill_dir, reference),
+                None => self.packages.clone(),
+            }),
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
             rules: context.rules,
@@ -912,7 +915,11 @@ impl Driven<'_> {
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_ref(),
-            super::export_registration(&bound.workspace, bound.request.receipt_dir.as_deref())?,
+            super::export_registration(
+                &bound.request.env,
+                &bound.request.cwd,
+                bound.request.receipt_dir.as_deref(),
+            )?,
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_seal", self.log.run_id());
@@ -958,7 +965,11 @@ impl Driven<'_> {
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_ref(),
-            super::export_registration(&bound.workspace, bound.request.receipt_dir.as_deref())?,
+            super::export_registration(
+                &bound.request.env,
+                &bound.request.cwd,
+                bound.request.receipt_dir.as_deref(),
+            )?,
         )?;
         write_workflow_receipts(
             &bound.request,
@@ -1572,8 +1583,9 @@ fn write_workflow_receipts(
 ) -> Result<(), SkillRunError> {
     super::write_recorded_receipts(
         receipts,
-        workspace,
-        request.receipt_dir.as_deref(),
+        &workspace.receipt_path(request.receipt_dir.as_deref()),
+        super::export_registration(&request.env, &request.cwd, request.receipt_dir.as_deref())?
+            .as_deref(),
         &run.steps,
         &run.receipt,
         record,

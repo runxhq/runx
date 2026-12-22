@@ -554,29 +554,6 @@ pub(crate) fn bind_skill_run(
     bind_pinned(request, overrides, effects, &paths, pins)
 }
 
-/// Verify the exact bytes a command selected before consuming them,
-/// including a guide that turns into an agent invocation.
-pub(super) fn check_registry(
-    loaded: &crate::LoadedSkillPackage,
-    registry: Option<&crate::registry::SignedPackage>,
-    env: &BTreeMap<String, String>,
-) -> Result<(), SkillRunError> {
-    if let Some(expected) = registry {
-        let signed = crate::identity::registry_copy_identity(&expected.name, loaded, env)
-            .map_err(invalid)?;
-        if &signed != expected
-            || crate::registry::signature::files_content_digest(&loaded.package.source.files)
-                .map_err(invalid)?
-                != signed.content_digest
-        {
-            return Err(invalid(
-                "the package differs from the verified registry selection",
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn check_source(
     request: &SkillRunRequest,
     directory: &Path,
@@ -635,7 +612,8 @@ pub(super) fn recorded_submission(
             }
             if let Some(expected) = registry.as_ref() {
                 let loaded = crate::skill_package::kept::declaration(paths, started)?;
-                check_registry(&loaded, Some(expected), &request.env)?;
+                crate::identity::check_registry(&loaded, Some(expected), &request.env)
+                    .map_err(invalid)?;
             }
             Ok(SkillRunRequest {
                 skill_path: directory,
@@ -826,11 +804,17 @@ fn bind_pinned(
             Err(error) => return Err(bind_error(error)),
         };
     let loaded = std::sync::Arc::clone(&bound.loaded);
-    check_registry(&loaded, overrides.registry.as_ref(), &request.env)?;
+    crate::identity::check_registry(&loaded, overrides.registry.as_ref(), &request.env)
+        .map_err(invalid)?;
     let skill_dir = loaded.directory.clone();
     // A plain skill runs as runx's agent's turn, its manual as guidance.
     let Some(manifest) = loaded.manifest().cloned() else {
-        let request = plain::as_agent_turn(request, &loaded, overrides.method.as_deref())?;
+        let request = plain::as_agent_turn(
+            request,
+            &loaded,
+            overrides.method.as_deref(),
+            overrides.registry.as_ref(),
+        )?;
         let overrides = SkillRunOverrides {
             method: Some(plain::METHOD.to_owned()),
             host_events: overrides.host_events.clone(),
@@ -1117,7 +1101,28 @@ pub fn restore_sealed_receipts(
     workspace: &WorkspaceEnv,
     run_id: &str,
 ) -> Result<bool, SkillRunError> {
+    restore_receipts(workspace, run_id, crate::receipts::store::Mutation::Repair)
+}
+
+/// Finish a host export only while the exact seal is still pending.
+/// Returns false for open runs. Completed exports need no further work.
+///
+/// # Errors
+/// Returns why the run could not be checked or its export completed.
+pub fn recover_receipt_export(
+    workspace: &WorkspaceEnv,
+    run_id: &str,
+) -> Result<bool, SkillRunError> {
+    restore_receipts(workspace, run_id, crate::receipts::store::Mutation::Recover)
+}
+
+fn restore_receipts(
+    workspace: &WorkspaceEnv,
+    run_id: &str,
+    mode: crate::receipts::store::Mutation,
+) -> Result<bool, SkillRunError> {
     use super::run_record::{Origin, RunLog, RunRecordError, validate_run_id};
+    use crate::kernel::store::Source as _;
     let id = validate_run_id(run_id)?;
     if !super::run_record::sealed_head(workspace.paths(), id)? {
         return Ok(false);
@@ -1133,17 +1138,27 @@ pub fn restore_sealed_receipts(
         .sealed
         .as_ref()
         .ok_or_else(|| invalid("missing run seal"))?;
+    let registration = export_registration(workspace.env(), workspace.cwd(), None)?;
+    if matches!(mode, crate::receipts::store::Mutation::Recover)
+        && let Some(key) = &registration
+        && !log
+            .store()
+            .export_pending(key, id, sealed.receipt.id.as_str())
+            .map_err(RunRecordError::from)?
+    {
+        return Ok(true);
+    }
     let steps = receipt_steps(&record, &log)?;
     let receipts =
         ReceiptServices::resolve(workspace).map_err(|error| invalid(error.to_string()))?;
     write_recorded_receipts(
         &receipts,
-        workspace,
-        None,
+        &workspace.receipt_path(None),
+        registration.as_deref(),
         &steps,
         &sealed.receipt,
         &log,
-        crate::receipts::store::Mutation::Repair,
+        mode,
     )?;
     Ok(true)
 }
@@ -1151,15 +1166,17 @@ pub fn restore_sealed_receipts(
 /// A registration is a lookup key only. Never use a database value as a
 /// filesystem destination. A one-off explicit copy belongs to its caller.
 fn export_registration(
-    workspace: &WorkspaceEnv,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
     directory: Option<&Path>,
 ) -> Result<Option<String>, SkillRunError> {
     if directory.is_some() {
         return Ok(None);
     }
-    let location = crate::WorkspaceLocation::served(workspace.env(), workspace.cwd())
-        .map_err(|e| invalid(e.to_string()))?;
-    let bytes = serde_json::to_vec(&location).map_err(|e| invalid(e.to_string()))?;
+    let location =
+        crate::WorkspaceLocation::served(env, cwd).map_err(|e| invalid(e.to_string()))?;
+    let bytes =
+        runx_contracts::to_canonical_bytes(&location).map_err(|e| invalid(e.to_string()))?;
     Ok(Some(runx_contracts::sha256_prefixed(&bytes)))
 }
 
@@ -1169,7 +1186,7 @@ fn export_registration(
 /// Returns why the project or its registered location could not be read.
 pub fn pending_receipt_exports(workspace: &WorkspaceEnv) -> Result<Vec<String>, SkillRunError> {
     use crate::kernel::store::Source;
-    let Some(key) = export_registration(workspace, None)? else {
+    let Some(key) = export_registration(workspace.env(), workspace.cwd(), None)? else {
         return Ok(Vec::new());
     };
     if !workspace
@@ -1188,8 +1205,8 @@ pub fn pending_receipt_exports(workspace: &WorkspaceEnv) -> Result<Vec<String>, 
 
 fn write_recorded_receipts(
     receipts: &ReceiptServices,
-    workspace: &WorkspaceEnv,
-    directory: Option<&Path>,
+    path: &crate::receipts::paths::ResolvedReceiptPath,
+    registration: Option<&str>,
     steps: &[super::engine::StepRun],
     receipt: &runx_contracts::Receipt,
     log: &crate::RunLog,
@@ -1200,15 +1217,15 @@ fn write_recorded_receipts(
             .iter()
             .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
             .chain([receipt]),
-        &workspace.receipt_path(directory),
+        path,
         log.store(),
         mode,
+        registration.map(|registration| crate::receipts::store::SealExport {
+            registration,
+            run: log.run_id(),
+            receipt: receipt.id.as_str(),
+        }),
     )?;
-    if let Some(key) = export_registration(workspace, directory)? {
-        log.store()
-            .exported(&key, log.run_id(), receipt.id.as_str())
-            .map_err(crate::RunRecordError::from)?;
-    }
     Ok(())
 }
 
@@ -1323,16 +1340,13 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     // A close is the channel's person's when it carries one, as an approval
     // would be, and its agent's otherwise.
     let closed_by = answers.by.person.as_ref().unwrap_or(&answers.by.agent);
-    log.record_closed(
-        &receipt,
-        &result,
-        closed_by,
-        export_registration(&workspace, continuation.receipt_dir)?,
-    )?;
+    let registration =
+        export_registration(workspace.env(), workspace.cwd(), continuation.receipt_dir)?;
+    log.record_closed(&receipt, &result, closed_by, registration.clone())?;
     write_recorded_receipts(
         &receipts,
-        &workspace,
-        continuation.receipt_dir,
+        &workspace.receipt_path(continuation.receipt_dir),
+        registration.as_deref(),
         &steps,
         &receipt,
         &log,
@@ -1560,7 +1574,7 @@ fn bind_resolved(
 ) -> Result<BoundRun, SkillRunError> {
     let ResolvedSkillRun {
         loaded,
-        mut packages,
+        packages,
         request,
         overrides,
         effects,
@@ -1602,12 +1616,8 @@ fn bind_resolved(
         && let Some(signed) = &overrides.registry
     {
         let reference = format!("registry:{}@{}", signed.name, signed.version);
-        if overrides
-            .purchase
-            .as_ref()
-            .is_some_and(|asked| asked != &reference)
-        {
-            return Err(invalid("the purchase does not name the selected package"));
+        if let Some(asked) = &overrides.purchase {
+            signed.check_selector(asked).map_err(invalid)?;
         }
         admitted.purchase = Some(reference);
     }
@@ -1651,9 +1661,12 @@ fn bind_resolved(
     if method.offer.is_some()
         && let Some(reference) = &admitted.purchase
     {
-        packages.bind_purchase(loaded, reference).map_err(invalid)?;
+        packages
+            .verify_purchase(loaded, reference)
+            .map_err(invalid)?;
     }
-    let can_need_setup = admitted.purchase.is_none() && packages.may_need_launch_setup;
+    let buying = method.offer.is_some() && admitted.purchase.is_some();
+    let can_need_setup = !buying && packages.may_need_launch_setup;
     let prior_setup = if can_need_setup && let Some(log) = &run_log {
         log.with_record(|record| {
             let waiting = record.setup.is_some();
@@ -1713,7 +1726,7 @@ fn bind_resolved(
     let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(workspace.env())
         .map_err(|error| invalid(error.to_string()))?;
     let skill_env = workspace.skill_env_for_skill(skill_dir, Some(&packages));
-    if !sealed && !trusted_prepared {
+    if !sealed && !buying && !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(
             loaded,
             Some(&packages),
@@ -1726,7 +1739,7 @@ fn bind_resolved(
         )
         .map_err(|blocked| blocked.error)?;
     }
-    if !sealed && setup.requirements.is_empty() {
+    if !sealed && !buying && setup.requirements.is_empty() {
         crate::execution_environment::resolve_environment(
             &method.environment(),
             &skill_env,

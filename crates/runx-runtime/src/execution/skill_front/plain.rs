@@ -37,10 +37,16 @@ pub(crate) fn as_agent_turn(
     request: &SkillRunRequest,
     loaded: &crate::LoadedSkillPackage,
     method: Option<&str>,
+    registry: Option<&crate::registry::SignedPackage>,
 ) -> Result<SkillRunRequest, SkillRunError> {
-    agent_turn(request, loaded, method, &crate::time::now_iso8601(), || {
-        agent_directory(&request.env, &request.cwd)
-    })
+    agent_turn(
+        request,
+        loaded,
+        method,
+        registry,
+        &crate::time::now_iso8601(),
+        || agent_directory(&request.env, &request.cwd),
+    )
 }
 
 /// A manual is admitted as the bundled agent. On a repeat submission,
@@ -63,7 +69,7 @@ pub(super) fn recorded_turn(
         .first()
         .ok_or_else(|| invalid("this run has no recorded manual"))?;
     let loaded = crate::load_validated_skill_package(&request.skill_path)?;
-    super::check_registry(&loaded, registry, &request.env)?;
+    crate::identity::check_registry(&loaded, registry, &request.env).map_err(invalid)?;
     if loaded.manifest().is_some() {
         return Err(invalid("this submission does not name a manual"));
     }
@@ -71,6 +77,7 @@ pub(super) fn recorded_turn(
         request,
         &loaded,
         method,
+        registry,
         guidance.origin.created_at.as_str(),
         || super::recorded_directory(paths, started, record.sealed.is_some()),
     )?;
@@ -101,6 +108,7 @@ fn agent_turn(
     request: &SkillRunRequest,
     loaded: &crate::LoadedSkillPackage,
     method: Option<&str>,
+    registry: Option<&crate::registry::SignedPackage>,
     now: &str,
     directory: impl FnOnce() -> Result<PathBuf, SkillRunError>,
 ) -> Result<SkillRunRequest, SkillRunError> {
@@ -110,11 +118,8 @@ fn agent_turn(
             "skill {name} is a manual with no run.yaml methods, so it has no method {method}: run it without one, and runx's agent works it with its manual as guidance"
         )));
     }
-    let guidance = crate::execution::skill_context::plain_skill_guidance(
-        &loaded.directory,
-        &request.env,
-        now,
-    )?;
+    let guidance =
+        crate::execution::skill_context::plain_skill_guidance(loaded, registry, &request.env, now)?;
     let mut inputs = JsonObject::new();
     let mut given = JsonObject::new();
     for (input, value) in &request.inputs {

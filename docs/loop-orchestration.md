@@ -352,7 +352,10 @@ version and purchase route. A supplied registry content digest still has
 to match the admitted bytes. No connector instance needs to be resolved again.
 For a manual without a profile, repeat the original manual and inputs while
 the manual is available. The recorded turn supplies the time and agent
-installation. If the manual is gone, use the run ID to retrieve the result
+installation. For a signed manual the recorded guidance identifies its
+version and full content digest, including supporting files. Another
+installed version cannot change the choice. If the original registry
+identity is unavailable or the manual is gone, use the run ID to retrieve the result
 through `resume`. A repeated asynchronous submission must carry the same
 spending limit, delegations, brief and inputs as the original. A sealed
 run stays closed even when its last request was for setup.
@@ -364,6 +367,12 @@ For a new loop invocation, `resolve_project_method` returns the selected
 `resolve_project_submission` and passes the same argument to `submit_skill`.
 An explicit local invocation supplies `None`. A registry installation must
 match the verified name, version and signed bytes at admission.
+
+The last argument of `launch_setup` is now
+`(activating, entry.signed.as_ref())`. Pass the same selection to setup and
+execution. A purchase runs the payment step on the buyer's side. Seller
+model and tool configuration belongs to the offered method. A local
+author running the method still needs that configuration.
 
 Control clients use `resolve_project_submission` before
 `setup_declared_inputs` to check the original input contract and apply
@@ -498,7 +507,9 @@ receipt copies. The local store adds a pending export for each new root seal
 in the same transaction. It clears that entry after verifying the copies.
 The host checks for pending exports on startup and on each recovery pass.
 A repair uses the normal queue and yields its slot if the store is busy.
-It never reruns a step or answers a request.
+Under the receipt lock it checks whether publication is still outstanding.
+A queued attempt cannot bring back expired copies. Recovery never reruns
+a step or answers a request.
 
 Keep the same workspace, project and receipt directory registration across
 a restart. A one-off `--receipt-dir` is the caller's responsibility. Use

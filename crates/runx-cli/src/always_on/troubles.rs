@@ -92,6 +92,26 @@ pub(super) fn run_troubled(
     );
 }
 
+fn run_key(key: &super::RunKey) -> TroubleKey {
+    (key.0.clone(), None, None, Some(key.1.clone()), None)
+}
+
+pub(super) fn observed_run(state: &Bell, key: &super::RunKey) -> Option<Trouble> {
+    state.troubles.get(&run_key(key)).cloned()
+}
+
+/// A successful drive clears only the trouble it observed. A queued
+/// probe is not evidence of another failure.
+pub(super) fn resolved_run(bell: &Ringer, key: &super::RunKey, observed: Option<&Trouble>) {
+    let Some(observed) = observed else { return };
+    let Ok(mut state) = bell.0.lock() else { return };
+    let key = run_key(key);
+    if state.troubles.get(&key) == Some(observed) {
+        state.troubles.remove(&key);
+        keep(&state);
+    }
+}
+
 /// Retry on the host's normal recovery interval, through its fair queue.
 /// Neither opening another workspace nor publishing receipts holds the bell.
 pub(super) fn reconcile_sealed(bell: &Ringer) {
@@ -155,14 +175,6 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&A
     // Retirement clears this key under the same lock before a new
     // reader starts. Its predecessor can no longer publish or clear it.
     if stopped.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return;
-    }
-    // A finishing drive cannot clear an issue while a newer wake
-    // (including a receipt repair) still waits for its slot.
-    if why.is_none()
-        && let Some(run) = &what.run
-        && state.queued.contains(&(what.location.clone(), run.clone()))
-    {
         return;
     }
     // A retiring pass can finish after its replacement was registered.

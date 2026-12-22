@@ -37,6 +37,19 @@ pub struct SignedPackage {
 }
 
 impl SignedPackage {
+    pub(crate) fn check_selector(&self, reference: &str) -> Result<(), String> {
+        let selected = super::parse_registry_ref(reference);
+        if selected.skill_id != self.name
+            || selected
+                .version
+                .as_deref()
+                .is_some_and(|v| v != self.version)
+        {
+            return Err("the purchase differs from the admitted package".into());
+        }
+        Ok(())
+    }
+
     /// Its publisher: a skill's first segment, and a connector's when its
     /// name has two.
     #[must_use]

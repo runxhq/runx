@@ -778,7 +778,7 @@ fn a_retry_keeps_the_admitted_registry_purchase_after_removal()
     std::fs::create_dir_all(&path)?;
     std::fs::write(
         path.join("SKILL.md"),
-        "---\nname: echo\ndescription: Echo.\n---\n",
+        "---\nname: echo\ndescription: Echo.\n---\n# Echo\n\n## Agent task: echo\n\nReturn an echo.\n",
     )?;
     std::fs::write(
         path.join("run.yaml"),
@@ -791,8 +791,9 @@ methods:
       accepts: [runx_balance, x402]
     steps:
       - id: value
-        tool: data.digest
-        inputs: {value: hello}
+        agent: echo
+        outputs:
+          result: {type: object}
 ",
     )?;
     let signed = sign(
@@ -803,6 +804,26 @@ methods:
     )?;
     let reference = "registry:acme/echo@0.1.0";
     let selected = resolve_project_method(std::path::Path::new(reference), "run", cwd, &env)?;
+    let local = crate::launch_setup(
+        &path,
+        "run",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (false, None),
+    )?;
+    assert!(local.needs_model);
+    let buying = crate::launch_setup(
+        &path,
+        "run",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (false, selected.signed.as_ref()),
+    )?;
+    assert!(!buying.needs_model && buying.requirements.is_empty());
     let id = "run_registry_resume";
     let request = super::SkillRunRequest {
         current_context: Vec::new(),
@@ -884,13 +905,30 @@ methods:
     assert!(bind(Some("registry:acme/other@0.1.0")).is_err());
     let retry = bind(None)?;
     assert_eq!(retry.overrides.purchase.as_deref(), Some(reference));
-    let workflow = crate::execution::workflow::purchase_workflow(reference, "run", &request.inputs);
+    let root = retry.packages.get(&retry.skill_dir)?;
+    let unversioned = "registry:acme/echo";
+    retry.packages.verify_purchase(&root, unversioned)?;
+    assert!(
+        retry
+            .packages
+            .verify_purchase(&root, "registry:acme/echo@0.2.0")
+            .is_err()
+    );
+    let scope = retry.packages.purchase_scope(&retry.skill_dir, unversioned);
+    assert!(
+        retry
+            .packages
+            .child(&retry.skill_dir, unversioned, false)
+            .is_none()
+    );
+    let workflow =
+        crate::execution::workflow::purchase_workflow(unversioned, "run", &request.inputs);
     let step = crate::execution::workflow::load_step_skill_package(
         &retry.skill_dir,
         &workflow.steps[0],
         crate::execution::workflow::StepSkillLoadOptions {
             env: &env,
-            packages: Some(&retry.packages),
+            packages: Some(&scope),
         },
     )?;
     assert_eq!(
@@ -898,5 +936,103 @@ methods:
         selected.signed
     );
     assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn a_registry_manual_reuses_the_original_version_and_full_guidance()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::registry::resolve::{
+        AbsentPins, Holder, SkillResolverOptions, resolve_skill_submission,
+    };
+    use crate::registry::signature::testing::{sign, trusting};
+    use runx_contracts::RegistrySubjectKind;
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    let mut env = trusting("acme")?;
+    crate::paths::isolate(&mut env, cwd);
+    env.insert("RUNX_CWD".into(), cwd.display().to_string());
+    let workspace = crate::WorkspaceEnv::from_admitted(env.clone())?;
+    let base = workspace.paths().added_skills().join("acme/guide");
+    let path = base.join("0.1.0");
+    let manual = "---\nname: guide\ndescription: A test guide.\n---\n# Guide\n\nUse the guide.\n";
+    let install = |version: &str, extra: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let dir = base.join(version);
+        std::fs::create_dir_all(dir.join("references"))?;
+        std::fs::write(dir.join("SKILL.md"), manual)?;
+        std::fs::write(dir.join("references/notes.md"), extra)?;
+        Ok(sign(
+            &dir,
+            RegistrySubjectKind::Skill,
+            "acme/guide",
+            version,
+        )?)
+    };
+    let original = install("0.1.0", "first note")?;
+    let loaded = crate::load_validated_skill_package(&path)?;
+    let signed = crate::identity::registry_copy_identity("acme/guide", &loaded, &env)?;
+    let id = "run_guide";
+    let request = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path.clone(),
+        receipt_dir: None,
+        run_id: Some(id.into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env: env.clone(),
+        cwd: cwd.to_owned(),
+        drive: Default::default(),
+    };
+
+    // No second directory read can change the selected manual.
+    std::fs::write(
+        path.join("SKILL.md"),
+        manual.replace("Use the guide.", "Replaced."),
+    )?;
+    let turn = super::plain::as_agent_turn(&request, &loaded, None, Some(&signed))?;
+    assert_eq!(
+        turn.current_context[0].data["content"].as_str(),
+        Some(loaded.package.manual_markdown.as_str())
+    );
+    install("0.1.0", "first note")?;
+    let options = super::SkillRunOverrides {
+        registry: Some(signed),
+        ..Default::default()
+    };
+    let effects = crate::RuntimeEffectRegistry::default();
+    let bound = super::bind_skill_run(&request, &options, &effects, None, None)?;
+    bound.submit(&request)?;
+    install("0.2.0", "second note")?;
+    let resolve = |reference: &str, digest: Option<&str>| {
+        resolve_skill_submission(
+            std::path::Path::new(reference),
+            None,
+            Some(id),
+            &workspace,
+            SkillResolverOptions {
+                env: &env,
+                registry: None,
+                expected_digest: digest,
+                absent_pins: AbsentPins::Fail,
+                holder: Holder::Project,
+            },
+        )
+    };
+    for selector in ["registry:acme/guide", "registry:acme/guide@0.1.0"] {
+        let again = resolve(selector, Some(&original.content_digest))?;
+        assert_eq!(again.resolved.version.as_deref(), Some("0.1.0"));
+        assert_eq!(again.resolved.signed, options.registry);
+    }
+    assert!(resolve("registry:acme/guide@0.2.0", None).is_err());
+    drop(super::bind_skill_run(
+        &request, &options, &effects, None, None,
+    )?);
+    let changed = install("0.1.0", "changed notes")?;
+    assert_ne!(changed.content_digest, original.content_digest);
+    assert!(resolve("registry:acme/guide", Some(&changed.content_digest)).is_err());
+    assert!(resolve("registry:acme/guide", None).is_err());
     Ok(())
 }

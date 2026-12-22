@@ -427,8 +427,16 @@ mod tests {
             if blocked {
                 // The notification must survive an earlier drive exiting.
                 assert!(!dispatch::dispatch_run(&next));
+                let observed = || -> Tested<Option<runx_loops::Trouble>> {
+                    let held = next.0.lock().map_err(|_| "broken bell")?;
+                    Ok(troubles::observed_run(&held, &key))
+                };
+                troubles::run_troubled(&next, &key.0, run, Some("earlier drive".into()));
+                let prior = observed()?;
+                troubles::resolved_run(&next, &key, prior.as_ref());
+                assert!(observed()?.is_none());
                 troubles::run_troubled(&next, &key.0, run, Some("publication pending".into()));
-                troubles::run_troubled(&next, &key.0, run, None);
+                troubles::resolved_run(&next, &key, prior.as_ref());
                 assert_eq!(next.0.lock().map_err(|_| "broken bell")?.troubles.len(), 1);
                 assert!(
                     next.0

@@ -106,13 +106,19 @@ impl ReceiptServices {
         path: &ResolvedReceiptPath,
         record: &std::sync::Arc<crate::kernel::store::KernelStore>,
         mode: crate::receipts::store::Mutation,
+        export: Option<crate::receipts::store::SealExport<'_>>,
     ) -> Result<(), ReceiptStoreError> {
         LocalReceiptStore::new(&path.path)
             .with_record(
                 std::sync::Arc::clone(record),
                 path.source == ReceiptPathSource::ProjectDefault,
             )
-            .write_sealed(receipts, self.signature_config.signature_policy(), mode)
+            .write_sealed(
+                receipts,
+                self.signature_config.signature_policy(),
+                mode,
+                export,
+            )
     }
 
     pub(crate) fn write_local_receipts<'a>(

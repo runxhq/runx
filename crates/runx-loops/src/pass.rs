@@ -2212,7 +2212,7 @@ impl Loops {
             authority.as_ref(),
             &self.env,
             &self.cwd,
-            activating,
+            (activating, bound.registry.as_ref()),
         )
         .map_err(|error| LoopError::Refused(error.to_string()))?;
         let metered = authority

@@ -323,7 +323,27 @@ pub(crate) fn registry_copy_identity(
             signed.version
         ));
     }
+    if crate::registry::signature::files_content_digest(&loaded.package.source.files)?
+        != signed.content_digest
+    {
+        return Err("the package differs from the signed registry contents".into());
+    }
     Ok(signed)
+}
+
+/// Bind the verified selector to the loaded bytes before using them for
+/// setup, execution or a manual's guidance.
+pub(crate) fn check_registry(
+    loaded: &LoadedSkillPackage,
+    registry: Option<&SignedPackage>,
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(expected) = registry
+        && &registry_copy_identity(&expected.name, loaded, env)? != expected
+    {
+        return Err("the package differs from the verified registry selection".into());
+    }
+    Ok(())
 }
 
 /// The signature `loaded` carries at its package root, verified under the

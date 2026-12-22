@@ -307,8 +307,9 @@ pub fn launch_setup(
     authority: Option<&crate::RunAuthority>,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-    activating: bool,
+    launch: (bool, Option<&crate::registry::SignedPackage>),
 ) -> Result<LaunchSetup, SkillInspectionError> {
+    let (activating, registry) = launch;
     let loaded = super::load_validated_skill_package(skill_path)?;
     let manifest = loaded
         .manifest()
@@ -324,6 +325,13 @@ pub fn launch_setup(
         inputs,
     )
     .map_err(|error| error.into_runtime_error())?;
+    if method.offer.is_some() && registry.is_some() {
+        crate::identity::check_registry(&loaded, registry, env)
+            .map_err(SkillInspectionError::Identity)?;
+        // The buyer runs a synthetic purchase step. Model, tool and
+        // environment setup of the offered body belong to its seller.
+        return Ok(LaunchSetup::default());
+    }
     let method_name = method.name.clone();
     let loaded = Arc::new(loaded);
     let mut setup = project_launch_setup(

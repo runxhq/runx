@@ -34,10 +34,6 @@ pub(super) struct RunQueue {
 }
 
 impl RunQueue {
-    pub(super) fn contains(&self, key: &RunKey) -> bool {
-        self.pending.contains_key(key)
-    }
-
     fn push(&mut self, key: Arc<RunKey>, work: Work) -> bool {
         if let Some(queued) = self.pending.get_mut(&key) {
             if work == Work::Drive {
@@ -213,7 +209,7 @@ pub(super) fn enqueue(bell: &Ringer, key: RunKey, work: Work) {
 }
 
 pub(super) fn dispatch_run(bell: &Ringer) -> bool {
-    let (key, work, slot) = {
+    let (key, work, slot, observed) = {
         let Ok(mut state) = bell.0.lock() else {
             return false;
         };
@@ -234,7 +230,8 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
             bell: Arc::clone(bell),
             run: Some(Arc::clone(&run)),
         };
-        (run, work, slot)
+        let observed = super::troubles::observed_run(&state, &run);
+        (run, work, slot, observed)
     };
     std::thread::spawn(move || {
         let (location, run) = key.as_ref();
@@ -256,7 +253,7 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
                 .and_then(|workspace| match work {
                     Work::Drive => drive_run(&workspace, run),
                     Work::Receipts => {
-                        runx_runtime::skill_front::restore_sealed_receipts(&workspace, run)
+                        runx_runtime::skill_front::recover_receipt_export(&workspace, run)
                             .map_err(|error| error.to_string())
                     }
                 })
@@ -266,15 +263,15 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
         if giving_way.load(Ordering::Acquire) && driven.is_ok() {
             return;
         }
-        if !matches!(driven, Ok(false)) {
-            run_troubled(
+        match driven {
+            Err(why) => run_troubled(
                 &slot.bell,
                 location,
                 run,
-                driven
-                    .err()
-                    .map(|why| format!("run {run} can't go on: {why}")),
-            );
+                Some(format!("run {run} can't go on: {why}")),
+            ),
+            Ok(true) => super::troubles::resolved_run(&slot.bell, &key, observed.as_ref()),
+            Ok(false) => {}
         }
         // A competing driver or close may have changed a loop's next
         // deadline. A seal alone never proves its receipt writes succeeded.
@@ -294,7 +291,7 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
     })?
     .run;
     if started.state == RunState::Sealed {
-        return runx_runtime::skill_front::restore_sealed_receipts(workspace, run)
+        return runx_runtime::skill_front::recover_receipt_export(workspace, run)
             .map_err(|e| e.to_string());
     }
     let orchestrator =

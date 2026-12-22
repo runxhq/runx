@@ -1477,6 +1477,19 @@ pub(crate) trait Source {
             .map_err(|source| self.store().database("listing sealed receipts", source))
     }
 
+    fn export_pending(
+        &self,
+        registration: &str,
+        run: &str,
+        receipt: &str,
+    ) -> Result<bool, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
+        self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kernel_pending_exports WHERE registration=?1 AND run_id=?2 AND receipt_id=?3)",
+            params![registration,run,receipt],|row|row.get(0)
+        ).map_err(|source|self.store().database("checking a pending receipt export",source))
+    }
+
     fn pending_exports(&self, registration: &str) -> Result<Vec<String>, KernelStoreError> {
         self.note(Reading::Kind(RUN_KIND));
         let connection = self.connection()?;

@@ -30,6 +30,14 @@ pub(crate) enum Mutation {
     CopySeal,
     /// A host repair is retried on a later turn. Never tie up a slot waiting.
     Repair,
+    /// A queued repair must still have a matching pending export.
+    Recover,
+}
+
+pub(crate) struct SealExport<'a> {
+    pub(crate) registration: &'a str,
+    pub(crate) run: &'a str,
+    pub(crate) receipt: &'a str,
 }
 const SHA256_RECEIPT_ID_PREFIX: &str = "sha256:";
 const SHA256_RECEIPT_FILE_PREFIX: &str = "sha256-";
@@ -128,6 +136,7 @@ impl LocalReceiptStore {
         receipts: impl IntoIterator<Item = &'a Receipt>,
         signature_policy: RuntimeReceiptSignaturePolicy<'_>,
         mode: Mutation,
+        export: Option<SealExport<'_>>,
     ) -> Result<(), ReceiptStoreError> {
         let mut receipts = receipts.into_iter().peekable();
         if receipts.peek().is_none() {
@@ -136,6 +145,21 @@ impl LocalReceiptStore {
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
         let _lock = self.lock_mutations(mode)?;
+        // An earlier writer may have acknowledged this export, and an
+        // operator may since have expired the copies. Check under the
+        // same lock as expiration, before creating a new store mark.
+        let pending = export.as_ref().zip(self.record()?);
+        if matches!(mode, Mutation::Recover) {
+            let Some((key, record)) = pending else {
+                return Ok(());
+            };
+            if !record
+                .export_pending(key.registration, key.run, key.receipt)
+                .map_err(|error| self.backing_error(error))?
+            {
+                return Ok(());
+            }
+        }
         self.claim_for_write()?;
         let mut written = BTreeSet::new();
         let mut index_entries = Vec::new();
@@ -168,7 +192,13 @@ impl LocalReceiptStore {
             }
             index_entries.push(index_entry(receipt)?);
         }
-        self.update_index_after_writes(&index_entries)
+        self.update_index_after_writes(&index_entries)?;
+        if let Some((key, record)) = pending {
+            record
+                .exported(key.registration, key.run, key.receipt)
+                .map_err(|error| self.backing_error(error))?;
+        }
+        Ok(())
     }
 
     /// Restore, from the record, every receipt file of the run tree that
@@ -189,7 +219,7 @@ impl LocalReceiptStore {
         }
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
-        let _lock = self.lock_mutations(Mutation::Publish)?;
+        let _lock = self.lock_mutations(Mutation::CopySeal)?;
         self.claim_for_write()?;
         for (id, digest) in beside {
             let file_name = receipt_file_name(&id)?;
@@ -729,7 +759,7 @@ impl LocalReceiptStore {
                     }
                 }
             }
-            Mutation::Repair => FileExt::try_lock_exclusive(&file),
+            Mutation::Repair | Mutation::Recover => FileExt::try_lock_exclusive(&file),
         }
         .map_err(|source| ReceiptStoreError::StoreUnreadable {
             path: path.clone(),
