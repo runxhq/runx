@@ -21,23 +21,31 @@ pub(crate) fn removal_file(path: &std::path::Path) -> Result<Option<(String, Vec
     observe_removal(path, true)
 }
 
+pub(crate) fn supported_token(token: &str) -> bool {
+    #[cfg(unix)]
+    {
+        token.contains('/')
+    }
+    #[cfg(windows)]
+    {
+        token.starts_with("win:")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = token;
+        false
+    }
+}
+
 /// Replay can encounter a replacement of another kind. It is not
 /// eligible for the original file's deletion.
 fn is_original(path: &std::path::Path, expected: &str) -> Result<bool, LoopError> {
     let Some((observed, _)) = observe_removal(path, false)? else {
         return Ok(false);
     };
-    #[cfg(unix)]
-    if !expected.contains('/') {
+    if !supported_token(expected) {
         return Err(LoopError::Refused(format!(
             "cannot verify the earlier removal of {}. Reconcile the file against the stopped snapshot before retrying",
-            path.display()
-        )));
-    }
-    #[cfg(windows)]
-    if !expected.starts_with("win:") {
-        return Err(LoopError::Refused(format!(
-            "cannot verify the original file identity for {}",
             path.display()
         )));
     }

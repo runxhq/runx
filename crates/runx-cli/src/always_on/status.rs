@@ -130,20 +130,12 @@ pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
                     workspace: root.to_path_buf(),
                     loop_name: Some(name.to_string()),
                     feed: Some(feed),
-                    feed_activation: None,
                     run: None,
                     unheard: None,
                     why: failure.why,
                     since: failure.since,
                 };
-                match issues.iter_mut().find(|issue| {
-                    issue.workspace == recorded.workspace
-                        && issue.loop_name == recorded.loop_name
-                        && issue.feed == recorded.feed
-                }) {
-                    Some(held) => *held = recorded,
-                    None => issues.push(recorded),
-                }
+                issues.push(recorded);
             }
         }
     }
@@ -329,25 +321,24 @@ mod tests {
         ));
         loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;
 
-        // The old poll reported after a removal, before the listing
-        // retired the reader. Neither the host nor CLI owns that failure.
-        let feed = runx_loops::Feed {
-            activation: "retired".into(),
-            connector: "mail".into(),
-            feed: "inbox".into(),
-        };
-        let live = std::sync::atomic::AtomicBool::new(false);
-        super::super::troubles::troubled(
-            &bell,
-            &served.location().workspace,
-            Some(&runx_loops::LoopName::new("prior")?),
-            Some((&feed, Some(&live))),
-            Some("obsolete outage".into()),
-        );
+        // Status discards an old host's cache without opening any other
+        // project. Its registration may by now point at a different store.
+        let cache = dir.join(super::super::troubles::TROUBLES);
+        let mut entries: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&cache)?)?;
+        for location in [&served, &unserved, &moved_env] {
+            entries.push(serde_json::json!({
+                "workspace":location.location().workspace, "loop":"prior", "feed":"mail/inbox",
+                "feed_activation":"retired","why":"obsolete outage","since":"2026-11-17T00:00:00Z"
+            }));
+        }
+        std::fs::write(cache, serde_json::to_vec(&entries)?)?;
+        let foreign = unserved.paths().project().join("kernel-v2.sqlite");
+        assert!(!foreign.exists());
         assert!(!super::status(&served)?.contains("obsolete outage"));
         let (here, there) = (super::host(&served), super::host(&unserved));
         assert!(!here.status.status.contains("obsolete outage"));
         assert!(!there.status.status.contains("obsolete outage"));
+        assert!(!foreign.exists());
         assert!(here.status.on, "{}", here.status.status);
         assert!(!there.status.on, "{}", there.status.status);
         let first = |line: &str| line.lines().next().unwrap_or_default().to_owned();

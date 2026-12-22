@@ -3070,7 +3070,15 @@ where
             // An agent that calls is a caller: it is given each packet's
             // data, never the envelope the record keeps it in.
             CallOutcome::Completed(run) if run.outcome.succeeded() => TurnCallOutcome::Completed {
-                output: if self.maker == Maker::Agent {
+                output: if self.maker == Maker::Agent && made.target == CallTarget::Load {
+                    let mut values = run.values();
+                    let tools = JsonValue::from_serialize(&self.effective_load(run)?.tools)
+                        .map_err(|error| {
+                            RuntimeError::effect_state("reporting a load", error.to_string())
+                        })?;
+                    values.insert("tools".to_owned(), tools);
+                    values
+                } else if self.maker == Maker::Agent {
                     run.values()
                 } else {
                     // Scripts consume settlements from the recorded outcome.
@@ -3954,10 +3962,7 @@ where
             Some(visible) => self.loads_where(visible)?,
             None => self.loads()?,
         };
-        for mut load in loads {
-            additional_tools(&mut load.tools, |name| {
-                self.scope.connectors.contains_key(name)
-            });
+        for load in loads {
             tools.extend(load.tools);
         }
         if allowance.asks {
@@ -3999,6 +4004,19 @@ where
             .any(|entry| entry.local && entry.load.tools.iter().any(|tool| &tool.target == target)))
     }
 
+    // Older receipts include every descriptor, even for a requirement
+    // already governed by the turn. A repeated call, direct dispatch and
+    // script admission must see exactly the same additional operations.
+    fn effective_load(&self, run: &StepRun) -> Result<TurnLoad, RuntimeError> {
+        let mut load = JsonValue::Object(run.contract.clone())
+            .deserialize_into::<TurnLoad>()
+            .map_err(|error| RuntimeError::effect_state("reading a load", error.to_string()))?;
+        additional_tools(&mut load.tools, |name| {
+            self.scope.connectors.contains_key(name)
+        });
+        Ok(load)
+    }
+
     fn completed_loads(
         &self,
         visible: impl Fn(u32) -> bool,
@@ -4022,12 +4040,8 @@ where
                         runx_parser::registry_ref(reference).is_none()
                             && !crate::registry::is_bundled_reference(reference)
                     });
-                JsonValue::Object(run.contract.clone())
-                    .deserialize_into::<TurnLoad>()
+                self.effective_load(run)
                     .map(|load| OfferedLoad { local, load })
-                    .map_err(|error| {
-                        RuntimeError::effect_state("reading a load", error.to_string())
-                    })
             })
             .collect()
     }

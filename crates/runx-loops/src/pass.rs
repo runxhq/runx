@@ -3806,6 +3806,34 @@ methods:
     }
 
     #[test]
+    fn a_verified_replacement_survives_reconciliation_of_an_old_unlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(temp.path())?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: Some(digest(b"old")),
+            }],
+        )?;
+        let path = name.path(loops.cwd());
+        assert!(loops.pass(&name, now).is_err());
+        std::fs::rename(&path, temp.path().join("old"))?;
+        loops.pass(&name, now)?;
+        assert!(!loops.state_now(&name)?.removing());
+        drop(loops);
+        let replacement = counter_loops(temp.path())?;
+        replacement.start(&name, &kam(), now)?;
+        assert!(path.is_file() && replacement.state_now(&name)?.active_token().is_some());
+        Ok(())
+    }
+
+    #[test]
     fn a_recreated_loop_cannot_switch_provider_id_namespaces()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -3821,6 +3849,8 @@ methods:
                 unlink: None,
             }],
         )?;
+        loops.start(&name, &kam(), now)?;
+        loops.streams.store().keep_models();
         let boundary = loops.state_now(&name)?.last_removal;
         loops.put(
             &name,
@@ -3830,9 +3860,39 @@ methods:
                 payload: json!({}),
             },
         )?;
+        assert!(loops.state_now(&name)?.delivery_hold.is_some());
         drop(loops);
         let reopened = counter_loops(temp.path())?;
-        assert!(reopened.state_now(&name).is_err());
+        assert!(reopened.state_now(&name)?.delivery_hold.is_some());
+        assert!(reopened.state_now(&name)?.active_token().is_none());
+        assert!(
+            reopened
+                .put(
+                    &name,
+                    &InboxEvent::Webhook {
+                        identity: "webhook/test/one".into(),
+                        name: "test".into(),
+                        payload: json!({})
+                    }
+                )
+                .is_err()
+        );
+        let other = LoopName::new("unrelated")?;
+        std::fs::copy(name.path(reopened.cwd()), other.path(reopened.cwd()))?;
+        reopened.start(&other, &kam(), now)?;
+        assert!(reopened.host_names_now()?.contains(&other));
+        reopened.run_now(&other, &kam())?;
+        assert!(reopened.pass(&other, now)?.woke.is_some());
+        reopened.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: None,
+            }],
+        )?;
+        reopened.start(&name, &kam(), now)?;
+        assert!(reopened.state_now(&name)?.delivery_hold.is_none());
         Ok(())
     }
 

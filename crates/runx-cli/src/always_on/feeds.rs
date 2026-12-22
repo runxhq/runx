@@ -7,7 +7,6 @@ use std::time::Duration as StdDuration;
 use runx_loops::Feed;
 use runx_runtime::WorkspaceEnv;
 
-use super::troubles::troubled;
 use super::{Bell, Key, Ringer, log, off, pause};
 
 /// How long a feed's read may be held open while nothing arrives: within
@@ -61,13 +60,6 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                     if failing.take().is_some() {
                         log(&format!("{name} reads feed {feed} again"));
                     }
-                    troubled(
-                        &bell,
-                        &location.workspace,
-                        Some(name),
-                        Some((feed, Some(&stop))),
-                        None,
-                    );
                     if polled.taken > 0 {
                         log(&format!("{name}: {} new from feed {feed}", polled.taken));
                         let (state, signal) = &*bell;
@@ -89,13 +81,6 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                         Some((said, wait)) if *said == why => (*wait * 2).min(FEED_RETRY.1),
                         _ => {
                             log(&format!("{name} couldn't read feed {feed}: {why}"));
-                            troubled(
-                                &bell,
-                                &location.workspace,
-                                Some(name),
-                                Some((feed, Some(&stop))),
-                                Some(why.clone()),
-                            );
                             FEED_RETRY.0
                         }
                     };

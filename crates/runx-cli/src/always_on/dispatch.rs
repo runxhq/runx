@@ -103,7 +103,7 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
     };
     match passed {
         Ok(passed) => {
-            troubled(bell, &location.workspace, Some(name), None, None);
+            troubled(bell, &location.workspace, Some(name), None);
             if let Some(run) = &passed.woke {
                 log(&format!("{name} woke: {run}"));
             }
@@ -117,7 +117,7 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
         }
         Err(error) => {
             log(&format!("{name}: {error}"));
-            troubled(bell, &location.workspace, Some(name), None, Some(error));
+            troubled(bell, &location.workspace, Some(name), Some(error));
             PassEnd::Failed
         }
     }

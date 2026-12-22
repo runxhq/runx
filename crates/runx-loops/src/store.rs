@@ -158,27 +158,32 @@ impl Loops {
                         // Order by the store transaction, not the two streams'
                         // unrelated versions or wall clocks. An old request
                         // cannot be served by a new loop with this name.
-                        // A recreated loop must never silently change the
-                        // provider ID namespace. Check the existing inbox
-                        // during this same replay, before serving the loop.
-                        let mut incompatible=false;
-                        self.each_inbox_after(read, name, state.position, |item, delivery| {
-                            if item.sequence > placed.sequence
-                                && matches!(delivery, InboxEvent::Webhook{..}|InboxEvent::Feed{..}|InboxEvent::Gap{..})
-                                && delivery.identity().split_once('/').is_none_or(|(kind,_)|kind!=delivery.kind()) {
-                                    incompatible=true;
-                                }
+                        self.each_inbox_after(read, name, state.position, |item, _| {
                             if item.sequence <= placed.sequence {
                                 state.position = item.version;
                             }
                         })?;
-                        if incompatible {
-                            return Err(LoopError::Refused(format!("loop {name} has unsupported delivery identities. Reconcile the inbox against its stopped snapshot before starting")));
-                        }
                     }
                     state.apply(placed.version, &event);
                     Ok(())
                 })?;
+                // The inbox can move without a new record fact. Retain the
+                // ownership record even when this lifetime needs attention.
+                if state.last_removal != 0 {
+                    self.each_inbox_after(read, name, state.checked_deliveries, |item, event| {
+                        state.checked_deliveries = item.version;
+                        if event.provider_delivery()
+                            && event
+                                .identity()
+                                .split_once('/')
+                                .is_none_or(|(kind, _)| kind != event.kind())
+                        {
+                            state
+                                .delivery_hold
+                                .get_or_insert_with(|| item.at.to_owned());
+                        }
+                    })?;
+                }
                 Ok::<_, LoopError>(())
             },
         )?;
@@ -620,8 +625,7 @@ impl Loops {
     /// version of the inbox of the loop it names, which may be another, once
     /// for its identity: both land, or neither does, but an event whose
     /// identity is there already leaves the record's facts to land alone.
-    /// An inbox another writer added to first is read again when nothing
-    /// goes on the record; a record that moved is overtaken.
+    /// A competing append to the inbox or record requires a new decision.
     fn land(
         &self,
         name: &LoopName,
@@ -653,21 +657,25 @@ impl Loops {
             if let (Some((to, event)), Some(keys)) = (inbox, &inbox_keys) {
                 let (event_type, data) = split(event)
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;
+                let validated = to == name && state.last_removal != 0 && event.provider_delivery();
+                let version = if validated {
+                    if state.delivery_hold.is_some() {
+                        return Err(LoopError::Refused(format!(
+                            "loop {name} has incompatible delivery identities. Reconcile its inbox against a stopped snapshot."
+                        )));
+                    }
+                    state.checked_deliveries
+                } else {
+                    self.streams.version(self.streams.store(), &keys.inbox)?
+                };
                 appends.push(HostAppend {
                     key: keys.inbox.clone(),
-                    expected: Some(self.streams.version(self.streams.store(), &keys.inbox)?),
+                    expected: Some(version),
                     event_type,
                     data: to_store(data)?,
                 });
                 let key = keys.seen(event.identity());
-                let expected = if to == name
-                    && state.last_removal != 0
-                    && matches!(
-                        event,
-                        InboxEvent::Webhook { .. }
-                            | InboxEvent::Feed { .. }
-                            | InboxEvent::Gap { .. }
-                    ) {
+                let expected = if validated {
                     self.seen_before_removal(keys, &key, state.last_removal)?
                 } else {
                     None
@@ -707,9 +715,6 @@ impl Loops {
                     duplicate = true;
                     inbox = None;
                 }
-                Err(HostStreamError::Conflict { key, .. })
-                    if inbox_keys.as_ref().is_some_and(|keys| key == keys.inbox)
-                        && record.is_empty() => {}
                 Err(HostStreamError::Conflict { .. }) => return Ok(Landed::Overtaken),
                 Err(error) => return Err(error.into()),
             }

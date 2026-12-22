@@ -1239,7 +1239,7 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
     let bound = loaded(&turn.call(
         TURN,
         "load",
-        None,
+        Some("bind_store"),
         input(serde_json::json!({"connector": "store"}))?,
     )?)?;
     assert!(
@@ -1273,6 +1273,15 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
     );
     drop(turn);
     let turn = project.open(&run_id)?;
+    assert_eq!(names, tool_names(&turn)?);
+
+    let replay = loaded(&turn.call(
+        TURN,
+        "load",
+        Some("bind_store"),
+        input(serde_json::json!({"connector":"store"}))?,
+    )?)?;
+    assert_eq!(bound, replay);
     assert_eq!(names, tool_names(&turn)?);
 
     // The turn lists its own package's stream, with no naming.

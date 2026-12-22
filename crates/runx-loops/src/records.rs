@@ -128,6 +128,14 @@ impl InboxEvent {
     }
 
     #[must_use]
+    pub(crate) const fn provider_delivery(&self) -> bool {
+        matches!(
+            self,
+            Self::Webhook { .. } | Self::Feed { .. } | Self::Gap { .. }
+        )
+    }
+
+    #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Clock { .. } => "clock",

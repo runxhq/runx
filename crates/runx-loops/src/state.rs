@@ -295,6 +295,9 @@ pub struct LoopState {
     pub removed: bool,
     /// Version of the last removal, which invalidates outstanding file actions.
     pub(crate) last_removal: u64,
+    // Only the inbox since the most recent removal shares a namespace.
+    pub(crate) checked_deliveries: u64,
+    pub(crate) delivery_hold: Option<String>,
     pub(crate) removed_entry: Option<String>,
     activation: u64,
     /// Every revision of the loop's file, by digest: its bytes, and whether
@@ -436,7 +439,7 @@ impl LoopState {
 
     pub(crate) fn active_token(&self) -> Option<String> {
         self.origin_token()
-            .filter(|_| !self.invalid_file && !self.publishing())
+            .filter(|_| !self.invalid_file && !self.publishing() && self.delivery_hold.is_none())
     }
 
     // A temporary admission barrier cannot supersede an admitted goal.
@@ -817,6 +820,8 @@ impl LoopState {
             RecordEvent::Removed { unlink, .. } => {
                 self.removed = true;
                 self.last_removal = version;
+                self.checked_deliveries = self.position;
+                self.delivery_hold = None;
                 self.removed_entry = unlink.clone();
                 self.wakes.clear();
                 self.proposals.clear();
@@ -1345,6 +1350,18 @@ impl LoopState {
                 );
             }
             RecordEvent::Written { target, .. } => {
+                // An old token cannot distinguish a replacement from the
+                // removed file. Written ends the stopped reconciliation.
+                // Keep current identities to detect a lost directory sync.
+                if self.removed
+                    && target.is_none()
+                    && self
+                        .removed_entry
+                        .as_deref()
+                        .is_some_and(|token| !crate::edits::supported_token(token))
+                {
+                    self.removed_entry = None;
+                }
                 self.unwritten.retain(|writes| writes.target != *target);
             }
             RecordEvent::Token { name, digest, at } => {

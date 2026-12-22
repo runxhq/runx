@@ -165,7 +165,7 @@ impl BoundRun {
                     host.check_driver(log.run_id(), started.driver)?;
                     // A change a crash left half-applied is rolled back before the run
                     // goes further.
-                    if !host.submits && host.recovers() {
+                    if record.sealed.is_none() && !host.submits && host.recovers() {
                         crate::filesystem::recover(
                             log.store(),
                             log.run_id(),
@@ -834,7 +834,12 @@ fn continuation_identity<'a>(
             "run identity cannot replace its original {field}: a continuation runs under the identity the run started with"
         ))
     };
-    if !super::same_installation(installation.0, installation.1, started)? {
+    if !super::same_installation(
+        installation.0,
+        installation.1,
+        started,
+        record.sealed.is_some(),
+    )? {
         return Err(refuse("skill directory"));
     }
     if started.method != method.name {

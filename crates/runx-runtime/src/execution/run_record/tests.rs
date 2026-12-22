@@ -3320,7 +3320,7 @@ fn workspace_evidence_has_one_strict_representation() {
     let (_root, store) = store();
     let log = RunLog::open(store, "run_relative").unwrap();
     start(&log, &JsonObject::new());
-    let document = serde_json::to_value(log.started().unwrap().unwrap()).unwrap();
+    let document = serde_json::to_value(log.start_and_seal().unwrap().0.unwrap()).unwrap();
     for value in [
         serde_json::Value::Null,
         serde_json::json!(true),
@@ -3352,7 +3352,7 @@ fn confirming_an_earlier_start_does_not_answer_the_approval() {
         let store = KernelStore::for_project(&paths).unwrap();
         let source = RunLog::open(Arc::clone(&store), "run_fixture").unwrap();
         start(&source, &JsonObject::new());
-        let mut started = source.started().unwrap().unwrap();
+        let mut started = source.start_and_seal().unwrap().0.unwrap();
         started.skill_path = if relative {
             "skills/triage".to_owned()
         } else {
@@ -3377,7 +3377,7 @@ fn confirming_an_earlier_start_does_not_answer_the_approval() {
         assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
         assert_eq!(waiting_ids(&store, id), pending);
         let reopened = RunLog::open(store, id).unwrap();
-        let confirmed = reopened.started().unwrap().unwrap();
+        let confirmed = reopened.start_and_seal().unwrap().0.unwrap();
         assert_eq!(
             confirmed.execution_workspace.as_deref(),
             Some(cwd.as_path())

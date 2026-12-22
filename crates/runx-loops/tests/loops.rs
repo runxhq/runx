@@ -2416,7 +2416,6 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 workspace: root.to_path_buf(),
                 loop_name: Some("acme".to_owned()),
                 feed: Some("example/mail/inbox".to_owned()),
-                feed_activation: Some(feeds[0].activation.clone()),
                 run: None,
                 unheard: None,
                 why: "the same feed".to_owned(),
@@ -2426,7 +2425,6 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 workspace: root.to_path_buf(),
                 loop_name: Some("acme".to_owned()),
                 feed: None,
-                feed_activation: None,
                 run: None,
                 unheard: None,
                 why: "its host is gone".to_owned(),
@@ -2459,6 +2457,9 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         loops.state_now(&acme)?.feeds_failing.is_empty(),
         "a read that works clears it"
     );
+    let cleared = loop_view(&loops, "work", &acme, &host, Utc::now())?;
+    assert_eq!(cleared.summary.failing.len(), 1);
+    assert_eq!(cleared.summary.failing[0].what, FailingWhat::Host);
     assert!(loops.poll(&acme, &feeds[0], wait).is_err());
     write_loop(
         root,

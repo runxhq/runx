@@ -293,6 +293,140 @@ fn io(what: String) -> impl FnOnce(std::io::Error) -> RuntimeError {
     move |source| RuntimeError::io(what, source)
 }
 
+fn lock_record(project: &Path, closure_digest: &str) -> Result<std::fs::File, RuntimeError> {
+    let locks = project.join(KEPT_DIR).join("locks");
+    std::fs::create_dir_all(&locks).map_err(io(format!("making {}", locks.display())))?;
+    let lock_path = locks.join(hex(closure_digest));
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(io(format!("opening {}", lock_path.display())))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(io(format!("locking {}", lock_path.display())))?;
+    Ok(lock)
+}
+
+/// Older writers based relative placements on the project's lexical
+/// parent. Only the operator's confirmation can bind those paths across
+/// a project link. Never follow a link at the old skill's location.
+pub(crate) fn confirm_placement(
+    paths: &crate::RunxPaths,
+    workspace: &Path,
+    started: &crate::execution::run_record::Started,
+) -> Result<(), RuntimeError> {
+    let project = paths.project();
+    let skill = Path::new(&started.skill_path);
+    if started.bundled.is_some()
+        || skill.is_absolute()
+        || crate::paths::project_workspace(project).as_deref() == Some(workspace)
+        || project
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .as_deref()
+            != Some(workspace)
+    {
+        return Ok(());
+    }
+    let digest = &started.closure_digest;
+    let invalid = || {
+        RuntimeError::failed(
+            "confirming the retained placement",
+            "the original skill directory and closure must match",
+        )
+    };
+    if hex(digest).len() != 64 || !hex(digest).bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    let _lock = lock_record(project, digest)?;
+    let file = closure_path(project, digest);
+    let bytes = std::fs::read(&file).map_err(io(format!("reading {}", file.display())))?;
+    let mut record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let directory = paths.installed(&started.skill_path);
+    let mut updated = None;
+    if record.root.is_relative() {
+        let clean = |p: &Path| {
+            p.components().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        };
+        if !clean(skill)
+            || (skill != record.root
+                && !(matches!(
+                    skill.file_name().and_then(|s| s.to_str()),
+                    Some("SKILL.md" | runx_parser::PROFILE_FILE)
+                ) && skill.parent() == Some(record.root.as_path())))
+        {
+            return Err(invalid());
+        }
+        let mut placement = BTreeMap::new();
+        for package in &record.packages {
+            for path in [&package.directory, &package.package_root] {
+                if !path.is_absolute() && !clean(path) {
+                    return Err(invalid());
+                }
+                placement.insert(path.clone(), recorded(project, &workspace.join(path)));
+            }
+        }
+        let location = recorded(project, &workspace.join(&record.root));
+        match record.placements.get(&location) {
+            Some(existing) if existing != &placement => return Err(invalid()),
+            Some(_) => {}
+            None => {
+                record.placements.insert(location, placement);
+                updated = Some(serde_json::to_vec_pretty(&record).map_err(|_| invalid())?);
+            }
+        }
+    }
+    // Run the normal reader and pinned binding over the proposed record
+    // before publishing. An interrupted confirmation can repeat this step.
+    let retained = read_record(
+        project,
+        digest,
+        Some(&directory),
+        updated.as_deref().unwrap_or(&bytes),
+    )?;
+    let pins = Pins {
+        package_digest: Some(&started.package_digest),
+        closure_digest: Some(digest),
+        continuation: true,
+        ..Default::default()
+    };
+    let env = BTreeMap::from([
+        (
+            crate::paths::RUNX_PROJECT_DIR_ENV.to_owned(),
+            project.display().to_string(),
+        ),
+        (
+            crate::paths::RUNX_HOME_ENV.to_owned(),
+            paths.home().display().to_string(),
+        ),
+        (
+            crate::paths::RUNX_CWD_ENV.to_owned(),
+            workspace.display().to_string(),
+        ),
+    ]);
+    super::verify_binding(
+        retained.root,
+        &started.method,
+        &env,
+        pins,
+        Some(&retained.packages),
+    )
+    .map_err(|error| {
+        RuntimeError::failed("confirming the retained placement", error.to_string())
+    })?;
+    if let Some(bytes) = updated {
+        crate::durable::replace_file(&file, &bytes)
+            .map_err(io(format!("keeping {}", file.display())))?;
+    }
+    Ok(())
+}
+
 /// Keep the closure `closure_digest` names, `root` and the packages it binds,
 /// unless it's kept already.
 fn keep(
@@ -313,17 +447,7 @@ fn keep(
     }
     // Reconcile and publish under one lock. A competing process must
     // inspect the published record before upgrading its retained metadata.
-    let locks = project.join(KEPT_DIR).join("locks");
-    std::fs::create_dir_all(&locks).map_err(io(format!("making {}", locks.display())))?;
-    let lock_path = locks.join(hex(closure_digest));
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(io(format!("opening {}", lock_path.display())))?;
-    fs2::FileExt::lock_exclusive(&lock).map_err(io(format!("locking {}", lock_path.display())))?;
+    let _lock = lock_record(project, closure_digest)?;
     let previous = match std::fs::read(&record_path) {
         Ok(bytes) => Some(
             serde_json::from_slice::<Record>(&bytes)
@@ -555,6 +679,16 @@ fn read(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io(format!("reading {}", record_path.display()))(error)),
     };
+    read_record(project, closure_digest, directory, &bytes).map(Some)
+}
+
+fn read_record(
+    project: &Path,
+    closure_digest: &str,
+    directory: Option<&Path>,
+    bytes: &[u8],
+) -> Result<Kept, RuntimeError> {
+    let record_path = closure_path(project, closure_digest);
     let invalid = |why: String| {
         RuntimeError::failed(
             format!("the kept closure {closure_digest}"),
@@ -564,7 +698,7 @@ fn read(
             ),
         )
     };
-    let record: Record = serde_json::from_slice(&bytes)
+    let record: Record = serde_json::from_slice(bytes)
         .map_err(|error| invalid(format!("it isn't {SCHEMA}: {error}")))?;
     if record.schema != SCHEMA {
         return Err(invalid(format!(
@@ -774,7 +908,7 @@ fn read(
         .get(&placed_here(record.root))
         .cloned()
         .ok_or_else(|| invalid("it names no package at its root".to_owned()))?;
-    Ok(Some(Kept {
+    Ok(Kept {
         root,
         packages: AdmittedPackages {
             inherited_tools: None,
@@ -785,5 +919,5 @@ fn read(
             // Reading the kept files has not yet bound a method's closure.
             may_need_launch_setup: true,
         },
-    }))
+    })
 }

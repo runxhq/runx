@@ -238,6 +238,12 @@ pub fn confirm_workspace(
     if record.sealed.is_some() {
         return Err(invalid("a sealed run cannot be confirmed"));
     }
+    if let Some(reason) = log.stranded()? {
+        return Err(invalid(&format!(
+            "{} Reconcile the outstanding act on its original runtime before confirming the workspace.",
+            reason.why
+        )));
+    }
     if let Some(bundle) = &started.bundled
         && crate::registry::bundled_name(&paths.installed(&started.skill_path), paths).as_ref()
             != Some(bundle)
@@ -256,6 +262,8 @@ pub fn confirm_workspace(
     {
         return Err(invalid("an unfinished change belongs to another workspace"));
     }
+    crate::skill_package::kept::confirm_placement(paths, workspace, &started)
+        .map_err(|error| invalid(&error.to_string()))?;
     log.append(
         RunEvent::WorkspaceConfirmed(confirmation()),
         Vec::new(),
@@ -1901,28 +1909,20 @@ impl RunLog {
         }))
     }
 
-    /// What started the run, whatever it's come to: none for a run that
-    /// hasn't started, or that isn't a run of its own.
-    pub(crate) fn started(&self) -> Result<Option<Box<Started>>, RunRecordError> {
+    /// Read the original identity and its seal from one snapshot.
+    pub(crate) fn start_and_seal(&self) -> Result<(Option<Box<Started>>, bool), RunRecordError> {
         let Some(record) = self.load()? else {
-            return Ok(None);
+            return Ok((None, false));
         };
         match record.origin {
-            Origin::Run(started) => Ok(Some(started)),
-            _ => Ok(None),
+            Origin::Run(started) => Ok((Some(started), record.sealed.is_some())),
+            _ => Ok((None, false)),
         }
     }
 
-    /// What a sealed run started as: none for a run that hasn't sealed, or
-    /// that isn't a run of its own.
     pub(crate) fn sealed_start(&self) -> Result<Option<Box<Started>>, RunRecordError> {
-        let Some(record) = self.load()? else {
-            return Ok(None);
-        };
-        match (record.sealed, record.origin) {
-            (Some(_), Origin::Run(started)) => Ok(Some(started)),
-            _ => Ok(None),
-        }
+        let (started, sealed) = self.start_and_seal()?;
+        Ok(started.filter(|_| sealed))
     }
 
     /// Where the run's tree stands: its last commit, at any depth. A write

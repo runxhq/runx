@@ -475,9 +475,9 @@ pub(crate) fn bind_skill_run(
         };
         return bind_pinned(request, overrides, effects, &paths, pins);
     }
-    let recorded = match &request.run_id {
+    let (recorded, sealed) = match &request.run_id {
         Some(run_id) => started_under(&paths, run_id)?,
-        None => None,
+        None => (None, false),
     };
     let pins = request_pins(
         recorded.as_deref(),
@@ -486,7 +486,7 @@ pub(crate) fn bind_skill_run(
     )?;
     if let Some(started) = recorded.as_deref() {
         let mut original = request.clone();
-        original.skill_path = continuation_directory(&paths, &request.skill_path, started)?;
+        original.skill_path = continuation_directory(&paths, &request.skill_path, started, sealed)?;
         return bind_pinned(&original, overrides, effects, &paths, pins);
     }
     bind_pinned(request, overrides, effects, &paths, pins)
@@ -498,9 +498,10 @@ pub(super) fn continuation_directory(
     paths: &crate::RunxPaths,
     supplied: &Path,
     started: &crate::execution::run_record::Started,
+    sealed: bool,
 ) -> Result<std::path::PathBuf, SkillRunError> {
     let recorded = recorded_directory(paths, started)?;
-    if !same_installation(paths, &recorded, started)? {
+    if !same_installation(paths, &recorded, started, sealed)? {
         return Err(invalid(
             "submitted path does not name the recorded skill directory",
         ));
@@ -554,8 +555,17 @@ pub(super) fn same_installation(
     paths: &crate::RunxPaths,
     directory: &Path,
     started: &crate::execution::run_record::Started,
+    sealed: bool,
 ) -> Result<bool, SkillRunError> {
+    let directory = paths.installed(&paths.named(directory));
+    let same_directory = || -> Result<bool, SkillRunError> {
+        Ok(paths.installed(&started.skill_path) == directory
+            || recorded_directory(paths, started)? == directory)
+    };
     let Some(original) = &started.execution_workspace else {
+        if sealed {
+            return same_directory();
+        }
         return Err(invalid(
             "this earlier run records no execution workspace. Verify the original directory and closure before using runx resume --confirm-workspace",
         ));
@@ -565,10 +575,7 @@ pub(super) fn same_installation(
     } else {
         *original == paths.execution_workspace()
     };
-    let directory = paths.installed(&paths.named(directory));
-    Ok(same_workspace
-        && (paths.installed(&started.skill_path) == directory
-            || recorded_directory(paths, started)? == directory))
+    Ok(same_workspace && same_directory()?)
 }
 
 pub(super) fn request_pins<'a>(
@@ -709,7 +716,12 @@ pub(crate) fn submitted_run(
             "this submission already named a different skill or method",
         ));
     }
-    let directory = continuation_directory(&paths, &request.skill_path, &started)?;
+    let directory = continuation_directory(
+        &paths,
+        &request.skill_path,
+        &started,
+        record.sealed.is_some(),
+    )?;
     let pins = started_pins(&started);
     let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
         .map_err(bind_error)?;
@@ -741,7 +753,7 @@ pub(crate) fn submitted_run(
 fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
-) -> Result<Option<Box<crate::execution::run_record::Started>>, SkillRunError> {
+) -> Result<(Option<Box<crate::execution::run_record::Started>>, bool), SkillRunError> {
     let store = crate::kernel::store::KernelStore::for_project(paths)
         .map_err(crate::execution::run_record::RunRecordError::from)?;
     let log = crate::execution::run_record::RunLog::open(
@@ -749,7 +761,7 @@ fn started_under(
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
     refuse_stranded(&log)?;
-    Ok(log.started()?)
+    Ok(log.start_and_seal()?)
 }
 
 fn started_pins(
@@ -776,8 +788,9 @@ pub fn admitted_method(
     run_id: &str,
 ) -> Result<runx_parser::SkillMethodDefinition, SkillRunError> {
     let paths = crate::RunxPaths::resolve(env, cwd);
-    let started =
-        started_under(&paths, run_id)?.ok_or_else(|| invalid("the run hasn't started"))?;
+    let started = started_under(&paths, run_id)?
+        .0
+        .ok_or_else(|| invalid("the run hasn't started"))?;
     let pins = started_pins(&started);
     let bound = crate::skill_package::kept::package(
         &paths.installed(&started.skill_path),
@@ -886,7 +899,7 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
             // For an unmarked run, only the journal itself establishes
             // where to close its changes. Never use a closure placement.
             let matches = started.execution_workspace.is_none()
-                || same_installation(paths, &paths.installed(&started.skill_path), started)
+                || same_installation(paths, &paths.installed(&started.skill_path), started, false)
                     .map_err(|error| RuntimeError::ContinuationRejected {
                         reason: error.to_string(),
                     })?;

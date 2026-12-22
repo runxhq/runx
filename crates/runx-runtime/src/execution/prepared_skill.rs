@@ -313,12 +313,12 @@ impl PreparedSkillRun {
         ),
         SkillRunError,
     > {
-        let started = self
+        let (started, sealed) = self
             .run_log
             .as_ref()
-            .map(crate::execution::run_record::RunLog::started)
+            .map(crate::execution::run_record::RunLog::start_and_seal)
             .transpose()?
-            .flatten();
+            .unwrap_or_default();
         if started.is_none() {
             self.check_guards(None)?;
         }
@@ -330,6 +330,7 @@ impl PreparedSkillRun {
                 &paths,
                 &self.report.request.skill_path,
                 started,
+                sealed,
             )?
         {
             return Err(SkillRunError::Invalid(
@@ -429,11 +430,11 @@ pub(crate) fn prepare_skill_run_with_effects(
     let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
         .map_err(RuntimeError::from)?;
     let run_log = super::skill_front::restore_continuation_inputs(&mut request, &workspace, None)?;
-    let started = run_log
+    let (started, sealed) = run_log
         .as_ref()
-        .map(crate::execution::run_record::RunLog::started)
+        .map(crate::execution::run_record::RunLog::start_and_seal)
         .transpose()?
-        .flatten();
+        .unwrap_or_default();
     let pins = super::skill_front::request_pins(
         started.as_deref(),
         entry.package_digest.as_deref(),
@@ -442,8 +443,12 @@ pub(crate) fn prepare_skill_run_with_effects(
     // An explicit resubmission must still agree with the recorded run.
     // It never supplies replacement bytes or publishes a missing closure.
     if let Some(started) = &started {
-        let recorded =
-            super::skill_front::continuation_directory(&paths, &request.skill_path, started)?;
+        let recorded = super::skill_front::continuation_directory(
+            &paths,
+            &request.skill_path,
+            started,
+            sealed,
+        )?;
         if request
             .skill_path
             .try_exists()
@@ -1064,14 +1069,16 @@ mod tests {
                 let mut legacy = prepared
                     .run_log()
                     .ok_or("missing log")?
-                    .started()?
+                    .start_and_seal()?
+                    .0
                     .ok_or("missing run")?;
                 let losing = prepared.request();
                 let different = crate::RunxPaths::resolve(&losing.env, &losing.cwd);
                 assert!(!crate::execution::skill_front::same_installation(
                     &different,
                     &other.skill_path,
-                    &legacy
+                    &legacy,
+                    false
                 )?);
                 legacy.execution_workspace = None;
                 legacy.skill_path = other.skill_path.canonicalize()?.display().to_string();
@@ -1079,12 +1086,18 @@ mod tests {
                     crate::execution::skill_front::same_installation(
                         &different,
                         &other.skill_path,
-                        &legacy
+                        &legacy,
+                        false
                     )
                     .is_err()
                 );
                 legacy.skill_path = "same".to_owned();
-                let verify = crate::execution::skill_front::same_installation;
+                let verify =
+                    |paths: &crate::RunxPaths,
+                     path: &std::path::Path,
+                     start: &crate::execution::run_record::Started| {
+                        crate::execution::skill_front::same_installation(paths, path, start, false)
+                    };
                 assert!(verify(&different, &losing.skill_path, &legacy).is_err());
                 let failure = verify(&paths, &other.skill_path, &legacy)
                     .err()
@@ -1107,7 +1120,8 @@ mod tests {
                 let mut legacy = original
                     .run_log()
                     .ok_or("missing original log")?
-                    .started()?
+                    .start_and_seal()?
+                    .0
                     .ok_or("missing original run")?;
                 legacy.execution_workspace = None;
                 legacy.skill_path = "original".to_owned();
