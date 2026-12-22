@@ -538,22 +538,22 @@ fn check_source(
 
 /// Seals are read from their verified root alone. Interpreting a
 /// restated packet input also requires its schema to be part of the
-/// admitted closure. Use the ordinary binding check, never a digest
-/// supplied solely by the retained document being checked.
-pub(super) fn submitted_package(
+/// admitted closure. Control validates the whole input declaration
+/// before applying workspace defaults. Empty resumes never need it.
+pub(crate) fn submitted_package(
     paths: &crate::RunxPaths,
     started: &crate::execution::run_record::Started,
-    request: &SkillRunRequest,
+    env: &BTreeMap<String, String>,
+    supplied: Option<&JsonObject>,
 ) -> Result<std::sync::Arc<crate::LoadedSkillPackage>, SkillRunError> {
     let root = crate::skill_package::kept::declaration(paths, started)?;
     let uses_packet = root
         .manifest()
         .and_then(|m| m.methods.get(&started.method))
         .is_some_and(|method| {
-            method
-                .inputs
-                .iter()
-                .any(|(key, input)| input.packet.is_some() && request.inputs.contains_key(key))
+            method.inputs.iter().any(|(key, input)| {
+                input.packet.is_some() && supplied.is_none_or(|inputs| inputs.contains_key(key))
+            })
         });
     if !uses_packet || started.bundled.is_some() {
         return Ok(root);
@@ -562,9 +562,7 @@ pub(super) fn submitted_package(
     let bound = crate::skill_package::kept::kept(paths.project(), pins, Some(&root.directory))
         .map_err(bind_error)?
         .ok_or_else(|| invalid("the sealed submission has no admitted packet bindings"))?;
-    bound
-        .bind(&started.method, &request.env, paths, pins)
-        .map_err(bind_error)?;
+    bound.verify_inputs(started, env).map_err(bind_error)?;
     Ok(bound.loaded)
 }
 
@@ -908,24 +906,14 @@ pub(crate) fn submitted_run(
         record.sealed.is_some(),
     )?;
     check_source(request, &directory, started)?;
-    let loaded = if record.sealed.is_some() {
-        submitted_package(&paths, started, request)?
-    } else {
-        let pins = started_pins(started);
-        let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
-            .map_err(bind_error)?;
-        bound
-            .bind(method, &request.env, &paths, pins)
-            .map_err(bind_error)?;
-        bound.loaded
-    };
+    let loaded = submitted_package(&paths, started, &request.env, None)?;
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
     let definition = selected_method(manifest, Some(method))?;
     check_submission(request, &record, definition)?;
     // A setup wait is rechecked under the driver, even on a submission retry.
-    Ok(record.setup.is_none().then(|| RunResult::accepted(run_id)))
+    Ok((record.sealed.is_some() || record.setup.is_none()).then(|| RunResult::accepted(run_id)))
 }
 
 /// The package and closure digests run `run_id`'s record says it started
@@ -1337,7 +1325,7 @@ pub(crate) fn replay_seal(
         WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
     let paths = workspace.paths();
     let directory = continuation_directory(paths, &request.skill_path, started, true)?;
-    let loaded = submitted_package(paths, started, request)?;
+    let loaded = submitted_package(paths, started, &request.env, Some(&request.inputs))?;
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("missing recorded method declaration"))?;
@@ -1408,22 +1396,40 @@ fn bind_resolved(
     // admitted or sealed this ID while the caller was binding its code.
     // Resume supplies its log and keeps the recorded authority. Explicit
     // executions, including prepared ones, must supply matching terms.
-    if (trusted_prepared || overrides.run_log.is_none())
-        && let Some(log) = &run_log
-        && let Some((started, sealed)) = log
-            .with_record(|r| match &r.origin {
-                crate::execution::run_record::Origin::Run(started) => {
-                    Some((started.clone(), r.sealed.is_some()))
+    let existing = run_log
+        .as_ref()
+        .map(|log| {
+            log.with_record(|record| {
+                let crate::execution::run_record::Origin::Run(started) = &record.origin else {
+                    return Err(invalid("a child run continues only through its parent"));
+                };
+                let sealed = record.sealed.is_some();
+                if trusted_prepared || overrides.run_log.is_none() {
+                    check_requested_authority(submitted, started)?;
+                    let installation = continuation_directory(
+                        workspace.paths(),
+                        &submitted.skill_path,
+                        started,
+                        sealed,
+                    )?;
+                    // An answer addresses the existing wait. It does
+                    // not submit the package at that path a second time.
+                    if submitted.answers.is_none() {
+                        check_source(submitted, &installation, started)?;
+                    }
+                    // A supplied null can materialize to an empty map. Compare
+                    // the caller's submission again, even in that case.
+                    check_inputs(&submitted.inputs, &record.inputs, method)?;
+                    request.inputs.clone_from(&record.inputs);
+                    request.run_authority.clone_from(&started.run_authority);
                 }
-                _ => None,
-            })?
-            .flatten()
-    {
-        check_requested_authority(submitted, &started)?;
-        let installation =
-            continuation_directory(workspace.paths(), &submitted.skill_path, &started, sealed)?;
-        check_source(submitted, &installation, &started)?;
-    }
+                Ok(sealed)
+            })
+        })
+        .transpose()?
+        .flatten()
+        .transpose()?;
+    let sealed = existing == Some(true);
     request.run_id = Some(run_id);
     let can_need_setup = overrides.purchase.is_none() && packages.may_need_launch_setup;
     let prior_setup = if can_need_setup && let Some(log) = &run_log {
@@ -1466,8 +1472,8 @@ fn bind_resolved(
     };
     // A delegation names its connector, and the run holds the instance it
     // resolves to here, at the root's admission.
-    if setup.requirements.is_empty()
-        && prior_setup.as_ref().is_none_or(|(waiting, _)| !waiting)
+    if existing.is_none()
+        && setup.requirements.is_empty()
         && let Some(authority) = request.run_authority.take()
     {
         request.run_authority = Some(
@@ -1485,7 +1491,7 @@ fn bind_resolved(
     let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(workspace.env())
         .map_err(|error| invalid(error.to_string()))?;
     let skill_env = workspace.skill_env_for_skill(skill_dir, Some(&packages));
-    if !trusted_prepared {
+    if !sealed && !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(
             loaded,
             Some(&packages),
@@ -1498,7 +1504,7 @@ fn bind_resolved(
         )
         .map_err(|blocked| blocked.error)?;
     }
-    if setup.requirements.is_empty() {
+    if !sealed && setup.requirements.is_empty() {
         crate::execution_environment::resolve_environment(
             &method.environment(),
             &skill_env,
@@ -1688,20 +1694,34 @@ fn restore_inputs(
     inputs: JsonObject,
     method: &SkillMethodDefinition,
 ) -> Result<(), SkillRunError> {
-    if !request.inputs.is_empty() {
+    check_inputs(&request.inputs, &inputs, method)?;
+    request.inputs = inputs;
+    Ok(())
+}
+
+fn check_inputs(
+    submitted: &JsonObject,
+    inputs: &JsonObject,
+    method: &SkillMethodDefinition,
+) -> Result<(), SkillRunError> {
+    if !submitted.is_empty() {
         let supplied = crate::input_contract::materialize_complete_method_inputs(
             &method.inputs,
             &method.input_constraints,
-            &request.inputs,
+            submitted,
         )
-        .map_err(|error| error.into_runtime_error())?;
-        if supplied != inputs {
+        .map_err(|error| {
+            invalid(format!(
+                "workflow run identity cannot replace its original inputs: {}",
+                error.into_runtime_error()
+            ))
+        })?;
+        if &supplied != inputs {
             return Err(invalid(
                 "workflow run identity cannot replace its original inputs",
             ));
         }
     }
-    request.inputs = inputs;
     Ok(())
 }
 

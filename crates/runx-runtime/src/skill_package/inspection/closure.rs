@@ -648,6 +648,37 @@ pub(crate) struct ClosureInspector<'a> {
 }
 
 impl<'a> ClosureInspector<'a> {
+    /// Check a retained input contract without creating a binding. A
+    /// bundled child is never installed to compare an explicit retry.
+    /// If the retained packages alone cannot prove the closure, refuse it.
+    pub(crate) fn verify_retained(
+        loaded: Arc<LoadedSkillPackage>,
+        method: &str,
+        env: &'a BTreeMap<String, String>,
+        kept: &'a crate::skill_package::AdmittedPackages,
+        expected: &str,
+    ) -> Result<(), SkillInspectionError> {
+        let mut inspector = Self::new(loaded, Some(env), UnheldRegistryRefs::Reject)?;
+        inspector.identify = true;
+        inspector.kept = Some(kept);
+        inspector.bundled_apart = true;
+        let closure = inspector.inspect_root_method_accumulator(method)?;
+        if !closure.bundled_children.is_empty() || !closure.unresolved_skill_edges.is_empty() {
+            return Err(SkillInspectionError::ClosureNotFullyBound {
+                method: method.to_owned(),
+            });
+        }
+        let packages = closure.package_bindings.into_iter().collect::<Vec<_>>();
+        let connectors = closure.connector_bindings.into_keys().collect::<Vec<_>>();
+        if closure_digest(&packages, &connectors, &[]) != expected {
+            return Err(SkillInspectionError::ClosureInvalid {
+                method: method.to_owned(),
+                problem: "retained input evidence differs from the admitted closure",
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn for_weighing(
         loaded: Arc<LoadedSkillPackage>,
         env: &'a BTreeMap<String, String>,

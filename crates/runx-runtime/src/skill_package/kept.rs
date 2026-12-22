@@ -125,6 +125,33 @@ pub(crate) struct Bound {
 }
 
 impl Bound {
+    pub(crate) fn verify_inputs(
+        &self,
+        started: &crate::execution::run_record::Started,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(), BindError> {
+        let Some(kept) = self.kept.as_ref() else {
+            return Err(BindError::Kept(RuntimeError::failed(
+                "checking submitted inputs",
+                "missing admitted closure",
+            )));
+        };
+        if self.loaded.package.package_digest != started.package_digest {
+            return Err(BindError::Kept(RuntimeError::failed(
+                "checking submitted inputs",
+                "wrong admitted package",
+            )));
+        }
+        super::inspection::ClosureInspector::verify_retained(
+            Arc::clone(&self.loaded),
+            &started.method,
+            env,
+            kept,
+            &started.closure_digest,
+        )
+        .map_err(BindError::Binding)
+    }
+
     /// Bind its `method` against `pins`. Bound fresh and fully, the closure
     /// is kept under the project `paths` names, so whatever continues the run
     /// binds this code. A fresh binding is made once a process and given

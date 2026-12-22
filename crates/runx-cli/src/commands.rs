@@ -845,6 +845,7 @@ pub(crate) fn execute(
         Command::RunClose(CloseArgs { run }) => {
             let method = method_of(workspace, run.as_str())?;
             close(workspace, run.as_str(), by)?;
+            drive = Some(run.to_string());
             format!("closed a run of {method} where it stood")
         }
         Command::Seen(SeenArgs { through }) => {
@@ -1496,6 +1497,11 @@ mod tests {
         assert_eq!(id, reused);
         assert_eq!(second.status, first.status);
         assert_eq!(second.pending_requests, first.pending_requests);
+        close(&workspace, &id, &Answerers::terminal("test".into()))?;
+        let (closed, reply) = submit_skill(&workspace, &args, &giver, later).map_err(|e| e.why)?;
+        assert_eq!(closed, id);
+        assert_eq!(reply.status, runx_runtime::RunStatus::Accepted);
+        assert!(reply.pending_requests.is_empty());
         args.brief = None;
         assert!(submit_skill(&workspace, &args, &giver, later).is_err());
         Ok(())

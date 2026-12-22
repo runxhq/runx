@@ -185,7 +185,9 @@ fn installed_reference(
     let qualified;
     let reference = if runx_parser::registry_ref(reference).is_some() {
         reference
-    } else if split_skill_id(&parse_registry_ref(reference).skill_id).is_ok() {
+    } else if !crate::registry::is_bundled_reference(reference)
+        && is_explicit_registry_ref(reference, &parse_registry_ref(reference).skill_id)
+    {
         qualified = format!("registry:{reference}");
         &qualified
     } else {
@@ -226,7 +228,7 @@ pub fn resolve_skill_submission(
 ) -> Result<(ResolvedSkillRef, Option<runx_parser::SkillMethodDefinition>), String> {
     if let Some(id) = run_id
         && let Some((resolved, definition)) =
-            recorded_submission(skill_ref, method, id, workspace, options)?
+            recorded_submission(skill_ref, method, id, workspace, options, false)?
     {
         return Ok((resolved, Some(definition)));
     }
@@ -251,6 +253,7 @@ pub fn resolve_project_submission(
         run_id,
         workspace,
         command_options(workspace.env()),
+        true,
     )? {
         return Ok((resolved.runnable_path, definition));
     }
@@ -265,26 +268,40 @@ fn recorded_submission(
     id: &str,
     workspace: &crate::WorkspaceEnv,
     options: SkillResolverOptions<'_>,
+    control: bool,
 ) -> Result<Option<(ResolvedSkillRef, runx_parser::SkillMethodDefinition)>, String> {
     let cwd = workspace.cwd();
     let paths = workspace.paths();
-    if !crate::execution::run_record::sealed_head(paths, id).map_err(|error| error.to_string())? {
+    if !control
+        && !crate::execution::run_record::sealed_head(paths, id)
+            .map_err(|error| error.to_string())?
+    {
         return Ok(None);
     }
-    let (Some(started), true) =
+    let (Some(started), sealed) =
         crate::skill_front::started_under(paths, id).map_err(|error| error.to_string())?
     else {
         return Ok(None);
     };
+    // A plain manual has no method of its own. It is parsed as a
+    // manual and checked against the original bundled agent turn by
+    // the runtime, including its guidance, inputs and act.
+    if method.is_none()
+        && started.bundled.as_deref() == Some(crate::skill_front::plain::AGENT)
+        && started.method == crate::skill_front::plain::METHOD
+    {
+        return Ok(None);
+    }
     if method.is_some_and(|asked| asked != started.method) {
-        return Err("a sealed run must retain its original method".into());
+        return Err("a repeated submission must retain its original method".into());
     }
     let raw = skill_ref.to_string_lossy();
     let parsed = parse_registry_ref(&raw);
     // An explicit directory (including one since removed) wins before
     // searching a same-named, possibly ambiguous workspace installation.
-    let recorded =
-        |path: &Path| crate::skill_front::continuation_directory(paths, path, &started, true).ok();
+    let recorded = |path: &Path| {
+        crate::skill_front::continuation_directory(paths, path, &started, sealed).ok()
+    };
     let literal = [
         workspace.typed_path(skill_ref),
         paths.in_workspace(skill_ref),
@@ -317,8 +334,13 @@ fn recorded_submission(
     }
     crate::skill_package::check_submitted_source(&resolved.runnable_path, &started.package_digest)
         .map_err(|error| error.to_string())?;
-    let loaded = crate::skill_package::kept::declaration(paths, &started)
-        .map_err(|error| error.to_string())?;
+    let loaded = if control {
+        crate::skill_front::submitted_package(paths, &started, workspace.env(), None)
+            .map_err(|error| error.to_string())?
+    } else {
+        crate::skill_package::kept::declaration(paths, &started)
+            .map_err(|error| error.to_string())?
+    };
     let declaration = loaded
         .manifest()
         .and_then(|manifest| manifest.methods.get(&started.method))
@@ -915,10 +937,19 @@ mod tests {
                 .fold(paths.added_skills(), |dir, part| dir.join(part));
         std::fs::create_dir_all(installed.parent().ok_or("no parent")?)
             .map_err(|e| e.to_string())?;
-        std::fs::rename(own, installed).map_err(|e| e.to_string())?;
+        std::fs::rename(own, &installed).map_err(|e| e.to_string())?;
         available_skill_method("acme/talk@0.1.0", "run", cwd, &env)?;
         available_skill_method("registry:acme/talk@0.1.0", "run", cwd, &env)?;
         assert!(available_skill_method("acme/talk@0.1.1", "run", cwd, &env).is_err());
+        let reserved =
+            crate::registry::safe_skill_package_parts("runx/talk@0.1.0", "runx/talk", None)
+                .iter()
+                .fold(paths.added_skills(), |dir, part| dir.join(part));
+        std::fs::create_dir_all(reserved.parent().ok_or("no parent")?)
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(installed, reserved).map_err(|e| e.to_string())?;
+        available_skill_method("registry:runx/talk@0.1.0", "run", cwd, &env)?;
+        assert!(available_skill_method("runx/talk@0.1.0", "run", cwd, &env).is_err());
         Ok(())
     }
 

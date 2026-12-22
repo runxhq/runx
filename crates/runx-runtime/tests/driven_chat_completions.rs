@@ -1383,6 +1383,30 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
     // The synthetic model is gone. Both entry points must read the
     // existing result without starting a new turn or changing guidance.
     assert!(!result.receipt_ids.is_empty());
+    use runx_runtime::registry::resolve::{
+        AbsentPins, Holder, SkillResolverOptions, resolve_skill_submission,
+    };
+    let mut local = request.env.clone();
+    local.insert("RUNX_CWD".into(), request.cwd.display().to_string());
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(local)?;
+    let (manual, recorded) = resolve_skill_submission(
+        &request.skill_path,
+        None,
+        request.run_id.as_deref(),
+        &workspace,
+        SkillResolverOptions {
+            env: workspace.env(),
+            registry: None,
+            expected_digest: None,
+            absent_pins: AbsentPins::Fail,
+            holder: Holder::Project,
+        },
+    )?;
+    assert!(recorded.is_none());
+    assert_eq!(
+        manual.runnable_path.canonicalize()?,
+        request.skill_path.canonicalize()?
+    );
     let prior = host.run_skill_with_binding(&request, None, None, None)?;
     assert_eq!(prior.receipt_ids, result.receipt_ids);
     let mut again = host.prepare_skill(request.clone(), None, Default::default())?;

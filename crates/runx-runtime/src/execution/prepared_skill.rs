@@ -462,7 +462,12 @@ pub(crate) fn prepare_skill_run_with_effects(
     }
     let (loaded, bound) = match started.as_deref().filter(|_| sealed) {
         Some(started) => (
-            super::skill_front::submitted_package(&paths, started, &request)?,
+            super::skill_front::submitted_package(
+                &paths,
+                started,
+                &request.env,
+                Some(&request.inputs),
+            )?,
             None,
         ),
         None => {
@@ -524,6 +529,9 @@ pub(crate) fn prepare_skill_run_with_effects(
             .map_err(SkillRunError::Invalid)?;
     }
     crate::input_contract::apply_defaults(&method.inputs, &mut request.inputs);
+    // Preparation reports the validated view. Execution still needs
+    // the submission itself if another caller wins the ID meanwhile.
+    let supplied = request.inputs.clone();
     let input_failure = match crate::input_contract::materialize_present_method_inputs(
         &method.inputs,
         &request.inputs,
@@ -627,6 +635,7 @@ pub(crate) fn prepare_skill_run_with_effects(
         .zip(binding.as_ref())
         .map(|(chain, binding)| artifact_guards(chain, &binding.packages))
         .unwrap_or_default();
+    request.inputs = supplied;
     Ok(PreparedSkillRun {
         request,
         package_digest,

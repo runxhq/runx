@@ -350,7 +350,16 @@ For a manual without a profile, repeat the original manual and inputs while
 the manual is available. The recorded turn supplies the time and agent
 installation. If the manual is gone, use the run ID to retrieve the result
 through `resume`. A repeated asynchronous submission must carry the same
-spending limit, delegations, brief and inputs as the original.
+spending limit, delegations, brief and inputs as the original. A sealed
+run stays closed even when its last request was for setup.
+
+Control clients use `resolve_project_submission` before
+`setup_declared_inputs` to check the original input contract and apply
+workspace defaults. A submission restating packet values requires retained
+evidence that proves those schemas belong to the admitted closure. If the
+evidence is incomplete, including when a bundled child would need to be
+installed, explicit comparison fails. Use `resume` with the run ID and
+an empty answer document to read the receipt without comparing new inputs.
 
 Use `available_skill_method` for read-only message routing. It looks for
 a local, installed or bundled method without acquiring a package. If a loop

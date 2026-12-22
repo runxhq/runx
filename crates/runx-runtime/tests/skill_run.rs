@@ -6415,6 +6415,25 @@ fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
     let result = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
     assert!(result.succeeded(), "{result:?}");
     let mut full = request.clone();
+    full.run_id = Some("run_packet_race".into());
+    let mut prepared = host.prepare_skill(full.clone(), Some("check"), Default::default())?;
+    prepared.bind_context()?;
+    full.inputs.insert(
+        "plan".into(),
+        runx_contracts::JsonValue::Object(JsonObject::new()),
+    );
+    assert!(
+        host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?
+            .succeeded()
+    );
+    let rejected = host
+        .run_prepared_skill(&prepared)
+        .err()
+        .ok_or("a null submission cannot adopt a competing packet")?;
+    assert!(
+        rejected.to_string().contains("original inputs"),
+        "{rejected}"
+    );
     full.run_id = Some("run_supplied_packet".into());
     full.inputs.insert(
         "label".into(),
@@ -6427,6 +6446,23 @@ fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
     let completed = host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?;
     assert!(completed.succeeded());
     fs::rename(&owner, gate.temp.path().join("aside"))?;
+    let mut local = request.env.clone();
+    local.insert("RUNX_CWD".into(), request.cwd.display().to_string());
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(local)?;
+    let (_, definition) = runx_runtime::registry::resolve::resolve_project_submission(
+        &workspace,
+        &support,
+        "check",
+        "run_null_packet",
+    )?;
+    assert_eq!(
+        definition.inputs["plan"]
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.get("type"))
+            .and_then(runx_contracts::JsonValue::as_str),
+        Some("object")
+    );
     assert_eq!(
         host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?
             .receipt_ids,

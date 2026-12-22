@@ -75,6 +75,16 @@ pub(super) fn run_troubled(
     run: &str,
     why: Option<String>,
 ) {
+    // An independent close can retire this drive while its error
+    // travels back to the host. Only the host opens this registration.
+    let why = why.filter(|_| {
+        !WorkspaceEnv::load_located(location).is_ok_and(|workspace| {
+            crate::workspace::read_now(&workspace, |read| {
+                runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), run)
+            })
+            .is_ok_and(|standing| standing.run.state == runx_contracts::RunState::Sealed)
+        })
+    });
     trouble(
         bell,
         Trouble {
