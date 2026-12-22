@@ -172,9 +172,14 @@ impl History {
             }
         };
         if self.runs.len() > kept {
-            // An open run is never let go; one that ended is let go by
-            // when it ended, the latest a view of it needs.
-            let mut over = self.runs.len() - kept;
+            // Only completed runs count against the limit. An older open
+            // run must not evict a newer decision before it settles.
+            let mut over = self
+                .runs
+                .iter()
+                .filter(|woke| woke.ended.is_some())
+                .count()
+                .saturating_sub(kept);
             self.runs.retain(|woke| match &woke.ended {
                 Some((ended, _)) if over > 0 => {
                     over -= 1;
@@ -660,7 +665,7 @@ mod tests {
             .iter()
             .map(|woke| woke.run.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(runs, ["run_open", "run_c"], "the open run stays");
+        assert_eq!(runs, ["run_open", "run_b", "run_c"], "the open run stays");
         assert_eq!(history.answered.len(), 2);
         let let_go = history
             .let_go
@@ -673,6 +678,20 @@ mod tests {
         );
         assert!(!history.holds_since(&at(8)));
         assert!(history.holds_since(&at(9)));
+    }
+
+    #[test]
+    fn reverse_settlement_retains_the_same_completed_history_on_reopen() {
+        let mut history = History {
+            runs: vec![woke("older", "01", None), woke("later", "02", Some("03"))],
+            ..History::default()
+        };
+        history.keep(1);
+        assert_eq!(history.runs.len(), 2);
+        history.runs[0] = woke("older", "01", Some("04"));
+        history.keep(1);
+        assert_eq!(history.runs.len(), 1);
+        assert_eq!(history.runs[0].run, "later");
     }
 
     /// A retry names who gave it for the next wake alone; a skip's resume

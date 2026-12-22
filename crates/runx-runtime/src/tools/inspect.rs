@@ -108,7 +108,9 @@ pub(crate) fn resolve_tool_document(
     let manifest_path = resolve_local_manifest(options, |path| {
         if owner.and_then(|p| p.owner_of(path)).is_some() {
             admitted(path).is_some()
-        } else if let Some(selection) = owner.and_then(|p| p.workspace_manifest(path)) {
+        } else if let Some(selection) =
+            owner.and_then(|p| p.workspace_manifest(&options.root, path))
+        {
             selection.is_some()
         } else {
             path.is_file()
@@ -128,7 +130,8 @@ pub(crate) fn resolve_tool_document(
         });
     }
     let document = super::manifest::read_document(&manifest_path)?;
-    if let Some(Some(expected)) = owner.and_then(|p| p.workspace_manifest(&manifest_path))
+    if let Some(Some(expected)) =
+        owner.and_then(|p| p.workspace_manifest(&options.root, &manifest_path))
         && runx_contracts::sha256_prefixed(document.source.as_bytes()) != expected
     {
         return Err(ToolError::InvalidManifest {

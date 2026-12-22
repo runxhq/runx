@@ -210,7 +210,7 @@ fn invoke_native_tool(
     Ok(output)
 }
 
-pub(super) fn configured_tool_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+pub(crate) fn configured_tool_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     env.get("RUNX_TOOL_ROOTS")
         .map(|value| {
             std::env::split_paths(value)

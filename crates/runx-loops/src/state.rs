@@ -781,7 +781,7 @@ impl LoopState {
                     self.notice(&format!("{at}/stopped"), run, told, None, at);
                 }
             }
-            RecordEvent::Removed { .. } => {
+            RecordEvent::Removed { unlink, .. } => {
                 self.removed = true;
                 self.last_removal = version;
                 self.wakes.clear();
@@ -789,6 +789,13 @@ impl LoopState {
                 // The original run history and reservations stay in the
                 // record. No decisions or schedules govern the next file.
                 self.unwritten.retain(|write| write.target.is_some());
+                if let Some(token) = unlink {
+                    self.unwritten.push(crate::records::Writes {
+                        target: None,
+                        bytes: None,
+                        base: Some(token.clone()),
+                    });
+                }
                 self.answers.clear();
                 self.decided.clear();
                 self.settled.clear();

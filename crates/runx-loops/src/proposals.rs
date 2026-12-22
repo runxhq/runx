@@ -482,12 +482,18 @@ impl Loops {
         state: &crate::LoopState,
         pending: &crate::state::Pending,
     ) -> Result<bool, LoopError> {
-        let source = if matches!(pending.proposal, Proposal::Change { target: None, .. }) {
-            self.loop_of(&pending.run)?.map(|(name, _)| name)
-        } else {
-            None
-        };
-        self.moment(|read| self.outdated_at(read, source.as_ref(), state, pending))
+        self.moment(|read| {
+            if matches!(pending.proposal, Proposal::Change { target: None, .. }) {
+                for name in self.recorded_names(read)? {
+                    let current = self.state(read, &name)?;
+                    if current.proposals.get(&pending.id) == Some(pending) {
+                        return self.outdated_at(read, Some(&name), &current, pending);
+                    }
+                }
+                return Ok(true);
+            }
+            self.outdated_at(read, None, state, pending)
+        })
     }
 
     pub(crate) fn outdated_at(
@@ -502,17 +508,17 @@ impl Loops {
                 let Some(name) = source else {
                     return Ok(true);
                 };
-                return Ok(state.outdated(pending)
-                    || self
-                        .read_written_file(name)?
-                        .is_none_or(|file| file.revision != pending.revision));
+                if state.outdated(pending) {
+                    return Ok(true);
+                }
+                (name.as_str(), false)
             }
             Proposal::Change {
                 target: Some(target),
                 ..
             }
-            | Proposal::Remove { target, .. } => (target, false),
-            Proposal::Start { target, .. } => (target, true),
+            | Proposal::Remove { target, .. } => (target.as_str(), false),
+            Proposal::Start { target, .. } => (target.as_str(), true),
             _ => return Ok(state.outdated(pending)),
         };
         let target = LoopName::new(target)?;
@@ -521,6 +527,9 @@ impl Loops {
             Ok(bytes) => {
                 let state = self.state(read, &target)?;
                 let base = digest(&bytes);
+                if matches!(pending.proposal, Proposal::Change { target: None, .. }) {
+                    return Ok(base != pending.revision);
+                }
                 Ok(state.revision_token(&base) != pending.revision
                     || (starts && running_on(&state, &base)))
             }
@@ -1036,7 +1045,7 @@ impl Loops {
                     };
                     let mut record = vec![answered(Some(Writes {
                         target: other.as_ref().map(|other| other.as_str().to_owned()),
-                        bytes: next,
+                        bytes: Some(next),
                         base: Some(base),
                     }))];
                     record.extend(other.is_none().then_some(revision));
@@ -1071,7 +1080,7 @@ impl Loops {
                     Ok(Decision::commit(
                         vec![answered(Some(Writes {
                             target: Some(new.name),
-                            bytes,
+                            bytes: Some(bytes),
                             base: None,
                         }))],
                         Accepted::Writes,
@@ -1192,6 +1201,23 @@ impl Loops {
                     continue;
                 }
                 let path = target.path(self.cwd());
+                let Some(bytes) = &writes.bytes else {
+                    if !state.removed || writes.target.is_some() || writes.base.is_none() {
+                        return Err(LoopError::Invalid("missing accepted file contents".into()));
+                    }
+                    // Removed is committed together with the acceptance.
+                    // Finish only the unlink it authorized, including on
+                    // restart. A replacement belongs to a new lifetime.
+                    if let Some((token, _)) = crate::edits::removal_file(&path)?
+                        && Some(&token) == writes.base.as_ref()
+                        && let Err(error) = std::fs::remove_file(&path)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(LoopError::io(format!("deleting {}", path.display()), error));
+                    }
+                    record.push(resolved);
+                    continue;
+                };
                 let current = match std::fs::read(&path) {
                     Ok(bytes) => Some(digest(&bytes)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1204,9 +1230,9 @@ impl Loops {
                     None => current.is_none(),
                 };
                 if over && writes.base.is_some() {
-                    self.write_whole(&target, writes.bytes.as_bytes())?;
-                } else if (over && !self.write_new(&target, writes.bytes.as_bytes())?)
-                    || (!over && current.as_ref() != Some(&digest(writes.bytes.as_bytes())))
+                    self.write_whole(&target, bytes.as_bytes())?;
+                } else if (over && !self.write_new(&target, bytes.as_bytes())?)
+                    || (!over && current.as_ref() != Some(&digest(bytes.as_bytes())))
                 {
                     // The record retires the write in favour of the newer
                     // file. Never report this as a successful publication.

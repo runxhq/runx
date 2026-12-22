@@ -878,6 +878,27 @@ fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestRe
         matches!(called.outcome, TurnCallOutcome::Completed { .. }),
         "{called:?}"
     );
+    // A script uses the stable workspace name. Resolving its loaded
+    // method must never follow the moved folder or select a bundle.
+    let scripted = turn.call(
+        TURN,
+        "script",
+        None,
+        input(serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            const child = await ctx.skill("runx/local-example#jot", { value: "scripted" });
+            return { digested: Object.keys(child).length > 0 };
+        }"##,
+            "inputs":{}
+        }))?,
+    )?;
+    let TurnCallOutcome::Completed { output, .. } = &scripted.outcome else {
+        return Err(format!("script failed: {scripted:?}").into());
+    };
+    assert_eq!(
+        serde_json::to_value(output)?,
+        serde_json::json!({"digested":true})
+    );
     let loaded_names = tool_names(&turn)?;
     assert!(
         loaded_names.contains(&"skill__notes__jot".to_owned()),

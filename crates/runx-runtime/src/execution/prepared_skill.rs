@@ -987,7 +987,12 @@ mod tests {
 
     #[test]
     fn a_competing_admission_cannot_move_a_prepared_run() -> Result<(), Box<dyn Error>> {
-        for (shared_project, alias) in [(true, false), (false, false), (true, cfg!(unix))] {
+        for (shared_project, alias, owner) in [
+            (true, false, false),
+            (false, false, false),
+            (true, cfg!(unix), false),
+            (true, false, true),
+        ] {
             let temp = tempdir()?;
             let orchestrator = LocalOrchestrator::default();
             let mut first = request(temp.path());
@@ -1002,7 +1007,9 @@ mod tests {
                     candidate
                         .env
                         .insert("RUNX_CWD".into(), candidate.cwd.display().to_string());
-                    let state = temp.path().join(".state");
+                    let state = temp
+                        .path()
+                        .join(if owner { "first/.state" } else { ".state" });
                     if alias {
                         #[cfg(unix)]
                         {
@@ -1039,6 +1046,9 @@ mod tests {
                     .ok_or("missing run")?;
                 legacy.skill_path = "same".to_owned();
                 let verify = crate::execution::skill_front::same_installation;
+                let losing = prepared.request();
+                let different = crate::RunxPaths::resolve(&losing.env, &losing.cwd);
+                assert!(verify(&different, &losing.skill_path, &legacy).is_err());
                 let failure = verify(&paths, &other.skill_path, &legacy)
                     .err()
                     .ok_or("ambiguous installation allowed")?;
@@ -1064,8 +1074,6 @@ mod tests {
                     .ok_or("missing original run")?;
                 legacy.skill_path = "original".to_owned();
                 assert!(verify(&paths, &other.skill_path, &legacy)?);
-                let losing = prepared.request();
-                let different = crate::RunxPaths::resolve(&losing.env, &losing.cwd);
                 assert!(!verify(&different, &losing.cwd.join("original"), &legacy)?);
             }
         }

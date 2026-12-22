@@ -147,7 +147,8 @@ pub struct Writes {
     /// The loop whose file it is, when it isn't this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    pub bytes: String,
+    /// None only for a removal, conditional on the original file instance.
+    pub bytes: Option<String>,
     /// The digest of the file it replaces, written only over that; none for
     /// a new loop's file, written only where none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,7 +193,12 @@ pub enum RecordEvent {
     /// The person removed the loop, deleting its file. Its record stays, so
     /// its runs still read, and it leaves the loops listing until a file of
     /// that name is written again.
-    Removed { by: Actor, at: String },
+    Removed {
+        by: Actor,
+        at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlink: Option<String>,
+    },
     /// The person resumed a paused loop on its revision: a retry of its
     /// batch, or after a skip. A pending revision still waits for a start.
     Resumed {

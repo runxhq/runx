@@ -524,11 +524,13 @@ pub(super) fn same_installation(
     directory: &Path,
     started: &crate::execution::run_record::Started,
 ) -> Result<bool, SkillRunError> {
-    if paths.installation(directory) == started.skill_path {
-        return Ok(true);
-    }
-    if Path::new(&started.skill_path).is_absolute() || paths.named(directory) != started.skill_path
+    if started.project_relative
+        || started.bundled.is_some()
+        || Path::new(&started.skill_path).is_absolute()
     {
+        return Ok(paths.installation(directory) == started.skill_path);
+    }
+    if paths.named(directory) != started.skill_path {
         return Ok(false);
     }
     let retained = crate::skill_package::kept::kept(paths.project(),started_pins(started),None)

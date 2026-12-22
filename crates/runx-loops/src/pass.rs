@@ -3639,7 +3639,7 @@ methods:
                 writes: Some(crate::records::Writes {
                     target: Some("other".into()),
                     base: None,
-                    bytes: bytes.clone(),
+                    bytes: Some(bytes.clone()),
                 }),
             }],
         )?;
@@ -3665,6 +3665,45 @@ methods:
     }
 
     #[test]
+    fn a_committed_removal_finishes_only_its_original_unlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for replace in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let loops = counter_loops(temp.path())?;
+            let name = LoopName::new("acme")?;
+            let path = name.path(temp.path());
+            let now = crate::now();
+            let (token, bytes) = crate::edits::removal_file(&path)?.ok_or("no file")?;
+            loops.note(
+                &name,
+                vec![RecordEvent::Removed {
+                    unlink: Some(token),
+                    by: kam(),
+                    at: stamp(now),
+                }],
+            )?;
+            if replace {
+                let previous = path.with_extension("old");
+                std::fs::rename(&path, &previous)?;
+                std::fs::write(&path, &bytes)?;
+            }
+            let env = loops.env.clone();
+            drop(loops);
+            let loops = Loops::open(
+                env,
+                temp.path(),
+                runx_runtime::LocalOrchestrator::with_effects(
+                    runx_runtime::RuntimeEffectRegistry::local()?,
+                ),
+            )?;
+            loops.pass(&name, now)?;
+            assert_eq!(path.exists(), replace);
+            assert!(!loops.state_now(&name)?.publishing());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn recovery_never_recreates_a_target_removed_after_publication()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -3686,7 +3725,7 @@ methods:
                 writes: Some(crate::records::Writes {
                     target: Some("other".into()),
                     base: None,
-                    bytes: bytes.clone(),
+                    bytes: Some(bytes.clone()),
                 }),
             }],
         )?;
@@ -3748,7 +3787,7 @@ methods:
                     writes: Some(crate::records::Writes {
                         target: None,
                         base,
-                        bytes: next.into(),
+                        bytes: Some(next.into()),
                     }),
                 },
                 RecordEvent::Revision {

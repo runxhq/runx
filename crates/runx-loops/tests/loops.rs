@@ -1682,6 +1682,13 @@ fn a_run_proposes_what_the_person_sets_and_accepting_writes_it() -> TestResult {
     assert_eq!(brief, &None, "the brief it gave is the file's own");
     assert_eq!(on.as_ref().map(Vec::len), Some(1));
     assert_eq!(*per_day_usd, Some(5.0));
+    assert!(!loops.outdated(&state, pending)?);
+    let path = root.join("loops/acme.yaml");
+    let original = std::fs::read(&path)?;
+    std::fs::write(&path, "invalid: [")?;
+    assert!(loops.outdated(&state, pending)?);
+    let _ = loop_view(&loops, "work", &acme, &off(), now)?;
+    std::fs::write(&path, original)?;
     loops.accept(&acme, &id, &kam(), None, now)?;
     let written = std::fs::read_to_string(root.join("loops/acme.yaml"))?;
     assert!(written.contains("every: 1h"), "{written}");

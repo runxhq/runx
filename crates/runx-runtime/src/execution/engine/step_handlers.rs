@@ -1749,7 +1749,7 @@ where
     let package = runtime.options.package(workflow_dir)?;
     // The act carries why its run exists.
     let act = runtime.options.run.act()?;
-    let (request, context) = ask_turn(TurnAsk {
+    let (mut request, context) = ask_turn(TurnAsk {
         step,
         workflow_dir,
         run_authority: runtime.options.run_authority.as_ref(),
@@ -1769,6 +1769,24 @@ where
         given: &given,
         reads_local_only: host.reads_local_only(),
     })?;
+    if let Some(held) = runtime
+        .options
+        .run
+        .with_record(|record| {
+            let suspension = record.suspension.as_ref()?;
+            match &suspension.hold {
+                crate::execution::run_record::Hold::Request(held)
+                    if suspension.step_id == step.id && held.id == request_id =>
+                {
+                    Some(held.clone())
+                }
+                _ => None,
+            }
+        })?
+        .flatten()
+    {
+        super::steps::restore_turn_location(&held, &mut request)?;
+    }
     host.report(ExecutionEvent::ResolutionRequested {
         message: format!("agent step '{}' requested resolution", step.id),
         data: Some(resolution_event_data(step, &request)?),

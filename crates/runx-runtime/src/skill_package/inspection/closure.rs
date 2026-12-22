@@ -596,37 +596,60 @@ fn closure_accumulators(
 impl ClosureAccumulator {
     /// A child inherits its caller's root before its own. Bind only the
     /// names reached by this closure, including script and agent allowances.
-    fn bind_workspace_tools(&mut self) -> Result<(), SkillInspectionError> {
+    fn bind_workspace_tools(
+        &mut self,
+        env: Option<&BTreeMap<String, String>>,
+        directory: &Path,
+    ) -> Result<(), SkillInspectionError> {
         let manifests = self
             .components
             .iter()
             .filter_map(|component| {
-                crate::tools::inspect::named_manifest(component.strip_prefix("tool:")?).ok()
+                let tool = component.strip_prefix("tool:")?;
+                if crate::tools::native::is_core_tool(tool) {
+                    return None;
+                }
+                crate::tools::inspect::named_manifest(tool).ok()
             })
             .collect::<Vec<_>>();
         if manifests.is_empty() {
             return Ok(());
         }
-        let mut by_root = BTreeMap::new();
-        for package in self.packages.values_mut() {
-            if package.workspace_tools != Some(true) {
-                continue;
-            }
-            let Some(root) = LoadedSkillPackage::workspace_tools_dir(&package.directory) else {
-                continue;
-            };
-            let documents = by_root.entry(root.clone()).or_insert_with(BTreeMap::new);
-            if documents.is_empty() {
+        let empty = BTreeMap::new();
+        let env = env.unwrap_or(&empty);
+        let paths = crate::RunxPaths::resolve(env, directory);
+        // A dynamically loaded closure sees the caller's effective search
+        // path, even if its own package is outside skills/. Keep each
+        // candidate under the same workspace spelling across relocation.
+        let mut roots = crate::tools::dispatch::configured_tool_roots(env);
+        roots.extend(
+            self.packages
+                .values()
+                .filter(|package| package.workspace_tools == Some(true))
+                .filter_map(|package| LoadedSkillPackage::workspace_tools_dir(&package.directory)),
+        );
+        if !roots.is_empty() {
+            let mut documents = BTreeMap::new();
+            for root in roots {
                 for relative in &manifests {
-                    documents.insert(
-                        relative.clone(),
-                        LoadedSkillPackage::workspace_manifest(&root.join(relative))?,
-                    );
+                    let path = root.join(relative);
+                    if self
+                        .packages
+                        .values()
+                        .any(|package| path.starts_with(&package.package_root))
+                    {
+                        continue;
+                    }
+                    let key = PathBuf::from(paths.named(&path));
+                    if let std::collections::btree_map::Entry::Vacant(entry) = documents.entry(key)
+                    {
+                        entry.insert(LoadedSkillPackage::workspace_manifest(&path)?);
+                    }
                 }
             }
-            Arc::make_mut(package).workspace_manifests = documents.clone();
-        }
-        if !by_root.is_empty() {
+            if let Some(package) = self.packages.get_mut(directory) {
+                Arc::make_mut(package).workspace_manifests = documents;
+            }
             self.package_bindings = std::mem::take(&mut self.package_bindings)
                 .into_iter()
                 .map(|mut entry| {
@@ -909,7 +932,7 @@ impl<'a> ClosureInspector<'a> {
             &mut walk,
         )?;
         if self.kept.is_none() {
-            closure.bind_workspace_tools()?;
+            closure.bind_workspace_tools(self.env, &self.root_directory)?;
         }
         // A method's result is a declared artifact when a step its
         // `result_from` names declares a packet or `result_as`, whatever kind

@@ -24,50 +24,37 @@ use crate::adapter::SkillAdapter;
 use crate::host::Host;
 use crate::lifecycle::LifecycleEvent;
 
-/// Earlier closures lacked evidence of empty and sibling tool directories.
-/// The signed-off request holds their exact ordering. Check its digest
-/// before using its roots. AnsweringHost still checks the entire rebuilt
-/// turn before it drives a call.
-fn held_turn_environment(
+/// Earlier closures did not record empty tool directories. Rebuild only
+/// the held request, never the execution environment or a call's roots.
+/// The drive verifies the complete reconstructed request before use.
+pub(super) fn restore_turn_location(
     held: &PendingRequest,
-    address: &str,
-    current: &BTreeMap<String, String>,
-) -> Result<Option<BTreeMap<String, String>>, RuntimeError> {
-    if held.id != address {
-        return Ok(None);
-    }
-    let request = super::turn::resolution_request(held)?;
-    let runx_contracts::ResolutionRequest::Turn { id, invocation } = &request else {
-        return Ok(None);
+    request: &mut runx_contracts::ResolutionRequest,
+) -> Result<(), RuntimeError> {
+    use runx_contracts::ResolutionRequest::Turn;
+    let Turn { id, invocation } = request else {
+        return Ok(());
     };
-    let rejected = || RuntimeError::ContinuationRejected {
-        reason: format!("{address} is not the request the run waited on"),
-    };
-    if id.as_str() != address || invocation.id != *id || request_digest(&request)? != held.digest {
-        return Err(rejected());
+    if held.id != id.as_str() {
+        return Ok(());
     }
-    let Some(location) = &invocation.envelope.execution_location else {
-        return Ok(None);
-    };
-    let recorded = location
-        .tool_roots
-        .as_ref()
-        .map(|roots| {
-            std::env::join_paths(roots.iter().map(|root| root.as_str()))
-                .map_err(|_| rejected())
-                .and_then(|roots| roots.into_string().map_err(|_| rejected()))
-        })
-        .transpose()?;
-    if current.get("RUNX_TOOL_ROOTS") == recorded.as_ref() {
-        return Ok(None);
+    let original = super::turn::resolution_request(held)?;
+    if request_digest(&original)? != held.digest {
+        return Err(RuntimeError::ContinuationRejected {
+            reason: format!("{} is not the request the run waited on", held.id),
+        });
     }
-    let mut env = current.clone();
-    if let Some(value) = recorded {
-        env.insert("RUNX_TOOL_ROOTS".to_owned(), value);
-    } else {
-        env.remove("RUNX_TOOL_ROOTS");
+    if let Turn {
+        invocation: old, ..
+    } = original
+        && let (Some(location), Some(previous)) = (
+            &mut invocation.envelope.execution_location,
+            old.envelope.execution_location,
+        )
+    {
+        location.tool_roots = previous.tool_roots;
     }
-    Ok(Some(env))
+    Ok(())
 }
 
 pub(super) struct WorkflowExecution {
@@ -405,30 +392,7 @@ impl WorkflowExecution {
                     step_id: step_id.clone(),
                 })?
                 .attempts;
-            if let Some(Hold::Request(held)) = &self.suspended_hold
-                && let Some(env) = held_turn_environment(
-                    held,
-                    &runtime.options.run.address(&step_id),
-                    &runtime.options.env,
-                )?
-            {
-                // Only this held turn and its calls inherit the recorded roots.
-                let mut options = runtime.options().clone();
-                options.env = env;
-                let adapter: Box<dyn SkillAdapter + '_> = Box::new(
-                    crate::adapter::BorrowedSkillAdapter::new(&runtime.configured_adapter),
-                );
-                let resumed = Runtime::with_native_services(
-                    adapter,
-                    options,
-                    runtime.javascript.clone(),
-                    runtime.local_artifacts.clone(),
-                )
-                .with_inherited_provenance(runtime.inherited_provenance.clone());
-                self.run_one_step(&resumed, workflow_dir, workflow, &step_id, attempt, host)?;
-            } else {
-                self.run_one_step(runtime, workflow_dir, workflow, &step_id, attempt, host)?;
-            }
+            self.run_one_step(runtime, workflow_dir, workflow, &step_id, attempt, host)?;
         }
         loop {
             self.mark_when_skipped_steps(runtime, workflow)?;
@@ -1673,16 +1637,16 @@ mod tests {
                 digest: super::request_digest(&request)?,
                 value: JsonValue::from_serialize(&request)?,
             };
-            let env = std::collections::BTreeMap::from([(
-                "RUNX_TOOL_ROOTS".to_owned(),
-                "/new/tools".to_owned(),
-            )]);
-            let restored =
-                super::held_turn_environment(&held, address, &env)?.ok_or("missing roots")?;
-            assert_eq!(restored.get("RUNX_TOOL_ROOTS").map(String::as_str), root);
-            assert!(super::held_turn_environment(&held, "other", &env)?.is_none());
+            let mut rebuilt = request.clone();
+            if let ResolutionRequest::Turn { invocation, .. } = &mut rebuilt
+                && let Some(location) = &mut invocation.envelope.execution_location
+            {
+                location.tool_roots = Some(vec!["/new/tools".into()]);
+            }
+            super::restore_turn_location(&held, &mut rebuilt)?;
+            assert_eq!(request, rebuilt);
             held.digest.clear();
-            assert!(super::held_turn_environment(&held, address, &env).is_err());
+            assert!(super::restore_turn_location(&held, &mut rebuilt).is_err());
         }
         Ok(())
     }

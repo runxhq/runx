@@ -677,7 +677,7 @@ pub(super) struct CallLedger<'a, A> {
     turn: Option<PendingRequest>,
     /// The loads the turn had bound when its script call was made, which its
     /// script reaches as the turn does; a turn reads its own from its record.
-    loaded: Option<Vec<TurnLoad>>,
+    loaded: Option<Vec<OfferedLoad>>,
     /// What the run records of the step, read when first needed.
     record: OnceCell<StepRecord>,
     /// The place the step's next call event takes, once known.
@@ -842,7 +842,13 @@ fn asked_where_taken(maker: Maker, before: Option<&CallOutcome>) -> bool {
 pub(super) struct TurnScript {
     pub(super) source: String,
     pub(super) turn: PendingRequest,
-    pub(super) loads: Vec<TurnLoad>,
+    loads: Vec<OfferedLoad>,
+}
+
+#[derive(Clone)]
+struct OfferedLoad {
+    local: bool,
+    load: TurnLoad,
 }
 
 /// An input given by reference to a packet the project holds: the artifact
@@ -1825,7 +1831,11 @@ where
     /// workspace root.
     pub(super) fn scripted_name(&self, target: &CallTarget) -> Option<String> {
         match target {
-            CallTarget::Skill { skill, method, .. } if names_a_place(skill.as_str()) => {
+            CallTarget::Skill {
+                skill,
+                method,
+                bound: None,
+            } if names_a_place(skill.as_str()) => {
                 let name = self.workspace_name(skill.as_str())?;
                 Some(match method {
                     Some(method) if !name.contains('#') => format!("{name}#{method}"),
@@ -1864,8 +1874,13 @@ where
         // A turn's script means the same wherever it's kept, so it names a
         // skill as any package in the workspace would: by its name, or by its
         // directory from the workspace root.
-        if let (Maker::Script, Some(_), CallTarget::Skill { skill, .. }) =
-            (self.maker, &self.turn, target)
+        if let (
+            Maker::Script,
+            Some(_),
+            CallTarget::Skill {
+                skill, bound: None, ..
+            },
+        ) = (self.maker, &self.turn, target)
             && names_a_place(skill.as_str())
         {
             return Ok(Some(match self.workspace_name(skill.as_str()) {
@@ -3835,60 +3850,61 @@ where
 
     /// The loads this turn completed, in order.
     fn loads(&self) -> Result<Vec<TurnLoad>, RuntimeError> {
-        match &self.loaded {
-            Some(loaded) => Ok(loaded.clone()),
-            None => self.loads_before(u32::MAX),
-        }
+        self.loads_where(|_| true)
     }
 
-    /// The loads this turn completed before call `index`, in order.
-    fn loads_before(&self, index: u32) -> Result<Vec<TurnLoad>, RuntimeError> {
-        self.loads_where(|call| call < index)
+    fn loads_before(&self, index: u32) -> Result<Vec<OfferedLoad>, RuntimeError> {
+        self.completed_loads(|call| call < index)
     }
 
     fn loads_where(&self, visible: impl Fn(u32) -> bool) -> Result<Vec<TurnLoad>, RuntimeError> {
-        self.completed_loads(visible)?
-            .map(|item| item.map(|(_, load)| load))
-            .collect()
+        Ok(self
+            .completed_loads(visible)?
+            .into_iter()
+            .map(|entry| entry.load)
+            .collect())
     }
 
-    /// Signed local packages have no project binding. Keep the distinction
-    /// from a bundle by consulting the successful load that offered this
-    /// exact method, including its package and closure digests.
+    /// A script inherits the original reference just as it inherits the
+    /// bound package. Signed local loads need not have project bindings.
     fn local_load(&self, target: &CallTarget) -> Result<bool, RuntimeError> {
-        for entry in self.completed_loads(|_| true)? {
-            let (call, load) = entry?;
-            if load.tools.iter().any(|tool| &tool.target == target)
-                && let Some(reference) = call.input.get("skill").and_then(JsonValue::as_str)
-            {
-                return Ok(runx_parser::registry_ref(reference).is_none()
-                    && !crate::registry::is_bundled_reference(reference));
-            }
-        }
-        Ok(false)
+        Ok(self
+            .completed_loads(|_| true)?
+            .iter()
+            .any(|entry| entry.local && entry.load.tools.iter().any(|tool| &tool.target == target)))
     }
 
     fn completed_loads(
         &self,
         visible: impl Fn(u32) -> bool,
-    ) -> Result<impl Iterator<Item = Result<(&RecordedCall, TurnLoad), RuntimeError>>, RuntimeError>
-    {
-        Ok(self
-            .recorded()?
+    ) -> Result<Vec<OfferedLoad>, RuntimeError> {
+        if let Some(loaded) = &self.loaded {
+            return Ok(loaded.clone());
+        }
+        self.recorded()?
             .iter()
-            .filter(move |call| call.target == CallTarget::Load && visible(call.index))
+            .filter(|call| call.target == CallTarget::Load && visible(call.index))
             .filter_map(|call| match &call.outcome {
                 CallOutcome::Completed(run) if run.outcome.succeeded() => Some((call, run)),
                 _ => None,
             })
             .map(|(call, run)| {
+                let local = call
+                    .input
+                    .get("skill")
+                    .and_then(JsonValue::as_str)
+                    .is_some_and(|reference| {
+                        runx_parser::registry_ref(reference).is_none()
+                            && !crate::registry::is_bundled_reference(reference)
+                    });
                 JsonValue::Object(run.contract.clone())
                     .deserialize_into::<TurnLoad>()
-                    .map(|load| (call, load))
+                    .map(|load| OfferedLoad { local, load })
                     .map_err(|error| {
                         RuntimeError::effect_state("reading a load", error.to_string())
                     })
-            }))
+            })
+            .collect()
     }
 
     /// Whether a load of this turn offers `target`.
@@ -4986,6 +5002,15 @@ fn load_schema() -> Result<JsonObject, RuntimeError> {
 /// mean another package wherever the script is kept.
 pub(crate) fn script_name(target: &CallTarget) -> Option<String> {
     match target {
+        // A loaded local target is already workspace-relative. Its ./
+        // prefix only disambiguates it at execution, never in script names.
+        CallTarget::Skill {
+            skill,
+            method: Some(method),
+            bound: Some(_),
+        } if skill.as_str().starts_with("./") => {
+            Some(format!("{}#{method}", skill.as_str().strip_prefix("./")?))
+        }
         CallTarget::Skill { skill, .. } if names_a_place(skill.as_str()) => None,
         CallTarget::Tool { tool } => Some(tool.as_str().to_owned()),
         CallTarget::Operation {
@@ -5210,6 +5235,24 @@ mod tests {
             digest: "sha256:wait".to_owned(),
             changes,
         })
+    }
+
+    #[test]
+    fn a_bound_local_method_has_the_same_script_name_across_upgrades() {
+        for reference in ["./runx/local-example", "runx/local-example"] {
+            let target = CallTarget::Skill {
+                skill: reference.into(),
+                method: Some("work".into()),
+                bound: Some(runx_contracts::BoundClosure {
+                    package_digest: "sha256:source".into(),
+                    closure_digest: "sha256:tree".into(),
+                }),
+            };
+            assert_eq!(
+                super::script_name(&target).as_deref(),
+                Some("runx/local-example#work")
+            );
+        }
     }
 
     #[test]

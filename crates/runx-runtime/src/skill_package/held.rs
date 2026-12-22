@@ -214,15 +214,18 @@ pub(super) fn packages_read<'a>(
                 if dir.is_dir() != present {
                     return None;
                 }
-                for (relative, digest) in &package.workspace_manifests {
-                    let path = dir.join(relative);
+                once(Read::ToolRoot { dir, present });
+            }
+            if !package.workspace_manifests.is_empty() {
+                let paths = crate::RunxPaths::resolve(env, &package.directory);
+                for (key, digest) in &package.workspace_manifests {
+                    let path = paths.installed(key.to_str()?);
                     let stamp = super::file_stamp(&path).ok()??;
                     if &super::LoadedSkillPackage::workspace_manifest(&path).ok()? != digest {
                         return None;
                     }
                     once(Read::File { path, stamp });
                 }
-                once(Read::ToolRoot { dir, present });
             }
             once(Read::Package {
                 root: package.package_root.clone(),

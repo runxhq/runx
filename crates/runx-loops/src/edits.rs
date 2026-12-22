@@ -15,6 +15,39 @@ use crate::state::Status;
 use crate::store::Decision;
 use crate::{LoopError, LoopFile, LoopName, Loops};
 
+/// Identify the exact file observed before a removal. Even a recreation
+/// with identical contents must survive replay of a previous unlink.
+pub(crate) fn removal_file(path: &std::path::Path) -> Result<Option<(String, Vec<u8>)>, LoopError> {
+    use std::io::Read;
+    let failed = |error| LoopError::io(format!("reading {}", path.display()), error);
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let metadata = file.metadata().map_err(failed)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(failed)?;
+    let mut identity = format!(
+        "{}:{:?}:{:?}",
+        digest(&bytes),
+        metadata.modified().map_err(failed)?,
+        metadata.created().ok()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        identity.push_str(&format!(
+            ":{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        ));
+    }
+    Ok(Some((digest(identity.as_bytes()), bytes)))
+}
+
 /// A loop's file as written now: the revision an edit names, and the
 /// document it reads as.
 pub struct WrittenFile {
@@ -325,20 +358,22 @@ impl Loops {
         // The file as it goes, when it validates: its record keeps it, so
         // what was removed stays said, a file written moments ago or while
         // runx was off included.
-        let going = std::fs::read(&path)
-            .ok()
+        let observed = removal_file(&path)?;
+        let unlink = observed.as_ref().map(|(token, _)| token.clone());
+        if let Some(expected) = expected
+            && observed
+                .as_ref()
+                .is_none_or(|(_, bytes)| state.revision_token(&digest(bytes)) != expected)
+        {
+            return Err(LoopError::Moved(name.to_string()));
+        }
+        let going = observed
+            .map(|(_, bytes)| bytes)
             .filter(|bytes| LoopFile::parse(bytes).is_ok())
             .and_then(|bytes| {
                 let digest = digest(&bytes);
                 String::from_utf8(bytes).ok().map(|bytes| (digest, bytes))
             });
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(LoopError::io(format!("deleting {}", path.display()), error));
-            }
-        }
         // Its removal, decided on the record as it then stands: one running
         // or paused is stopped in the commit that removes it, and the file
         // that went is kept where the record doesn't hold it yet, since the
@@ -366,6 +401,7 @@ impl Loops {
                     }),
             );
             record.push(RecordEvent::Removed {
+                unlink: unlink.clone(),
                 by: by.clone(),
                 at: crate::pass::stamp(now),
             });
@@ -375,6 +411,9 @@ impl Loops {
                 acceptance,
             ))
         })?;
+        if unlink.is_some() {
+            self.write_accepted(name, &mut state, now, Some(name))?;
+        }
         // Removal owns exactly the check observed at its commit, even if
         // a host started one between reading the file and removing it.
         if let Some(run) = checking

@@ -320,9 +320,14 @@ Polling or restoring an invalid file preserves the original deadline.
 Declining a done proposal leaves any other decisions and retry times in place.
 Skip is available only for a known failed batch.
 
-Use the same or a newer reader after overlapping conversation runs, targeted
-retries or superseded checks have been recorded. Older readers cannot replay
-their ownership. Before any downgrade, reconcile those runs and reservations
+Removal records the decision before deleting the file. If interrupted, the
+host finishes the deletion only when the original file still matches.
+Recreating a file starts a new lifetime, even with the same contents.
+
+Use the same or a newer reader once the upgraded host accepts work. Older
+readers may reject the installation evidence on a new run or miss a pending
+file deletion. They cannot replay the ownership of overlapping conversation
+runs, targeted retries or superseded checks. Before any downgrade, reconcile those runs and reservations
 with the snapshot and account for effects outside the workspace. An empty
 queue alone does not establish that an older reader can replay the record.
 

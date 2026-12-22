@@ -304,6 +304,10 @@ pub(crate) struct Started {
     pub skill: String,
     /// The path the skill was loaded from, for `runx resume`.
     pub skill_path: String,
+    /// This relative installation was recorded against the project owner.
+    /// Before this evidence a relative name could come from any workspace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_relative: bool,
     pub method: String,
     /// The invoked method's description from the admitted package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2184,6 +2188,7 @@ impl RunLog {
         let event = Started {
             skill: started.skill.to_owned(),
             skill_path: started.skill_path.to_owned(),
+            project_relative: std::path::Path::new(started.skill_path).is_relative(),
             method: started.method.to_owned(),
             description: started.description.map(str::to_owned),
             package_digest: started.package_digest.to_owned(),

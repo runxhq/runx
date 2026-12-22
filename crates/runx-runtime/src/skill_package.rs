@@ -72,7 +72,7 @@ pub struct LoadedSkillPackage {
     /// Did this source admit its sibling workspace tools directory?
     /// Earlier records without this evidence keep their original discovery.
     pub(crate) workspace_tools: Option<bool>,
-    /// Candidate paths relative to the workspace tool root. Absence binds
+    /// Candidate paths named by the workspace. Absence binds
     /// search precedence just as a digest binds a selected document.
     workspace_manifests: BTreeMap<PathBuf, Option<String>>,
 }
@@ -294,20 +294,17 @@ impl AdmittedPackages {
 
     /// An inherited root keeps its caller's selection even for a loaded
     /// method with its own callable closure.
-    pub(crate) fn workspace_manifest(&self, path: &Path) -> Option<Option<&str>> {
+    pub(crate) fn workspace_manifest(&self, workspace: &Path, path: &Path) -> Option<Option<&str>> {
+        let key = path.strip_prefix(workspace).unwrap_or(path);
         self.inherited_tools
             .as_ref()
-            .and_then(|caller| caller.workspace_manifest(path))
+            .and_then(|caller| caller.workspace_manifest(workspace, path))
             .or_else(|| {
                 self.packages.values().find_map(|package| {
-                    if package.workspace_manifests.is_empty() {
-                        return None;
-                    }
-                    let root = LoadedSkillPackage::workspace_tools_dir(&package.directory)?;
-                    let relative = path.strip_prefix(root).ok()?;
                     package
                         .workspace_manifests
-                        .get(relative)
+                        .get(key)
+                        .or_else(|| package.workspace_manifests.get(path))
                         .map(Option::as_deref)
                 })
             })
