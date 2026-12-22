@@ -37,9 +37,16 @@ pub struct SignedPackage {
 }
 
 impl SignedPackage {
+    /// A call to a seller always names the precise verified release,
+    /// independently of the spelling supplied at submission.
+    pub(crate) fn purchase_reference(&self) -> String {
+        format!("registry:{}@{}", self.name, self.version)
+    }
+
     pub(crate) fn check_selector(&self, reference: &str) -> Result<(), String> {
         let selected = super::parse_registry_ref(reference);
-        if selected.skill_id != self.name
+        if reference.ends_with('@')
+            || selected.skill_id != self.name
             || selected
                 .version
                 .as_deref()

@@ -570,6 +570,20 @@ pub(crate) fn project_launch_setup(
                         env,
                     )
                     .map_err(SkillInspectionError::Identity)?;
+                if crate::kernel::purchase::PaidMethod::reached(
+                    &target.skill,
+                    child
+                        .registry
+                        .as_ref()
+                        .map(|r| r.signed.version.as_str())
+                        .or(manifest.version.as_deref()),
+                    &child_method.name,
+                    child_method.offer.as_ref(),
+                )
+                .is_some()
+                {
+                    continue;
+                }
                 if &link != parent {
                     child_chain.push(link);
                 }

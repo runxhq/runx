@@ -28,6 +28,8 @@ pub(crate) enum Mutation {
     Publish,
     /// Give concurrent sealers a turn, without blocking the host indefinitely.
     CopySeal,
+    /// Explicit retrieval can replace expired files, with a bounded wait.
+    Retrieve,
     /// A host repair is retried on a later turn. Never tie up a slot waiting.
     Repair,
     /// A queued repair must still have a matching pending export.
@@ -149,7 +151,9 @@ impl LocalReceiptStore {
         // operator may since have expired the copies. Check under the
         // same lock as expiration, before creating a new store mark.
         let pending = export.as_ref().zip(self.record()?);
-        if matches!(mode, Mutation::Recover) {
+        if matches!(mode, Mutation::Recover)
+            || (matches!(mode, Mutation::CopySeal) && export.is_some())
+        {
             let Some((key, record)) = pending else {
                 return Ok(());
             };
@@ -219,7 +223,9 @@ impl LocalReceiptStore {
         }
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
-        let _lock = self.lock_mutations(Mutation::CopySeal)?;
+        // A proof can visit a hundred roots and their descendants.
+        // Never spend a fresh contention timeout for each missing copy.
+        let _lock = self.lock_mutations(Mutation::Repair)?;
         self.claim_for_write()?;
         for (id, digest) in beside {
             let file_name = receipt_file_name(&id)?;
@@ -742,7 +748,7 @@ impl LocalReceiptStore {
             })?;
         match mode {
             Mutation::Publish => file.lock_exclusive(),
-            Mutation::CopySeal => {
+            Mutation::CopySeal | Mutation::Retrieve => {
                 use std::time::{Duration, Instant};
                 let start = Instant::now();
                 loop {

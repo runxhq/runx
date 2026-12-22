@@ -591,10 +591,17 @@ impl LocalOrchestrator {
             )
             .into());
         }
+        let overrides = super::skill_front::SkillRunOverrides {
+            method: Some(prepared.selected_method().to_owned()),
+            run_log: prepared.run_log().cloned(),
+            registry: prepared.registry.clone(),
+            ..Default::default()
+        };
         if let Some(log) = prepared.run_log()
             && let Some(result) = super::skill_front::replay_seal(
                 log,
                 prepared.request(),
+                Some(&overrides),
                 Some(prepared.selected_method()),
                 Some(prepared.package_digest()),
                 prepared.closure_digest(),
@@ -603,12 +610,6 @@ impl LocalOrchestrator {
             return Ok(result);
         }
         let (loaded, packages) = prepared.verify_artifacts()?;
-        let overrides = super::skill_front::SkillRunOverrides {
-            method: Some(prepared.selected_method().to_owned()),
-            run_log: prepared.run_log().cloned(),
-            registry: prepared.registry.clone(),
-            ..Default::default()
-        };
         let output = super::skill_front::execute_prepared_skill_run_with_resolved(
             super::skill_front::ResolvedSkillRun {
                 loaded: &loaded,

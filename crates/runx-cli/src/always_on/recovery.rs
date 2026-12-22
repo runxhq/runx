@@ -45,6 +45,14 @@ pub(super) fn recover_session(
         package_digest: None,
         closure_digest: None,
     }) {
+        Ok(run)
+            if matches!(
+                run.status,
+                runx_runtime::RunStatus::Accepted | runx_runtime::RunStatus::Failed
+            ) =>
+        {
+            return Ok(false);
+        }
         Ok(_) => {}
         Err(error) if driven(&error) => return Ok(false),
         Err(error) => return Err(error.to_string()),

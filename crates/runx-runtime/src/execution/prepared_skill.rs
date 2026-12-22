@@ -558,8 +558,34 @@ pub(crate) fn prepare_skill_run_with_effects(
         Err(error) => Some(error.into_runtime_error()),
     };
     let request_summary = request_summary(&request, &skill_dir, &method.name, entry);
+    let buying = method.offer.is_some()
+        && (registry.is_some() || started.as_ref().is_some_and(|run| run.purchase.is_some()));
     let context = input_failure.as_ref().map_or_else(
         || match &binding {
+            Some(_) if buying => {
+                let missing =
+                    crate::input_contract::missing_required(&method.inputs, &request.inputs);
+                if missing.is_empty() {
+                    PreparedContextResolution {
+                        status: PreparedSkillRunStatus::Ready,
+                        chain: None,
+                        blocked_reason: None,
+                        trace: vec![PreparedTraceEntry {
+                            node_path: "entry".into(),
+                            stage: "resolve_method".into(),
+                            outcome: "resolved".into(),
+                            detail: format!("Purchase the signed offer for {}", method.name),
+                        }],
+                    }
+                } else {
+                    blocked_prepared_context(
+                        Vec::new(),
+                        "entry",
+                        "validate_inputs",
+                        format!("missing required inputs: {}", missing.join(", ")),
+                    )
+                }
+            }
             Some(binding) => {
                 resolve_prepared_context(&request, &loaded, &binding.packages, &method, effects)
             }

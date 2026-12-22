@@ -646,7 +646,7 @@ impl Loops {
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&checking.run)?;
+            self.drive_on(&checking.run, passed)?;
             ended += chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
             judged = self.judge(&checking.run)?;
         }

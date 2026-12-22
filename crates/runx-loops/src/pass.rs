@@ -39,6 +39,9 @@ enum Waking {
 pub struct Passed {
     /// The run a wake started.
     pub woke: Option<String>,
+    /// Existing runs this pass successfully drove on, including a
+    /// second wait. Delivery to a competing driver is not progress.
+    pub advanced: Vec<String>,
     /// Each run that settled, and how.
     pub settled: Vec<(String, Ending)>,
     /// Why the loop couldn't run, when it couldn't.
@@ -1345,7 +1348,7 @@ impl Loops {
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&live.run)?;
+            self.drive_on(&live.run, passed)?;
             ran += since(began);
             judged = self.judge(&live.run)?;
         }
@@ -1521,7 +1524,7 @@ impl Loops {
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&person.run)?;
+            self.drive_on(&person.run, passed)?;
             ended += since(began);
             judged = self.judge(&person.run)?;
         }
@@ -1818,16 +1821,25 @@ impl Loops {
 
     /// An empty resume recovers a lost driver as well as a waiting run.
     /// Its recorded method, installation and authority remain the runtime's.
-    pub(crate) fn drive_on(&self, run: &str) -> Result<(), LoopError> {
+    pub(crate) fn drive_on(&self, run: &str, passed: &mut Passed) -> Result<(), LoopError> {
         let result = self.driving(|| {
             self.orchestrator
                 .resume(&self.continuation(run))
-                .map(|_| ())
+                .map(|run| run.status)
                 .map_err(|error| error.to_string())
         });
         match result {
             Err(_) if self.giving_way() => Ok(()),
-            result => result.map_err(LoopError::Runtime),
+            Err(error) => Err(LoopError::Runtime(error)),
+            Ok(status) => {
+                if !matches!(
+                    status,
+                    runx_runtime::RunStatus::Accepted | runx_runtime::RunStatus::Failed
+                ) {
+                    passed.advanced.push(run.to_owned());
+                }
+                Ok(())
+            }
         }
     }
 

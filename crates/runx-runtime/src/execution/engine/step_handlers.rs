@@ -417,7 +417,11 @@ pub(super) fn paid_method(
     step.skill().and_then(|target| {
         crate::kernel::purchase::PaidMethod::reached(
             &target.skill,
-            skill.version.as_deref(),
+            skill
+                .registry
+                .as_ref()
+                .map(|r| r.signed.version.as_str())
+                .or(skill.version.as_deref()),
             &skill.method.name,
             skill.offer.as_ref(),
         )

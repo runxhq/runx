@@ -299,20 +299,6 @@ pub(crate) fn tool_owner<'a>(
 }
 
 impl AdmittedPackages {
-    /// Check the actual root the caller selected before claiming work.
-    pub(crate) fn verify_purchase(
-        &self,
-        root: &crate::LoadedSkillPackage,
-        reference: &str,
-    ) -> Result<(), String> {
-        let Some(crate::identity::PackageIdentity::Signed(signed)) =
-            self.identity(&root.package_root)
-        else {
-            return Err("a registry purchase requires the admitted signed package".into());
-        };
-        signed.check_selector(reference)
-    }
-
     /// The synthetic purchase step calls its own verified root. Keep that
     /// edge local to its runtime so it never shadows declared dependencies
     /// while inspecting the original method or its guidance.

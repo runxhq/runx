@@ -591,8 +591,7 @@ impl BoundRun {
     /// sells and it was reached through the registry, so the kernel buys it
     /// rather than run it here (S10).
     fn purchase(&self) -> Option<&str> {
-        let reference = self.overrides.purchase.as_deref()?;
-        self.method.offer.is_some().then_some(reference)
+        self.overrides.purchase.as_deref()
     }
 
     /// The run's runtime for one pass: the skill's environment, what the run
@@ -772,11 +771,25 @@ fn run_workflow(
     place: crate::execution::workflow::RunPlace<'_>,
 ) -> Result<Workflow, RuntimeError> {
     match purchase {
-        Some(reference) => Ok(crate::execution::workflow::purchase_workflow(
-            reference,
-            &method.name,
-            inputs,
-        )),
+        Some(reference) => {
+            crate::kernel::purchase::PaidMethod::reached(
+                reference,
+                None,
+                &method.name,
+                method.offer.as_ref(),
+            )
+            .ok_or_else(|| {
+                RuntimeError::effect_state(
+                    "binding the purchase",
+                    "the purchase must reach a registry offer",
+                )
+            })?;
+            Ok(crate::execution::workflow::purchase_workflow(
+                reference,
+                &method.name,
+                inputs,
+            ))
+        }
         None => bind_run_inputs(method.workflow.clone(), inputs, act, run_id, place),
     }
 }
@@ -808,7 +821,19 @@ pub(super) fn restore_sealed_run(
         None => method.workflow.clone(),
     };
     let run = sealed_workflow_run(workflow, record, log.store())?;
-    write_workflow_receipts(request, workspace, receipts, &run, log)?;
+    // An automatic resume can race a close. It may finish a pending
+    // publication but it cannot recreate copies a person retired.
+    let automatic = request.receipt_dir.is_none()
+        && request.answers.as_ref().is_some_and(|answers| {
+            answers.by == runx_contracts::Answerers::runx()
+                && answers.document == runx_contracts::ResumeDocument::default()
+        });
+    let mode = if automatic {
+        crate::receipts::store::Mutation::Recover
+    } else {
+        crate::receipts::store::Mutation::Retrieve
+    };
+    write_workflow_receipts(request, workspace, receipts, &run, log, mode)?;
     let result = match sealed.terminal_result {
         Some(result) => result,
         None => workflow_run_result(&run)?,
@@ -929,6 +954,7 @@ impl Driven<'_> {
             &bound.receipts,
             &run,
             self.log,
+            crate::receipts::store::Mutation::CopySeal,
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_receipts", self.log.run_id());
@@ -977,6 +1003,7 @@ impl Driven<'_> {
             &bound.receipts,
             &run,
             self.log,
+            crate::receipts::store::Mutation::CopySeal,
         )?;
         let output = workflow_run_skill_output(&result, &run)?;
         Ok(sealed_output(
@@ -1580,6 +1607,7 @@ fn write_workflow_receipts(
     receipts: &ReceiptServices,
     run: &WorkflowRun,
     record: &RunLog,
+    mode: crate::receipts::store::Mutation,
 ) -> Result<(), SkillRunError> {
     super::write_recorded_receipts(
         receipts,
@@ -1589,7 +1617,7 @@ fn write_workflow_receipts(
         &run.steps,
         &run.receipt,
         record,
-        crate::receipts::store::Mutation::CopySeal,
+        mode,
     )
 }
 
@@ -1880,7 +1908,14 @@ methods:
             };
             let workspace = WorkspaceEnv::new(Default::default(), temp.path().to_path_buf())?;
             let receipts = ReceiptServices::from_signature_config(signature.clone());
-            write_workflow_receipts(&request, &workspace, &receipts, &run, &log)?;
+            write_workflow_receipts(
+                &request,
+                &workspace,
+                &receipts,
+                &run,
+                &log,
+                crate::receipts::store::Mutation::Repair,
+            )?;
             let store = LocalReceiptStore::new(&receipt_dir);
             let listing = list_receipts(
                 &store,

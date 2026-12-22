@@ -372,7 +372,11 @@ The last argument of `launch_setup` is now
 `(activating, entry.signed.as_ref())`. Pass the same selection to setup and
 execution. A purchase runs the payment step on the buyer's side. Seller
 model and tool configuration belongs to the offered method. A local
-author running the method still needs that configuration.
+author running the method still needs that configuration. This applies to
+nested calls as well. Signed references with and without a version identify
+the same offer when the version matches. The provider receives the admitted
+version. Recovery of a payment already in flight preserves its original
+request.
 
 Control clients use `resolve_project_submission` before
 `setup_declared_inputs` to check the original input contract and apply
@@ -492,6 +496,10 @@ were approved for the recovery and retry repair.
   Use the loop view for retry timing. A single `LoopState.retry_through`
   cannot represent concurrent failures and has been removed. Count both
   `live` and `parked` when enumerating outstanding work.
+- `Passed.advanced` lists runs that this pass successfully continued, even
+  if they reached another wait. An accepted delivery to a competing driver
+  leaves the earlier diagnostic in place. A successful drive resolves only
+  the diagnostic it observed before starting.
 - Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
   `ask_changes_on` after setup. The route carries both loop lifetimes.
   Hosts constructing `HostEvents` must set `valid_before` to the exclusive
@@ -508,7 +516,9 @@ in the same transaction. It clears that entry after verifying the copies.
 The host checks for pending exports on startup and on each recovery pass.
 A repair uses the normal queue and yields its slot if the store is busy.
 Under the receipt lock it checks whether publication is still outstanding.
-A queued attempt cannot bring back expired copies. Recovery never reruns
+Delayed writers and automatic resumes cannot bring back expired copies.
+An explicit retrieval may restore them. Implicit proof reads give way to
+a concurrent writer immediately, even across a batch. Recovery never reruns
 a step or answers a request.
 
 Keep the same workspace, project and receipt directory registration across

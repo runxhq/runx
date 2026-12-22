@@ -335,6 +335,24 @@ impl<'a> ExpansionState<'a> {
         let raw = JsonValue::Object(input.method.raw.clone());
         self.add_bytes(serialized_bytes(&raw)?)?;
         let workflow = &input.method.workflow;
+        if let Some(reference) = input.package.reference.as_deref()
+            && crate::kernel::purchase::PaidMethod::reached(
+                reference,
+                None,
+                &input.method.name,
+                input.method.offer.as_ref(),
+            )
+            .is_some()
+        {
+            return Ok(SkillOperatorContextNode {
+                node_path: input.node_path.clone(),
+                package: input.package.clone(),
+                skill_markdown,
+                method: method_context(&input.method, input.requested_method.as_deref(), raw),
+                steps: Vec::new(),
+                tools: Vec::new(),
+            });
+        }
         let tool_names = referenced_tools(workflow);
         let tools = self.load_tools(&input.skill_dir, &tool_names, &input.env)?;
         let steps = self.expand_workflow_steps(

@@ -824,6 +824,35 @@ methods:
         (false, selected.signed.as_ref()),
     )?;
     assert!(!buying.needs_model && buying.requirements.is_empty());
+    // A buyer never needs a model to run the seller's agent.
+    let buyer = cwd.join("buyer");
+    std::fs::create_dir_all(&buyer)?;
+    std::fs::write(
+        buyer.join("SKILL.md"),
+        "---\nname: buyer\ndescription: Buy an echo.\n---\n# Buyer\n",
+    )?;
+    std::fs::write(
+        buyer.join("run.yaml"),
+        "minimum_runx: 0.12.0
+methods:
+  buy:
+    steps:
+      - id: buy
+        skill: registry:acme/echo@0.1.0#run
+        outputs:
+          result: {type: object}
+",
+    )?;
+    let nested = crate::launch_setup(
+        &buyer,
+        "buy",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (false, None),
+    )?;
+    assert!(!nested.needs_model && nested.requirements.is_empty());
     let id = "run_registry_resume";
     let request = super::SkillRunRequest {
         current_context: Vec::new(),
@@ -853,6 +882,20 @@ methods:
             None,
         )
     };
+    for spelling in ["acme/echo", "registry:acme/echo", "acme/echo@0.1.0"] {
+        let direct = super::bind_skill_run(
+            &request,
+            &super::SkillRunOverrides {
+                method: Some("run".into()),
+                purchase: Some(spelling.into()),
+                ..Default::default()
+            },
+            &crate::RuntimeEffectRegistry::default(),
+            None,
+            None,
+        )?;
+        assert_eq!(direct.overrides.purchase.as_deref(), Some(reference));
+    }
     // A change between selection and admission, including just the signature, fails.
     sign(
         &path,
@@ -899,21 +942,45 @@ methods:
         assert_eq!(selection.resolved.signed, selected.signed);
         assert!(selection.recorded.is_some());
     }
+    let selected_again = resolve("acme/echo", None)?;
+    let mut prepared = crate::execution::orchestrator::LocalOrchestrator::default()
+        .prepare_submission(
+            request.clone(),
+            Some("run"),
+            Default::default(),
+            &selected_again,
+        )?;
+    assert!(prepared.is_ready() && prepared.report().chain.is_none());
+    prepared.bind_context()?;
+    prepared.verify_artifacts()?;
     assert!(resolve(reference, Some("different")).is_err());
     assert!(resolve("registry:acme/echo@0.2.0", None).is_err());
     assert!(resolve("registry:acme/other", None).is_err());
     assert!(bind(Some("registry:acme/other@0.1.0")).is_err());
+    for spelling in ["acme/echo", "registry:acme/echo", "acme/echo@0.1.0"] {
+        assert_eq!(
+            bind(Some(spelling))?.overrides.purchase.as_deref(),
+            Some(reference)
+        );
+    }
     let retry = bind(None)?;
     assert_eq!(retry.overrides.purchase.as_deref(), Some(reference));
-    let root = retry.packages.get(&retry.skill_dir)?;
     let unversioned = "registry:acme/echo";
-    retry.packages.verify_purchase(&root, unversioned)?;
-    assert!(
-        retry
-            .packages
-            .verify_purchase(&root, "registry:acme/echo@0.2.0")
-            .is_err()
-    );
+    let direct = |reference: &str| {
+        super::purchase_route(
+            &super::SkillRunOverrides {
+                purchase: Some(reference.into()),
+                ..Default::default()
+            },
+            None,
+            selected.signed.as_ref(),
+            true,
+        )
+    };
+    for spelling in [unversioned, "acme/echo", "acme/echo@0.1.0"] {
+        assert_eq!(direct(spelling)?.as_deref(), Some(reference));
+    }
+    assert!(direct("registry:acme/echo@0.2.0").is_err());
     let scope = retry.packages.purchase_scope(&retry.skill_dir, unversioned);
     assert!(
         retry

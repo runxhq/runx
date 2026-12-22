@@ -391,7 +391,7 @@ pub(crate) fn execute_bound_skill_run_with_overrides(
         let (Some(started), true) = log.start_and_seal()? else {
             return Err(invalid("missing recorded seal"));
         };
-        check_purchase(overrides, &started)?;
+        let mut selected = overrides.clone();
         let submitted = recorded_submission(
             request,
             overrides.method.as_deref(),
@@ -399,11 +399,12 @@ pub(crate) fn execute_bound_skill_run_with_overrides(
             &started,
             &log,
             true,
-            &mut overrides.registry.clone(),
+            &mut selected.registry,
         )?;
         if let Some(result) = replay_seal(
             &log,
             &submitted,
+            Some(&selected),
             overrides.method.as_deref(),
             expected_package_digest,
             expected_closure_digest,
@@ -1399,6 +1400,7 @@ pub(crate) fn resume_run(
         return replay_seal(
             &log,
             &request,
+            None,
             Some(&started.method),
             continuation.package_digest,
             continuation.closure_digest,
@@ -1492,6 +1494,7 @@ fn check_pins(
 pub(crate) fn replay_seal(
     log: &crate::execution::run_record::RunLog,
     request: &SkillRunRequest,
+    submission: Option<&SkillRunOverrides>,
     method: Option<&str>,
     package_digest: Option<&str>,
     closure_digest: Option<&str>,
@@ -1528,6 +1531,22 @@ pub(crate) fn replay_seal(
         .manifest()
         .ok_or_else(|| invalid("missing recorded method declaration"))?;
     let method = selected_method(manifest, method.or(Some(&started.method)))?;
+    // Resume reads the original seal. An explicit submission, including a
+    // prepared one, must also agree on local execution versus a purchase.
+    if let Some(selection) = submission
+        && (started.purchase.is_some()
+            || selection.purchase.is_some()
+            || (method.offer.is_some() && selection.registry.is_some()))
+    {
+        let signed =
+            crate::identity::signed_skill(&loaded, &request.env, paths).map_err(invalid)?;
+        purchase_route(
+            selection,
+            Some(started),
+            signed.as_ref(),
+            method.offer.is_some(),
+        )?;
+    }
     let mut original = request.clone();
     restore_inputs(&mut original, record.inputs.clone(), method)?;
     check_requested_authority(request, started)?;
@@ -1558,14 +1577,42 @@ pub(crate) fn execute_prepared_skill_run_with_resolved(
     bind_resolved(resolved, true)?.execute()
 }
 
-fn check_purchase(
+/// Verify both spellings against the same admitted identity. The provider
+/// sees that exact version even when the original selector omitted it.
+/// An in-flight attempt still uses the request stored by the ledger.
+fn purchase_route(
     overrides: &SkillRunOverrides,
-    started: &crate::execution::run_record::Started,
-) -> Result<(), SkillRunError> {
-    if overrides.purchase.is_some() && overrides.purchase != started.purchase {
+    started: Option<&crate::execution::run_record::Started>,
+    signed: Option<&crate::registry::SignedPackage>,
+    offered: bool,
+) -> Result<Option<String>, SkillRunError> {
+    let requested = overrides.purchase.is_some() || (offered && overrides.registry.is_some());
+    if started.is_some_and(|run| run.purchase.is_some() != requested) {
         return Err(invalid("a repeated submission cannot change its purchase"));
     }
-    Ok(())
+    if !requested {
+        return Ok(None);
+    }
+    let signed = signed
+        .filter(|_| offered)
+        .ok_or_else(|| invalid("a purchase requires an admitted signed offer"))?;
+    if let Some(expected) = &overrides.registry
+        && signed != expected
+    {
+        return Err(invalid(
+            "a purchase requires the verified registry selection",
+        ));
+    }
+    for reference in [
+        overrides.purchase.as_deref(),
+        started.and_then(|run| run.purchase.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        signed.check_selector(reference).map_err(invalid)?;
+    }
+    Ok(Some(signed.purchase_reference()))
 }
 
 fn bind_resolved(
@@ -1612,15 +1659,11 @@ fn bind_resolved(
     // Resume supplies its log and keeps the recorded authority. Explicit
     // executions, including prepared ones, must supply matching terms.
     let mut admitted = overrides.clone();
-    if method.offer.is_some()
-        && let Some(signed) = &overrides.registry
-    {
-        let reference = format!("registry:{}@{}", signed.name, signed.version);
-        if let Some(asked) = &overrides.purchase {
-            signed.check_selector(asked).map_err(invalid)?;
-        }
-        admitted.purchase = Some(reference);
-    }
+    let signed = match packages.identity(&loaded.package_root) {
+        Some(crate::identity::PackageIdentity::Signed(signed)) => Some(signed),
+        _ => None,
+    };
+    admitted.purchase = purchase_route(overrides, None, signed, method.offer.is_some())?;
     let existing = run_log
         .as_ref()
         .map(|log| {
@@ -1629,8 +1672,8 @@ fn bind_resolved(
                     return Err(invalid("a child run continues only through its parent"));
                 };
                 let sealed = record.sealed.is_some();
-                check_purchase(&admitted, started)?;
-                admitted.purchase.clone_from(&started.purchase);
+                admitted.purchase =
+                    purchase_route(overrides, Some(started), signed, method.offer.is_some())?;
                 if trusted_prepared || overrides.run_log.is_none() {
                     check_requested_authority(submitted, started)?;
                     let installation = continuation_directory(
@@ -1658,13 +1701,6 @@ fn bind_resolved(
         .transpose()?;
     let sealed = existing == Some(true);
     request.run_id = Some(run_id);
-    if method.offer.is_some()
-        && let Some(reference) = &admitted.purchase
-    {
-        packages
-            .verify_purchase(loaded, reference)
-            .map_err(invalid)?;
-    }
     let buying = method.offer.is_some() && admitted.purchase.is_some();
     let can_need_setup = !buying && packages.may_need_launch_setup;
     let prior_setup = if can_need_setup && let Some(log) = &run_log {

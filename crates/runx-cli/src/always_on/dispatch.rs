@@ -96,6 +96,21 @@ pub(super) fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Ke
 }
 
 fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
+    // The same run may be resumed by the loop or by answer dispatch.
+    // Capture the precise diagnostic before either can advance it.
+    let observed = bell
+        .0
+        .lock()
+        .ok()
+        .map(|state| {
+            state
+                .troubles
+                .values()
+                .filter(|issue| &issue.location == location)
+                .filter_map(|issue| Some((issue.run.clone()?, issue.clone())))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
@@ -115,6 +130,15 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
     match passed {
         Ok(passed) => {
             troubled(bell, location, Some(name), None, None);
+            for run in &passed.advanced {
+                if let Some(issue) = observed.get(run) {
+                    super::troubles::resolved_run(
+                        bell,
+                        &(location.clone(), run.clone()),
+                        Some(issue),
+                    );
+                }
+            }
             if let Some(run) = &passed.woke {
                 log(&format!("{name} woke: {run}"));
             }
@@ -258,11 +282,8 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
                     }
                 })
         });
-        // A drive runx's giving way stopped is where it was, in its record,
-        // for the runx that comes next.
-        if giving_way.load(Ordering::Acquire) && driven.is_ok() {
-            return;
-        }
+        // A completed drive remains evidence during handover. Contention
+        // and a wake handed to another driver do not resolve a failure.
         match driven {
             Err(why) => run_troubled(
                 &slot.bell,
@@ -329,7 +350,14 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
         {
             Ok(false)
         }
-        result => result.map(|_| true).map_err(|error| error.to_string()),
+        result => result
+            .map(|run| {
+                !matches!(
+                    run.status,
+                    runx_runtime::RunStatus::Accepted | runx_runtime::RunStatus::Failed
+                )
+            })
+            .map_err(|error| error.to_string()),
     }
 }
 

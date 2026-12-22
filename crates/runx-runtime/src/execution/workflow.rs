@@ -878,6 +878,7 @@ fn registry_provenance(
         Some(crate::identity::PackageIdentity::Signed(signed)) => signed.clone(),
         _ => crate::identity::registry_copy_identity(&reference, package, options.env)?,
     };
+    signed.check_selector(&reference)?;
     Ok(LoadedStepSkillRegistryProvenance {
         reference,
         signed,

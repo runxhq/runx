@@ -346,7 +346,24 @@ fn a_blocked_receipt_copy_does_not_repeat_or_prevent_settlement() -> TestResult 
         std::fs::remove_file(path)?;
     }
     assert!(recover_receipt_export(&workspace, &run)?);
+    let mut replay = runx_runtime::orchestrator::ResumeRequest {
+        run_id: run.clone(),
+        answers: runx_runtime::orchestrator::Answers {
+            document: Default::default(),
+            by: runx_contracts::Answerers::runx(),
+        },
+        receipt_dir: None,
+        env: env(root),
+        cwd: root.to_path_buf(),
+        drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    };
+    orchestrator()?.resume(&replay)?;
     assert!(files.iter().all(|p| !p.exists()));
+    replay.answers.by.person = Some(kam());
+    orchestrator()?.resume(&replay)?;
+    assert!(files.iter().all(|p| p.is_file()));
     let again = loops.pass(&name, start + Duration::seconds(1))?;
     assert!(again.settled.is_empty() && again.woke.is_none());
     assert_eq!(loops.state_now(&name)?.position, 1);
@@ -1500,7 +1517,8 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         "a loop's own run is its pass's to drive"
     );
     assert!(unreadable.is_empty(), "{unreadable:?}");
-    loops.pass(&asking, start + Duration::seconds(20))?;
+    let passed = loops.pass(&asking, start + Duration::seconds(20))?;
+    assert_eq!(passed.advanced, std::slice::from_ref(&run));
     let answered = lane(&loops)?;
     let wake = &answered.wakes[0];
     assert!(wake.ended.is_some() && wake.open.is_none(), "{wake:?}");
