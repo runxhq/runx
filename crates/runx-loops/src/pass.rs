@@ -1819,7 +1819,13 @@ impl Loops {
     /// An empty resume recovers a lost driver as well as a waiting run.
     /// Its recorded method, installation and authority remain the runtime's.
     pub(crate) fn drive_on(&self, run: &str) -> Result<(), LoopError> {
-        let report = self.observe_drive.as_ref().map(|observe| observe(run));
+        let report = match &self.observe_drive {
+            Some(observe) => match observe(run) {
+                Some(report) => Some(report),
+                None => return Ok(()),
+            },
+            None => None,
+        };
         let result = self.driving(|| {
             self.orchestrator
                 .resume(&self.continuation(run))

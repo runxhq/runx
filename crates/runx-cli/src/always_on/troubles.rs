@@ -58,6 +58,7 @@ pub(super) fn troubled(
             loop_name: name.map(ToString::to_string),
             feed: feed.map(|(feed, _)| feed.to_string()),
             feed_activation: feed.map(|(feed, _)| feed.activation.clone()),
+            run_progress: None,
             run: None,
             unheard: None,
             why: String::new(),
@@ -84,6 +85,10 @@ pub(super) fn run_troubled(
             feed: None,
             feed_activation: None,
             run: Some(run.to_owned()),
+            run_progress: why.as_ref().and_then(|_| {
+                let workspace = WorkspaceEnv::load_located(location).ok()?;
+                progress(&workspace, run).map(|(version, _)| version)
+            }),
             unheard: None,
             why: String::new(),
             since: String::new(),
@@ -91,6 +96,23 @@ pub(super) fn run_troubled(
         why,
         None,
     );
+}
+
+fn progress(workspace: &WorkspaceEnv, run: &str) -> Option<(u64, bool)> {
+    crate::workspace::read_now(workspace, |read| {
+        runx_runtime::run_record::run_progress(read, run)
+    })
+    .ok()
+}
+
+/// An offline resume may have reached a different wait. A queued answer
+/// does not count, and a sealed run still needs its receipt check.
+pub(super) fn reached_wait(workspace: &WorkspaceEnv, issue: &Trouble) -> bool {
+    let (Some(at), Some(run)) = (issue.run_progress, issue.run.as_deref()) else {
+        return false;
+    };
+    workspace.location() == issue.location
+        && progress(workspace, run).is_some_and(|(now, waiting)| waiting && now > at)
 }
 
 fn run_key(key: &super::RunKey) -> TroubleKey {
@@ -163,6 +185,7 @@ pub(super) fn unheard(bell: &Ringer, workspace: &Path, path: &Path, why: Option<
             loop_name: None,
             feed: None,
             feed_activation: None,
+            run_progress: None,
             run: None,
             unheard: Some(path.to_path_buf()),
             why: String::new(),
@@ -265,6 +288,11 @@ pub(super) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
 pub(super) fn restore(state: &mut Bell) {
     for issue in read_listed(&state.home) {
         if let Some(run) = &issue.run {
+            if WorkspaceEnv::load_located(&issue.location)
+                .is_ok_and(|workspace| reached_wait(&workspace, &issue))
+            {
+                continue;
+            }
             state.troubles.insert(
                 (issue.location.clone(), None, None, Some(run.clone()), None),
                 Arc::new(issue),

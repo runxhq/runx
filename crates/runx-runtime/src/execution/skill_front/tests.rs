@@ -786,6 +786,12 @@ fn a_retry_keeps_the_admitted_registry_purchase_after_removal()
 methods:
   run:
     launches: [run, loop, loop_action]
+    inputs:
+      seller_file: {type: string, default: seller.txt}
+    prerequisites:
+      - kind: workspace_file
+        input: seller_file
+        guidance: Supply seller data.
     offer:
       price: {basis: fixed, amount_minor: 125}
       currency: USD
@@ -795,8 +801,38 @@ methods:
         agent: echo
         outputs:
           result: {type: object}
+  buy-loop:
+    launches: [loop]
+    inputs:
+      buyer_file: {type: string, default: buyer.txt}
+    prerequisites:
+      - kind: loop_action
+        method: local
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance, x402]
+    steps:
+      - id: value
+        agent: echo
+        outputs:
+          result: {type: object}
+  local:
+    launches: [loop_action]
+    inputs:
+      buyer_file: {type: string, default: buyer.txt}
+    prerequisites:
+      - kind: workspace_file
+        input: buyer_file
+        guidance: Supply buyer data.
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
   preview:
     launches: [run, loop]
+    inputs:
+      seller_file: {type: string, default: seller.txt}
     prerequisites:
       - kind: loop_action
         method: run
@@ -875,6 +911,43 @@ methods:
     assert!(
         !preview.needs_model && preview.requirements.is_empty() && preview.connections.is_empty()
     );
+    let activation = |method: &str, input: &str, signed: bool| {
+        crate::launch_setup(
+            &path,
+            method,
+            &JsonObject::from([(
+                input.to_owned(),
+                runx_contracts::JsonValue::String("absent.txt".into()),
+            )]),
+            None,
+            &env,
+            cwd,
+            (
+                true,
+                if signed {
+                    selected.signed.as_ref()
+                } else {
+                    None
+                },
+            ),
+        )
+    };
+    assert!(
+        activation("preview", "seller_file", true)?
+            .requirements
+            .is_empty()
+    );
+    for (method, input, signed, action) in [
+        ("preview", "seller_file", false, "run"),
+        ("buy-loop", "buyer_file", true, "local"),
+    ] {
+        let setup = activation(method, input, signed)?;
+        assert!(
+            matches!(setup.requirements.as_slice(), [runx_contracts::SetupRequirement::WorkspaceFile{method,..}] if method.as_str()==action),
+            "{:?}",
+            setup.requirements
+        );
+    }
     let id = "run_registry_resume";
     let request = super::SkillRunRequest {
         current_context: Vec::new(),
@@ -1085,6 +1158,26 @@ methods:
         "0.1.0"
     );
     assert!(load("registry:acme/echo@0.2.0").is_err());
+    let bought = super::SkillRunRequest {
+        skill_path: buyer.clone(),
+        run_id: Some("run_workspace_purchase".to_owned()),
+        ..request.clone()
+    };
+    let bound = super::bind_skill_run(
+        &bought,
+        &Default::default(),
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )?;
+    assert_eq!(
+        bound
+            .packages
+            .child(&bound.skill_dir, reference, false)
+            .ok_or("missing child")?
+            .kind,
+        crate::skill_package::ChildKind::Local
+    );
     Ok(())
 }
 

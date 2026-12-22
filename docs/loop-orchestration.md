@@ -500,7 +500,16 @@ were approved for the recovery and retry repair.
   immediately before the attempt and record its outcome independently.
   A successful drive resolves only the diagnostic it observed before
   starting, even when it reaches another wait or a sibling later fails.
+  A host reserves the workspace and run until it reports the outcome.
+  Return `None` from the observer when another worker has that reservation.
   Delivery to a competing driver leaves the earlier diagnostic in place.
+- Set `Trouble.run_progress` to `None` for a feed or loop-wide error.
+  The host uses `runx_runtime::run_record::run_progress` for run errors.
+  Its pair gives the version of the last event that moved the run and
+  whether that event reached a wait. A later wait can resolve an old
+  diagnostic even when the host was offline. Accepting an answer alone
+  leaves the version unchanged. Older cache entries without a version
+  need a confirmed drive or receipt recovery to clear them.
 - Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
   `ask_changes_on` after setup. The route carries both loop lifetimes.
   Hosts constructing `HostEvents` must set `valid_before` to the exclusive

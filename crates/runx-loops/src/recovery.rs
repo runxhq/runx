@@ -46,15 +46,7 @@ pub fn ready_standalone_runs(
             let mut owned = BTreeSet::new();
             for name in loops.recorded_names(read)? {
                 let state = loops.state(read, &name)?;
-                owned.extend(state.open_wakes().map(|live| live.run.clone()));
-                owned.extend(state.people.values().map(|person| person.run.clone()));
-                owned.extend(
-                    state
-                        .goal
-                        .checking
-                        .as_ref()
-                        .map(|checking| checking.run.clone()),
-                );
+                owned.extend(state.open_runs().map(str::to_owned));
             }
             Ok(owned)
         };

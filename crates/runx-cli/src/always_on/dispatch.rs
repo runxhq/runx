@@ -96,24 +96,40 @@ pub(super) fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Ke
 }
 
 fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
+    let reported = Arc::new(AtomicBool::new(false));
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
         .map(|loops| {
             let host = Arc::clone(bell);
             let selected = location.clone();
+            let failed = Arc::clone(&reported);
             let loops = loops.served(giving_way(bell)).observing_drives(move |run| {
-                let key = (selected.clone(), run.to_owned());
-                let bell = Arc::clone(&host);
-                let observed = bell
+                let key = Arc::new((selected.clone(), run.to_owned()));
+                let slot = ActiveRun::in_pass(&host, Arc::clone(&key))?;
+                let observed = host
                     .0
                     .lock()
                     .ok()
                     .and_then(|state| super::troubles::observed_run(&state, &key));
-                Box::new(move |result| match result {
-                    Ok(()) => super::troubles::resolved_run(&bell, &key, observed.as_ref()),
-                    Err(why) => run_troubled(&bell, &key.0, &key.1, Some(why)),
-                })
+                let failed = Arc::clone(&failed);
+                Some(Box::new(move |result| {
+                    match result {
+                        Ok(()) => {
+                            super::troubles::resolved_run(&slot.bell, &key, observed.as_ref())
+                        }
+                        Err(why) => {
+                            run_troubled(
+                                &slot.bell,
+                                &key.0,
+                                &key.1,
+                                Some(format!("run {} can't go on: {why}", key.1)),
+                            );
+                            failed.store(true, Ordering::Release);
+                        }
+                    }
+                    drop(slot);
+                }))
             });
             match bell.0.lock().ok().and_then(|state| state.away) {
                 Some((from, until)) => loops.away(from, until),
@@ -142,7 +158,10 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
         }
         Err(error) => {
             log(&format!("{name}: {error}"));
-            troubled(bell, location, Some(name), None, Some(error));
+            // A continuation reports against its own run. Keep the
+            // failed-pass retry without a duplicate loop-wide issue.
+            let issue = (!reported.load(Ordering::Acquire)).then_some(error);
+            troubled(bell, location, Some(name), None, issue);
             PassEnd::Failed
         }
     }
@@ -152,9 +171,24 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
 pub(super) struct ActiveRun {
     bell: Ringer,
     run: Option<Arc<RunKey>>,
+    counted: bool,
 }
 
 impl ActiveRun {
+    /// The pass already holds a worker slot. Reserve only the run key
+    /// until its observation, attempt and report are complete.
+    fn in_pass(bell: &Ringer, key: Arc<RunKey>) -> Option<Self> {
+        let mut state = bell.0.lock().ok()?;
+        if state.draining || state.off || !state.active_runs.insert(Arc::clone(&key)) {
+            return None;
+        }
+        Some(Self {
+            bell: Arc::clone(bell),
+            run: Some(key),
+            counted: false,
+        })
+    }
+
     pub(super) fn start_pass(bell: &Ringer) -> Option<Self> {
         let mut state = bell.0.lock().ok()?;
         if !state.can_start() {
@@ -164,6 +198,7 @@ impl ActiveRun {
         Some(Self {
             bell: Arc::clone(bell),
             run: None,
+            counted: true,
         })
     }
 }
@@ -188,7 +223,9 @@ fn giving_way(bell: &Ringer) -> Arc<AtomicBool> {
 impl Drop for ActiveRun {
     fn drop(&mut self) {
         if let Ok(mut state) = self.bell.0.lock() {
-            state.active -= 1;
+            if self.counted {
+                state.active -= 1;
+            }
             if let Some(run) = &self.run {
                 state.active_runs.remove(run);
             }
@@ -243,6 +280,7 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
         let slot = ActiveRun {
             bell: Arc::clone(bell),
             run: Some(Arc::clone(&run)),
+            counted: true,
         };
         let observed = super::troubles::observed_run(&state, &run);
         (run, work, slot, observed)
@@ -268,6 +306,12 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
                     Work::Drive => drive_run(&workspace, run),
                     Work::Receipts => {
                         runx_runtime::skill_front::recover_receipt_export(&workspace, run)
+                            .map(|sealed| {
+                                sealed
+                                    || observed.as_deref().is_some_and(|issue| {
+                                        super::troubles::reached_wait(&workspace, issue)
+                                    })
+                            })
                             .map_err(|error| error.to_string())
                     }
                 })
@@ -355,6 +399,48 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
 mod tests {
     use super::Work;
     use std::sync::Arc;
+
+    #[test]
+    fn a_loop_reserves_only_its_own_run_until_it_reports() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::sync::{Condvar, Mutex};
+        let bell = Arc::new((
+            Mutex::new(super::Bell {
+                max_active: 2,
+                ..Default::default()
+            }),
+            Condvar::new(),
+        ));
+        let location = super::WorkspaceLocation {
+            workspace: "/example".into(),
+            project: None,
+            receipts: None,
+        };
+        let a = Arc::new((location.clone(), "a".to_owned()));
+        let b = Arc::new((location, "b".to_owned()));
+        let pass = super::ActiveRun::start_pass(&bell).ok_or("no pass slot")?;
+        let held = super::ActiveRun::in_pass(&bell, Arc::clone(&a)).ok_or("no reservation")?;
+        assert!(super::ActiveRun::in_pass(&bell, Arc::clone(&a)).is_none());
+        let take = || -> Result<_, Box<dyn std::error::Error>> {
+            let mut state = bell.0.lock().map_err(|_| "broken bell")?;
+            let super::Bell {
+                queued,
+                active_runs,
+                ..
+            } = &mut *state;
+            Ok(queued.take(active_runs))
+        };
+        super::enqueue_key(&bell, (*a).clone());
+        super::enqueue_key(&bell, (*b).clone());
+        assert_eq!(take()?, Some((b, Work::Drive)));
+        assert!(take()?.is_none());
+        drop(held);
+        assert_eq!(take()?, Some((a, Work::Drive)));
+        assert!(super::active(&bell));
+        drop(pass);
+        assert!(!super::active(&bell));
+        Ok(())
+    }
 
     #[test]
     fn a_workspace_does_not_wait_behind_another_workspaces_backlog() {

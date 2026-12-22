@@ -72,7 +72,9 @@ pub use read::{
     RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_summary,
     run_has_inputs, setup_choices, stopped,
 };
-pub use standing::{RunJudged, RunStanding, RunWaits, persons, run_judged, run_standing};
+pub use standing::{
+    RunJudged, RunStanding, RunWaits, persons, run_judged, run_progress, run_standing,
+};
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
 /// record and drive ownership before resuming a candidate.

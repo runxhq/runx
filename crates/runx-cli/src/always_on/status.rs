@@ -165,6 +165,7 @@ fn local_feeds(workspace: &WorkspaceEnv, issues: &mut Vec<Trouble>) -> Result<()
                 feed_activation: None,
                 loop_name: Some(name.to_string()),
                 feed: Some(feed),
+                run_progress: None,
                 run: None,
                 unheard: None,
                 why: failure.why,

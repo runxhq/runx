@@ -1461,6 +1461,12 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         root,
     ))?
     .read(|read| runx_runtime::run_record::read_run(read, &env(root), root, &run, None))?;
+    let position = || {
+        runx_runtime::KernelStore::for_project(&runx_runtime::RunxPaths::resolve(&env(root), root))?
+            .read(|read| runx_runtime::run_record::run_progress(read, &run))
+    };
+    let before = position()?;
+    assert!(before.1);
     let asked = &read.waiting[0];
     let approval = runx_contracts::BoundApproval {
         request_digest: asked.request_digest.clone(),
@@ -1517,16 +1523,53 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         "a loop's own run is its pass's to drive"
     );
     assert!(unreadable.is_empty(), "{unreadable:?}");
+    // An inbox delivery and a pass which could not reserve the run
+    // do not resolve the warning or move its progress version.
+    assert_eq!(position()?, before);
+    let host = Host {
+        troubles: vec![Trouble {
+            location: runx_runtime::WorkspaceLocation::served(&env(root), root)?,
+            loop_name: None,
+            feed: None,
+            feed_activation: None,
+            run: Some(run.clone()),
+            run_progress: Some(before.0),
+            unheard: None,
+            why: "earlier drive failed".to_owned(),
+            since: start.to_rfc3339(),
+        }],
+        ..off()
+    };
+    let loops = loops.observing_drives(|_| None);
+    loops.pass(&asking, start + Duration::seconds(19))?;
+    assert_eq!(position()?, before);
+    let held = loop_view(
+        &loops,
+        "work",
+        &asking,
+        &host,
+        start + Duration::seconds(19),
+    )?;
+    assert_eq!(
+        held.summary
+            .failing
+            .iter()
+            .filter(|failure| failure.why == "earlier drive failed")
+            .count(),
+        1
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     let loops = loops.observing_drives(move |id| {
         let id = id.to_owned();
         let tx = tx.clone();
-        Box::new(move |result| {
+        Some(Box::new(move |result| {
             let _ = tx.send((id, result));
-        })
+        }))
     });
     loops.pass(&asking, start + Duration::seconds(20))?;
     assert_eq!(rx.try_recv()?, (run.clone(), Ok(())));
+    assert!(position()?.0 > before.0);
+    assert!(!position()?.1);
     let answered = lane(&loops)?;
     let wake = &answered.wakes[0];
     assert!(wake.ended.is_some() && wake.open.is_none(), "{wake:?}");
@@ -2483,6 +2526,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 feed_activation: Some(feeds[0].activation.clone()),
                 loop_name: Some("acme".to_owned()),
                 feed: Some("example/mail/inbox".to_owned()),
+                run_progress: None,
                 run: None,
                 unheard: None,
                 why: "the same feed".to_owned(),
@@ -2497,6 +2541,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 feed_activation: None,
                 loop_name: Some("acme".to_owned()),
                 feed: None,
+                run_progress: None,
                 run: None,
                 unheard: None,
                 why: "its host is gone".to_owned(),

@@ -356,6 +356,70 @@ mod tests {
             max_active: 1,
             ..Default::default()
         };
+        if !online {
+            let agent = root.join("skills/agent-wait");
+            fs::create_dir_all(&agent)?;
+            fs::write(
+                agent.join("SKILL.md"),
+                "---\nname: agent-wait\ndescription: Wait.\n---\n# Wait\n\n## Agent task: wait\n\nProvide a result.\n",
+            )?;
+            fs::write(
+                agent.join("run.yaml"),
+                "minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n      - id: wait\n        agent: wait\n        outputs:\n          result: {type: object}\n",
+            )?;
+            let run = "run_recovered_offline";
+            let package = runx_runtime::load_validated_skill_package(&agent)?;
+            let orchestrator = crate::runtime::local_orchestrator(workspace.env())?;
+            orchestrator.submit_skill(
+                &runx_runtime::SkillRunRequest {
+                    run_id: Some(run.into()),
+                    skill_path: agent,
+                    env: workspace.env().clone(),
+                    cwd: root.clone(),
+                    inputs: Default::default(),
+                    answers: None,
+                    receipt_dir: None,
+                    current_context: Vec::new(),
+                    historical_context: Vec::new(),
+                    run_authority: None,
+                    act: None,
+                    drive: Default::default(),
+                },
+                "run",
+                &package.package.package_digest,
+                None,
+            )?;
+            let past: Ringer = Arc::new((Mutex::new(state()), Condvar::new()));
+            troubles::run_troubled(
+                &past,
+                &workspace.location(),
+                run,
+                Some("cannot resume".into()),
+            );
+            drop(past);
+            let mut before = state();
+            troubles::restore(&mut before);
+            let earlier = before.troubles.values().next().ok_or("lost warning")?;
+            assert!(earlier.run_progress.is_some());
+            assert!(!troubles::reached_wait(&workspace, earlier));
+            orchestrator.resume(&runx_runtime::ResumeRequest {
+                run_id: run.into(),
+                answers: runx_runtime::Answers {
+                    document: Default::default(),
+                    by: runx_contracts::Answerers::runx(),
+                },
+                receipt_dir: None,
+                env: workspace.env().clone(),
+                cwd: root.clone(),
+                drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
+                package_digest: None,
+                closure_digest: None,
+            })?;
+            assert!(troubles::reached_wait(&workspace, earlier));
+            let mut restored = state();
+            troubles::restore(&mut restored);
+            assert!(restored.troubles.is_empty());
+        }
         let bell: Ringer = Arc::new((Mutex::new(state()), Condvar::new()));
         if online {
             let address = port(&bell, &home)?;

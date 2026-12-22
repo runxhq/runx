@@ -43,6 +43,8 @@ pub(crate) struct LoadedStepSkill {
 /// and the digests of the files it signs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoadedStepSkillRegistryProvenance {
+    /// Installation is independent of the signature used for payment.
+    pub(crate) installed: bool,
     pub(crate) reference: String,
     pub(crate) signed: crate::registry::SignedPackage,
     /// The manual's digest.
@@ -855,6 +857,7 @@ pub(crate) fn load_step_skill_package(
     };
     // A buyer can resolve a registry call to a workspace copy. The
     // signed release still authorizes the purchase, wherever it lives.
+    let installed = resolved.registry_ref.is_some();
     let mut registry_ref = resolved.registry_ref;
     if registry_ref.is_none()
         && let Some(target) = step.skill()
@@ -868,7 +871,7 @@ pub(crate) fn load_step_skill_package(
     }
     let registry = match registry_ref {
         Some(reference) => Some(
-            registry_provenance(reference, &package, options)
+            registry_provenance(reference, &package, options, installed)
                 .map_err(|reason| RuntimeError::step_failed(step.id.clone(), reason))?,
         ),
         None => None,
@@ -883,6 +886,7 @@ fn registry_provenance(
     reference: String,
     package: &crate::LoadedSkillPackage,
     options: StepSkillLoadOptions<'_>,
+    installed: bool,
 ) -> Result<LoadedStepSkillRegistryProvenance, String> {
     let admitted = options
         .packages
@@ -893,6 +897,7 @@ fn registry_provenance(
     };
     signed.check_selector(&reference)?;
     Ok(LoadedStepSkillRegistryProvenance {
+        installed,
         reference,
         signed,
         digest: package.package.manual_digest.clone(),

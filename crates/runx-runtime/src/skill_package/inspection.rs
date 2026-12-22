@@ -327,22 +327,24 @@ pub fn launch_setup(
     .map_err(|error| error.into_runtime_error())?;
     crate::identity::check_registry(&loaded, registry, env)
         .map_err(SkillInspectionError::Identity)?;
-    if method.offer.is_some() && registry.is_some() {
-        // The buyer runs a synthetic purchase step. Model, tool and
-        // environment setup of the offered body belong to its seller.
-        return Ok(LaunchSetup::default());
-    }
+    let purchased = method.offer.is_some() && registry.is_some();
     let method_name = method.name.clone();
     let loaded = Arc::new(loaded);
-    let mut setup = project_launch_setup(
-        &loaded,
-        &method_name,
-        &inputs,
-        authority,
-        env,
-        cwd,
-        (None, false, activating),
-    )?;
+    // Only the purchased method runs at its seller. A required free
+    // action still runs in the buyer's workspace.
+    let mut setup = if purchased {
+        LaunchSetup::default()
+    } else {
+        project_launch_setup(
+            &loaded,
+            &method_name,
+            &inputs,
+            authority,
+            env,
+            cwd,
+            (None, false, activating),
+        )?
+    };
     if activating {
         let manifest = loaded
             .manifest()

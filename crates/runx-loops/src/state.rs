@@ -598,6 +598,15 @@ impl LoopState {
                 || self.settled.iter().any(|last| last.run == run))
     }
 
+    /// Runs whose recovery belongs to this loop, including work left
+    /// open when the file changed or was removed.
+    pub(crate) fn open_runs(&self) -> impl Iterator<Item = &str> {
+        self.open_wakes()
+            .map(|wake| wake.run.as_str())
+            .chain(self.people.values().map(|person| person.run.as_str()))
+            .chain(self.goal.checking.iter().map(|check| check.run.as_str()))
+    }
+
     pub(crate) fn open_wakes(&self) -> impl Iterator<Item = &Live> {
         self.live.iter().chain(self.parked.values())
     }

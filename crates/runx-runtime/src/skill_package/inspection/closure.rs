@@ -1627,7 +1627,12 @@ impl<'a> ClosureInspector<'a> {
             )?;
             let found = (
                 loaded_step.package,
-                loaded_step.registry.map(|registry| registry.signed),
+                // A signed workspace copy keeps its existing Local edge.
+                // Its own identity is checked by the local package binding.
+                loaded_step
+                    .registry
+                    .filter(|registry| registry.installed)
+                    .map(|registry| registry.signed),
             );
             self.reached.insert(reached, found.clone());
             found

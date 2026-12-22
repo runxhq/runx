@@ -36,6 +36,9 @@ pub struct Trouble {
     /// A run the host can't take on, after a person answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// Last event that moved the run when this diagnostic was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_progress: Option<u64>,
     /// A path the host can't hear change, so what it holds is shown only as
     /// something else moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -647,10 +650,13 @@ fn failing(
             }
         }
     }
-    for trouble in troubles
-        .iter()
-        .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))
-    {
+    for trouble in troubles.iter().filter(|trouble| {
+        trouble.loop_name.as_deref() == Some(name.as_str())
+            || trouble
+                .run
+                .as_deref()
+                .is_some_and(|run| state.open_runs().any(|open| open == run))
+    }) {
         if runx_runtime::WorkspaceLocation::served(&loops.env, loops.cwd())
             .as_ref()
             .ok()

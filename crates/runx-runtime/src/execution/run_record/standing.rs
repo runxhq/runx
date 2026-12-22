@@ -189,6 +189,21 @@ pub fn run_standing(
         .and_then(|standing| standing.ok_or_else(|| unknown(run_id)))
 }
 
+/// The version of the event which moved the root run, and whether it
+/// reached a durable wait. Inbox deliveries, driver locks, approval changes
+/// and workspace confirmation cannot advance this version.
+///
+/// # Errors
+/// Returns an error for an unreadable or unknown run.
+pub fn run_progress(read: &Read<'_>, run_id: &str) -> Result<(u64, bool), RunRecordError> {
+    let id = validate_run_id(run_id)?;
+    let latest = standing_event(read, id)?.ok_or_else(|| unknown(id))?;
+    Ok((
+        latest.version,
+        standing(&latest.event).0 == RunState::Paused,
+    ))
+}
+
 /// How run `run_id` stands at the moment `read` reads, in the paths `paths`
 /// give it; none for a stream that isn't a run's. Whether a driver holds it
 /// is read wherever it's shown: a sealed run's driver may hold it still.

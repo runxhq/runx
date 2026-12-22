@@ -167,7 +167,7 @@ pub fn written_names(cwd: &Path) -> Result<std::collections::BTreeSet<LoopName>,
     Ok(names)
 }
 
-type ObserveDrive = dyn Fn(&str) -> Box<dyn FnOnce(Result<(), String>)> + Send + Sync;
+type ObserveDrive = dyn Fn(&str) -> Option<Box<dyn FnOnce(Result<(), String>)>> + Send + Sync;
 
 /// The loops of one workspace, and the acts on them.
 pub struct Loops {
@@ -241,13 +241,14 @@ impl Loops {
         self
     }
 
-    /// Observe each continuation where it is driven. The returned callback
+    /// Reserve each continuation where it is driven. Return None when
+    /// another worker already owns that run. The returned callback
     /// receives confirmed progress or a failure immediately, even if a later
     /// sibling fails the pass. A handoff without progress drops the callback.
     #[must_use]
     pub fn observing_drives(
         mut self,
-        observe: impl Fn(&str) -> Box<dyn FnOnce(Result<(), String>)> + Send + Sync + 'static,
+        observe: impl Fn(&str) -> Option<Box<dyn FnOnce(Result<(), String>)>> + Send + Sync + 'static,
     ) -> Self {
         self.observe_drive = Some(Box::new(observe));
         self
