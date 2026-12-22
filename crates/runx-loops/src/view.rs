@@ -36,8 +36,13 @@ pub struct Trouble {
     /// A run the host can't take on, after a person answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
-    /// Last event that moved the run when this diagnostic was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Tree-wide commit sequence. Earlier root-only versions are
+    /// incomparable and remain unmarked until a confirmed repair.
+    #[serde(
+        rename = "execution_sequence",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub run_progress: Option<u64>,
     /// A path the host can't hear change, so what it holds is shown only as
     /// something else moves.
@@ -651,31 +656,22 @@ fn failing(
             }
         }
     }
-    // A receipt warning can outlive settlement and the bounded list of
-    // recent runs. Find its original admission in this loop lifetime.
-    let mut owned = std::collections::BTreeSet::new();
     let location = runx_runtime::WorkspaceLocation::served(&loops.env, loops.cwd()).ok();
-    let pending = troubles
-        .iter()
-        .filter(|issue| Some(&issue.location) == location.as_ref())
-        .filter_map(|issue| issue.run.as_deref())
-        .collect::<std::collections::BTreeSet<_>>();
-    if !pending.is_empty() {
-        loops.each_fact_after(read, name, state.last_removal, |_, fact| {
-            if let crate::RecordEvent::Woke { run, .. } | crate::RecordEvent::Ran { run, .. } = fact
-                && pending.contains(run.as_str())
-            {
-                owned.insert(run);
-            }
-            Ok(())
-        })?;
-    }
-    for trouble in troubles.iter().filter(|trouble| {
-        trouble.loop_name.as_deref() == Some(name.as_str())
-            || trouble.run.as_ref().is_some_and(|run| owned.contains(run))
-    }) {
+    for trouble in troubles {
         if location.as_ref() != Some(&trouble.location) {
             continue;
+        }
+        if trouble.loop_name.as_deref() != Some(name.as_str()) {
+            let Some(run) = trouble.run.as_deref() else {
+                continue;
+            };
+            // Removal preserves outstanding runs. Only historical ownership
+            // ends when a replacement takes over the name.
+            if !state.open_runs().any(|open| open == run)
+                && !loops.admitted_in_lifetime(read, name, state.last_removal, run)?
+            {
+                continue;
+            }
         }
         let what = if trouble.feed.is_some() {
             if !trouble.current_feed(state) {

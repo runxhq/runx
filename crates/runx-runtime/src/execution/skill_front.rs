@@ -272,8 +272,8 @@ pub fn answered(
 }
 
 /// Each request run `run_id` waits on, as `store` reads it, whose answer
-/// waits in its inbox for a driver: it answers what the run waits on now,
-/// and nothing has applied it yet.
+/// waits for a driver. The inbox and direct admissions both count
+/// while their exact request is still current and unconsumed.
 pub(crate) fn answers_waiting(
     store: &impl crate::kernel::store::Source,
     run_id: &str,
@@ -283,9 +283,15 @@ pub(crate) fn answers_waiting(
         return Ok(std::collections::BTreeSet::new());
     }
     let (_, answers) = waiting_answers(store, run_id, 0, &waiting)?;
+    let admitted = super::run_record::admitted_decisions(store, run_id)?;
     Ok(waiting
         .into_iter()
-        .filter(|request| answers.get(&request.id, &request.digest).is_some())
+        .filter(|request| {
+            answers.get(&request.id, &request.digest).is_some()
+                || admitted.iter().any(|answer| {
+                    answer.request_id == request.id && answer.request_digest == request.digest
+                })
+        })
         .map(|request| request.id)
         .collect())
 }

@@ -83,6 +83,7 @@ impl RunQueue {
 /// failed, as one that met a record moving under it does.
 pub(super) enum PassEnd {
     Next(Option<DateTime<Utc>>),
+    Retry(Option<DateTime<Utc>>),
     Failed,
 }
 
@@ -107,8 +108,7 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
             let loops = loops.served(giving_way(bell)).observing_drives(move |run| {
                 let key = Arc::new((selected.clone(), run.to_owned()));
                 let Some(slot) = ActiveRun::in_pass(&host, Arc::clone(&key)) else {
-                    // A receipt probe does not drive the run or ring the
-                    // loop. Keep the failed-pass retry in either case.
+                    // Keep a retry if a concurrent driver wins the slot.
                     failed.store(true, Ordering::Release);
                     return None;
                 };
@@ -155,7 +155,7 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
                 log(&format!("{name} couldn't run: {why}"));
             }
             if retry_drive.load(Ordering::Acquire) {
-                PassEnd::Failed
+                PassEnd::Retry(passed.next)
             } else {
                 PassEnd::Next(passed.next)
             }
@@ -308,24 +308,13 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
                     Work::Drive => drive_run(&workspace, run, &mut progress),
                     Work::Receipts => {
                         runx_runtime::skill_front::recover_receipt_export(&workspace, run)
-                            .map(|sealed| {
-                                sealed
-                                    || observed.as_deref().is_some_and(|issue| {
-                                        super::troubles::reached_wait(&workspace, issue)
-                                    })
-                            })
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| format!("publishing receipts: {error}"))
                     }
                 })
         });
         // A completed drive remains evidence during handover. Contention
         // and a wake handed to another driver do not resolve a failure.
         match driven {
-            // A failed probe says nothing about progress on the recorded
-            // drive. Never replace its evidence with a failed observation.
-            Err(why) if work == Work::Receipts && observed.is_some() => {
-                log(&format!("checking receipt recovery for {run}: {why}"));
-            }
             Err(why) => drive_troubled(&slot.bell, &key, observed.as_ref(), why, progress),
             Ok(true) => super::troubles::resolved_run(&slot.bell, &key, observed.as_ref()),
             Ok(false) => {}

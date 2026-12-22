@@ -113,6 +113,7 @@ pub(super) fn recover_sessions(home: &WorkspaceEnv, bell: &Ringer) {
     };
     for workspace in served {
         recover_exports(&workspace, bell);
+        super::troubles::reconcile_runs(bell, &workspace);
         let open = match runx_runtime::run_record::open_run_ids(workspace.env(), workspace.cwd()) {
             Ok(open) => open,
             Err(why) => {

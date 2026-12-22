@@ -109,8 +109,8 @@ pub const fn persons(request: &ResolutionRequest, driven: bool) -> bool {
 impl RunStanding {
     /// What it waits on now, as `judged`, which [`run_judged`] read of it,
     /// says. A person's request outranks a model's turn, which outranks a
-    /// time; a run whose waits name none waits on the person, who alone can
-    /// tell it more.
+    /// time. A paused parent whose child no longer holds a request
+    /// needs a driver to collect the child's result.
     #[must_use]
     pub fn waits(&self, judged: &RunJudged) -> RunWaits {
         let driven = self.run.driven;
@@ -147,7 +147,11 @@ impl RunStanding {
                 if !self.turns.is_empty() {
                     waits = Some(outranks(waits, RunWaits::Turn));
                 }
-                waits.unwrap_or(RunWaits::Person)
+                waits.unwrap_or(if self.pending_request_id.is_none() {
+                    RunWaits::Orphaned
+                } else {
+                    RunWaits::Person
+                })
             }
             RunState::Sealed if judged.changes.unknown > 0 => RunWaits::Reconciling,
             RunState::Sealed => RunWaits::Ended,

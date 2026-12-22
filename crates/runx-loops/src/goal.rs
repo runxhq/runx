@@ -641,12 +641,13 @@ impl Loops {
             judged = self.judge(&checking.run)?;
         }
         let mut ended = now;
+        let mut deferred = false;
         if let Judged::Open(waiting) = &judged
             && !state.retired_check()
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&checking.run)?;
+            deferred = !self.drive_on(&checking.run)?;
             ended += chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
             judged = self.judge(&checking.run)?;
         }
@@ -661,7 +662,9 @@ impl Loops {
         }
         let (ending, spent) = match judged {
             Judged::Open(waiting) => {
-                if let RunWaits::Until(at) = waiting {
+                if let RunWaits::Until(at) = waiting
+                    && (!deferred || at > now)
+                {
                     passed.people_until = Some(passed.people_until.map_or(at, |next| next.min(at)));
                 }
                 return Ok(());

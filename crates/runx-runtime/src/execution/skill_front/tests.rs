@@ -911,7 +911,7 @@ methods:
     assert!(
         !preview.needs_model && preview.requirements.is_empty() && preview.connections.is_empty()
     );
-    assert!(preview.action_models.is_empty());
+    assert!(preview.model_methods.is_empty());
     std::fs::write(cwd.join("present.txt"), "present")?;
     let with_defaults = crate::launch_setup(
         &path,
@@ -957,7 +957,12 @@ methods:
     ] {
         let setup = activation(method, input, signed)?;
         if action == "run" {
-            assert_eq!(setup.action_models, ["run"]);
+            assert!(
+                setup
+                    .model_methods
+                    .iter()
+                    .any(|(_, method)| method == "run")
+            );
         }
         assert!(
             matches!(setup.requirements.as_slice(), [runx_contracts::SetupRequirement::WorkspaceFile{method,..}] if method.as_str()==action),

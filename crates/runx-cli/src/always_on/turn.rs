@@ -432,7 +432,6 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
                 .is_ok_and(|since| since >= MOST_WAIT)
         }) {
             recover_sessions(workspace, &bell);
-            super::troubles::reconcile_sealed(&bell);
             sessions_at = Some(now);
         }
         take_ended(&mut served);
@@ -888,6 +887,8 @@ impl Served {
         self.in_pass = false;
         let again = now + chrono::Duration::from_std(MOST_WAIT).unwrap_or(chrono::Duration::MAX);
         let next = match end {
+            PassEnd::Retry(Some(next)) => next.min(again),
+            PassEnd::Retry(None) => again,
             PassEnd::Next(Some(next)) => next,
             PassEnd::Next(None) if simulating => DateTime::<Utc>::MAX_UTC,
             PassEnd::Next(None) | PassEnd::Failed => again,
@@ -951,6 +952,22 @@ fn heard_from_os(
 #[cfg(test)]
 mod tests {
     use super::away_between;
+
+    #[test]
+    fn a_continuation_retry_keeps_an_earlier_independent_deadline() {
+        let now = chrono::Utc::now();
+        let sooner = now + chrono::Duration::seconds(1);
+        let mut served = super::Served {
+            in_pass: false,
+            next: now,
+        };
+        served.started();
+        served.ended(super::PassEnd::Retry(Some(sooner)), now, false);
+        assert_eq!(served.next, sooner);
+        served.started();
+        served.ended(super::PassEnd::Retry(None), now, true);
+        assert!(served.next > now && served.next <= now + chrono::Duration::seconds(60));
+    }
 
     #[test]
     fn it_wasnt_running_once_its_last_note_is_older_than_any_turn_of_its_loop() {

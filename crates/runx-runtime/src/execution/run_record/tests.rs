@@ -1208,6 +1208,13 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
         .unwrap()
         .expect("the parent is still paused, so a continuation can take it further");
     assert!(paused.waiting.is_empty());
+    let waits = store
+        .read(|read| -> Result<_, super::RunRecordError> {
+            let standing = super::run_standing(read, &env, workspace.path(), "run_held_1")?;
+            Ok(standing.waits(super::run_judged(read, &standing)?.as_ref()))
+        })
+        .unwrap();
+    assert_eq!(waits, super::RunWaits::Orphaned);
 }
 
 /// A step and the effect it settles commit together: a step record that is
@@ -1521,7 +1528,12 @@ fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
         input_digest: None,
         gate: None,
     };
+    let ready = || crate::execution::skill_front::answers_waiting(&store, "run_triage_10").unwrap();
+    let before = log.execution_sequence();
+    assert!(ready().is_empty());
     log.record_answer(&answer).unwrap();
+    assert!(ready().contains("send.approval"));
+    assert_eq!(log.execution_sequence(), before);
 
     // The answer leaves the run where it waits, and any later driver finds
     // it in the record.
@@ -1540,6 +1552,7 @@ fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
     log.record_step(&step("run_triage_10", "send"), &[answer])
         .unwrap();
     assert!(log.admitted().unwrap().is_empty());
+    assert!(ready().is_empty());
 }
 
 /// A call of step `step_id` settled by `outcome`, as a turn or a script

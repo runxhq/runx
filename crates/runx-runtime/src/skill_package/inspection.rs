@@ -295,8 +295,8 @@ fn connector_readiness(
 pub struct LaunchSetup {
     pub requirements: Vec<runx_contracts::SetupRequirement>,
     pub needs_model: bool,
-    /// Required actions run with their own method's selected model.
-    pub action_models: Vec<String>,
+    /// Local agent methods and the packages selecting their models.
+    pub model_methods: BTreeSet<(String, String)>,
     pub connections: runx_contracts::admission::ConnectionSelections,
 }
 
@@ -376,6 +376,18 @@ pub fn launch_setup(
                 // the connections or environment of the offered body.
                 continue;
             }
+            let missing = unheld_registry_refs(
+                Arc::clone(&loaded),
+                env,
+                RegistryReferenceScope::Run(Some(method.as_str())),
+            )?;
+            if let Some(reference) = missing.first() {
+                return Err(RuntimeError::failed(
+                    method.to_string(),
+                    format!("required loop action needs {reference} installed before starting"),
+                )
+                .into());
+            }
             let action_setup = project_launch_setup(
                 &loaded,
                 method.as_str(),
@@ -385,9 +397,7 @@ pub fn launch_setup(
                 cwd,
                 (None, true, true),
             )?;
-            if action_setup.needs_model {
-                setup.action_models.push(method.to_string());
-            }
+            setup.model_methods.extend(action_setup.model_methods);
             setup.requirements.extend(action_setup.requirements);
             setup.connections.extend(action_setup.connections);
         }
@@ -414,7 +424,7 @@ pub(crate) fn project_launch_setup(
 ) -> Result<LaunchSetup, SkillInspectionError> {
     let mut setup = Vec::new();
     let mut connections = runx_contracts::admission::ConnectionSelections::new();
-    let mut needs_model = false;
+    let mut model_methods = BTreeSet::new();
     let (packages, required_action, declared_calls) = binding;
     let mut projected_calls = BTreeSet::new();
     // The run's delegations resolve once, where the root starts, as the
@@ -477,9 +487,18 @@ pub(crate) fn project_launch_setup(
             }
         }
         let steps = required_launch_steps(method, &inputs)?;
-        needs_model |= steps
+        if steps
             .iter()
-            .any(|step| matches!(step.kind, StepKind::Agent(_)));
+            .any(|step| matches!(step.kind, StepKind::Agent(_)))
+        {
+            let executing = chain.last().ok_or_else(|| {
+                SkillInspectionError::Identity("setup has no owning skill".to_owned())
+            })?;
+            model_methods.insert((
+                executing.package.as_str().to_owned(),
+                method.name.to_string(),
+            ));
+        }
         let requirements = launch_requirements(&manifest.connectors, &steps, &inputs);
         if !requirements.is_empty() {
             let rows = crate::kernel::admission::skill_readiness(
@@ -533,30 +552,15 @@ pub(crate) fn project_launch_setup(
         // its caller's to give, so setup projects what it needs whatever
         // it's given. Each declaration is projected once, so a skill that
         // calls itself ends.
-        for step in steps
-            .iter()
-            .rev()
-            .filter(|step| required_action || step.bindings.is_empty())
-        {
+        for step in steps.iter().rev().filter(|step| step.bindings.is_empty()) {
             for (step, declared) in child_steps(step, declared_calls) {
                 let Some(target) = step.skill() else { continue };
-                if runx_parser::registry_ref(&target.skill).is_some()
-                    && !crate::execution::workflow::registry_holds_step_skill(&target.skill, env)?
-                {
-                    if required_action {
-                        return Err(RuntimeError::failed(
-                            step.id.clone(),
-                            format!(
-                                "required loop action needs {} installed before starting",
-                                target.skill
-                            ),
-                        )
-                        .into());
-                    }
-                    continue;
-                }
-                if !step.bindings.is_empty()
-                    || target.skill.starts_with('$')
+                if target.skill.starts_with('$')
+                    || (runx_parser::registry_ref(&target.skill).is_some()
+                        && !crate::execution::workflow::registry_holds_step_skill(
+                            &target.skill,
+                            env,
+                        )?)
                     || (declared
                         && !projected_calls.insert((
                             package.directory.clone(),
@@ -630,8 +634,8 @@ pub(crate) fn project_launch_setup(
     runx_contracts::admission::group_setup_requirements(&mut setup);
     Ok(LaunchSetup {
         requirements: setup,
-        needs_model,
-        action_models: Vec::new(),
+        needs_model: !model_methods.is_empty(),
+        model_methods,
         connections,
     })
 }
@@ -1607,6 +1611,66 @@ methods:
                 .to_string()
                 .contains("required loop action needs registry:acme/absent"),
             "{error}"
+        );
+        let direct = fs::read_to_string(root.join("run.yaml"))?;
+        fs::write(
+            root.join("SKILL.md"),
+            format!("{ROOT_MANUAL}\n## Agent task: judge\n\nJudge.\n"),
+        )?;
+        let agent = direct.replace(
+            "skill: registry:acme/absent@0.1.0#run",
+            "agent: judge
+        outputs:
+          summary: {type: string}
+        context:
+          skills:
+            - registry:acme/guide@0.1.0",
+        );
+        fs::write(root.join("run.yaml"), agent)?;
+        let error = super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        )
+        .err()
+        .ok_or("missing context was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("required loop action needs registry:acme/guide"),
+            "{error}"
+        );
+        let nested = direct.replace(
+            "skill: registry:acme/absent@0.1.0#run",
+            "skill: .#assess
+  assess:
+    steps:
+      - id: judge
+        agent: judge
+        outputs:
+          summary: {type: string}",
+        );
+        fs::write(root.join("run.yaml"), nested)?;
+        let setup = super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        )?;
+        assert_eq!(
+            setup
+                .model_methods
+                .iter()
+                .map(|(_, method)| method.as_str())
+                .collect::<Vec<_>>(),
+            ["assess"]
         );
         Ok(())
     }

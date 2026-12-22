@@ -120,6 +120,38 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 }
 
 impl Loops {
+    /// A settled run's warning can outlive the recent history in the
+    /// summary. Remember only its match and the version searched, advancing
+    /// the projection on new facts within this lifetime.
+    pub(crate) fn admitted_in_lifetime(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+        removal: u64,
+        run: &str,
+    ) -> Result<bool, LoopError> {
+        let host = self.streams.kind();
+        let found = read.model(
+            "loops.admitted",
+            (&[host.as_str()], name.as_str()),
+            &format!("{host}/{name}/{removal}/{run}"),
+            |read, position: &mut (u64, bool)| {
+                if !position.1 {
+                    self.each_fact_after(read,name,position.0.max(removal),|placed,event|{
+                        position.0=placed.version;
+                        if let RecordEvent::Woke{run:id,..}|RecordEvent::Ran{run:id,..}=event
+                            && id==run {
+                            position.1=true;
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok::<_, LoopError>(())
+            },
+        )?;
+        Ok(found.1)
+    }
+
     /// Loop `name`'s state at the moment `read` reads, folded from its whole
     /// record: kept as a model of it where the store keeps models, and
     /// folded on from the version it stood at as the loop's streams move,

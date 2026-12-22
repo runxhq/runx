@@ -3719,6 +3719,22 @@ fn standing_event(
     Ok(Some(latest))
 }
 
+/// Unconsumed direct submissions in this same read. Only streams with
+/// an admitted decision need their record. Use the execution replay so
+/// step, call and claim consumption all agree with the next driver.
+pub(crate) fn admitted_decisions(
+    store: &impl Source,
+    run_id: &str,
+) -> Result<Vec<Answer>, RunRecordError> {
+    let mut answers = Vec::new();
+    for key in store.tree_keys_with::<RunEvent>(run_id, ANSWERED)? {
+        if let Some(record) = replay(store, &key, store.read_stream::<RunEvent>(&key)?)? {
+            answers.extend(record.admitted);
+        }
+    }
+    Ok(answers)
+}
+
 /// The digest an answer to `request` binds to.
 pub(crate) fn request_digest(request: &ResolutionRequest) -> Result<String, RunRecordError> {
     request_blob(request).map(|(_, _, digest)| digest)

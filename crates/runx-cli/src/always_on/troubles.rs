@@ -109,6 +109,7 @@ pub(super) fn drive_troubled(
     why: String,
     marker: Option<u64>,
 ) {
+    let marker = marker.or_else(|| observed.and_then(|warning| warning.run_progress));
     let issue = run_issue(&key.0, &key.1, marker);
     if marker.is_some()
         && WorkspaceEnv::load_located(&key.0)
@@ -168,19 +169,31 @@ pub(super) fn resolved_run(bell: &Ringer, key: &super::RunKey, observed: Option<
     }
 }
 
-/// Retry on the host's normal recovery interval, through its fair queue.
-/// Neither opening another workspace nor publishing receipts holds the bell.
-pub(super) fn reconcile_sealed(bell: &Ringer) {
-    let runs = {
+/// An open run needs only a read. Never reserve its driver just to
+/// check a warning. A sealed run joins the normal export queue, which
+/// verifies its copies before reporting a repair.
+pub(super) fn reconcile_runs(bell: &Ringer, workspace: &WorkspaceEnv) {
+    let location = workspace.location();
+    let issues = {
         let Ok(state) = bell.0.lock() else { return };
         state
             .troubles
             .values()
-            .filter_map(|issue| Some((issue.location.clone(), issue.run.clone()?)))
+            .filter(|issue| issue.location == location)
+            .filter_map(|issue| Some((issue.run.clone()?, Arc::clone(issue))))
             .collect::<Vec<_>>()
     };
-    for key in runs {
-        super::dispatch::enqueue(bell, key, super::dispatch::Work::Receipts);
+    for (run, issue) in issues {
+        let key = (location.clone(), run);
+        if reached_wait(workspace, &issue) {
+            resolved_run(bell, &key, Some(&issue));
+        } else if crate::workspace::read_now(workspace, |read| {
+            runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), &key.1)
+        })
+        .is_ok_and(|standing| standing.run.state == runx_contracts::RunState::Sealed)
+        {
+            super::dispatch::enqueue(bell, key, super::dispatch::Work::Receipts);
+        }
     }
 }
 

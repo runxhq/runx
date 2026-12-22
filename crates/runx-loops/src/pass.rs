@@ -51,11 +51,16 @@ pub struct Passed {
     /// The times the person's runs and a check wait for, which the pass's
     /// next wake counts.
     pub(crate) people_until: Option<DateTime<Utc>>,
+    /// The host schedules an unsuccessful live drive separately. Never
+    /// fold its elapsed wait back into the next independent deadline.
+    deferred_live: bool,
 }
 
 impl Passed {
     fn finish(mut self, trouble: Option<LoopError>) -> Result<Self, LoopError> {
-        if let Some(RunWaits::Until(at)) = self.waiting {
+        if !self.deferred_live
+            && let Some(RunWaits::Until(at)) = self.waiting
+        {
             self.next = Some(self.next.map_or(at, |next| next.min(at)));
         }
         if let Some(at) = self.people_until {
@@ -1340,12 +1345,13 @@ impl Loops {
                 "loop {name}'s live wake names a revision its record doesn't hold"
             )));
         };
+        let mut deferred = false;
         let mut judged = self.judge(&live.run)?;
         if let Judged::Open(waiting) = &judged
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&live.run)?;
+            deferred = !self.drive_on(&live.run)?;
             ran += since(began);
             judged = self.judge(&live.run)?;
         }
@@ -1353,11 +1359,15 @@ impl Loops {
         match judged {
             Judged::Open(waiting) => {
                 if state.parked.contains_key(&live.run) {
-                    if let RunWaits::Until(at) = waiting {
+                    if let RunWaits::Until(at) = waiting
+                        && (!deferred || at > now)
+                    {
                         passed.people_until =
                             Some(passed.people_until.map_or(at, |next| next.min(at)));
                     }
                 } else {
+                    passed.deferred_live =
+                        deferred && matches!(waiting,RunWaits::Until(at) if at<=now);
                     passed.waiting = Some(waiting);
                 }
                 Ok(())
@@ -1514,6 +1524,7 @@ impl Loops {
         // A person's run is taken further as a wake is: when the time it
         // waits for came, a model's turn waits, or the process driving it
         // died.
+        let mut deferred = false;
         let mut judged = self.judge(&person.run)?;
         let mut ended = now;
         if drives
@@ -1521,11 +1532,13 @@ impl Loops {
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&person.run)?;
+            deferred = !self.drive_on(&person.run)?;
             ended += since(began);
             judged = self.judge(&person.run)?;
         }
-        if let Judged::Open(RunWaits::Until(at)) = &judged {
+        if let Judged::Open(RunWaits::Until(at)) = &judged
+            && (!deferred || *at > now)
+        {
             passed.people_until = Some(passed.people_until.map_or(*at, |next| next.min(*at)));
         }
         if let Judged::Ended {
@@ -1818,11 +1831,12 @@ impl Loops {
 
     /// An empty resume recovers a lost driver as well as a waiting run.
     /// Its recorded method, installation and authority remain the runtime's.
-    pub(crate) fn drive_on(&self, run: &str) -> Result<(), LoopError> {
+    /// False when a host retry owns the next attempt.
+    pub(crate) fn drive_on(&self, run: &str) -> Result<bool, LoopError> {
         let report = match &self.observe_drive {
             Some(observe) => match observe(run) {
                 Some(report) => Some(report),
-                None => return Ok(()),
+                None => return Ok(false),
             },
             None => None,
         };
@@ -1834,13 +1848,13 @@ impl Loops {
                 .map_err(|error| error.to_string())
         });
         match result {
-            Err(_) if self.giving_way() => Ok(()),
+            Err(_) if self.giving_way() => Ok(false),
             Err(error) => {
                 if let Some(report) = report {
                     // The host owns this failure and its retry. Leave
                     // other pass errors in the loop-wide result.
                     report(Err((error, progress)));
-                    return Ok(());
+                    return Ok(false);
                 }
                 Err(LoopError::Runtime(error))
             }
@@ -1852,7 +1866,7 @@ impl Loops {
                 {
                     report(Ok(()));
                 }
-                Ok(())
+                Ok(true)
             }
         }
     }
@@ -2237,14 +2251,9 @@ impl Loops {
         let metered = authority
             .as_ref()
             .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
-        for method in setup
-            .needs_model
-            .then_some(&bound.method)
-            .into_iter()
-            .chain(&setup.action_models)
-        {
+        for (package, method) in &setup.model_methods {
             if let Some(guidance) =
-                match runx_runtime::chosen_model(&self.env, &self.cwd, &bound.owner, method)
+                match runx_runtime::chosen_model(&self.env, &self.cwd, package, method)
                     .map_err(|error| error.to_string())
                 {
                     Ok(model) => self.unworkable(&model, metered),

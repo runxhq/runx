@@ -401,6 +401,29 @@ mod tests {
             troubles::restore(&mut before);
             let earlier = before.troubles.values().next().ok_or("lost warning")?;
             assert!(earlier.run_progress.is_some());
+            let mut legacy = serde_json::to_value(earlier.as_ref())?;
+            legacy["run_progress"] = legacy["execution_sequence"].take();
+            let old: runx_loops::Trouble = serde_json::from_value(legacy)?;
+            assert!(old.run_progress.is_none());
+            let held: Ringer = Arc::new((Mutex::new(state()), Condvar::new()));
+            let key = (workspace.location(), run.to_owned());
+            troubles::drive_troubled(&held, &key, None, "original".into(), earlier.run_progress);
+            let observed =
+                troubles::observed_run(&*held.0.lock().map_err(|_| "broken bell")?, &key);
+            troubles::drive_troubled(
+                &held,
+                &key,
+                observed.as_ref(),
+                "cannot open workspace".into(),
+                None,
+            );
+            troubles::reconcile_runs(&held, &workspace);
+            assert!(!dispatch::dispatch_run(&held));
+            assert_eq!(
+                troubles::observed_run(&*held.0.lock().map_err(|_| "broken bell")?, &key)
+                    .and_then(|issue| issue.run_progress),
+                earlier.run_progress
+            );
             assert!(!troubles::reached_wait(&workspace, earlier));
             orchestrator.resume(&runx_runtime::ResumeRequest {
                 run_id: run.into(),
@@ -416,6 +439,14 @@ mod tests {
                 closure_digest: None,
             })?;
             assert!(troubles::reached_wait(&workspace, earlier));
+            troubles::reconcile_runs(&held, &workspace);
+            assert!(
+                held.0
+                    .lock()
+                    .map_err(|_| "broken bell")?
+                    .troubles
+                    .is_empty()
+            );
             let key = (workspace.location(), run.to_owned());
             let late: Ringer = Arc::new((Mutex::new(state()), Condvar::new()));
             troubles::drive_troubled(
@@ -542,6 +573,15 @@ mod tests {
                 usize::from(blocked)
             );
             let state = next.0.lock().map_err(|_| "broken bell")?;
+            if blocked {
+                assert!(
+                    state
+                        .troubles
+                        .values()
+                        .any(|issue| issue.why.contains("publishing receipts")
+                            && issue.why.contains("not a directory"))
+                );
+            }
             assert_eq!(
                 state.troubles.len(),
                 usize::from(blocked),

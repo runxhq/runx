@@ -496,7 +496,7 @@ were approved for the recovery and retry repair.
   Use the loop view for retry timing. A single `LoopState.retry_through`
   cannot represent concurrent failures and has been removed. Count both
   `live` and `parked` when enumerating outstanding work.
-- Check each method in `LaunchSetup.action_models` with its own model
+- Check each package and method in `LaunchSetup.model_methods` with its own model
   selection and the applicable spending limit. A required action uses the
   loop file's explicit inputs and its own defaults. Dependencies of a
   purchased method stay with its seller.
@@ -516,8 +516,14 @@ were approved for the recovery and retry repair.
   The reader gives the last execution sequence across the run tree and
   whether the tree is waiting. A later wait can resolve an old
   diagnostic even when the host was offline. Accepting an answer alone
-  leaves the sequence unchanged. Older cache entries without a marker
-  need a confirmed drive or receipt recovery to clear them.
+  leaves the sequence unchanged. Only `execution_sequence` in the
+  warning cache is comparable across the tree. Older entries without a
+  marker need a confirmed drive or receipt recovery to clear them.
+- A direct answer interrupted before consumption is ready for recovery
+  only for its original request and digest. A paused parent whose child
+  already sealed can collect that result without a new human decision.
+  Checking an open warning reserves no driver. Failed continuations keep
+  independent schedule and end deadlines.
 - Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
   `ask_changes_on` after setup. The route carries both loop lifetimes.
   Hosts constructing `HostEvents` must set `valid_before` to the exclusive
