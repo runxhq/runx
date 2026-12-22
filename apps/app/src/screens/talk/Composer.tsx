@@ -46,6 +46,12 @@ export function Composer(props: Props) {
   return tool ? <Box {...props} tool={tool} /> : null;
 }
 
+export function StopReply({ workspace, answering, busy }: { workspace: string; answering: string; busy?: boolean }) {
+  const { commands } = useApp();
+  return <button type="button" class="c-send stop" aria-label="Stop the run answering" disabled={busy}
+    onClick={() => { void commands.run("run_close", { workspace, run: answering }); }}><i /></button>;
+}
+
 function Box({ workspace, loop, run, placeholder, over, who, entries = [], answering, focus, leave, sent, saying, shownIn, tool }: Props & { readonly tool: Schema }) {
   const { commands, now } = useApp(), { settings } = useCore(), box = useRef<HTMLTextAreaElement>(null), [at, setAt] = useState<number | null>(null);
   const blank = { workspace, loop, ...(run ? { run } : {}), text: "" };
@@ -66,7 +72,6 @@ function Box({ workspace, loop, run, placeholder, over, who, entries = [], answe
   // While its screen draws the words on their way, the box is already clear of them.
   const away = !!saying && form.busy;
   const act = (entry: Entry) => { clear(); entry.go(); };
-  const stop = () => { if (answering) void commands.run("run_close", { workspace, run: answering }); };
   const key = (event: KeyboardEvent) => {
     if (event.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (offers[pick] && !(event.metaKey || event.ctrlKey)) act(offers[pick]); else send(); }
@@ -85,7 +90,7 @@ function Box({ workspace, loop, run, placeholder, over, who, entries = [], answe
   // It takes the focus where its screen is for telling.
   useEffect(() => { if (focus) box.current?.focus({ preventScroll: true }); }, [focus, loop]);
   // The conversation is worked on the model chosen for Talk to runx, else the default.
-  const model = modelFor(settings, "runx/agent", "converse"), state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot, halts = !!answering && !typed;
+  const model = modelFor(settings, "runx/agent", "converse"), state = model && modelState(model, now.value), error = form.error("/text") ?? form.foot;
   return <div class={`composer${error ? " invalid" : ""}`}>
     {offers.length ? <div class="c-menu" role="listbox">
       {offers.map((entry, i) => <button type="button" role="option" aria-selected={i === pick} class={i === pick ? "on" : ""} onMouseDown={(event) => { event.preventDefault(); act(entry); }}><span>{entry.label}</span><code>{entry.hint}</code>{i === pick ? <kbd>↵</kbd> : null}</button>)}
@@ -96,7 +101,8 @@ function Box({ workspace, loop, run, placeholder, over, who, entries = [], answe
     <div class="c-row">
       {who ? <span class="c-who">{who}</span> : null}
       {model && state ? <a class={`c-model${state.bad ? " bad" : ""}`} href={state.run ?? "#settings"} title={state.long}><i class={`dot ${state.dot}`} />{model.model}</a> : null}
-      <button type="button" class={`c-send${halts ? " stop" : typed ? "" : " idle"}`} aria-label={halts ? "Stop the run answering" : "Send"} disabled={form.busy || (!halts && !typed)} onClick={halts ? stop : send}>{halts ? <i /> : <Icon name="up" />}</button>
+      {answering && !typed ? <StopReply workspace={workspace} answering={answering} busy={form.busy} />
+        : <button type="button" class={`c-send${typed ? "" : " idle"}`} aria-label="Send" disabled={form.busy || !typed} onClick={send}><Icon name="up" /></button>}
     </div>
     {error ? <em class="ferr" role="alert">{error}</em> : null}
   </div>;

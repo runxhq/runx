@@ -13,7 +13,7 @@ import { laneOf, monthAt, useMonth } from "../../ui/schedule.js";
 import { LoopTile } from "../../ui/tiles.js";
 import { uri, type LoopView, type RunView } from "../../runx/views.js";
 import { SetupConnections } from "../../forms/SetupConnections.js";
-import { Composer } from "./Composer.js";
+import { Composer, StopReply } from "./Composer.js";
 import { useFollow } from "./follow.js";
 import { answeringRun, Thread } from "./Thread.js";
 
@@ -69,7 +69,7 @@ export function Talk() {
             if (text !== null) follow.toEnd();
           }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
-      </> : conversation ? <p class="t-none">This conversation cannot receive new messages. {about ? <button type="button" onClick={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}>Return to runx</button> : null}</p> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
+      </> : conversation ? <p class="t-none">This conversation cannot receive new messages. {answering ? <StopReply workspace={workspace} answering={answering} /> : null} {about ? <button type="button" onClick={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}>Return to runx</button> : null}</p> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
     </footer>
   </section>;
 }

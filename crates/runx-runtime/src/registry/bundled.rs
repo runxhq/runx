@@ -208,7 +208,7 @@ pub fn materialize_bundled_skill(
 }
 
 impl BundledSkill {
-    fn version(&self) -> &str {
+    pub(crate) fn version(&self) -> &str {
         &self.version
     }
 

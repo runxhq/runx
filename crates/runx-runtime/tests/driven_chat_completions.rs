@@ -1351,39 +1351,60 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
     crate::support::insert_test_signing_env(&mut env);
     // Effects as runx's own host runs them, so its agent's memory recall is
     // admitted.
-    let result = LocalOrchestrator::with_effects_and_environment(
+    let host = LocalOrchestrator::with_effects_and_environment(
         runx_runtime::RuntimeEffectRegistry::local()?,
         env.clone(),
-    )
-    .run_skill_with_binding(
-        &SkillRunRequest {
-            current_context: Vec::new(),
-            historical_context: Vec::new(),
-            run_authority: Some(serde_json::from_value(
-                json!({"effects": "ask", "reach": "workspace"}),
-            )?),
-            act: None,
-            skill_path: skill_dir,
-            receipt_dir: Some(temp.path().join("receipts")),
-            run_id: None,
-            answers: None,
-            inputs: JsonObject::from([(
-                "note".to_owned(),
-                runx_contracts::JsonValue::String("notes/today.md".to_owned()),
-            )]),
-            env,
-            cwd: temp.path().to_path_buf(),
-            drive: DrivePolicy::inline(Some(3))?,
-        },
-        None,
-        None,
-        None,
-    )?;
+    );
+    let request = SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: Some(serde_json::from_value(
+            json!({"effects": "ask", "reach": "workspace"}),
+        )?),
+        act: None,
+        skill_path: skill_dir,
+        receipt_dir: Some(temp.path().join("receipts")),
+        run_id: Some("run_plain_repeat".into()),
+        answers: None,
+        inputs: JsonObject::from([(
+            "note".to_owned(),
+            runx_contracts::JsonValue::String("notes/today.md".to_owned()),
+        )]),
+        env,
+        cwd: temp.path().to_path_buf(),
+        drive: DrivePolicy::inline(Some(3))?,
+    };
+    let result = host.run_skill_with_binding(&request, None, None, None)?;
     let output = serde_json::to_value(&result.output)?;
     // Checked before the server is joined: a run that never asked its model
     // would leave the server waiting.
     assert_eq!(output["outcome"], "completed", "{output}");
     let requests = finish_server(server)?;
+    // The synthetic model is gone. Both entry points must read the
+    // existing result without starting a new turn or changing guidance.
+    assert!(!result.receipt_ids.is_empty());
+    let prior = host.run_skill_with_binding(&request, None, None, None)?;
+    assert_eq!(prior.receipt_ids, result.receipt_ids);
+    let mut again = host.prepare_skill(request.clone(), None, Default::default())?;
+    again.bind_context()?;
+    assert_eq!(
+        host.run_prepared_skill(&again)?.receipt_ids,
+        result.receipt_ids
+    );
+    let mut changed = request.clone();
+    changed.inputs.clear();
+    assert!(
+        host.run_skill_with_binding(&changed, None, None, None)
+            .is_err()
+    );
+    fs::write(
+        request.skill_path.join("SKILL.md"),
+        "---\nname: tidy\ndescription: A different manual.\n---\n# Different\n",
+    )?;
+    assert!(
+        host.prepare_skill(request, None, Default::default())
+            .is_err()
+    );
     let system = requests[0]["messages"][0]["content"]
         .as_str()
         .unwrap_or_default();

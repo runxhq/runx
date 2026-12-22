@@ -493,7 +493,7 @@ pub(crate) fn sweep_held() {
     held::sweep();
 }
 
-pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, RuntimeError> {
+fn package_directory(path: &Path) -> Result<PathBuf, RuntimeError> {
     let unresolved_directory = resolve_skill_package_directory(path)?;
     // Runtime-owned package identity is absolute. Keeping caller-relative paths
     // here makes nested adapters accidentally reinterpret a valid package
@@ -507,6 +507,41 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
             source,
         )
     })?;
+    Ok(directory)
+}
+
+/// Read the package identity before binding any external packet or tool.
+fn source_package(root: &Path) -> Result<runx_parser::ValidatedSkillPackage, RuntimeError> {
+    let mut source = SkillPackageSource::default();
+    collect_package_source(root, root, &mut source)?;
+    crate::work_counts::count(crate::work_counts::Work::PackageRead);
+    Ok(validated_package(source)?)
+}
+
+/// A submission can restate the original code. Its live copy supplies
+/// identity only, never dependencies or authority for the continued run.
+pub(crate) fn check_submitted_source(path: &Path, expected: &str) -> Result<(), RuntimeError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(RuntimeError::io("checking submitted skill", error)),
+        Ok(_) => {}
+    }
+    let directory = package_directory(path)?;
+    let actual = match own_package(&directory) {
+        Some(own) => own.package.package_digest.clone(),
+        None => source_package(&resolve_owning_package_root(&directory)?)?.package_digest,
+    };
+    if actual != expected {
+        return Err(RuntimeError::failed(
+            "checking submitted skill",
+            "submitted skill does not match the run it would continue",
+        ));
+    }
+    Ok(())
+}
+
+pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, RuntimeError> {
+    let directory = package_directory(path)?;
     // runx's own skill is the binary's bytes, whatever its home copy holds.
     if let Some(own) = own_package(&directory) {
         return Ok((*own).clone());
@@ -523,10 +558,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     {
         return Ok(loaded);
     }
-    let mut source = SkillPackageSource::default();
-    collect_package_source(&package_root, &package_root, &mut source)?;
-    crate::work_counts::count(crate::work_counts::Work::PackageRead);
-    let mut package = validated_package(source)?;
+    let mut package = source_package(&package_root)?;
     let profile_path = selected_profile_path(&package_root, &directory)?
         .filter(|path| package.manifest_at(path).is_some());
     let resolved_packet_schemas =

@@ -429,7 +429,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
     let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
         .map_err(RuntimeError::from)?;
-    let run_log = super::skill_front::restore_continuation_inputs(&mut request, &workspace, None)?;
+    let run_log = super::skill_front::continuation_log(&request, &workspace, None)?;
     let (started, sealed) = run_log
         .as_ref()
         .map(crate::execution::run_record::RunLog::start_and_seal)
@@ -442,25 +442,22 @@ pub(crate) fn prepare_skill_run_with_effects(
     )?;
     // An explicit resubmission must still agree with the recorded run.
     // It never supplies replacement bytes or publishes a missing closure.
-    if let Some(started) = &started {
+    if let (Some(started), true, Some(log)) = (&started, sealed, &run_log) {
+        request = super::skill_front::sealed_submission(
+            &request,
+            selected_method_name,
+            &paths,
+            started,
+            log,
+        )?;
+    } else if let Some(started) = &started {
         let recorded = super::skill_front::continuation_directory(
             &paths,
             &request.skill_path,
             started,
             sealed,
         )?;
-        if request
-            .skill_path
-            .try_exists()
-            .map_err(|source| RuntimeError::io("checking submitted skill", source))?
-        {
-            let supplied = crate::load_validated_skill_package(&request.skill_path)?;
-            if supplied.package.package_digest != started.package_digest {
-                return Err(SkillRunError::Invalid(
-                    "submitted skill does not match the run it would continue".into(),
-                ));
-            }
-        }
+        crate::skill_package::check_submitted_source(&request.skill_path, &started.package_digest)?;
         request.skill_path = recorded;
     }
     let (loaded, bound) = match started.as_deref().filter(|_| sealed) {
@@ -490,12 +487,17 @@ pub(crate) fn prepare_skill_run_with_effects(
         );
     };
     let package_digest = loaded.package.package_digest.clone();
-    let skill_dir = loaded.directory.clone();
+    let skill_dir = if sealed {
+        request.skill_path.clone()
+    } else {
+        loaded.directory.clone()
+    };
     let method = selected_method(
         &manifest,
         selected_method_name.or_else(|| started.as_ref().map(|s| s.method.as_str())),
     )?
     .clone();
+    super::skill_front::restore_continuation_inputs(&mut request, run_log.as_ref(), &method)?;
     let binding = if let Some(bound) = bound {
         let binding = bound
             .bind(&method.name, workspace.env(), &paths, pins)

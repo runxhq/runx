@@ -111,6 +111,19 @@ pub fn browser_sealed_roots(
         .map_err(|error| error.to_string())?;
     crate::kernel::store::sealed_root_keys(path, &roots).map_err(|error| error.to_string())
 }
+/// Decide whether to resolve a sealed submission before preparing live
+/// code. A non-terminal head leaves the run stream unread for its driver.
+pub(crate) fn sealed_head(paths: &crate::RunxPaths, id: &str) -> Result<bool, RunRecordError> {
+    let id = validate_run_id(id)?;
+    let path = paths
+        .project()
+        .join(crate::kernel::store::KERNEL_STORE_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    Ok(!crate::kernel::store::sealed_root_keys(&path, &[id])?.is_empty())
+}
+
 pub(crate) use read::{not_decided_by, read_call_pinned, reproduction};
 pub use view::{Returned, returned, run_view};
 

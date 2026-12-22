@@ -346,6 +346,16 @@ submission still checks code present at that path and rejects changed
 inputs or authority. Rust command clients can use `resolve_skill_submission`
 and `declared_inputs_from_text` to use the admitted method's input types
 after the source moves. No connector instance needs to be resolved again.
+For a manual without a profile, repeat the original manual and inputs while
+the manual is available. The recorded turn supplies the time and agent
+installation. If the manual is gone, use the run ID to retrieve the result
+through `resume`. A repeated asynchronous submission must carry the same
+spending limit, delegations, brief and inputs as the original.
+
+Use `available_skill_method` for read-only message routing. It looks for
+a local, installed or bundled method without acquiring a package. If a loop
+file cannot be read, its diagnostic stays on that loop. Talk keeps the
+other conversations available and can still stop the reply in progress.
 
 The released host wrote unprefixed provider IDs and no workspace marker.
 The upgrade retains those IDs and checks commit order. Intermediate

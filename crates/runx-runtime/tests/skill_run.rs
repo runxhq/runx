@@ -6226,6 +6226,34 @@ fn a_waiting_run_finishes_after_its_workspace_moves() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn resubmission_cannot_change_or_drop_a_runs_spending_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let host = LocalOrchestrator::default();
+    let mut request = with_test_signing_env(gate.request("run_submit_limit", None));
+    let loaded = runx_runtime::load_validated_skill_package(&gate.parent)?;
+    let submit =
+        |req: &SkillRunRequest| host.submit_skill(req, "default", &loaded.package.package_digest);
+    request.run_authority = Some(runx_runtime::RunAuthority {
+        max_spend_micro_usd: Some(500),
+        ..Default::default()
+    });
+    submit(&request)?;
+    submit(&request)?;
+    let mut changed = request.clone();
+    changed
+        .run_authority
+        .as_mut()
+        .ok_or("missing authority")?
+        .max_spend_micro_usd = Some(501);
+    assert!(submit(&changed).is_err());
+    changed.run_authority = None;
+    assert!(submit(&changed).is_err());
+    submit(&request)?;
+    Ok(())
+}
+
+#[test]
 fn preparation_continues_the_recorded_run_after_its_sources_move()
 -> Result<(), Box<dyn std::error::Error>> {
     let gate = Gate::new()?;

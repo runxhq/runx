@@ -49,6 +49,7 @@ async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: 
 it("keeps the Talk thread visible while the conversation refuses new messages", async () => {
   const { html } = await drawn("mixed", "#talk", false, undefined, [monthAt(TODAY.getTime())], true);
   expect(html).toContain("This conversation cannot receive new messages");
+  expect(html).toContain('aria-label="Stop the run answering"');
   expect(html).toContain("Meridian already has an active conversation.");
   expect(html).not.toContain('class="c-text"');
 });

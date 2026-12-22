@@ -140,7 +140,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
         plan.run_id
             .as_deref()
             .filter(|_| plan.action == SkillAction::Run),
-        &cwd,
+        workspace,
         SkillResolverOptions {
             env: &env,
             registry: plan.registry.as_deref(),

@@ -33,7 +33,10 @@ pub(crate) fn missing_required(
 /// type and schema, is its value. One it doesn't accept gives it nothing: it
 /// is how a step with nothing to forward says so, as an absent field is, and
 /// a required input given it is missing.
-fn given<'a>(input: &SkillInput, supplied: Option<&'a JsonValue>) -> Option<&'a JsonValue> {
+pub(crate) fn given<'a>(
+    input: &SkillInput,
+    supplied: Option<&'a JsonValue>,
+) -> Option<&'a JsonValue> {
     supplied.filter(|value| !matches!(value, JsonValue::Null) || accepts_null(input))
 }
 

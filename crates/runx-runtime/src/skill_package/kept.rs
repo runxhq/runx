@@ -611,7 +611,7 @@ fn keep(
 
 enum Selection<'a> {
     Execution(Option<&'a Path>),
-    Declaration,
+    Declaration(&'a Path),
 }
 
 /// A seal needs the verified declaration, never an executable placement.
@@ -628,7 +628,7 @@ pub(crate) fn declaration(
         read(
             paths.project(),
             &started.closure_digest,
-            Selection::Declaration,
+            Selection::Declaration(&paths.installed(&started.skill_path)),
         )?
         .ok_or_else(|| RuntimeError::failed("reading a sealed run", "missing retained closure"))?
         .root
@@ -692,9 +692,9 @@ fn read(
         Some(base) => base.join(path),
         None => placed(project, path),
     };
+    let declaration = matches!(selection, Selection::Declaration(_));
     let location = match selection {
-        Selection::Declaration => record.root.clone(),
-        Selection::Execution(Some(directory)) => {
+        Selection::Declaration(directory) | Selection::Execution(Some(directory)) => {
             let path = if let Some(base) = &original_base {
                 let normalized = crate::path_util::lexical_normalize(directory);
                 normalized
@@ -709,10 +709,14 @@ fn read(
             } else if matches!(
                 path.file_name().and_then(|name| name.to_str()),
                 Some("SKILL.md" | runx_parser::PROFILE_FILE)
-            ) {
-                path.parent()
-                    .ok_or_else(|| invalid("missing package directory".into()))?
-                    .to_path_buf()
+            ) && let Some(parent) = path.parent()
+                && (parent == record.root || record.placements.contains_key(parent))
+            {
+                parent.to_path_buf()
+            } else if declaration {
+                // Identical older installations can share only the first
+                // root. It supplies the declaration, never a runnable path.
+                record.root.clone()
             } else {
                 path
             }
@@ -752,6 +756,9 @@ fn read(
     let mut children: BTreeMap<PathBuf, Vec<super::Child>> = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for mut kept in record.packages {
+        if declaration && kept.directory != record.root {
+            continue;
+        }
         kept.directory = placed_here(kept.directory);
         kept.package_root = placed_here(kept.package_root);
         let mut source = SkillPackageSource::default();
@@ -793,7 +800,7 @@ fn read(
                 return Err(invalid(format!("conflicting evidence for {path}")));
             }
         }
-        if !kept.children.is_empty() {
+        if !declaration && !kept.children.is_empty() {
             children.insert(
                 kept.directory.clone(),
                 kept.children
@@ -830,7 +837,14 @@ fn read(
         kept_signature,
     ) in verified
     {
-        let load = |path: &Path,
+        // A sealed result already holds its materialized inputs, outputs
+        // and receipts. Interpret the selected method's declaration without
+        // hydrating the input contracts of other methods.
+        let resolved_packet_schemas =
+            if declaration {
+                Default::default()
+            } else {
+                let load = |path: &Path,
                     digest: &str|
          -> Result<crate::packet_schemas::PacketSchemaEntry, RuntimeError> {
             if sources.get(path).is_some_and(|source| source != digest) {
@@ -850,24 +864,28 @@ fn read(
                 .ok_or_else(|| invalid("invalid retained packet".into()))?;
             Ok(entry)
         };
-        let packets = match bindings {
-            Some(entries) => entries
-                .into_iter()
-                .map(|(path, digest)| {
-                    let path = placed_here(path);
-                    let entry = load(&path, &digest)?;
-                    Ok((path, entry))
-                })
-                .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?,
-            None => {
-                crate::packet_schemas::enclosing_bindings(&package, &package_root, &sources, load)?
-            }
-        };
-        let resolved_packet_schemas = crate::packet_schemas::hydrate_packet_contracts(
-            &mut package,
-            &package_root,
-            Some(&packets),
-        )?;
+                let packets = match bindings {
+                    Some(entries) => entries
+                        .into_iter()
+                        .map(|(path, digest)| {
+                            let path = placed_here(path);
+                            let entry = load(&path, &digest)?;
+                            Ok((path, entry))
+                        })
+                        .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?,
+                    None => crate::packet_schemas::enclosing_bindings(
+                        &package,
+                        &package_root,
+                        &sources,
+                        load,
+                    )?,
+                };
+                crate::packet_schemas::hydrate_packet_contracts(
+                    &mut package,
+                    &package_root,
+                    Some(&packets),
+                )?
+            };
         packages.insert(
             directory.clone(),
             Arc::new(LoadedSkillPackage {

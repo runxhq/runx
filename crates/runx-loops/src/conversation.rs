@@ -190,12 +190,39 @@ impl Loops {
     ///
     /// Returns why the loop's file couldn't be read.
     pub fn messages_to(&self, name: &LoopName) -> Result<LoopName, LoopError> {
+        self.destination(name, || self.answers(name))
+    }
+
+    fn destination(
+        &self,
+        name: &LoopName,
+        answers: impl FnOnce() -> Result<bool, LoopError>,
+    ) -> Result<LoopName, LoopError> {
         match &self.conversation {
-            Some(conversation) if conversation != name && !self.answers(name)? => {
-                Ok(conversation.clone())
-            }
+            Some(conversation) if conversation != name && !answers()? => Ok(conversation.clone()),
             _ => Ok(name.clone()),
         }
+    }
+
+    /// Views can only offer a route established without acquiring code.
+    /// The message command checks the destination again under its locks.
+    pub(crate) fn viewed_destination(&self, name: &LoopName) -> Result<LoopName, LoopError> {
+        self.destination(name, || {
+            let Some(written) = self.written(name)? else {
+                return Ok(false);
+            };
+            let Ok(file) = written.file else {
+                return Ok(false);
+            };
+            let method = runx_runtime::registry::resolve::available_skill_method(
+                &file.calls.skill,
+                &file.calls.method,
+                &self.cwd,
+                &self.env,
+            )
+            .map_err(LoopError::Runtime)?;
+            Ok(method.answers == Some(runx_parser::Answers::Messages))
+        })
     }
 
     /// Whether loop `name`'s method answers the person's messages, as its file

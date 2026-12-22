@@ -3834,6 +3834,42 @@ methods:
     }
 
     #[test]
+    fn an_unreadable_loop_does_not_disable_other_conversations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use runx_contracts::views::LoopAction;
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let talk = LoopName::new("talk")?;
+        let loops = counter_loops(temp.path())?.conversing(talk.clone());
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        let host = crate::Host {
+            status: runx_contracts::views::HostStatus {
+                on: false,
+                status: "off".into(),
+            },
+            troubles: Vec::new(),
+        };
+        let path = name.path(loops.cwd());
+        let original = std::fs::read(&path)?;
+        std::fs::write(&path, [0xff])?;
+        let view = loops.moment(|read| crate::loops_view(&loops, read, "ws", &host, now))?;
+        assert!(view.conversation.can.contains(&LoopAction::Message));
+        let affected =
+            loops.moment(|read| crate::loop_view(&loops, read, "ws", &name, &host, now))?;
+        assert!(affected.summary.calls.is_some());
+        assert!(!affected.summary.failing.is_empty());
+        assert!(!affected.summary.can.contains(&LoopAction::Message));
+        assert!(loops.message_route(&name).is_err());
+        std::fs::write(&path, original)?;
+        let healthy =
+            loops.moment(|read| crate::loop_view(&loops, read, "ws", &name, &host, now))?;
+        assert!(healthy.summary.can.contains(&LoopAction::Message));
+        assert_eq!(healthy.messages_to.as_str(), talk.as_str());
+        Ok(())
+    }
+
+    #[test]
     fn a_recreated_loop_cannot_switch_provider_id_namespaces()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;

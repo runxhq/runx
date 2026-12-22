@@ -38,17 +38,71 @@ pub(crate) fn as_agent_turn(
     loaded: &crate::LoadedSkillPackage,
     method: Option<&str>,
 ) -> Result<SkillRunRequest, SkillRunError> {
+    agent_turn(request, loaded, method, &crate::time::now_iso8601(), || {
+        agent_directory(&request.env, &request.cwd)
+    })
+}
+
+/// A manual is admitted as the bundled agent. For a sealed result only,
+/// reconstruct that exact turn using its recorded time and installation.
+/// No part of the submitted context chooses the agent or grants authority.
+pub(super) fn sealed_turn(
+    request: &SkillRunRequest,
+    method: Option<&str>,
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+    record: &crate::execution::run_record::RunRecord,
+) -> Result<SkillRunRequest, SkillRunError> {
+    if record.sealed.is_none()
+        || started.bundled.as_deref() != Some(AGENT)
+        || started.method != METHOD
+    {
+        return Err(invalid("submitted path does not name the recorded skill"));
+    }
+    let guidance = record
+        .context
+        .current
+        .first()
+        .ok_or_else(|| invalid("this run has no recorded manual"))?;
+    let loaded = crate::load_validated_skill_package(&request.skill_path)?;
+    if loaded.manifest().is_some() {
+        return Err(invalid("this submission does not name a manual"));
+    }
+    let turn = agent_turn(
+        request,
+        &loaded,
+        method,
+        guidance.origin.created_at.as_str(),
+        || super::recorded_directory(paths, started, true),
+    )?;
+    if turn.current_context != record.context.current
+        || turn.historical_context != record.context.historical
+        || turn.act != started.act
+    {
+        return Err(invalid(
+            "the submitted manual, inputs or context differ from the sealed turn",
+        ));
+    }
+    Ok(turn)
+}
+
+fn agent_turn(
+    request: &SkillRunRequest,
+    loaded: &crate::LoadedSkillPackage,
+    method: Option<&str>,
+    now: &str,
+    directory: impl FnOnce() -> Result<PathBuf, SkillRunError>,
+) -> Result<SkillRunRequest, SkillRunError> {
     let name = loaded.package.skill.name.as_str();
     if let Some(method) = method {
         return Err(invalid(format!(
             "skill {name} is a manual with no run.yaml methods, so it has no method {method}: run it without one, and runx's agent works it with its manual as guidance"
         )));
     }
-    let now = crate::time::now_iso8601();
     let guidance = crate::execution::skill_context::plain_skill_guidance(
         &loaded.directory,
         &request.env,
-        &now,
+        now,
     )?;
     let mut inputs = JsonObject::new();
     let mut given = JsonObject::new();
@@ -61,7 +115,7 @@ pub(crate) fn as_agent_turn(
     }
     let mut current_context = vec![guidance];
     if !given.is_empty() {
-        current_context.push(given_entry(name, given, &now)?);
+        current_context.push(given_entry(name, given, now)?);
     }
     current_context.extend(request.current_context.iter().cloned());
     let act = match &request.act {
@@ -71,7 +125,7 @@ pub(crate) fn as_agent_turn(
     Ok(SkillRunRequest {
         current_context,
         act: Some(act),
-        skill_path: agent_directory(&request.env, &request.cwd)?,
+        skill_path: directory()?,
         inputs,
         ..request.clone()
     })

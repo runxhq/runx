@@ -107,6 +107,7 @@ pub fn loops_view(
                 host,
                 now,
             )?
+            .0
         }
     };
     Ok(LoopsView {
@@ -132,15 +133,18 @@ pub(crate) fn summaries(
     for name in loops.names(read)? {
         let state = loops.state(read, &name)?;
         let (file, invalid) = runs(loops, &name, &state)?;
-        summaries.push(summary(
-            loops,
-            read,
-            &name,
-            &state,
-            (file.as_ref(), invalid.as_deref()),
-            host,
-            now,
-        )?);
+        summaries.push(
+            summary(
+                loops,
+                read,
+                &name,
+                &state,
+                (file.as_ref(), invalid.as_deref()),
+                host,
+                now,
+            )?
+            .0,
+        );
     }
     Ok((at, summaries))
 }
@@ -200,7 +204,7 @@ pub fn loop_view(
         loops.read_written_file(name)
     } {
         Ok(written) => written,
-        Err(LoopError::Invalid(_)) => None,
+        Err(LoopError::Invalid(_) | LoopError::Io { .. }) => None,
         Err(error) => return Err(error),
     };
     let setup = written
@@ -217,19 +221,20 @@ pub fn loop_view(
                     requirements: requirements.clone(),
                 })
         });
+    let (summary, destination) = summary(
+        loops,
+        read,
+        name,
+        &state,
+        (file.as_ref(), invalid.as_deref()),
+        host,
+        now,
+    )?;
     Ok(LoopView {
         schema: LoopViewSchema::V1,
         workspace: workspace.into(),
         at,
-        summary: summary(
-            loops,
-            read,
-            name,
-            &state,
-            (file.as_ref(), invalid.as_deref()),
-            host,
-            now,
-        )?,
+        summary,
         file: file
             .as_ref()
             .map(|file| file_view(file, &state))
@@ -242,11 +247,7 @@ pub fn loop_view(
         answered_through: state.answered_through(),
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
-        messages_to: {
-            // Where a message goes is read from the skill's profile, which no
-            // commit moves: the view is read again as runx turns.
-            loops.messages_to(name)?.as_str().into()
-        },
+        messages_to: destination.as_str().into(),
         wakes: latest_wakes(loops, read, workspace, name, &state, now)?,
     })
 }
@@ -266,6 +267,7 @@ pub(crate) fn runs(
     match loops.file(name, state) {
         Ok(file) => Ok((file, None)),
         Err(LoopError::Invalid(why)) => Ok((None, Some(why))),
+        Err(error @ LoopError::Io { .. }) => Ok((None, Some(error.to_string()))),
         Err(error) => Err(error),
     }
 }
@@ -280,7 +282,7 @@ fn summary(
     (runs, invalid): (Option<&LoopFile>, Option<&str>),
     host: &Host,
     now: DateTime<Utc>,
-) -> Result<LoopSummary, LoopError> {
+) -> Result<(LoopSummary, LoopName), LoopError> {
     let (state_name, why) = state_name(state, invalid);
     let live = if let Some(live) = &state.live
         && let Some(wait) = loops.visible_wait(read, &live.run)?
@@ -328,61 +330,82 @@ fn summary(
         }) => (Some(calls), brief, wakes_on),
         None => (None, None, Vec::new()),
     };
-    Ok(LoopSummary {
-        name: name.as_str().into(),
-        calls,
-        brief,
-        wakes_on,
-        state: state_name,
-        why,
-        live,
-        last: state
-            .last()
-            .map(|last| {
-                Ok::<_, LoopError>(LastRun {
-                    run: last.run.clone().into(),
-                    line: run_line(loops, read, name, &last.run)?,
-                    at: last.at.clone(),
-                    ending: last.ending.clone(),
+    let mut failing = failing(loops, name, state, &host.troubles);
+    let (destination, message) = match loops.viewed_destination(name).and_then(|to| {
+        let allowed = if &to == name {
+            state.delivery_hold.is_none()
+        } else {
+            loops.state(read, &to)?.delivery_hold.is_none()
+        };
+        Ok((to, allowed))
+    }) {
+        Ok(route) => route,
+        Err(error) => {
+            failing.push(Failing {
+                what: FailingWhat::Host,
+                feed: None,
+                since: state.started_at.clone().unwrap_or_else(|| stamp(now)),
+                why: format!("Cannot determine where to send messages for {name}: {error}"),
+            });
+            (name.clone(), false)
+        }
+    };
+    Ok((
+        LoopSummary {
+            name: name.as_str().into(),
+            calls,
+            brief,
+            wakes_on,
+            state: state_name,
+            why,
+            live,
+            last: state
+                .last()
+                .map(|last| {
+                    Ok::<_, LoopError>(LastRun {
+                        run: last.run.clone().into(),
+                        line: run_line(loops, read, name, &last.run)?,
+                        at: last.at.clone(),
+                        ending: last.ending.clone(),
+                    })
                 })
-            })
-            .transpose()?,
-        runs: run_counts(state),
-        next_wake: loops
-            .next(read, name, state, now)?
-            .inspect(|next| read.observe_deadline((*next).into()))
-            .map(stamp),
-        retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
-        failing: failing(loops, name, state, &host.troubles),
-        notice: state.notices.last().map(notice),
-        proposals: state
-            .proposals
-            .values()
-            .map(|pending| {
-                Ok(LoopProposal {
-                    id: pending.id.clone().into(),
-                    run: pending.run.clone().into(),
-                    at: pending.at.clone(),
-                    wakes_on: proposed_wakes(&pending.proposal),
-                    acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
-                    proposal: pending.proposal.clone(),
-                    outdated: loops.outdated_at(read, Some(name), state, pending)?,
+                .transpose()?,
+            runs: run_counts(state),
+            next_wake: loops
+                .next(read, name, state, now)?
+                .inspect(|next| read.observe_deadline((*next).into()))
+                .map(stamp),
+            retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
+            failing,
+            notice: state.notices.last().map(notice),
+            proposals: state
+                .proposals
+                .values()
+                .map(|pending| {
+                    Ok(LoopProposal {
+                        id: pending.id.clone().into(),
+                        run: pending.run.clone().into(),
+                        at: pending.at.clone(),
+                        wakes_on: proposed_wakes(&pending.proposal),
+                        acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
+                        proposal: pending.proposal.clone(),
+                        outdated: loops.outdated_at(read, Some(name), state, pending)?,
+                    })
                 })
-            })
-            .collect::<Result<_, LoopError>>()?,
-        open,
-        waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
-        can: can(state, startable, loops.conversation() == Some(name), {
-            let destination = loops.messages_to(name)?;
-            if &destination == name {
-                state.delivery_hold.is_none()
-            } else {
-                loops.state(read, &destination)?.delivery_hold.is_none()
-            }
-        }),
-        goal: runs.and_then(|file| goal(state, file, now)),
-        ends: runs.map(ends).transpose()?.flatten(),
-    })
+                .collect::<Result<_, LoopError>>()?,
+            open,
+            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+            can: can(
+                state,
+                startable,
+                loops.conversation() == Some(name),
+                message,
+            ),
+            goal: runs.and_then(|file| goal(state, file, now)),
+            ends: runs.map(ends).transpose()?.flatten(),
+        },
+        destination,
+    ))
 }
 
 /// When the loop's job is over, as its file writes it and the instant that
