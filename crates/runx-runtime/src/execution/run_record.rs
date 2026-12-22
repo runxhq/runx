@@ -1465,6 +1465,9 @@ struct RunLogInner {
     store: Arc<KernelStore>,
     run_id: String,
     version: Mutex<u64>,
+    /// All children share the root driver's inbox cursor. Publishing an
+    /// answer and using it are separate commits, each subject to delivery.
+    inbox: Arc<std::sync::atomic::AtomicU64>,
     /// Whether a run another writer advanced since this log last read it is
     /// contended; a log that only reads takes the run as it finds it.
     strict: bool,
@@ -1662,12 +1665,20 @@ impl RunLog {
         store: Arc<KernelStore>,
         run_id: impl Into<String>,
     ) -> Result<Self, RunRecordError> {
-        let run_id = run_id.into();
+        Self::open_with_inbox(store, run_id.into(), Arc::default())
+    }
+
+    fn open_with_inbox(
+        store: Arc<KernelStore>,
+        run_id: String,
+        inbox: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<Self, RunRecordError> {
         let version = store.version::<RunEvent>(&run_id)?;
         Ok(Self(Arc::new(RunLogInner {
             store,
             run_id,
             version: Mutex::new(version),
+            inbox,
             strict: true,
             act: OnceLock::new(),
             kept: Mutex::default(),
@@ -1687,6 +1698,7 @@ impl RunLog {
             store: Arc::clone(&self.0.store),
             run_id: self.0.run_id.clone(),
             version: Mutex::new(version),
+            inbox: Arc::new(self.inbox_through().into()),
             strict: false,
             act: self.0.act.clone(),
             kept: Mutex::new(kept),
@@ -1891,7 +1903,11 @@ impl RunLog {
         if let Some(child) = self.kept().children.get(&child_id) {
             return Ok(child.clone());
         }
-        let child = Self::open(Arc::clone(&self.0.store), child_id.clone())?;
+        let child = Self::open_with_inbox(
+            Arc::clone(&self.0.store),
+            child_id.clone(),
+            Arc::clone(&self.0.inbox),
+        )?;
         Ok(self
             .kept()
             .children
@@ -2932,10 +2948,12 @@ impl RunLog {
                 vec![value],
             )?;
         }
-        match self
-            .store()
-            .append_series_while::<inbox::InboxEvent>(self.run_id(), through, batch)
-        {
+        match self.store().append_series_while::<inbox::InboxEvent>(
+            self.run_id(),
+            through,
+            batch,
+            Durability::Durable,
+        ) {
             Ok(_) => {
                 for (log, version) in logs.into_values() {
                     *log.version() = version;
@@ -3400,6 +3418,34 @@ impl RunLog {
         .map(|_| ())
     }
 
+    pub(crate) fn inbox_through(&self) -> u64 {
+        self.0.inbox.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn took_inbox(&self, through: u64) {
+        self.0
+            .inbox
+            .store(through, std::sync::atomic::Ordering::Release);
+    }
+
+    fn commit_execution(
+        &self,
+        batch: Vec<Append>,
+        durability: Durability,
+        consumes: bool,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        if consumes {
+            self.0.store.append_series_while::<inbox::InboxEvent>(
+                crate::kernel::store::tree_of(self.run_id()),
+                self.inbox_through(),
+                batch,
+                durability,
+            )
+        } else {
+            self.0.store.append_as(batch, durability)
+        }
+    }
+
     fn commit(
         &self,
         expected: Expected,
@@ -3415,7 +3461,14 @@ impl RunLog {
             .with_receipts(receipts);
         let mut batch = vec![append];
         batch.extend(settles);
-        match self.0.store.append_as(batch, durability) {
+        let consumes = match &event {
+            RunEvent::Step(step) => !step.answers.is_empty(),
+            RunEvent::Suspended(held) => {
+                !held.answers.is_empty() || matches!(held.hold, HoldEvent::Claimed { .. })
+            }
+            _ => false,
+        };
+        match self.commit_execution(batch, durability, consumes) {
             Ok(versions) => {
                 let before = *version;
                 *version = versions.first().copied().unwrap_or(before + 1);
@@ -3513,7 +3566,7 @@ impl RunLog {
                 run_event,
             )?);
         }
-        match self.0.store.append_as(batch, durability) {
+        match self.commit_execution(batch, durability, run_event.is_some() || matches!(&event, RunEvent::Call(call) if matches!(call.outcome, CallOutcomeEvent::Claimed { .. }))) {
             Ok(versions) => {
                 if run_event.is_some() {
                     *version = versions.get(run_position).copied().unwrap_or(*version + 1);
@@ -3764,6 +3817,54 @@ fn standing_event(
         latest = earlier;
     }
     Ok(Some(latest))
+}
+
+/// An older writer could stop between recording a standing decision
+/// and recording the grants it covered. Recover only the original
+/// requests, before the run or any of its children executed again.
+pub(crate) fn interrupted_standing(
+    store: &impl Source,
+    root: &str,
+) -> Result<Option<(Vec<StandingApproval>, runx_contracts::Actor)>, RunRecordError> {
+    if store
+        .tree_keys_with::<RunEvent>(root, "standing")?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let Some((at, rule)) = store
+        .read_stream::<RunEvent>(root)?
+        .into_iter()
+        .rev()
+        .find_map(|r| {
+            if let RunEvent::Standing(rule) = r.event {
+                Some((r.sequence, rule))
+            } else {
+                None
+            }
+        })
+    else {
+        return Ok(None);
+    };
+    if rule.approvals.is_empty() {
+        return Ok(None);
+    }
+    // Neither an old rule nor a replay may authorise a later request.
+    // A partial series of Answered records leaves every wait in place.
+    for head in store.tree_heads::<RunEvent>(root)? {
+        if head.sequence > at
+            && standing_event(store, &head.key)?.is_some_and(|event| event.sequence > at)
+        {
+            return Ok(None);
+        }
+    }
+    if !rule.by.is_person() {
+        return Err(RunRecordError::Invalid {
+            run_id: root.to_owned(),
+            reason: "the interrupted standing decision has no recorded person".into(),
+        });
+    }
+    Ok(Some((rule.approvals, rule.by)))
 }
 
 /// Unconsumed direct submissions in this same read. Only streams with

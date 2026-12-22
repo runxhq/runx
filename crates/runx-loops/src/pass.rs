@@ -325,6 +325,7 @@ impl Loops {
             // A loop whose end came stops before anything else runs, a late
             // clock time among it (§20).
             let end = file.end()?;
+            let mut wake_failed = false;
             let work = (|| -> Result<(), LoopError> {
                 if let Some(end) = end
                     && end <= now
@@ -350,7 +351,10 @@ impl Loops {
                         && passed.waiting == Some(RunWaits::Person)))
                     && !self.giving_way()
                 {
-                    self.wake(name, &mut state, &file, clock(), &mut passed)?;
+                    if let Err(error) = self.wake(name, &mut state, &file, clock(), &mut passed) {
+                        wake_failed = true;
+                        errors.push(error.to_string());
+                    }
                     if stale(&state) {
                         return Ok(());
                     }
@@ -403,12 +407,14 @@ impl Loops {
             // be judged. A changed revision gets a fresh pass.
             let now = clock();
             if !stale(&state) {
-                if matches!(state.status, Status::Running | Status::Paused { .. }) {
-                    passed.next = end;
+                let mut consider =
+                    |at| passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
+                if matches!(state.status, Status::Running | Status::Paused { .. })
+                    && let Some(at) = end
+                {
+                    consider(at);
                 }
                 if state.status == Status::Running {
-                    let mut consider =
-                        |at| passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
                     if let Some(at) = Self::clock_due(&state, &file) {
                         consider(at);
                     }
@@ -416,8 +422,10 @@ impl Loops {
                         consider(at.max(now));
                     }
                     match self.moment(|read| self.message_due(read, name, &state, &file, now)) {
-                        Ok(Some(at)) => consider(at),
-                        Ok(None) => {}
+                        // On an unrecorded failure the host owns this retry.
+                        // Only independent work can shorten that interval.
+                        Ok(Some(at)) if !wake_failed || at > now => consider(at),
+                        Ok(_) => {}
                         Err(error) => errors.push(error.to_string()),
                     }
                 }
@@ -1237,12 +1245,20 @@ impl Loops {
         // A method that answers the person reads each loop it's about, the
         // conversation so far and the workspace's loops, and closes on what
         // they said now: the last thing a model reads is what it answers.
-        let answers_person = crate::conversation::method_answers(&bound.skill_path, &bound.method)
-            .map_err(LoopError::Runtime)?;
+        let answers_person =
+            match crate::conversation::method_answers(&bound.skill_path, &bound.method) {
+                Ok(answers) => answers,
+                Err(why) => return Ok(couldnt(why)),
+            };
         let answering = if answers_person {
-            let about = self.about(name, &said)?;
             let runs = Self::runs_about(&said);
-            self.answering_context(name, from, admission, (&about, &runs))?
+            match self
+                .about(name, &said)
+                .and_then(|about| self.answering_context(name, from, admission, (&about, &runs)))
+            {
+                Ok(context) => context,
+                Err(error) => return Ok(couldnt(error.to_string())),
+            }
         } else {
             Vec::new()
         };
@@ -5402,6 +5418,42 @@ methods:
         assert_eq!(state.failures, 1);
         assert_eq!(state.answered_through(), 0);
         assert_eq!(state.serial_retry_through(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_message_reference_is_delayed_after_reopening()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(temp.path())?
+            .conversing(name.clone())
+            .identified("ws_fixture".to_owned());
+        let profile = temp.path().join("skills/counter/run.yaml");
+        let original = std::fs::read_to_string(&profile)?;
+        std::fs::write(
+            &profile,
+            original.replace("  tick:", "  tick:\n    answers: messages"),
+        )?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        loops.message_about_run(&name, &kam(), "show its result", "bad#run")?;
+        let mut next = None;
+        let first = loops.pass_with_deadline(&name, now, &mut next)?;
+        assert!(first.couldnt.is_some() && first.woke.is_none(), "{first:?}");
+        let at = next.ok_or("missing retry")?;
+        assert!(at > now);
+        drop(loops);
+        let loops = counter_loops(temp.path())?
+            .conversing(name.clone())
+            .identified("ws_fixture".to_owned());
+        std::fs::write(
+            &profile,
+            original.replace("  tick:", "  tick:\n    answers: messages"),
+        )?;
+        let again = loops.pass_with_deadline(&name, now, &mut next)?;
+        assert!(again.woke.is_none());
+        assert_eq!(next, Some(at));
         Ok(())
     }
 

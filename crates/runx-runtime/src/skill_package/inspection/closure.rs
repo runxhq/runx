@@ -1082,11 +1082,24 @@ impl<'a> ClosureInspector<'a> {
             reach,
         } = target;
         let package_root = loaded_directory(&loaded.package_root, "bound skill package")?;
+        let method = loaded
+            .manifest()
+            .and_then(|manifest| manifest.methods.get(&method_name))
+            .ok_or_else(|| SkillInspectionError::SubSkillNamedMethodMissing {
+                path: loaded.directory.clone(),
+                method: method_name.clone(),
+            })?;
+        // Keep the purchased package and its signed offer in the
+        // buyer's closure. Only the seller binds the method's execution.
+        let purchased = matches!(reach, Reach::Registry(_))
+            && method.offer.is_some()
+            && (self.identify || self.unheld_registry_refs == UnheldRegistryRefs::Buyer);
         self.record_identity(&loaded, &package_root, reach, walk)?;
         if !walk.visited.insert((
             skill_directory.clone(),
             method_name.clone(),
             materialize_local,
+            purchased,
             walk.tool_roots.clone(),
         )) {
             return Ok(());
@@ -1100,6 +1113,7 @@ impl<'a> ClosureInspector<'a> {
             .insert((skill_directory.clone(), method_name.clone()));
         for (key, requirement) in loaded
             .manifest()
+            .filter(|_| !purchased)
             .into_iter()
             .flat_map(|manifest| &manifest.connectors)
         {
@@ -1151,15 +1165,8 @@ impl<'a> ClosureInspector<'a> {
                 return Err(SkillInspectionError::ConnectorBinding(error.to_string()));
             }
         }
-        let method = loaded
-            .manifest()
-            .and_then(|manifest| manifest.methods.get(&method_name))
-            .ok_or_else(|| SkillInspectionError::SubSkillNamedMethodMissing {
-                path: loaded.directory.clone(),
-                method: method_name.clone(),
-            })?;
-        walk.closure.has_prerequisites |= !method.prerequisites.is_empty();
-        if method.workflow.effects == Some(runx_contracts::Effects::Ask) {
+        walk.closure.has_prerequisites |= !purchased && !method.prerequisites.is_empty();
+        if !purchased && method.workflow.effects == Some(runx_contracts::Effects::Ask) {
             walk.closure.asks = true;
         }
         let mut input_packet_ids = crate::packet_schemas::declared_input_packet_ids(&method.inputs);
@@ -1217,7 +1224,7 @@ impl<'a> ClosureInspector<'a> {
             .collect::<Result<Vec<_>, SkillInspectionError>>()?;
         let mut guidance = BTreeMap::new();
         let mut guidance_signatures = BTreeMap::new();
-        if let Some(env) = self.env {
+        if let Some(env) = self.env.filter(|_| !purchased) {
             for step in &method.workflow.steps {
                 for reference in step
                     .context_skills
@@ -1291,50 +1298,52 @@ impl<'a> ClosureInspector<'a> {
             }
             None => false,
         };
+        let binding = ExecutionPackageBinding {
+            empty_tool_root: loaded.empty_tool_root,
+            workspace_tools: loaded.workspace_tools,
+            tool_selection_digest: None,
+            // Legacy project records omitted all signing evidence. An
+            // unsigned admission must never recreate a lost legacy key.
+            // Bundled starts keep their distinct home-copy contract.
+            signature: loaded
+                .signature_in_digest()
+                .map(|doc| sha256_prefixed(doc.as_bytes()))
+                .or_else(|| {
+                    (root
+                        && !bundled
+                        && !matches!(
+                            loaded.signature,
+                            crate::skill_package::Signature::Retained { covered: false, .. }
+                        ))
+                    .then(|| "unsigned".to_owned())
+                }),
+            guidance_signatures,
+            guidance,
+            skill: loaded.package.skill.name.clone(),
+            method: method_name.clone(),
+            package_digest: loaded.package.package_digest.clone(),
+            source_kind: if materialize_local {
+                ExecutionPackageSourceKind::SourceRoot
+            } else {
+                ExecutionPackageSourceKind::Registry
+            },
+            input_packet_schemas,
+            external_output_schemas,
+            source_path: package_root.to_string_lossy().into_owned(),
+            source_files: loaded.package.source.files.keys().cloned().collect(),
+        };
+        if purchased {
+            walk.closure.package_bindings.insert(binding);
+            return Ok(());
+        }
         let inherited = walk.tool_roots.len();
         for root in crate::services::package_tool_roots(&loaded) {
             if !walk.tool_roots.contains(&root) {
                 walk.tool_roots.push(root);
             }
         }
-        walk.bindings.push((
-            skill_directory.clone(),
-            walk.tool_roots.clone(),
-            ExecutionPackageBinding {
-                empty_tool_root: loaded.empty_tool_root,
-                workspace_tools: loaded.workspace_tools,
-                tool_selection_digest: None,
-                // Legacy project records omitted all signing evidence. An
-                // unsigned admission must never recreate a lost legacy key.
-                // Bundled starts keep their distinct home-copy contract.
-                signature: loaded
-                    .signature_in_digest()
-                    .map(|doc| sha256_prefixed(doc.as_bytes()))
-                    .or_else(|| {
-                        (root
-                            && !bundled
-                            && !matches!(
-                                loaded.signature,
-                                crate::skill_package::Signature::Retained { covered: false, .. }
-                            ))
-                        .then(|| "unsigned".to_owned())
-                    }),
-                guidance_signatures,
-                guidance,
-                skill: loaded.package.skill.name.clone(),
-                method: method_name.clone(),
-                package_digest: loaded.package.package_digest.clone(),
-                source_kind: if materialize_local {
-                    ExecutionPackageSourceKind::SourceRoot
-                } else {
-                    ExecutionPackageSourceKind::Registry
-                },
-                input_packet_schemas,
-                external_output_schemas,
-                source_path: package_root.to_string_lossy().into_owned(),
-                source_files: loaded.package.source.files.keys().cloned().collect(),
-            },
-        ));
+        walk.bindings
+            .push((skill_directory.clone(), walk.tool_roots.clone(), binding));
         if materialize_local {
             let packet_ids = walk.closure.local_packages.entry(package_root).or_default();
             packet_ids.extend(crate::packet_schemas::declared_method_packet_ids(method));
@@ -1535,27 +1544,6 @@ impl<'a> ClosureInspector<'a> {
                     );
                 }
                 if let Some(nested) = nested {
-                    if self.unheld_registry_refs == UnheldRegistryRefs::Buyer
-                        && let Some(manifest) = nested.loaded.manifest()
-                        && let Some(method) = manifest.methods.get(&nested.method_name)
-                        && crate::kernel::purchase::PaidMethod::reached(
-                            reference,
-                            manifest.version.as_deref(),
-                            &nested.method_name,
-                            method.offer.as_ref(),
-                        )
-                        .is_some()
-                    {
-                        let root =
-                            loaded_directory(&nested.loaded.package_root, "purchased skill")?;
-                        self.record_identity(
-                            &nested.loaded,
-                            &root,
-                            Reach::Registry(nested.signed),
-                            walk,
-                        )?;
-                        continue;
-                    }
                     let carrier = loaded_directory(&loaded.package_root, "bound workflow package")?;
                     let reach = if runx_parser::registry_ref(reference).is_some() {
                         Reach::Registry(nested.signed)
@@ -1723,7 +1711,7 @@ struct WorkflowWalkContext<'a> {
     materialize_local: bool,
 }
 
-type MethodVisit = (PathBuf, String, bool, Vec<PathBuf>);
+type MethodVisit = (PathBuf, String, bool, bool, Vec<PathBuf>);
 
 struct ExecutionWalkState<'a> {
     closure: &'a mut ClosureAccumulator,

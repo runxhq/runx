@@ -7,7 +7,7 @@ use runx_runtime::orchestrator::DrivePolicy;
 use runx_runtime::{ResumeRequest, WorkspaceEnv};
 
 use super::dispatch::enqueue_run;
-use super::troubles::run_troubled;
+use super::troubles::{drive_troubled, observed_run, progress};
 use super::{Ringer, log, served};
 
 /// Take a departed session further and close it (surface.md section 4): a
@@ -125,15 +125,26 @@ pub(super) fn recover_sessions(home: &WorkspaceEnv, bell: &Ringer) {
             }
         };
         for run in open {
-            match runx_runtime::run_record::departed_session(workspace.env(), workspace.cwd(), &run)
-            {
-                Ok(true) => enqueue_run(bell, &workspace, run),
+            let key = (workspace.location(), run);
+            let observed = bell
+                .0
+                .lock()
+                .ok()
+                .and_then(|state| observed_run(&state, &key));
+            let marker = progress(&workspace, &key.1).map(|(sequence, _)| sequence);
+            match runx_runtime::run_record::departed_session(
+                workspace.env(),
+                workspace.cwd(),
+                &key.1,
+            ) {
+                Ok(true) => enqueue_run(bell, &workspace, key.1),
                 Ok(false) => {}
-                Err(why) => run_troubled(
+                Err(why) => drive_troubled(
                     bell,
-                    &workspace.location(),
-                    &run,
-                    Some(format!("session {run} can't be read: {why}")),
+                    &key,
+                    observed.as_ref(),
+                    format!("session can't be read: {why}"),
+                    marker,
                 ),
             }
         }
@@ -153,7 +164,7 @@ pub(super) fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
     for workspace in served {
         let ready = crate::loops::open(&workspace).and_then(|loops| {
             let mut failures = Vec::new();
-            let ready = runx_loops::ready_standalone_runs(
+            let mut ready = runx_loops::ready_standalone_runs(
                 &loops,
                 crate::commands::is_skill_submission,
                 |run, why| {
@@ -168,6 +179,9 @@ pub(super) fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
                 },
             )
             .map_err(|error| error.to_string())?;
+            // A transient error can disappear during discovery. Reapply
+            // the same ownership and readiness rules to a fresh snapshot.
+            let mut retry_selection = false;
             for (run, why) in failures {
                 let key = (workspace.location(), run);
                 let observed = bell
@@ -195,7 +209,17 @@ pub(super) fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
                         why.to_string(),
                         marker,
                     );
+                } else {
+                    retry_selection = true;
                 }
+            }
+            if retry_selection {
+                ready = runx_loops::ready_standalone_runs(
+                    &loops,
+                    crate::commands::is_skill_submission,
+                    |_, why| log(&format!("rechecking standalone runs: {why}")),
+                )
+                .map_err(|error| error.to_string())?;
             }
             Ok(ready)
         });

@@ -176,6 +176,37 @@ fn approval(id: &str) -> ResolutionRequest {
 }
 
 #[test]
+fn a_standing_decision_interrupted_before_its_grant_recovers_only_that_wait() {
+    let (_root, store) = store();
+    let id = "run_interrupted";
+    let log = RunLog::open(Arc::clone(&store), id).unwrap();
+    start(&log, &JsonObject::new());
+    let mut request = approval("send.approval");
+    if let ResolutionRequest::Approval { gate, .. } = &mut request {
+        gate.gate_type = Some(crate::kernel::admission::WRITE_GATE.into());
+        gate.summary = Some(
+            serde_json::from_value(serde_json::json!({"provider":"test","operation":"send"}))
+                .unwrap(),
+        );
+    }
+    log.record_request("send", 1, &request, false).unwrap();
+    let by = runx_contracts::Actor::person_at_terminal("person".into());
+    let rule: Vec<StandingApproval> =
+        serde_json::from_value(serde_json::json!([{"operations":{"names":["test/send"]}}]))
+            .unwrap();
+    let pending = || crate::execution::skill_front::answers_waiting(&store, id).unwrap();
+    assert!(pending().is_empty());
+    // A legacy Standing commit with no individual grant.
+    log.admit(0, Some((&rule, &by)), &[]).unwrap();
+    assert!(pending().contains("send.approval"));
+    log.admit(0, Some((&[], &by)), &[]).unwrap();
+    assert!(pending().is_empty());
+    log.admit(0, Some((&rule, &by)), &[]).unwrap();
+    log.record_request("send", 2, &request, false).unwrap();
+    assert!(pending().is_empty());
+}
+
+#[test]
 fn a_run_replays_its_steps_suspension_and_answers() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_triage_1").unwrap();

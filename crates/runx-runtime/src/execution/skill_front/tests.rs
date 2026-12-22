@@ -255,6 +255,15 @@ fn a_later_recorded_decline_survives_reopening_an_older_inbox() {
     assert_eq!(reopen(), Some(decision(true)));
     let (through, stale) = super::waiting_answers(log.store(), &run_id, 0, &waiting).unwrap();
     assert_eq!(stale.brought()[0].value, decision(true));
+    // Reopening a recorded answer, with nothing new to publish, also
+    // binds its later consumption to the inbox that selected the answer.
+    log.admit(through, None, &stale.brought()).unwrap();
+    let recovery = super::run_log(&paths, &run_id).unwrap();
+    let (seen, mut cached) =
+        super::waiting_answers(recovery.store(), &run_id, 0, &waiting).unwrap();
+    cached.join_recorded(recovery.admitted().unwrap());
+    assert!(cached.brought().is_empty());
+    recovery.took_inbox(seen);
     let mut newer = approve.clone();
     newer
         .document
@@ -264,6 +273,20 @@ fn a_later_recorded_decline_survives_reopening_an_older_inbox() {
         .approved = Some(false);
     run_record::inbox::deliver(log.store(), &run_id, &newer, log.standing().unwrap()).unwrap();
     let before = log.standing().unwrap();
+    let request_value =
+        serde_json::from_value(serde_json::to_value(&request.value).unwrap()).unwrap();
+    assert!(matches!(
+        recovery.record_claim(
+            "holds",
+            1,
+            &request_value,
+            &recovery.admitted().unwrap(),
+            crate::kernel::store::Durability::Durable,
+            (run_record::Leaves::World, false)
+        ),
+        Err(run_record::RunRecordError::Contended { .. })
+    ));
+    assert_eq!(log.standing().unwrap(), before);
     assert!(matches!(
         log.admit(through, Some((&[], &decline.by)), &stale.brought()),
         Err(run_record::RunRecordError::Contended { .. })
@@ -1132,6 +1155,25 @@ methods:
         cwd: cwd.to_owned(),
         drive: Default::default(),
     };
+    super::bind_skill_run(
+        &super::SkillRunRequest {
+            skill_path: buyer.clone(),
+            run_id: Some("run_buyer".into()),
+            ..request.clone()
+        },
+        &super::SkillRunOverrides {
+            method: Some("order".into()),
+            host_events: Some(crate::kernel::host_streams::HostEvents {
+                valid_before: None,
+                host: crate::kernel::host_streams::HostName::new("loops")?,
+                appends: Vec::new(),
+            }),
+            ..Default::default()
+        },
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )?;
     let bind = |purchase: Option<&str>| {
         super::bind_skill_run(
             &request,

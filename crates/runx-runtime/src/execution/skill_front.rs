@@ -297,6 +297,8 @@ pub(crate) fn answers_waiting(
         super::run_record::admitted_decisions(store, run_id)?,
         &waiting,
         &artifacts,
+        store,
+        run_id,
     )?;
     Ok(waiting
         .into_iter()
@@ -374,9 +376,6 @@ pub(crate) struct BoundRun {
     /// The run's log, which every pass of this driver reads and writes
     /// through, so a pass reads only what the run committed since the last.
     log: std::sync::OnceLock<crate::execution::run_record::RunLog>,
-    /// How far into the run's inbox this driver has taken what was
-    /// delivered.
-    inbox: std::sync::Mutex<u64>,
     /// What works the children of an attached session's run, made once for
     /// every pass of this driver.
     children: std::sync::OnceLock<std::sync::Arc<crate::host::SessionChildren>>,
@@ -1828,7 +1827,6 @@ fn bind_resolved(
         max_concurrency,
         max_receipts,
         log: run_log.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
-        inbox: std::sync::Mutex::new(0),
         children: std::sync::OnceLock::new(),
     })
 }

@@ -500,9 +500,10 @@ were approved for the recovery and retry repair.
   selection and the applicable spending limit. A required action uses the
   loop file's explicit inputs and its own defaults. Dependencies of a
   purchased method stay with its seller.
-- `RunStanding.turn_models` maps each pending turn address to the
-  recorded model of the run working it. The root model stays available
-  as `model`. Callers constructing a standing supply both fields.
+- `RunStanding.turn_models` maps only turns ready for model work to their
+  recorded models. A turn blocked on calls remains in the raw waits and
+  has no entry. Never substitute the root `model` for an absent entry.
+  Callers constructing a standing supply both fields.
 - `Loops::pass_with_deadline` writes the next independent deadline even
   when continuation errors are reported after the pass. Retry within
   the normal interval or at that deadline, whichever comes first.

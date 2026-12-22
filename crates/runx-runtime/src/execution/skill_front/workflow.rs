@@ -476,13 +476,12 @@ impl BoundRun {
                     log.admitted()?,
                     &waiting,
                     &self.workspace.paths().artifacts(),
+                    log.store(),
+                    log.run_id(),
                 )?;
                 log.admit(read_to, host.answers.standing(), &host.answers.brought())?;
             }
-            *self
-                .inbox
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = read_to;
+            log.took_inbox(read_to);
         } else if existing.is_some() {
             host.answers.join_recorded(log.admitted()?);
         }
@@ -668,10 +667,7 @@ impl BoundRun {
         log: &RunLog,
         waiting: &[PendingRequest],
     ) -> Result<(u64, ResolutionAnswers), SkillRunError> {
-        let through = *self
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let through = log.inbox_through();
         super::waiting_answers(log.store(), log.run_id(), through, waiting)
     }
 

@@ -395,6 +395,29 @@ fn an_event_type_must_match_its_typed_payload() {
     ));
 }
 
+#[test]
+fn a_single_decision_can_cover_a_full_batch_of_requests() {
+    let (_root, store) = store();
+    let batch = (0..=super::MAX_BATCH)
+        .map(|index| {
+            let expected = if index == 0 {
+                Expected::Absent
+            } else {
+                Expected::Version(index as u64)
+            };
+            Append::kernel("run", expected, &Ledger::Moved { amount: 1 }).unwrap()
+        })
+        .collect();
+    let written = store
+        .append_series_while::<Ledger>("inbox", 0, batch, super::Durability::Durable)
+        .unwrap();
+    assert_eq!(written.len(), super::MAX_BATCH + 1);
+    assert_eq!(
+        store.version::<Ledger>("run").unwrap(),
+        written.len() as u64
+    );
+}
+
 /// A batch made on what a stream tree held commits only while the tree
 /// stands where it was read: a commit anywhere in it since, a child's
 /// stream among them, refuses the batch as moved and writes none of it.

@@ -301,9 +301,15 @@ impl ResolutionAnswers {
         recorded: Vec<Answer>,
         waiting: &[PendingRequest],
         artifacts: &std::path::Path,
+        store: &impl crate::kernel::store::Source,
+        run_id: &str,
     ) -> Result<(), SkillRunError> {
         self.join_recorded(recorded);
-        if let Some((approvals, by)) = self.standing.clone() {
+        let rule = match &self.standing {
+            Some(current) => Some(current.clone()),
+            None => crate::execution::run_record::interrupted_standing(store, run_id)?,
+        };
+        if let Some((approvals, by)) = rule {
             for request in waiting {
                 if self.get(&request.id, &request.digest).is_some() {
                     continue;

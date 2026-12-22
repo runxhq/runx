@@ -431,6 +431,11 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
                 .to_std()
                 .is_ok_and(|since| since >= MOST_WAIT)
         }) {
+            // Initial startup already selected standalone submissions.
+            // Retry transient discovery failures on the same bounded sweep.
+            if sessions_at.is_some() {
+                recover_runs(workspace, &bell);
+            }
             recover_sessions(workspace, &bell);
             sessions_at = Some(now);
         }

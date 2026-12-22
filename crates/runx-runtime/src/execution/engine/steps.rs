@@ -708,6 +708,20 @@ impl WorkflowExecution {
         let result = match floor {
             Err(error) => Err(error),
             Ok(admitted) => {
+                // Re-enter an operation's exact effects gate. The kernel
+                // must still apply its answer (including a decline or a
+                // revision) when a later standing rule also covers it.
+                let admitted = if matches!(context.step.kind, StepKind::Operation(_))
+                    && matches!(admitted, super::floor::Admitted::Standing(_))
+                    && let Some(held) = held
+                    && matches!(
+                        super::turn::resolution_request(held)?,
+                        runx_contracts::ResolutionRequest::Approval { .. }
+                    ) {
+                    super::floor::Admitted::Held
+                } else {
+                    admitted
+                };
                 // The claim the step reaches the world under: the one it
                 // stood on, taken further with nobody asked, or a new one,
                 // which carries a retried claim's links.

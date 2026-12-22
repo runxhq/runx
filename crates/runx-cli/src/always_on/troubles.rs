@@ -72,6 +72,7 @@ pub(super) fn troubled(
 
 /// Say that the host can't take run `run` of `workspace` on after a person
 /// answered it, or, with no `why`, that it could.
+#[cfg(test)]
 pub(super) fn run_troubled(
     bell: &Ringer,
     location: &WorkspaceLocation,
@@ -140,7 +141,7 @@ pub(super) fn drive_troubled(
     }
 }
 
-fn progress(workspace: &WorkspaceEnv, run: &str) -> Option<(u64, bool)> {
+pub(super) fn progress(workspace: &WorkspaceEnv, run: &str) -> Option<(u64, bool)> {
     crate::workspace::read_now(workspace, |read| {
         runx_runtime::run_record::run_progress(read, run)
     })

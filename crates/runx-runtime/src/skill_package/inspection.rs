@@ -554,11 +554,7 @@ pub(crate) fn project_launch_setup(
         // its caller's to give, so setup projects what it needs whatever
         // it's given. Each declaration is projected once, so a skill that
         // calls itself ends.
-        for step in steps
-            .iter()
-            .rev()
-            .filter(|step| required_action || step.bindings.is_empty())
-        {
+        for step in steps.iter().rev() {
             for (step, declared) in child_steps(step, declared_calls) {
                 let Some(target) = step.skill() else { continue };
                 if target.skill.starts_with('$')
@@ -618,7 +614,17 @@ pub(crate) fn project_launch_setup(
                 // An unresolved binding is not an omitted input. In
                 // particular, a string default cannot stand in for a path
                 // the preceding step still has to produce.
-                if required_action && !step.bindings.is_empty() {
+                let unknown = declared || !step.bindings.is_empty();
+                if required_action
+                    && unknown
+                    && child_method.prerequisites.iter().any(|p| {
+                        matches!(
+                            p,
+                            runx_contracts::MethodPrerequisite::WorkspaceFile { .. }
+                                | runx_contracts::MethodPrerequisite::SkillRecord { .. }
+                        )
+                    })
+                {
                     return Err(RuntimeError::failed(step.id.clone(),format!(
                         "setup for required child {} depends on inputs unknown before activation",target.skill
                     )).into());
@@ -637,13 +643,27 @@ pub(crate) fn project_launch_setup(
                     )
                     .into());
                 }
-                let Some(inputs) = crate::input_contract::materialize_complete_method_inputs(
-                    &child_method.inputs,
-                    &child_method.input_constraints,
-                    &step.inputs,
-                )
-                .ok()
-                .or_else(|| declared.then(JsonObject::new)) else {
+                // An unconditional child can own a model even when its
+                // caller cannot know its arguments yet. Keep dynamic inputs
+                // unknown through deeper calls, including declared calls
+                // whose arguments are supplied by the agent or script.
+                let inputs = if unknown {
+                    let mut partial = step.inputs.clone();
+                    for key in child_method.inputs.keys() {
+                        if !partial.contains_key(key.as_str()) {
+                            partial.insert(key.to_string(), JsonValue::Null);
+                        }
+                    }
+                    Some(partial)
+                } else {
+                    crate::input_contract::materialize_complete_method_inputs(
+                        &child_method.inputs,
+                        &child_method.input_constraints,
+                        &step.inputs,
+                    )
+                    .ok()
+                };
+                let Some(inputs) = inputs else {
                     if required_action {
                         return Err(RuntimeError::failed(step.id.clone(),format!(
                             "setup for required child {} cannot be determined from its inputs before activation",target.skill
@@ -1716,6 +1736,25 @@ methods:
         inputs: {source: $steps.hash.digest_result.digest}
   assess:\n    inputs:\n      source: {type: string}",
         );
+        fs::write(
+            root.join("run.yaml"),
+            bound.replace("launches: [loop_action]", "launches: [loop_action, loop]"),
+        )?;
+        let evaluator = super::launch_setup(
+            &root,
+            "prepare",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (false, None),
+        )?;
+        assert!(
+            evaluator
+                .model_methods
+                .iter()
+                .any(|(_, method)| method == "assess")
+        );
         fs::write(root.join("run.yaml"), &bound)?;
         match super::launch_setup(
             &root,
@@ -1773,6 +1812,19 @@ methods:
             ),
         )?;
         assert!(setup()?.requirements.is_empty());
+        let declared=defaulted.replace(
+            "skill: .#assess\n        inputs: {source: $steps.hash.digest_result.digest}",
+            "agent: judge\n        calls:\n          skills: [.#assess]\n        outputs:\n          summary: {type: string}",
+        );
+        assert_ne!(declared, defaulted);
+        fs::write(root.join("run.yaml"), declared)?;
+        let error = setup()
+            .err()
+            .ok_or("a declared argument cannot use an omitted input's default")?;
+        assert!(
+            error.to_string().contains("setup for required child"),
+            "{error}"
+        );
         let recursive = direct.replace(
             "registry:acme/absent@0.1.0#run",
             ".#cycle

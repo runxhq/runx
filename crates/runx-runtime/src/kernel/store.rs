@@ -687,6 +687,11 @@ impl KernelStore {
         durability: Durability,
         standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
+        // The limit is on independent writes. A series is one
+        // indivisible admission, even when it covers many requests.
+        if batch.len() > MAX_BATCH {
+            return Err(KernelStoreError::InvalidBatch);
+        }
         for (index, append) in batch.iter().enumerate() {
             if batch[..index]
                 .iter()
@@ -705,10 +710,11 @@ impl KernelStore {
         key: &str,
         through: u64,
         batch: Vec<Append>,
+        durability: Durability,
     ) -> Result<Vec<u64>, KernelStoreError> {
         self.commit_series(
             batch,
-            Durability::Durable,
+            durability,
             Some(Standing::Stream(E::KIND, key, through)),
         )
     }
@@ -731,7 +737,7 @@ impl KernelStore {
         durability: Durability,
         standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
-        if batch.is_empty() || batch.len() > MAX_BATCH {
+        if batch.is_empty() {
             return Err(KernelStoreError::InvalidBatch);
         }
         let committed_at = crate::time::now_iso8601();
