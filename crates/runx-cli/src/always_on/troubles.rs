@@ -157,6 +157,14 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&A
     if stopped.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return;
     }
+    // A finishing drive cannot clear an issue while a newer wake
+    // (including a receipt repair) still waits for its slot.
+    if why.is_none()
+        && let Some(run) = &what.run
+        && state.queued.contains(&(what.location.clone(), run.clone()))
+    {
+        return;
+    }
     // A retiring pass can finish after its replacement was registered.
     // A clear only ever addresses its own complete registration key.
     if why.is_some()

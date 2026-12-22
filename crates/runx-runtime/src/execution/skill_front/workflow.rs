@@ -805,7 +805,7 @@ pub(super) fn restore_sealed_run(
         None => method.workflow.clone(),
     };
     let run = sealed_workflow_run(workflow, record, log.store())?;
-    write_workflow_receipts(request, workspace, receipts, &run, log.store())?;
+    write_workflow_receipts(request, workspace, receipts, &run, log)?;
     let result = match sealed.terminal_result {
         Some(result) => result,
         None => workflow_run_result(&run)?,
@@ -912,6 +912,7 @@ impl Driven<'_> {
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_ref(),
+            super::export_registration(&bound.workspace, bound.request.receipt_dir.as_deref())?,
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_seal", self.log.run_id());
@@ -920,7 +921,7 @@ impl Driven<'_> {
             &bound.workspace,
             &bound.receipts,
             &run,
-            self.log.store(),
+            self.log,
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_receipts", self.log.run_id());
@@ -957,13 +958,14 @@ impl Driven<'_> {
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_ref(),
+            super::export_registration(&bound.workspace, bound.request.receipt_dir.as_deref())?,
         )?;
         write_workflow_receipts(
             &bound.request,
             &bound.workspace,
             &bound.receipts,
             &run,
-            self.log.store(),
+            self.log,
         )?;
         let output = workflow_run_skill_output(&result, &run)?;
         Ok(sealed_output(
@@ -1566,7 +1568,7 @@ fn write_workflow_receipts(
     workspace: &WorkspaceEnv,
     receipts: &ReceiptServices,
     run: &WorkflowRun,
-    record: &std::sync::Arc<KernelStore>,
+    record: &RunLog,
 ) -> Result<(), SkillRunError> {
     super::write_recorded_receipts(
         receipts,
@@ -1575,7 +1577,7 @@ fn write_workflow_receipts(
         &run.steps,
         &run.receipt,
         record,
-        crate::receipts::store::Mutation::Publish,
+        crate::receipts::store::Mutation::CopySeal,
     )
 }
 
@@ -1838,6 +1840,7 @@ methods:
                 run.stop.as_ref(),
                 run.refusal.as_ref(),
                 run.declined.as_ref(),
+                None,
             )?;
             let runs = crate::execution::run_record::test_reads::list_runs(
                 &env,
@@ -1865,7 +1868,7 @@ methods:
             };
             let workspace = WorkspaceEnv::new(Default::default(), temp.path().to_path_buf())?;
             let receipts = ReceiptServices::from_signature_config(signature.clone());
-            write_workflow_receipts(&request, &workspace, &receipts, &run, log.store())?;
+            write_workflow_receipts(&request, &workspace, &receipts, &run, &log)?;
             let store = LocalReceiptStore::new(&receipt_dir);
             let listing = list_receipts(
                 &store,

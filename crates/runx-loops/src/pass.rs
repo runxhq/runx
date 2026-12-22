@@ -1694,7 +1694,13 @@ impl Loops {
             let outcome = summary.outcome.unwrap_or(RunOutcome::Failed);
             // Read from the record and the receipt alone, so a run whose
             // skill changed since still settles.
-            let reason = self.seal_reason(summary.receipt_id.as_ref().map(|id| id.as_str()))?;
+            let reason = summary
+                .receipt_id
+                .as_ref()
+                .map(|id| runx_runtime::run_record::sealed_reason(read, id.as_str()))
+                .transpose()
+                .map_err(|e| LoopError::Runtime(e.to_string()))?
+                .flatten();
             // Why it stopped, from its failure's own parts: what decided
             // it and where are its view's, never the person's line.
             let why = standing.stopped.as_ref().map(|stop| stop.reason_and_next());
@@ -1823,19 +1829,6 @@ impl Loops {
             Err(_) if self.giving_way() => Ok(()),
             result => result.map_err(LoopError::Runtime),
         }
-    }
-
-    /// Why a sealed run's receipt says it sealed, when it says.
-    fn seal_reason(&self, receipt: Option<&str>) -> Result<Option<String>, LoopError> {
-        let Some(receipt) = receipt else {
-            return Ok(None);
-        };
-        let paths = runx_runtime::RunxPaths::resolve(&self.env, &self.cwd);
-        let store = runx_runtime::LocalReceiptStore::of_project(paths.receipts(), &paths);
-        let receipt = store
-            .read_exact_without_proof(receipt)
-            .map_err(|error| LoopError::Runtime(error.to_string()))?;
-        Ok(receipt.seal.reason.map(|reason| reason.label().to_owned()))
     }
 
     /// The run's declared `loop` output: the last one a step of the run

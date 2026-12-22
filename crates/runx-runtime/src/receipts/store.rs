@@ -26,6 +26,8 @@ pub(crate) const STORE_LOCK_FILE_NAME: &str = ".receipt-store.lock";
 #[derive(Clone, Copy)]
 pub(crate) enum Mutation {
     Publish,
+    /// Give concurrent sealers a turn, without blocking the host indefinitely.
+    CopySeal,
     /// A host repair is retried on a later turn. Never tie up a slot waiting.
     Repair,
 }
@@ -153,6 +155,16 @@ impl LocalReceiptStore {
             verify_stored_receipt_proof(&file_path, receipt, signature_policy)?;
             if fs::read(&file_path).ok().as_deref() != Some(contents.as_slice()) {
                 write_atomic_cache(&self.root, &file_name, &contents)?;
+                if fs::read(&file_path).map_err(|source| ReceiptStoreError::StoreUnreadable {
+                    path: file_path.clone(),
+                    source,
+                })? != contents
+                {
+                    return Err(ReceiptStoreError::MalformedReceipt {
+                        path: file_path,
+                        message: "published receipt did not match its seal".into(),
+                    });
+                }
             }
             index_entries.push(index_entry(receipt)?);
         }
@@ -700,6 +712,23 @@ impl LocalReceiptStore {
             })?;
         match mode {
             Mutation::Publish => file.lock_exclusive(),
+            Mutation::CopySeal => {
+                use std::time::{Duration, Instant};
+                let start = Instant::now();
+                loop {
+                    match FileExt::try_lock_exclusive(&file) {
+                        Err(error)
+                            if (error.kind() == ErrorKind::WouldBlock
+                                || error.raw_os_error()
+                                    == fs2::lock_contended_error().raw_os_error())
+                                && start.elapsed() < Duration::from_secs(1) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        result => break result,
+                    }
+                }
+            }
             Mutation::Repair => FileExt::try_lock_exclusive(&file),
         }
         .map_err(|source| ReceiptStoreError::StoreUnreadable {

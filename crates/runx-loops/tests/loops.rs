@@ -302,6 +302,46 @@ fn a_loop_view_reads_its_next_wake_at_the_same_moment_as_its_state() -> TestResu
 }
 
 #[test]
+fn a_blocked_receipt_copy_does_not_repeat_or_prevent_settlement() -> TestResult {
+    use runx_runtime::skill_front::{pending_receipt_exports, restore_sealed_receipts};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    write_skill(root)?;
+    write_loop(
+        root,
+        "blocked",
+        "calls: ./skills/ticker#tick\nbrief: Count ticks.\ninputs: {label: acme}\n",
+    )?;
+    let copies = root.join("copies");
+    std::fs::create_dir(&copies)?;
+    let mut settings = env(root);
+    settings.insert("RUNX_RECEIPT_DIR".into(), copies.display().to_string());
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(settings.clone())?;
+    let loops = Loops::open(settings, root, orchestrator()?)?;
+    let name = LoopName::new("blocked")?;
+    let start = at("2026-11-17T00:00:00Z")?;
+    loops.start(&name, &kam(), start)?;
+    loops.run_now(&name, &kam())?;
+    let lock = std::fs::File::create(copies.join(".receipt-store.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let passed = loops.pass(&name, start)?;
+    let run = passed.woke.ok_or("missing wake")?;
+    assert!(matches!(passed.settled.as_slice(),[(settled,Ending::Answered{..})] if *settled==run));
+    assert_eq!(
+        pending_receipt_exports(&workspace)?,
+        std::slice::from_ref(&run)
+    );
+    assert_eq!(loops.state_now(&name)?.position, 1);
+    drop(lock);
+    assert!(restore_sealed_receipts(&workspace, &run)?);
+    assert!(pending_receipt_exports(&workspace)?.is_empty());
+    let again = loops.pass(&name, start + Duration::seconds(1))?;
+    assert!(again.settled.is_empty() && again.woke.is_none());
+    assert_eq!(loops.state_now(&name)?.position, 1);
+    Ok(())
+}
+
+#[test]
 fn a_loop_wakes_on_the_person_its_clock_and_its_own_proposal_and_owns_no_data() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

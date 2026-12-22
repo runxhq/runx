@@ -299,6 +299,32 @@ pub(crate) fn tool_owner<'a>(
 }
 
 impl AdmittedPackages {
+    /// A generated purchase workflow has exactly one target, the verified
+    /// offered root. It cannot consult workspace overrides or a new install.
+    pub(crate) fn bind_purchase(
+        &mut self,
+        root: &crate::LoadedSkillPackage,
+        reference: &str,
+    ) -> Result<(), String> {
+        let Some(crate::identity::PackageIdentity::Signed(signed)) =
+            self.identity(&root.package_root)
+        else {
+            return Err("a registry purchase requires the admitted signed package".into());
+        };
+        if reference != format!("registry:{}@{}", signed.name, signed.version) {
+            return Err("the purchase differs from the admitted package".into());
+        }
+        Arc::make_mut(&mut self.children).insert(
+            root.directory.clone(),
+            vec![Child {
+                reference: reference.to_owned(),
+                directory: root.directory.clone(),
+                kind: ChildKind::Installed,
+            }],
+        );
+        Ok(())
+    }
+
     pub(crate) fn owner_of(&self, path: &Path) -> Option<&LoadedSkillPackage> {
         tool_owner(&self.packages, self.inherited_tools.as_ref(), path)
     }

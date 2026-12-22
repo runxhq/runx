@@ -1004,6 +1004,7 @@ where
                 run.stop.as_ref(),
                 run.refusal.as_ref(),
                 run.declined.as_ref(),
+                None,
             )?;
             Ok(run)
         }
@@ -1029,6 +1030,7 @@ where
                 stopped.run.stop.as_ref(),
                 stopped.run.refusal.as_ref(),
                 stopped.run.declined.as_ref(),
+                None,
             )?;
             Ok(stopped.run)
         }

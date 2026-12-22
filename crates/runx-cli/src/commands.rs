@@ -1242,7 +1242,7 @@ fn close(workspace: &WorkspaceEnv, run: &str, by: &Answerers) -> Result<(), Stri
             package_digest: None,
             closure_digest: None,
         })
-        .inspect_err(|error| crate::always_on::ring_failed_close(workspace, run, error))
+        .inspect_err(|_| crate::always_on::ring(workspace))
         .map(|_| ())
         .map_err(|error| error.to_string())
 }

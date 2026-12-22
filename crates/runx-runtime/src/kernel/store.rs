@@ -117,6 +117,8 @@ pub struct Append {
 /// that holds it, so a reader with only the id finds it in the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndexedReceipt {
+    /// Only a root seal publishes the run tree's copies.
+    pub(crate) export_for: Option<String>,
     pub(crate) id: String,
     pub(crate) run_id: String,
     pub(crate) digest: String,
@@ -846,6 +848,12 @@ impl KernelStore {
                         ])
                     })
                     .map_err(|source| self.database("indexing a receipt", source))?;
+                if let Some(registration) = &receipt.export_for {
+                    transaction.execute(
+                        "INSERT INTO kernel_pending_exports (registration,run_id,receipt_id) VALUES (?1,?2,?3)",
+                        params![registration,receipt.run_id,receipt.id],
+                    ).map_err(|source|self.database("recording a pending receipt export",source))?;
+                }
             }
             versions.push(version);
         }
@@ -945,6 +953,20 @@ impl KernelStore {
                 .map_err(|source| self.database("opening a reader", source))?,
         };
         Ok((&self.readers, connection))
+    }
+
+    /// Only a matching registration can acknowledge its published copies.
+    pub(crate) fn exported(
+        &self,
+        registration: &str,
+        run: &str,
+        receipt: &str,
+    ) -> Result<(), KernelStoreError> {
+        self.lock().execute(
+            "DELETE FROM kernel_pending_exports WHERE registration=?1 AND run_id=?2 AND receipt_id=?3",
+            params![registration,run,receipt],
+        ).map_err(|source|self.database("acknowledging a receipt export",source))?;
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -1453,6 +1475,20 @@ pub(crate) trait Source {
             .query_map([], |row| row.get(0))
             .and_then(Iterator::collect)
             .map_err(|source| self.store().database("listing sealed receipts", source))
+    }
+
+    fn pending_exports(&self, registration: &str) -> Result<Vec<String>, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare_cached(
+                "SELECT run_id FROM kernel_pending_exports WHERE registration=?1 ORDER BY run_id",
+            )
+            .map_err(|source| self.store().database("preparing pending exports", source))?;
+        query
+            .query_map(params![registration], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing pending exports", source))
     }
 
     fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {

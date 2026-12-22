@@ -392,8 +392,15 @@ pub(crate) fn execute_bound_skill_run_with_overrides(
             return Err(invalid("missing recorded seal"));
         };
         check_purchase(overrides, &started)?;
-        let submitted =
-            sealed_submission(request, overrides.method.as_deref(), &paths, &started, &log)?;
+        let submitted = recorded_submission(
+            request,
+            overrides.method.as_deref(),
+            &paths,
+            &started,
+            &log,
+            true,
+            &mut overrides.registry.clone(),
+        )?;
         if let Some(result) = replay_seal(
             &log,
             &submitted,
@@ -510,21 +517,64 @@ pub(crate) fn bind_skill_run(
         };
         return bind_pinned(request, overrides, effects, &paths, pins);
     }
-    let (recorded, sealed) = match &request.run_id {
-        Some(run_id) => started_under(&paths, run_id)?,
-        None => (None, false),
-    };
+    let log = request
+        .run_id
+        .as_deref()
+        .map(|id| run_log(&paths, id))
+        .transpose()?;
+    let (recorded, sealed) = log
+        .as_ref()
+        .map(crate::RunLog::start_and_seal)
+        .transpose()?
+        .unwrap_or_default();
     let pins = request_pins(
         recorded.as_deref(),
         expected_package_digest,
         expected_closure_digest,
     )?;
-    if let Some(started) = recorded.as_deref() {
-        let mut original = request.clone();
-        original.skill_path = continuation_directory(&paths, &request.skill_path, started, sealed)?;
-        return bind_pinned(&original, overrides, effects, &paths, pins);
+    if let (Some(started), Some(log)) = (recorded.as_deref(), log.as_ref()) {
+        let mut selected = overrides.clone();
+        let original = recorded_submission(
+            request,
+            overrides.method.as_deref(),
+            &paths,
+            started,
+            log,
+            sealed,
+            &mut selected.registry,
+        )?;
+        if selected.method.is_none()
+            && original.skill_path != request.skill_path
+            && started.bundled.as_deref() == Some(plain::AGENT)
+        {
+            selected.method = Some(started.method.clone());
+        }
+        return bind_pinned(&original, &selected, effects, &paths, pins);
     }
     bind_pinned(request, overrides, effects, &paths, pins)
+}
+
+/// Verify the exact bytes a command selected before consuming them,
+/// including a guide that turns into an agent invocation.
+pub(super) fn check_registry(
+    loaded: &crate::LoadedSkillPackage,
+    registry: Option<&crate::registry::SignedPackage>,
+    env: &BTreeMap<String, String>,
+) -> Result<(), SkillRunError> {
+    if let Some(expected) = registry {
+        let signed = crate::identity::registry_copy_identity(&expected.name, loaded, env)
+            .map_err(invalid)?;
+        if &signed != expected
+            || crate::registry::signature::files_content_digest(&loaded.package.source.files)
+                .map_err(invalid)?
+                != signed.content_digest
+        {
+            return Err(invalid(
+                "the package differs from the verified registry selection",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_source(
@@ -567,16 +617,26 @@ pub(crate) fn submitted_package(
 
 /// Match a submitted package, including the manual whose turn was
 /// admitted under the bundled agent. Never execute a manual on this path.
-pub(super) fn sealed_submission(
+pub(super) fn recorded_submission(
     request: &SkillRunRequest,
     method: Option<&str>,
     paths: &crate::RunxPaths,
     started: &crate::execution::run_record::Started,
     log: &crate::execution::run_record::RunLog,
+    sealed: bool,
+    registry: &mut Option<crate::registry::SignedPackage>,
 ) -> Result<SkillRunRequest, SkillRunError> {
-    match continuation_directory(paths, &request.skill_path, started, true) {
+    match continuation_directory(paths, &request.skill_path, started, sealed) {
         Ok(directory) => {
-            check_source(request, &directory, started)?;
+            // An answer continues the retained installation. Only an
+            // explicit submission or seal lookup restates the source.
+            if sealed || request.answers.is_none() {
+                check_source(request, &directory, started)?;
+            }
+            if let Some(expected) = registry.as_ref() {
+                let loaded = crate::skill_package::kept::declaration(paths, started)?;
+                check_registry(&loaded, Some(expected), &request.env)?;
+            }
             Ok(SkillRunRequest {
                 skill_path: directory,
                 ..request.clone()
@@ -588,8 +648,16 @@ pub(super) fn sealed_submission(
         {
             let record = log
                 .load()?
-                .ok_or_else(|| invalid("missing recorded seal"))?;
-            plain::sealed_turn(request, method, paths, started, &record)
+                .ok_or_else(|| invalid("missing recorded turn"))?;
+            check_requested_authority(request, started)?;
+            plain::recorded_turn(
+                request,
+                method,
+                paths,
+                started,
+                &record,
+                registry.take().as_ref(),
+            )
         }
         Err(error) => Err(error),
     }
@@ -758,6 +826,7 @@ fn bind_pinned(
             Err(error) => return Err(bind_error(error)),
         };
     let loaded = std::sync::Arc::clone(&bound.loaded);
+    check_registry(&loaded, overrides.registry.as_ref(), &request.env)?;
     let skill_dir = loaded.directory.clone();
     // A plain skill runs as runx's agent's turn, its manual as guidance.
     let Some(manifest) = loaded.manifest().cloned() else {
@@ -767,7 +836,7 @@ fn bind_pinned(
             host_events: overrides.host_events.clone(),
             javascript: overrides.javascript.clone(),
             purchase: overrides.purchase.clone(),
-            registry: overrides.registry.clone(),
+            registry: None,
             run_log: overrides.run_log.clone(),
             bundled: overrides.bundled.clone(),
         };
@@ -1073,10 +1142,48 @@ pub fn restore_sealed_receipts(
         None,
         &steps,
         &sealed.receipt,
-        log.store(),
+        &log,
         crate::receipts::store::Mutation::Repair,
     )?;
     Ok(true)
+}
+
+/// A registration is a lookup key only. Never use a database value as a
+/// filesystem destination. A one-off explicit copy belongs to its caller.
+fn export_registration(
+    workspace: &WorkspaceEnv,
+    directory: Option<&Path>,
+) -> Result<Option<String>, SkillRunError> {
+    if directory.is_some() {
+        return Ok(None);
+    }
+    let location = crate::WorkspaceLocation::served(workspace.env(), workspace.cwd())
+        .map_err(|e| invalid(e.to_string()))?;
+    let bytes = serde_json::to_vec(&location).map_err(|e| invalid(e.to_string()))?;
+    Ok(Some(runx_contracts::sha256_prefixed(&bytes)))
+}
+
+/// Root runs whose copies have yet to be published to this registration.
+///
+/// # Errors
+/// Returns why the project or its registered location could not be read.
+pub fn pending_receipt_exports(workspace: &WorkspaceEnv) -> Result<Vec<String>, SkillRunError> {
+    use crate::kernel::store::Source;
+    let Some(key) = export_registration(workspace, None)? else {
+        return Ok(Vec::new());
+    };
+    if !workspace
+        .paths()
+        .project()
+        .join(crate::kernel::store::KERNEL_STORE_FILE)
+        .is_file()
+    {
+        return Ok(Vec::new());
+    }
+    crate::kernel::store::KernelStore::for_project(workspace.paths())
+        .and_then(|store| store.pending_exports(&key))
+        .map_err(crate::RunRecordError::from)
+        .map_err(Into::into)
 }
 
 fn write_recorded_receipts(
@@ -1085,20 +1192,24 @@ fn write_recorded_receipts(
     directory: Option<&Path>,
     steps: &[super::engine::StepRun],
     receipt: &runx_contracts::Receipt,
-    store: &std::sync::Arc<crate::kernel::store::KernelStore>,
+    log: &crate::RunLog,
     mode: crate::receipts::store::Mutation,
 ) -> Result<(), SkillRunError> {
-    receipts
-        .write_sealed_receipts(
-            steps
-                .iter()
-                .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
-                .chain([receipt]),
-            &workspace.receipt_path(directory),
-            store,
-            mode,
-        )
-        .map_err(Into::into)
+    receipts.write_sealed_receipts(
+        steps
+            .iter()
+            .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
+            .chain([receipt]),
+        &workspace.receipt_path(directory),
+        log.store(),
+        mode,
+    )?;
+    if let Some(key) = export_registration(workspace, directory)? {
+        log.store()
+            .exported(&key, log.run_id(), receipt.id.as_str())
+            .map_err(crate::RunRecordError::from)?;
+    }
+    Ok(())
 }
 
 /// Seal run `run_id` with its host's close, from its record alone: any run
@@ -1212,15 +1323,20 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     // A close is the channel's person's when it carries one, as an approval
     // would be, and its agent's otherwise.
     let closed_by = answers.by.person.as_ref().unwrap_or(&answers.by.agent);
-    log.record_closed(&receipt, &result, closed_by)?;
+    log.record_closed(
+        &receipt,
+        &result,
+        closed_by,
+        export_registration(&workspace, continuation.receipt_dir)?,
+    )?;
     write_recorded_receipts(
         &receipts,
         &workspace,
         continuation.receipt_dir,
         &steps,
         &receipt,
-        log.store(),
-        crate::receipts::store::Mutation::Publish,
+        &log,
+        crate::receipts::store::Mutation::CopySeal,
     )?;
     Ok(sealed_output(
         &started.skill,
@@ -1444,7 +1560,7 @@ fn bind_resolved(
 ) -> Result<BoundRun, SkillRunError> {
     let ResolvedSkillRun {
         loaded,
-        packages,
+        mut packages,
         request,
         overrides,
         effects,
@@ -1482,6 +1598,19 @@ fn bind_resolved(
     // Resume supplies its log and keeps the recorded authority. Explicit
     // executions, including prepared ones, must supply matching terms.
     let mut admitted = overrides.clone();
+    if method.offer.is_some()
+        && let Some(signed) = &overrides.registry
+    {
+        let reference = format!("registry:{}@{}", signed.name, signed.version);
+        if overrides
+            .purchase
+            .as_ref()
+            .is_some_and(|asked| asked != &reference)
+        {
+            return Err(invalid("the purchase does not name the selected package"));
+        }
+        admitted.purchase = Some(reference);
+    }
     let existing = run_log
         .as_ref()
         .map(|log| {
@@ -1490,7 +1619,7 @@ fn bind_resolved(
                     return Err(invalid("a child run continues only through its parent"));
                 };
                 let sealed = record.sealed.is_some();
-                check_purchase(overrides, started)?;
+                check_purchase(&admitted, started)?;
                 admitted.purchase.clone_from(&started.purchase);
                 if trusted_prepared || overrides.run_log.is_none() {
                     check_requested_authority(submitted, started)?;
@@ -1519,6 +1648,11 @@ fn bind_resolved(
         .transpose()?;
     let sealed = existing == Some(true);
     request.run_id = Some(run_id);
+    if method.offer.is_some()
+        && let Some(reference) = &admitted.purchase
+    {
+        packages.bind_purchase(loaded, reference).map_err(invalid)?;
+    }
     let can_need_setup = admitted.purchase.is_none() && packages.may_need_launch_setup;
     let prior_setup = if can_need_setup && let Some(log) = &run_log {
         log.with_record(|record| {

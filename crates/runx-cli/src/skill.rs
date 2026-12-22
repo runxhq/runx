@@ -214,16 +214,6 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
             &cwd,
         );
     }
-    // A method the registry sells is bought, not run here (S10): the run is
-    // one step that calls it through the reference it was resolved by.
-    let purchase = match (
-        &resolved.paid_listing,
-        &resolved.skill_id,
-        &resolved.version,
-    ) {
-        (Some(_), Some(skill_id), Some(version)) => Some(format!("registry:{skill_id}@{version}")),
-        _ => None,
-    };
     let ends = if plan.run_id.is_some() {
         crate::runtime::end_with_host()
     } else {
@@ -278,13 +268,11 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
     };
     let bound_execution =
         plan.expected_package_digest.is_some() && plan.expected_closure_digest.is_some();
-    let result = if let Some(purchase) = &purchase {
-        orchestrator.buy_skill(&request, purchase, plan.method.as_deref())
-    } else if bound_execution {
-        orchestrator.run_skill_with_binding(
+    let result = if resolved.paid_listing.is_some() || bound_execution {
+        orchestrator.run_submission(
             &request,
             plan.method.as_deref(),
-            plan.expected_package_digest.as_deref(),
+            resolved,
             plan.expected_closure_digest.as_deref(),
         )
     } else {

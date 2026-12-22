@@ -846,7 +846,12 @@ methods:
         "acme/echo",
         "0.1.0",
     )?;
-    bind(Some(reference))?.submit(&request)?;
+    crate::execution::orchestrator::LocalOrchestrator::default().submit_skill(
+        &request,
+        "run",
+        selected.package_digest.as_deref().ok_or("no pin")?,
+        selected.signed.as_ref(),
+    )?;
     std::fs::remove_dir_all(&path)?;
     let resolve = |name: &str, digest: Option<&str>| {
         resolve_skill_submission(
@@ -877,7 +882,21 @@ methods:
     assert!(resolve("registry:acme/echo@0.2.0", None).is_err());
     assert!(resolve("registry:acme/other", None).is_err());
     assert!(bind(Some("registry:acme/other@0.1.0")).is_err());
-    assert_eq!(bind(None)?.overrides.purchase.as_deref(), Some(reference));
+    let retry = bind(None)?;
+    assert_eq!(retry.overrides.purchase.as_deref(), Some(reference));
+    let workflow = crate::execution::workflow::purchase_workflow(reference, "run", &request.inputs);
+    let step = crate::execution::workflow::load_step_skill_package(
+        &retry.skill_dir,
+        &workflow.steps[0],
+        crate::execution::workflow::StepSkillLoadOptions {
+            env: &env,
+            packages: Some(&retry.packages),
+        },
+    )?;
+    assert_eq!(
+        step.registry.map(|registry| registry.signed),
+        selected.signed
+    );
     assert!(!path.exists());
     Ok(())
 }

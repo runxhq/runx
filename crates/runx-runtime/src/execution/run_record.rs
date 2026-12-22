@@ -84,6 +84,28 @@ pub fn open_run_ids(
     Ok(KernelStore::for_project(&paths)?.open_run_keys()?)
 }
 
+/// Read the signed receipt's recorded reason from the same snapshot as
+/// settlement, without opening the destination directory or repairing it.
+///
+/// # Errors
+/// Refuses a missing or mismatched seal.
+pub fn sealed_reason(
+    at: &impl crate::kernel::store::At,
+    id: &str,
+) -> Result<Option<String>, RunRecordError> {
+    let read = at.moment();
+    let invalid = || RunRecordError::Invalid {
+        run_id: id.to_owned(),
+        reason: "missing or mismatched sealed receipt".to_owned(),
+    };
+    let digest = read.sealed_receipt_blob(id)?.ok_or_else(invalid)?;
+    let receipt: Receipt = read.blob_json(&digest)?;
+    if receipt.id.as_str() != id {
+        return Err(invalid());
+    }
+    Ok(receipt.seal.reason.map(|reason| reason.label().to_owned()))
+}
+
 /// The browser host's private run-state query. Only exact, terminal root
 /// keys are returned. No run data, credentials, or operator context is opened.
 ///
@@ -3155,8 +3177,16 @@ impl RunLog {
         stop: Option<&crate::Failure>,
         refusal: Option<&JsonObject>,
         declined: Option<&crate::approval::No>,
+        export_for: Option<String>,
     ) -> Result<(), RunRecordError> {
-        self.seal(receipt, terminal_result, stop, refusal, declined, None)
+        self.seal(
+            (receipt, export_for),
+            terminal_result,
+            stop,
+            refusal,
+            declined,
+            None,
+        )
     }
 
     /// Seal a run its host closed, with who closed it.
@@ -3165,13 +3195,21 @@ impl RunLog {
         receipt: &Receipt,
         result: &JsonValue,
         by: &runx_contracts::Actor,
+        export_for: Option<String>,
     ) -> Result<(), RunRecordError> {
-        self.seal(receipt, Some(result), None, None, None, Some(by))
+        self.seal(
+            (receipt, export_for),
+            Some(result),
+            None,
+            None,
+            None,
+            Some(by),
+        )
     }
 
     fn seal(
         &self,
-        receipt: &Receipt,
+        (receipt, export_for): (&Receipt, Option<String>),
         terminal_result: Option<&JsonValue>,
         stop: Option<&crate::Failure>,
         refusal: Option<&JsonObject>,
@@ -3192,7 +3230,10 @@ impl RunLog {
             declined: declined.map(NoEvent::of),
             closed_by: closed_by.cloned(),
         };
-        let receipts = self.indexed(receipt, &receipt_blob, &[], &[]);
+        let mut receipts = self.indexed(receipt, &receipt_blob, &[], &[]);
+        if let Some(root) = receipts.first_mut() {
+            root.export_for = export_for;
+        }
         let mut blobs = vec![receipt_blob];
         blobs.extend(terminal_result);
         self.append_settling(
@@ -3231,6 +3272,7 @@ impl RunLog {
         std::iter::once((receipt, blob))
             .chain(nested.iter().zip(blobs))
             .map(|(receipt, blob)| IndexedReceipt {
+                export_for: None,
                 id: receipt.id.to_string(),
                 run_id: self.0.run_id.clone(),
                 digest: blob.digest().to_owned(),

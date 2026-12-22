@@ -34,6 +34,10 @@ pub(super) struct RunQueue {
 }
 
 impl RunQueue {
+    pub(super) fn contains(&self, key: &RunKey) -> bool {
+        self.pending.contains_key(key)
+    }
+
     fn push(&mut self, key: Arc<RunKey>, work: Work) -> bool {
         if let Some(queued) = self.pending.get_mut(&key) {
             if work == Work::Drive {
@@ -201,7 +205,6 @@ pub(super) fn enqueue(bell: &Ringer, key: RunKey, work: Work) {
     if let Ok(mut state) = bell.0.lock()
         && !state.draining
         && !state.off
-        && !(work == Work::Receipts && state.active_runs.contains(&key))
         && state.queued.push(key, work)
     {
         state.dispatch_changed = true;

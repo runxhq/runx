@@ -122,28 +122,6 @@ fn route(
         return (401, "control authorization required\n".to_owned());
     }
     if path == "/ring" || path == "/off" {
-        if path == "/ring" && !body.is_empty() {
-            let Ok((location, run)) = serde_json::from_slice::<RunKey>(body) else {
-                return (
-                    400,
-                    "a receipt recovery names a workspace and run\n".to_owned(),
-                );
-            };
-            if !workspaces(dir).is_ok_and(|locations| locations.contains(&location))
-                || !WorkspaceEnv::load_located(&location).is_ok_and(|workspace| {
-                    runx_runtime::run_record::sealed_head(workspace.paths(), &run).unwrap_or(false)
-                })
-            {
-                return (404, "no such sealed run in a served workspace\n".to_owned());
-            }
-            super::troubles::run_troubled(
-                bell,
-                &location,
-                &run,
-                Some(format!("run {run} could not publish receipts")),
-            );
-            super::dispatch::enqueue(bell, (location, run), super::dispatch::Work::Receipts);
-        }
         if path == "/off"
             && let Err(why) = super::retire_link(dir)
         {
@@ -340,16 +318,19 @@ mod tests {
         // with the same isolated home, just as the operator does.
         const CHILD: &str = "RUNX_TEST_CLOSE_HANDOVER";
         if std::env::var_os(CHILD).is_none() {
-            let home = tempfile::tempdir()?;
-            let result=std::process::Command::new(std::env::current_exe()?)
+            for mode in ["online", "offline"] {
+                let home = tempfile::tempdir()?;
+                let result=std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact","always_on::port::tests::a_failed_close_rings_and_a_replacement_host_restores_the_seal","--nocapture"])
-                .env(CHILD,"1")
+                .env(CHILD,mode)
                 .env("RUNX_HOME",home.path())
                 .status()?;
-            assert!(result.success());
-            assert!(home.path().join("always-on/troubles.json").exists());
+                assert!(result.success());
+                assert!(home.path().join("always-on/troubles.json").exists());
+            }
             return Ok(());
         }
+        let online = std::env::var(CHILD)? == "online";
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let skill = root.join("skills/receipt");
@@ -376,13 +357,15 @@ mod tests {
             ..Default::default()
         };
         let bell: Ringer = Arc::new((Mutex::new(state()), Condvar::new()));
-        let address = port(&bell, &home)?;
-        fs::write(
-            home.join("state.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "pid":std::process::id(),"port":address,"started_at":chrono::Utc::now()
-            }))?,
-        )?;
+        if online {
+            let address = port(&bell, &home)?;
+            fs::write(
+                home.join("state.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "pid":std::process::id(),"port":address,"started_at":chrono::Utc::now()
+                }))?,
+            )?;
+        }
         let run = "run_close_error";
         let package = runx_runtime::load_validated_skill_package(&skill)?;
         crate::runtime::local_orchestrator(workspace.env())?.submit_skill(
@@ -422,22 +405,49 @@ mod tests {
             workspace.paths(),
             run
         )?);
-        assert!(rung(&bell)?.0);
+        assert_eq!(rung(&bell)?.0, online);
         let mut next = state();
         troubles::restore(&mut next);
-        assert_eq!(next.troubles.len(), 1);
+        // No host registered a failure. Discovery comes from the same
+        // transaction as the seal, independently of port delivery.
+        assert!(next.troubles.is_empty());
+        use runx_runtime::skill_front::pending_receipt_exports;
+        assert_eq!(pending_receipt_exports(&workspace)?, [run]);
+        let mut other = workspace.env().clone();
+        other.remove("RUNX_RECEIPT_DIR");
+        assert!(pending_receipt_exports(&super::WorkspaceEnv::from_admitted(other)?)?.is_empty());
+        let key = Arc::new((workspace.location(), run.to_owned()));
+        next.active_runs.insert(Arc::clone(&key));
         let next: Ringer = Arc::new((Mutex::new(next), Condvar::new()));
         for blocked in [true, false] {
             if !blocked {
                 fs::remove_file(&copies)?;
             }
-            troubles::reconcile_sealed(&next);
+            crate::always_on::recovery::recover_exports(&workspace, &next);
+            if blocked {
+                // The notification must survive an earlier drive exiting.
+                assert!(!dispatch::dispatch_run(&next));
+                troubles::run_troubled(&next, &key.0, run, Some("publication pending".into()));
+                troubles::run_troubled(&next, &key.0, run, None);
+                assert_eq!(next.0.lock().map_err(|_| "broken bell")?.troubles.len(), 1);
+                assert!(
+                    next.0
+                        .lock()
+                        .map_err(|_| "broken bell")?
+                        .active_runs
+                        .remove(&key)
+                );
+            }
             assert!(dispatch::dispatch_run(&next));
             pause(&next, std::time::Duration::from_secs(10), |state| {
                 state.active == 0
             });
             assert!(!dispatch::active(&next));
             assert!(!dispatch::dispatch_run(&next));
+            assert_eq!(
+                pending_receipt_exports(&workspace)?.len(),
+                usize::from(blocked)
+            );
             let state = next.0.lock().map_err(|_| "broken bell")?;
             assert_eq!(
                 state.troubles.len(),

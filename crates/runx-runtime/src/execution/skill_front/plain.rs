@@ -43,20 +43,18 @@ pub(crate) fn as_agent_turn(
     })
 }
 
-/// A manual is admitted as the bundled agent. For a sealed result only,
+/// A manual is admitted as the bundled agent. On a repeat submission,
 /// reconstruct that exact turn using its recorded time and installation.
 /// No part of the submitted context chooses the agent or grants authority.
-pub(super) fn sealed_turn(
+pub(super) fn recorded_turn(
     request: &SkillRunRequest,
     method: Option<&str>,
     paths: &crate::RunxPaths,
     started: &crate::execution::run_record::Started,
     record: &crate::execution::run_record::RunRecord,
+    registry: Option<&crate::registry::SignedPackage>,
 ) -> Result<SkillRunRequest, SkillRunError> {
-    if record.sealed.is_none()
-        || started.bundled.as_deref() != Some(AGENT)
-        || started.method != METHOD
-    {
+    if started.bundled.as_deref() != Some(AGENT) || started.method != METHOD {
         return Err(invalid("submitted path does not name the recorded skill"));
     }
     let guidance = record
@@ -65,6 +63,7 @@ pub(super) fn sealed_turn(
         .first()
         .ok_or_else(|| invalid("this run has no recorded manual"))?;
     let loaded = crate::load_validated_skill_package(&request.skill_path)?;
+    super::check_registry(&loaded, registry, &request.env)?;
     if loaded.manifest().is_some() {
         return Err(invalid("this submission does not name a manual"));
     }
@@ -73,7 +72,7 @@ pub(super) fn sealed_turn(
         &loaded,
         method,
         guidance.origin.created_at.as_str(),
-        || super::recorded_directory(paths, started, true),
+        || super::recorded_directory(paths, started, record.sealed.is_some()),
     )?;
     let agent = crate::skill_package::kept::declaration(paths, started)?;
     let definition = agent
@@ -92,7 +91,7 @@ pub(super) fn sealed_turn(
         || turn.act != started.act
     {
         return Err(invalid(
-            "the submitted manual, inputs or context differ from the sealed turn",
+            "the submitted manual, inputs or context differ from the recorded turn",
         ));
     }
     Ok(turn)

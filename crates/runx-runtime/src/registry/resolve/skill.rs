@@ -188,14 +188,23 @@ fn verified_installation(
     env: &BTreeMap<String, String>,
 ) -> Result<ResolvedSkillRef, String> {
     let signed = crate::identity::registry_copy_identity(reference, loaded, env)?;
+    // The project can itself be a link. Resolve only that root, never
+    // a replaced publisher, skill or version beneath the installation.
+    let physical = paths.project().canonicalize().map_err(|e| e.to_string())?;
+    let added = physical.join(
+        paths
+            .added_skills()
+            .strip_prefix(paths.project())
+            .map_err(|e| e.to_string())?,
+    );
     let directory = crate::registry::safe_skill_package_parts(
         &signed.name,
         &signed.name,
         Some(&signed.version),
     )
     .iter()
-    .fold(paths.added_skills(), |root, part| root.join(part));
-    if paths.named(&directory) != paths.named(&loaded.directory)
+    .fold(added, |root, part| root.join(part));
+    if directory != loaded.directory
         || crate::registry::signature::files_content_digest(&loaded.package.source.files)?
             != signed.content_digest
     {
@@ -362,12 +371,34 @@ fn recorded_submission(
     } else {
         None
     };
-    let local = if local.is_none()
+    let canonical = || -> Result<String, String> {
+        if is_explicit_registry_ref(&raw, &parsed.skill_id) {
+            return Ok(raw.to_string());
+        }
+        if !is_bare_skill_ref(skill_ref) || reserved {
+            return Err("submission does not name the admitted skill".into());
+        }
+        // Resolve a root alias read-only, without selecting a new version.
+        let subject = super::resolve_root_name(
+            &parsed.skill_id,
+            parsed.version.as_deref(),
+            options.registry,
+            options.env,
+        )
+        .map_err(ResolveError::into_message)?
+        .ok_or("no registry root for this name")?;
+        Ok(match &parsed.version {
+            Some(version) => format!("registry:{subject}@{version}"),
+            None => format!("registry:{subject}"),
+        })
+    };
+    let manual = local.is_none()
         && literal.is_none()
-        && !registry
         && method.is_none()
         && started.bundled.as_deref() == Some(crate::skill_front::plain::AGENT)
-        && started.method == crate::skill_front::plain::METHOD
+        && started.method == crate::skill_front::plain::METHOD;
+    let local = if manual
+        && !registry
         && let Some(bundle) = crate::registry::bundled::available_bundle(&parsed.skill_id)?
         && bundle
             .validated_package()
@@ -390,6 +421,18 @@ fn recorded_submission(
         entry.skill_id = Some(bundle.skill_id.clone());
         entry.version = Some(bundle.version().to_owned());
         Some(entry)
+    } else if manual
+        && !reserved
+        && (registry || crate::registry::bundled::available_bundle(&parsed.skill_id)?.is_none())
+    {
+        let reference = canonical()?;
+        let directory = installed_reference(&reference, paths)?.ok_or("missing registry manual")?;
+        let loaded = crate::load_validated_skill_package(&directory).map_err(|e| e.to_string())?;
+        let mut entry = verified_installation(&reference, &loaded, paths, options.env)?;
+        check_digest(options.expected_digest, &loaded.package)?;
+        // A manual provides guidance. Its digest is not the agent's pin.
+        entry.package_digest = None;
+        Some(entry)
     } else {
         local
     };
@@ -399,7 +442,9 @@ fn recorded_submission(
         if let Some(directory) = recorded(&entry.runnable_path) {
             entry.runnable_path = directory;
         } else if method.is_none()
-            && (options.expected_digest.is_none() || entry.kind == SkillRefKind::Bundled)
+            && (options.expected_digest.is_none()
+                || entry.kind == SkillRefKind::Bundled
+                || entry.signed.is_some())
             && started.bundled.as_deref() == Some(crate::skill_front::plain::AGENT)
             && started.method == crate::skill_front::plain::METHOD
         {
@@ -444,10 +489,15 @@ fn recorded_submission(
         entry
     } else if reserved {
         return Err("submission names a different bundled skill".into());
-    } else if started.bundled.is_none() && is_explicit_registry_ref(&raw, &parsed.skill_id) {
+    } else if started.bundled.is_none() {
         let loaded =
             crate::skill_package::kept::declaration(paths, &started).map_err(|e| e.to_string())?;
-        let mut entry = verified_installation(&raw, &loaded, paths, options.env)?;
+        if !is_explicit_registry_ref(&raw, &parsed.skill_id)
+            && !crate::identity::carries_skill_signature(&loaded)
+        {
+            return Err("submission does not name the admitted skill".into());
+        }
+        let mut entry = verified_installation(&canonical()?, &loaded, paths, options.env)?;
         entry.runnable_path =
             recorded(&entry.runnable_path).ok_or("submission names a different installation")?;
         entry

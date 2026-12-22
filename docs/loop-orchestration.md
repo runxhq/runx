@@ -493,13 +493,18 @@ were approved for the recovery and retry repair.
 
 ### When the receipt store is busy
 
-A close can commit before the host publishes its receipt copies. Check the
-run ID before taking further action. A sealed run stays closed. The host
-retains the failure for that workspace and run across restarts and retries
-publication in its normal dispatch queue. A repair releases its slot if
-the store is locked and tries again on the next recovery pass. Restoring
-the store's availability lets the host copy the recorded receipts without
-running the skill again. An explicit `resume` also retrieves a sealed run.
+A sealed run stays closed even if the process exits before publishing its
+receipt copies. The local store adds a pending export for each new root seal
+in the same transaction. It clears that entry after verifying the copies.
+The host checks for pending exports on startup and on each recovery pass.
+A repair uses the normal queue and yields its slot if the store is busy.
+It never reruns a step or answers a request.
+
+Keep the same workspace, project and receipt directory registration across
+a restart. A one-off `--receipt-dir` is the caller's responsibility. Use
+`resume` with that directory to retrieve a sealed run. The new table is
+created when the project store opens. The upgrade leaves existing records
+and approvals alone. Use the stopped backup for a rollback.
 
 ## What Belongs Where
 

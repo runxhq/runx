@@ -254,7 +254,6 @@ pub fn run_native_resume_with_workspace(
         Ok(by) => by,
         Err(error) => return write_resume_failure(&error, plan.json, 1),
     };
-    let closing = answers.close.is_some() && plan.receipt_dir.is_none();
     let result = orchestrator.resume(&ResumeRequest {
         run_id: plan.run_id.clone(),
         answers: runx_runtime::Answers {
@@ -270,11 +269,7 @@ pub fn run_native_resume_with_workspace(
     });
     // A resumed run may be a loop's: the always-on runx, when it's on, takes
     // what it did into the loop's record now rather than at its next pass.
-    if closing && let Err(error) = &result {
-        crate::always_on::ring_failed_close(workspace, &plan.run_id, error);
-    } else {
-        crate::always_on::ring(workspace);
-    }
+    crate::always_on::ring(workspace);
     match result {
         Ok(result) => crate::skill::write_run_result(
             &result,

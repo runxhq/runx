@@ -375,7 +375,8 @@ fn a_sealed_run_holds_its_receipt_and_waits_on_nothing() {
         signature().signature_policy(),
     )
     .unwrap();
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
 
     let record = log.load().unwrap().unwrap();
     let sealed = record.sealed.expect("sealed");
@@ -1186,7 +1187,7 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
     )
     .unwrap();
     child
-        .record_sealed(&receipt, None, None, None, None)
+        .record_sealed(&receipt, None, None, None, None, None)
         .unwrap();
 
     assert!(waiting_ids(&store, "run_held_1").is_empty());
@@ -2323,7 +2324,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
         )
         .unwrap();
         let claimed = since();
-        log.record_sealed(&read.receipt, None, None, None, None)
+        log.record_sealed(&read.receipt, None, None, None, None, None)
             .unwrap();
         let sealed = since();
         let child = log.child("nested").unwrap();
@@ -2349,7 +2350,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
             .record_request("ask", 1, &approval("ask"), false)
             .unwrap();
         child
-            .record_sealed(&read.receipt, None, None, None, None)
+            .record_sealed(&read.receipt, None, None, None, None, None)
             .unwrap();
         let child_run = since();
         (progress, held, claimed, sealed, child_run)
@@ -2612,7 +2613,8 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
     // each that may have reached the world stays unknown (Codex, upgrade
     // review, finding 12).
     receipt.seal.outcome = runx_contracts::RunOutcome::Declined;
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
     assert_eq!(
         read(),
         RunChanges {
@@ -2780,7 +2782,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
     )
     .expect("receipt");
     current
-        .record_sealed(&receipt, None, None, None, None)
+        .record_sealed(&receipt, None, None, None, None, None)
         .expect("seal");
     let ended = crate::execution::skill_front::deliver_answers(
         "run_current",
@@ -2921,7 +2923,7 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
         )
         .unwrap();
         child
-            .record_sealed(&sealed, None, None, None, None)
+            .record_sealed(&sealed, None, None, None, None, None)
             .unwrap();
         let mut called = step("run_relay", "relay");
         called.nested_receipts = vec![sealed];
@@ -3138,7 +3140,8 @@ fn a_runs_models_folded_on_are_its_models_worked_out_whole() {
         signature().signature_policy(),
     )
     .unwrap();
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
     same("it seals");
 }
 
@@ -3271,7 +3274,8 @@ fn a_sealed_run_is_shown_driven_while_its_driver_holds_it() {
         signature().signature_policy(),
     )
     .unwrap();
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
     let shown = || {
         let standing = run_standing(&env, at, "run_sealing").unwrap();
         (standing.run.state, standing.run.driven)

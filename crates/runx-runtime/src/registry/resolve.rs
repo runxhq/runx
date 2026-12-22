@@ -142,6 +142,14 @@ pub fn install_skill_ref<T>(
             Err(super::RegistryClientError::HttpStatus { status: 404, .. }) => Ok(None),
             acquired => {
                 let acquired = acquired?;
+                if acquired.skill_id != skill_id || version.is_some_and(|v| v != acquired.version) {
+                    return Err(ResolveError::Usage(format!(
+                        "registry returned {}@{} for {skill_id} at {}",
+                        acquired.skill_id,
+                        acquired.version,
+                        version.unwrap_or("the current version")
+                    )));
+                }
                 let candidate =
                     candidate_from_acquired(&skill_id, &acquired, source_authority.clone());
                 Ok(Some((candidate, Some(acquired))))

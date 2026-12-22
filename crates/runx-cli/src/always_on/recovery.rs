@@ -68,6 +68,26 @@ pub(super) fn recover_session(
     Ok(true)
 }
 
+/// The record keeps failed or interrupted exports even if a wake was lost
+/// or a loop settled the claim before publication finished.
+pub(super) fn recover_exports(workspace: &WorkspaceEnv, bell: &Ringer) {
+    match runx_runtime::skill_front::pending_receipt_exports(workspace) {
+        Ok(pending) => {
+            for run in pending {
+                super::dispatch::enqueue(
+                    bell,
+                    (workspace.location(), run),
+                    super::dispatch::Work::Receipts,
+                );
+            }
+        }
+        Err(why) => log(&format!(
+            "finding pending receipt copies in {}: {why}",
+            workspace.cwd().display()
+        )),
+    }
+}
+
 /// Enqueue each session of a served workspace its process left open with
 /// work runx can do itself: children to take further, or settled calls to
 /// close it over.
@@ -80,6 +100,7 @@ pub(super) fn recover_sessions(home: &WorkspaceEnv, bell: &Ringer) {
         }
     };
     for workspace in served {
+        recover_exports(&workspace, bell);
         let open = match runx_runtime::run_record::open_run_ids(workspace.env(), workspace.cwd()) {
             Ok(open) => open,
             Err(why) => {

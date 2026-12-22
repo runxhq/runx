@@ -486,27 +486,6 @@ pub(crate) fn ring(workspace: &WorkspaceEnv) {
     send(&dir(workspace), "ring");
 }
 
-/// The close may have committed before its receipt copy failed. A
-/// failed attempt always wakes the host. Only a receipt error identifies
-/// a seal that needs repair.
-pub(crate) fn ring_failed_close(
-    workspace: &WorkspaceEnv,
-    run: &str,
-    error: &runx_runtime::OrchestratorError,
-) {
-    if matches!(
-        error,
-        runx_runtime::OrchestratorError::SkillRun(
-            runx_runtime::skill_front::SkillRunError::ReceiptStore(_)
-        )
-    ) && let Ok(body) = serde_json::to_vec(&(workspace.location(), run))
-        && send_request(&dir(workspace), "ring", &body).is_ok()
-    {
-        return;
-    }
-    ring(workspace);
-}
-
 /// Tell the host a connection was made, so it keeps it alive.
 pub(crate) fn ring_connections(workspace: &WorkspaceEnv) {
     send(&dir(workspace), "ring/connections");

@@ -203,6 +203,7 @@ pub struct PreparedSkillRun {
     /// The log of the run the request continues, opened once while it was
     /// prepared, which the run is bound through.
     run_log: Option<crate::execution::run_record::RunLog>,
+    pub(crate) registry: Option<crate::registry::SignedPackage>,
 }
 
 impl std::fmt::Debug for PreparedSkillRun {
@@ -425,6 +426,7 @@ pub(crate) fn prepare_skill_run_with_effects(
     mut entry: PreparedEntryProvenance,
     effects: &crate::RuntimeEffectRegistry,
     log: Option<crate::RunLog>,
+    mut registry: Option<crate::registry::SignedPackage>,
 ) -> Result<PreparedSkillRun, SkillRunError> {
     strip_untrusted_prepared_env(&mut request.env);
     let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
@@ -454,23 +456,16 @@ pub(crate) fn prepare_skill_run_with_effects(
     )?;
     // An explicit resubmission must still agree with the recorded run.
     // It never supplies replacement bytes or publishes a missing closure.
-    if let (Some(started), true, Some(log)) = (&started, sealed, &run_log) {
-        request = super::skill_front::sealed_submission(
+    if let (Some(started), Some(log)) = (&started, &run_log) {
+        request = super::skill_front::recorded_submission(
             &request,
             selected_method_name,
             &paths,
             started,
             log,
-        )?;
-    } else if let Some(started) = &started {
-        let recorded = super::skill_front::continuation_directory(
-            &paths,
-            &request.skill_path,
-            started,
             sealed,
+            &mut registry,
         )?;
-        crate::skill_package::check_submitted_source(&request.skill_path, &started.package_digest)?;
-        request.skill_path = recorded;
     }
     let (loaded, bound) = match started.as_deref().filter(|_| sealed) {
         Some(started) => (
@@ -484,6 +479,7 @@ pub(crate) fn prepare_skill_run_with_effects(
             (std::sync::Arc::clone(&bound.loaded), Some(bound))
         }
     };
+    super::skill_front::check_registry(&loaded, registry.as_ref(), &request.env)?;
     // A plain skill runs as runx's agent's turn, its manual as guidance, and
     // is prepared as that run.
     let Some(manifest) = loaded.manifest().cloned() else {
@@ -497,6 +493,7 @@ pub(crate) fn prepare_skill_run_with_effects(
             entry,
             effects,
             run_log,
+            None,
         );
     };
     let package_digest = loaded.package.package_digest.clone();
@@ -669,6 +666,7 @@ pub(crate) fn prepare_skill_run_with_effects(
         guards,
         context_bound: false,
         run_log,
+        registry,
     })
 }
 

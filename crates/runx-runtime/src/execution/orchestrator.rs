@@ -387,6 +387,29 @@ impl LocalOrchestrator {
         )
     }
 
+    /// Execute an already selected registry or bound command under the
+    /// exact signature and pins the command verified.
+    pub fn run_submission(
+        &self,
+        request: &SkillRunRequest,
+        method: Option<&str>,
+        entry: &crate::registry::resolve::ResolvedSkillRef,
+        closure: Option<&str>,
+    ) -> Result<RunResult, OrchestratorError> {
+        let overrides = super::skill_front::SkillRunOverrides {
+            method: method.map(str::to_owned),
+            registry: entry.signed.clone(),
+            ..Default::default()
+        };
+        Ok(super::skill_front::execute_bound_skill_run_with_overrides(
+            request,
+            &overrides,
+            &self.effects,
+            entry.package_digest.as_deref(),
+            closure,
+        )?)
+    }
+
     pub fn run_skill_with_binding(
         &self,
         request: &SkillRunRequest,
@@ -525,6 +548,7 @@ impl LocalOrchestrator {
             entry,
             &self.effects,
             None,
+            None,
         )?)
     }
 
@@ -543,6 +567,7 @@ impl LocalOrchestrator {
             entry,
             &self.effects,
             submission.log.clone(),
+            submission.resolved.signed.clone(),
         )?)
     }
 
@@ -581,6 +606,7 @@ impl LocalOrchestrator {
         let overrides = super::skill_front::SkillRunOverrides {
             method: Some(prepared.selected_method().to_owned()),
             run_log: prepared.run_log().cloned(),
+            registry: prepared.registry.clone(),
             ..Default::default()
         };
         let output = super::skill_front::execute_prepared_skill_run_with_resolved(
