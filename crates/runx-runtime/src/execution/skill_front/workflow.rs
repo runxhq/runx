@@ -749,7 +749,7 @@ impl BoundRun {
     }
 }
 
-/// Execution and receipt reconstruction use the same step identities.
+/// Bind run inputs only when driving work.
 fn run_workflow(
     method: &SkillMethodDefinition,
     purchase: Option<&str>,
@@ -786,17 +786,14 @@ pub(super) fn restore_sealed_run(
         return Err(invalid("a child run has no standalone result"));
     };
     let skill = started.skill.clone();
-    let workflow = run_workflow(
-        method,
-        started.purchase.as_deref(),
-        &record.inputs,
-        record.act.as_ref(),
-        log.run_id(),
-        crate::execution::workflow::RunPlace {
-            workspace: Some(workspace.paths()),
-            authority: started.run_authority.as_ref(),
-        },
-    )?;
+    // The execution index needs the declared steps. Every evaluated
+    // value comes from the record, including the original workspace id.
+    let workflow = match started.purchase.as_deref() {
+        Some(reference) => {
+            crate::execution::workflow::purchase_workflow(reference, &method.name, &record.inputs)
+        }
+        None => method.workflow.clone(),
+    };
     let run = sealed_workflow_run(workflow, record, log.store())?;
     write_workflow_receipts(request, workspace, receipts, &run, log.store())?;
     let result = match sealed.terminal_result {

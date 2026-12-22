@@ -2631,6 +2631,32 @@ fn a_run_reads_the_id_its_workspace_was_minted_in_the_runx_home()
         .ok_or_else(|| format!("no workspace id: {first:?}"))?
         .to_owned();
     assert!(minted.starts_with("ws_"), "{minted}");
+    // A seal retains the original answer without registering the
+    // workspace under another home or binding a new workspace input.
+    let other = temp.path().join("other");
+    let mut replay = env.clone();
+    replay.insert("RUNX_HOME".into(), other.display().to_string());
+    crate::support::insert_test_signing_env(&mut replay);
+    let run_id = first
+        .as_object()
+        .and_then(|o| o.get("run_id"))
+        .and_then(JsonValue::as_str)
+        .ok_or("no sealed run")?;
+    let result = LocalOrchestrator::default().resume(&ResumeRequest {
+        run_id: run_id.into(),
+        answers: runx_runtime::Answers {
+            document: Default::default(),
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
+        receipt_dir: Some(workspace.join("receipts")),
+        env: replay,
+        cwd: workspace.clone(),
+        drive: DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    assert_eq!(echoed_workspace(&result.output), echoed_workspace(&first));
+    assert!(!other.join("workspaces.json").exists());
     // A later run there reads the same id, which only the home holds.
     let second = run_workspace_echo(&workspace, &workspace, env)?;
     assert_eq!(

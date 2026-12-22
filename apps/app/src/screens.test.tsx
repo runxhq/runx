@@ -6,23 +6,28 @@ import { HERE, WORKSPACE, fixtureSource, situations } from "./fixtures/world.js"
 import { fixtureTeller } from "./fixtures/notify.js";
 import { createNotify } from "./notify/teller.js";
 import { noPush } from "./notify/push.js";
-import { uri, type SettingsView, type SkillsView } from "./runx/views.js";
+import { uri, type LoopsView, type SettingsView, type SkillsView } from "./runx/views.js";
 import { AppRoot } from "./shell/App.js";
 import { createClock, createCommands, createDay, type App } from "./store/app.js";
 import { memoryCache, type Cached } from "./store/cache.js";
 import { createUi } from "./store/ui.js";
 import { createViewStore } from "./store/views.js";
+import { monthAt } from "./ui/schedule.js";
 import { skillHref } from "./ui/runs.js";
 
 const TODAY = new Date(2026, 10, 19, 12);
 
 /** The app on a fixture, at an address, with every view its screens lean on already kept, as a load paints from the cache. */
-async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: (ui: ReturnType<typeof createUi>) => void = () => {}, more: readonly string[] = []) {
+async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: (ui: ReturnType<typeof createUi>) => void = () => {}, more: readonly string[] = [], holdConversation = false) {
   const source = fixtureSource(key, TODAY), world = source.world;
   const run = world.today().waiting[0]?.run ?? world.schedule_(world.iso(-27 * 1440), world.iso(1440)).lanes.flatMap((lane) => lane.wakes).at(-1)?.run;
   const addresses = [uri.today(), uri.loops(), uri.skills(), uri.memory(), uri.settings(), uri.registry(""), ...(world.raw.loops.length ? [uri.loop(WORKSPACE, world.raw.loops[0].name)] : []), ...(run ? [uri.run(WORKSPACE, run)] : []), ...more];
   const kept = new Map<string, Cached>();
   for (const address of addresses) kept.set(address, { docs: await source.read(address), read: Date.now() });
+  if (holdConversation) {
+    const docs = await source.read<LoopsView>(uri.loops());
+    kept.set(uri.loops(), { docs: docs.map((doc) => ({ ...doc, conversation: { ...doc.conversation, can: [] } })), read: Date.now() });
+  }
   if (beforeSkillRun) {
     const [view] = await source.read<SkillsView>(uri.skills());
     const skills = view.skills.map(({ package_digest: _digest, default_method: _default, methods, ...skill }) => ({
@@ -40,6 +45,13 @@ async function drawn(key: string, hash: string, beforeSkillRun = false, chosen: 
   const app: App = { draftScope: "screens-test", source, views, ui, commands: createCommands(source, views, ui), ...clock, day: createDay(now, true), push: noPush(), notify, tools, here: HERE };
   return { html: render(<AppRoot app={app} />), world, run };
 }
+
+it("keeps the Talk thread visible while the conversation refuses new messages", async () => {
+  const { html } = await drawn("mixed", "#talk", false, undefined, [monthAt(TODAY.getTime())], true);
+  expect(html).toContain("This conversation cannot receive new messages");
+  expect(html).toContain("Meridian already has an active conversation.");
+  expect(html).not.toContain('class="c-text"');
+});
 
 describe.each(situations.order)("every screen of the %s fixture", (key) => {
   it("draws Today, Loops, Skills and the registry, Memory and Settings from the views", async () => {

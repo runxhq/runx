@@ -372,7 +372,14 @@ fn summary(
             .collect::<Result<_, LoopError>>()?,
         open,
         waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
-        can: can(state, startable, loops.conversation() == Some(name)),
+        can: can(state, startable, loops.conversation() == Some(name), {
+            let destination = loops.messages_to(name)?;
+            if &destination == name {
+                state.delivery_hold.is_none()
+            } else {
+                loops.state(read, &destination)?.delivery_hold.is_none()
+            }
+        }),
         goal: runs.and_then(|file| goal(state, file, now)),
         ends: runs.map(ends).transpose()?.flatten(),
     })
@@ -611,17 +618,10 @@ fn failing(
         .iter()
         .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))
     {
-        let location = &trouble.location;
-        if location.workspace != loops.cwd() {
-            continue;
-        }
-        let paths = runx_runtime::RunxPaths::resolve(&loops.env, loops.cwd());
-        if location
-            .project
-            .clone()
-            .unwrap_or_else(|| location.workspace.join(".runx"))
-            != paths.project()
-            || location.receipts.as_deref() != paths.receipts_override()
+        if runx_runtime::WorkspaceLocation::served(&loops.env, loops.cwd())
+            .as_ref()
+            .ok()
+            != Some(&trouble.location)
         {
             continue;
         }
@@ -646,7 +646,7 @@ fn failing(
 /// What a person may do with the loop at `state`, as its acts allow:
 /// `startable` when its file, as written, validates. The conversation is
 /// told things and nothing else: runx starts it each time.
-fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction> {
+fn can(state: &LoopState, startable: bool, conversation: bool, message: bool) -> Vec<LoopAction> {
     let mut can = Vec::new();
     if !conversation {
         if startable && (state.status != Status::Running || state.pending.is_some()) {
@@ -659,7 +659,7 @@ fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction
             can.push(LoopAction::RunNow);
         }
     }
-    if state.delivery_hold.is_none() {
+    if message {
         can.push(LoopAction::Message);
     }
     if state.can_retry() {

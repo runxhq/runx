@@ -25,7 +25,7 @@ use output::{ResumeHint, run_result_exit_code, write_skill_output};
 pub use parser::{CallerContext, parse_skill_plan, parse_skill_plan_with_workspace};
 use runx_runtime::registry::resolve::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
-    resolve_skill_method_details,
+    resolve_skill_method_details, resolve_skill_submission,
 };
 
 #[derive(Debug, PartialEq)]
@@ -134,9 +134,12 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
     let cwd = workspace.cwd().to_path_buf();
     let env = workspace.env().clone();
     let artifacts = workspace.paths().artifacts();
-    let mut resolved = match resolve_skill_method_details(
+    let (mut resolved, recorded) = match resolve_skill_submission(
         &plan.skill_path,
         plan.method.as_deref(),
+        plan.run_id
+            .as_deref()
+            .filter(|_| plan.action == SkillAction::Run),
         &cwd,
         SkillResolverOptions {
             env: &env,
@@ -178,7 +181,13 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                 );
             }
         },
-        None => match plan.inputs.typed(&skill_path, plan.method.as_deref()) {
+        None => match recorded.as_ref().map_or_else(
+            || plan.inputs.typed(&skill_path, plan.method.as_deref()),
+            |definition| {
+                runx_runtime::skill_front::declared_inputs_from_text(definition, &plan.inputs.texts)
+                    .map_err(|error| error.to_string())
+            },
+        ) {
             Ok(inputs) => inputs,
             Err(error) => {
                 return write_skill_failure(

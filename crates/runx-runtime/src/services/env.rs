@@ -36,6 +36,32 @@ pub struct WorkspaceLocation {
     pub receipts: Option<PathBuf>,
 }
 
+impl WorkspaceLocation {
+    /// The key used when a host registers, reports on or serves this
+    /// workspace. Only the workspace itself is canonicalized. Explicit
+    /// project and receipt roots are part of the registration.
+    ///
+    /// # Errors
+    ///
+    /// Returns the filesystem error if the workspace cannot be located.
+    pub fn served(env: &BTreeMap<String, String>, cwd: &Path) -> std::io::Result<Self> {
+        let paths = RunxPaths::resolve(env, cwd);
+        let mut location = Self::from_paths(env, &paths);
+        location.workspace = location.workspace.canonicalize()?;
+        Ok(location)
+    }
+
+    fn from_paths(env: &BTreeMap<String, String>, paths: &RunxPaths) -> Self {
+        Self {
+            workspace: paths.workspace().to_owned(),
+            project: env
+                .contains_key(RUNX_PROJECT_DIR_ENV)
+                .then(|| paths.project().to_owned()),
+            receipts: paths.receipts_override().map(Path::to_path_buf),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceEnv {
     env: BTreeMap<String, String>,
@@ -113,12 +139,7 @@ impl WorkspaceEnv {
     /// directory, and the state and receipt roots it was named with.
     #[must_use]
     pub fn location(&self) -> WorkspaceLocation {
-        let named = |name: &str| self.env.contains_key(name);
-        WorkspaceLocation {
-            workspace: self.cwd.clone(),
-            project: named(RUNX_PROJECT_DIR_ENV).then(|| self.paths.project().to_path_buf()),
-            receipts: self.paths.receipts_override().map(Path::to_path_buf),
-        }
+        WorkspaceLocation::from_paths(&self.env, &self.paths)
     }
 
     pub(crate) fn load(

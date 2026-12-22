@@ -422,7 +422,18 @@ pub fn method_inputs_from_text(
             .map(|(name, text)| (name.clone(), JsonValue::String(text.clone())))
             .collect());
     };
-    let method = selected_method(manifest, method)?;
+    declared_inputs_from_text(selected_method(manifest, method)?, texts)
+}
+
+/// Read command input text against a method that was already verified.
+///
+/// # Errors
+///
+/// Returns an error for unknown names and invalid values.
+pub fn declared_inputs_from_text(
+    method: &SkillMethodDefinition,
+    texts: &BTreeMap<String, String>,
+) -> Result<JsonObject, SkillRunError> {
     texts
         .iter()
         .map(|(name, text)| {
@@ -509,20 +520,28 @@ pub(crate) fn bind_skill_run(
 
 /// Select by the recorded directory. A document or link used on an
 /// explicit submission can name that directory but cannot redirect it.
-pub(super) fn continuation_directory(
+pub(crate) fn continuation_directory(
     paths: &crate::RunxPaths,
     supplied: &Path,
     started: &crate::execution::run_record::Started,
     sealed: bool,
 ) -> Result<std::path::PathBuf, SkillRunError> {
-    let recorded = recorded_directory(paths, started)?;
+    let recorded = recorded_directory(paths, started, sealed)?;
     if !same_installation(paths, &recorded, started, sealed)? {
         return Err(invalid(
             "submitted path does not name the recorded skill directory",
         ));
     }
     let same = |path: &Path| paths.named(path) == paths.named(&recorded);
-    if same(supplied) || supplied == paths.installed(&started.skill_path) {
+    if same(supplied)
+        || supplied == paths.installed(&started.skill_path)
+        || (sealed
+            && matches!(
+                supplied.file_name().and_then(|name| name.to_str()),
+                Some("SKILL.md" | runx_parser::PROFILE_FILE)
+            )
+            && supplied.parent().is_some_and(same))
+    {
         return Ok(recorded);
     }
     let resolved = crate::skill_package::resolve_skill_package_directory(supplied)
@@ -540,12 +559,16 @@ pub(super) fn continuation_directory(
 fn recorded_directory(
     paths: &crate::RunxPaths,
     started: &crate::execution::run_record::Started,
+    sealed: bool,
 ) -> Result<std::path::PathBuf, SkillRunError> {
     let recorded = paths.installed(&started.skill_path);
     if matches!(
         recorded.file_name().and_then(|base| base.to_str()),
         Some("SKILL.md" | runx_parser::PROFILE_FILE)
     ) {
+        if sealed && let Some(parent) = recorded.parent() {
+            return Ok(parent.to_path_buf());
+        }
         if let Some(bound) = crate::skill_package::kept::kept(
             paths.project(),
             started_pins(started),
@@ -575,7 +598,7 @@ pub(super) fn same_installation(
     let directory = paths.installed(&paths.named(directory));
     let same_directory = || -> Result<bool, SkillRunError> {
         Ok(paths.installed(&started.skill_path) == directory
-            || recorded_directory(paths, started)? == directory)
+            || recorded_directory(paths, started, sealed)? == directory)
     };
     let Some(original) = &started.execution_workspace else {
         if sealed {
@@ -737,17 +760,17 @@ pub(crate) fn submitted_run(
         &started,
         record.sealed.is_some(),
     )?;
-    let pins = started_pins(&started);
-    let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
-        .map_err(bind_error)?;
-    if record.sealed.is_none() {
+    let loaded = if record.sealed.is_some() {
+        crate::skill_package::kept::declaration(&paths, &started)?
+    } else {
+        let pins = started_pins(&started);
+        let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
+            .map_err(bind_error)?;
         bound
             .bind(method, &request.env, &paths, pins)
             .map_err(bind_error)?;
-    } else if bound.loaded.package.package_digest != started.package_digest {
-        return Err(invalid("the retained method does not belong to this run"));
-    }
-    let loaded = &bound.loaded;
+        bound.loaded
+    };
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
@@ -769,7 +792,7 @@ pub(crate) fn submitted_run(
 /// under, when it has started. A run started again by its id goes on only as
 /// a resume would: one an earlier runx started is refused before anything is
 /// bound, rolled back or sealed.
-fn started_under(
+pub(crate) fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
 ) -> Result<(Option<Box<crate::execution::run_record::Started>>, bool), SkillRunError> {
@@ -815,21 +838,26 @@ pub fn admitted_method(
     run_id: &str,
 ) -> Result<runx_parser::SkillMethodDefinition, SkillRunError> {
     let paths = crate::RunxPaths::resolve(env, cwd);
-    let started = started_under(&paths, run_id)?
-        .0
-        .ok_or_else(|| invalid("the run hasn't started"))?;
-    let pins = started_pins(&started);
-    let bound = crate::skill_package::kept::package(
-        &paths.installed(&started.skill_path),
-        paths.project(),
-        pins,
-    )
-    .map_err(bind_error)?;
-    bound
-        .bind(&started.method, env, &paths, pins)
-        .map_err(bind_error)?;
-    bound
-        .loaded
+    let (started, sealed) = started_under(&paths, run_id)?;
+    let started = started.ok_or_else(|| invalid("the run hasn't started"))?;
+    let loaded = if sealed {
+        crate::skill_package::kept::declaration(&paths, &started)?
+    } else {
+        let pins = started_pins(&started);
+        let directory = continuation_directory(
+            &paths,
+            &paths.installed(&started.skill_path),
+            &started,
+            false,
+        )?;
+        let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
+            .map_err(bind_error)?;
+        bound
+            .bind(&started.method, env, &paths, pins)
+            .map_err(bind_error)?;
+        bound.loaded
+    };
+    loaded
         .manifest()
         .and_then(|manifest| manifest.methods.get(&started.method))
         .cloned()
@@ -1016,13 +1044,19 @@ pub(crate) fn resume_run(
 ) -> Result<RunResult, SkillRunError> {
     let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
     let log = run_log(&paths, continuation.run_id)?;
-    if let Some(sealed) = log.sealed_start()? {
+    let recover = continuation
+        .answers
+        .is_some_and(|answers| answers.document == runx_contracts::ResumeDocument::default());
+    let (started, sealed) = log
+        .continuation_start(recover)?
+        .ok_or_else(|| invalid(format!("run {} is not paused", continuation.run_id)))?;
+    if sealed {
         let request = SkillRunRequest {
             current_context: Vec::new(),
             historical_context: Vec::new(),
             run_authority: None,
             act: None,
-            skill_path: paths.installed(&sealed.skill_path),
+            skill_path: paths.installed(&started.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
             run_id: Some(continuation.run_id.to_owned()),
             answers: continuation.answers.cloned(),
@@ -1034,13 +1068,13 @@ pub(crate) fn resume_run(
         return replay_seal(
             &log,
             &request,
-            Some(&sealed.method),
+            Some(&started.method),
             continuation.package_digest,
             continuation.closure_digest,
         )?
         .ok_or_else(|| invalid("missing recorded seal"));
     }
-    bind_open_run(continuation, effects, log)?.execute()
+    bind_open_run(continuation, effects, log, *started)?.execute()
 }
 
 /// Bind a paused run again: its skill, method and digests come from its
@@ -1051,26 +1085,21 @@ pub(crate) fn bind_paused_run(
 ) -> Result<BoundRun, SkillRunError> {
     let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
     let log = run_log(&paths, continuation.run_id)?;
-    bind_open_run(continuation, effects, log)
+    let Some((paused, false)) = log.continuation_start(false)? else {
+        return Err(invalid(format!(
+            "run {} is not paused",
+            continuation.run_id
+        )));
+    };
+    bind_open_run(continuation, effects, log, *paused)
 }
 
 fn bind_open_run(
     continuation: Continuation<'_>,
     effects: &RuntimeEffectRegistry,
     log: crate::execution::run_record::RunLog,
+    paused: crate::execution::run_record::Started,
 ) -> Result<BoundRun, SkillRunError> {
-    let recover = continuation
-        .answers
-        .is_some_and(|answers| answers.document == runx_contracts::ResumeDocument::default());
-    let paused = match log.continuable(recover)? {
-        Some(paused) => paused,
-        None => {
-            return Err(invalid(format!(
-                "run {} is not paused",
-                continuation.run_id
-            )));
-        }
-    };
     check_pins(
         &continuation,
         &paused.package_digest,
@@ -1085,7 +1114,7 @@ fn bind_open_run(
             skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
                 .installed(&paused.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
-            run_id: Some(paused.run_id),
+            run_id: Some(continuation.run_id.to_owned()),
             answers: continuation.answers.cloned(),
             inputs: JsonObject::new(),
             env: continuation.env.clone(),
@@ -1143,7 +1172,7 @@ pub(crate) fn replay_seal(
     let Origin::Run(started) = &record.origin else {
         return Err(invalid("a child run continues only through its parent"));
     };
-    let pins = request_pins(Some(started), package_digest, closure_digest)?;
+    request_pins(Some(started), package_digest, closure_digest)?;
     if let Some(answers) = &request.answers {
         let mut brought = resolution_answers::ResolutionAnswers::from_document(
             answers.document.clone(),
@@ -1163,23 +1192,26 @@ pub(crate) fn replay_seal(
         WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
     let paths = workspace.paths();
     let directory = continuation_directory(paths, &request.skill_path, started, true)?;
-    let kept = crate::skill_package::kept::package(&directory, paths.project(), pins)
-        .map_err(bind_error)?;
-    let manifest = kept
-        .loaded
+    let loaded = crate::skill_package::kept::declaration(paths, started)?;
+    let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("missing recorded method declaration"))?;
     let method = selected_method(manifest, method.or(Some(&started.method)))?;
-    if kept.loaded.package.package_digest != started.package_digest
-        || manifest.skill != started.skill
-        || method.name != started.method
-    {
-        return Err(invalid(
-            "a sealed run must retain its original package and method",
-        ));
-    }
     let mut original = request.clone();
     restore_inputs(&mut original, record.inputs.clone())?;
+    if original.run_authority.is_some() {
+        if original.run_authority
+            != started
+                .run_authority
+                .clone()
+                .map(crate::kernel::admission::requested_authority)
+        {
+            return Err(invalid(
+                "run identity cannot replace its original run authority",
+            ));
+        }
+        original.run_authority.clone_from(&started.run_authority);
+    }
     let context = crate::execution::run_record::CallerContext {
         current: request.current_context.clone(),
         historical: request.historical_context.clone(),

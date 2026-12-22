@@ -13,7 +13,7 @@ pub(crate) use skill::find_load_skill_ref;
 pub use skill::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
     find_skill_ref, resolve_skill_method_details, resolve_skill_method_path, resolve_skill_path,
-    resolve_skill_ref_details, unfound,
+    resolve_skill_ref_details, resolve_skill_submission, unfound,
 };
 pub use target::{RegistryTarget, resolve_registry_target};
 

@@ -140,6 +140,62 @@ pub fn resolve_skill_method_details(
         .ok_or_else(|| unresolved(skill_ref, cwd, options.env))
 }
 
+/// Resolve a command that may repeat an explicit submission. A completed
+/// local run uses the recorded declaration for its input types and never
+/// hydrates dependencies. The execution path still validates the request
+/// against the original inputs, pins, context, method and authority.
+///
+/// # Errors
+///
+/// Returns why the submission or the package it names could not be verified.
+pub fn resolve_skill_submission(
+    skill_ref: &Path,
+    method: Option<&str>,
+    run_id: Option<&str>,
+    cwd: &Path,
+    options: SkillResolverOptions<'_>,
+) -> Result<(ResolvedSkillRef, Option<runx_parser::SkillMethodDefinition>), String> {
+    if let Some(run_id) = run_id {
+        let paths = crate::RunxPaths::resolve(options.env, cwd);
+        if let (Some(started), true) =
+            crate::skill_front::started_under(&paths, run_id).map_err(|error| error.to_string())?
+        {
+            let supplied = paths.in_workspace(skill_ref);
+            // Only a recorded path selects this branch. A registry or
+            // bundled reference still has to establish its own identity.
+            if let Ok(directory) =
+                crate::skill_front::continuation_directory(&paths, &supplied, &started, true)
+            {
+                if options.expected_digest.is_some() {
+                    return Err("a local submission cannot establish a registry digest".into());
+                }
+                if method.is_some_and(|asked| asked != started.method) {
+                    return Err("a sealed run must retain its original method".into());
+                }
+                if directory.try_exists().map_err(|error| error.to_string())? {
+                    let current = crate::load_validated_skill_package(&directory)
+                        .map_err(|error| error.to_string())?;
+                    if current.package.package_digest != started.package_digest {
+                        return Err(
+                            "submitted skill does not match the run it would continue".into()
+                        );
+                    }
+                }
+                let loaded = crate::skill_package::kept::declaration(&paths, &started)
+                    .map_err(|error| error.to_string())?;
+                let declaration = loaded
+                    .manifest()
+                    .and_then(|manifest| manifest.methods.get(&started.method))
+                    .ok_or("missing recorded method")?;
+                let mut resolved = local_resolved(SkillRefKind::ExplicitPath, directory);
+                resolved.package_digest = Some(started.package_digest);
+                return Ok((resolved, Some(declaration.clone())));
+            }
+        }
+    }
+    resolve_skill_method_details(skill_ref, method, cwd, options).map(|resolved| (resolved, None))
+}
+
 /// The package `skill_ref` names, as [`resolve_skill_ref_details`] resolves
 /// it, or None where it is a bare name nothing goes by: no skill the
 /// workspace holds, none runx bundles, and no root name of the registry's.

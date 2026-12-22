@@ -1884,29 +1884,21 @@ impl RunLog {
 
     /// A host with an empty resume can take over an interrupted root
     /// between steps. Answers and turn attachments still require a wait.
-    pub(crate) fn continuable(&self, recover: bool) -> Result<Option<PausedRun>, RunRecordError> {
+    pub(crate) fn continuation_start(
+        &self,
+        recover: bool,
+    ) -> Result<Option<(Box<Started>, bool)>, RunRecordError> {
         let Some(record) = self.load()? else {
             return Ok(None);
         };
-        if record.sealed.is_some()
-            || (!recover && record.suspension.is_none() && record.setup.is_none())
-        {
+        let sealed = record.sealed.is_some();
+        if !sealed && !recover && record.suspension.is_none() && record.setup.is_none() {
             return Ok(None);
         }
         let Origin::Run(started) = record.origin else {
             return Ok(None);
         };
-        Ok(Some(PausedRun {
-            run_id: self.0.run_id.clone(),
-            skill: started.skill,
-            skill_path: started.skill_path,
-            method: started.method,
-            package_digest: started.package_digest,
-            closure_digest: started.closure_digest,
-            bundled: started.bundled,
-            purchase: started.purchase,
-            waiting: self.waiting()?,
-        }))
+        Ok(Some((started, sealed)))
     }
 
     /// Read the original identity and its seal from one snapshot.
@@ -1918,11 +1910,6 @@ impl RunLog {
             Origin::Run(started) => Ok((Some(started), record.sealed.is_some())),
             _ => Ok((None, false)),
         }
-    }
-
-    pub(crate) fn sealed_start(&self) -> Result<Option<Box<Started>>, RunRecordError> {
-        let (started, sealed) = self.start_and_seal()?;
-        Ok(started.filter(|_| sealed))
     }
 
     /// Where the run's tree stands: its last commit, at any depth. A write

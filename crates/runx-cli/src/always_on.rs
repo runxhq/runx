@@ -328,10 +328,7 @@ fn stage_write(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
 /// canonical, and its own state and receipt roots, so the host loads it
 /// there and never where the host was started.
 fn served_location(workspace: &WorkspaceEnv) -> Result<WorkspaceLocation, String> {
-    let mut location = workspace.location();
-    location.workspace = location
-        .workspace
-        .canonicalize()
+    let location = WorkspaceLocation::served(workspace.env(), workspace.cwd())
         .map_err(|error| format!("reading {}: {error}", workspace.cwd().display()))?;
     Ok(location)
 }

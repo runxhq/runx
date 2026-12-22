@@ -2414,7 +2414,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         troubles: vec![
             Trouble {
                 location: runx_runtime::WorkspaceLocation {
-                    workspace: root.into(),
+                    workspace: root.canonicalize()?,
                     project: None,
                     receipts: None,
                 },
@@ -2428,7 +2428,7 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
             },
             Trouble {
                 location: runx_runtime::WorkspaceLocation {
-                    workspace: root.into(),
+                    workspace: root.canonicalize()?,
                     project: None,
                     receipts: None,
                 },

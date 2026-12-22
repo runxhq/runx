@@ -336,8 +336,16 @@ linked, confirmation verifies the retained package and closure before
 binding relative locations under the original workspace. It leaves shared
 closures unchanged, including separately loaded packages. Reading a sealed
 result uses the retained declaration and receipts without confirming a
-workspace, resolving executable tools or driving steps. Earlier readers cannot
-read this event. Keep the stopped snapshot for recovery.
+workspace, resolving executable tools or driving steps. Earlier readers
+cannot read the confirmation event. Keep the stopped snapshot for recovery.
+
+For a completed local run, repeat the original path, method and `--run-id`
+to retrieve its result. A second installation can share the same saved
+code without being authorized to continue the first run. An explicit
+submission still checks code present at that path and rejects changed
+inputs or authority. Rust command clients can use `resolve_skill_submission`
+and `declared_inputs_from_text` to use the admitted method's input types
+after the source moves. No connector instance needs to be resolved again.
 
 The released host wrote unprefixed provider IDs and no workspace marker.
 The upgrade retains those IDs and checks commit order. Intermediate
@@ -397,7 +405,7 @@ This applies to deliveries accepted before the upgrade as well.
 Rust callers obtain each `Feed` with its activation from `Loops::sources`.
 Refresh the listing after a superseded poll. The poll reports neither a
 failure nor a successful read for that retired activation. Construct `Trouble`
-with `location` from `WorkspaceEnv::location()` in place of the workspace
+with `location` from `WorkspaceLocation::served(env, cwd)` in place of the workspace
 path alone. Include the reader's `feed_activation` on feed failures.
 The host reports outages even when a store cannot record them. The loop
 view prefers the stored failure if both exist. Global status reads the

@@ -630,7 +630,7 @@ where
         };
         let location = runx_parser::registry_ref(&target.skill)
             .is_none()
-            .then(|| paths.in_workspace(&target.skill));
+            .then(|| paths.installed(&target.skill));
         let kept =
             match crate::skill_package::kept::kept(paths.project(), pins, location.as_deref())
                 .map_err(|error| changed(error.to_string()))?

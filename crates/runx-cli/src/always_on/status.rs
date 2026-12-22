@@ -12,7 +12,7 @@ use super::{dir, kept_port, login_unit, read_serving, running, serves, workspace
 /// The always-on runx as a view of `workspace` reads it: whether it's on,
 /// in its own words, and what it can't do for the workspace.
 pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
-    let here = workspace.location();
+    let here = super::served_location(workspace).ok();
     let troubles = troubles(workspace);
     runx_loops::Host {
         status: runx_contracts::views::HostStatus {
@@ -21,7 +21,7 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
         },
         troubles: troubles
             .into_iter()
-            .filter(|trouble| trouble.location == here)
+            .filter(|trouble| Some(&trouble.location) == here.as_ref())
             .collect(),
     }
 }
@@ -118,43 +118,65 @@ pub(super) fn status_line(workspace: &WorkspaceEnv) -> String {
 /// `runx status`: the line, with each feed failure a loop's record holds
 /// beside what the host reports, so one stays said while the host is off.
 pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
-    super::service_status(&dir(workspace))?;
     let mut issues = troubles(workspace);
-    if workspace.paths().project().is_dir() {
-        let loops = crate::loops::open(workspace)?;
-        let here = workspace.location();
-        let mut active = Vec::new();
-        for name in loops.names_now().map_err(|error| error.to_string())? {
-            let state = loops.state_now(&name).map_err(|error| error.to_string())?;
-            // Replace the host's copy with the recorded outage when both
-            // are available. A reader can fail before any record is written.
-            for issue in &issues {
-                if issue.location == here
-                    && issue.feed.is_some()
-                    && issue.loop_name.as_deref() == Some(name.as_str())
-                    && issue.current_feed(&state)
-                {
-                    active.push(issue.clone());
-                }
-            }
-            for (feed, failure) in state.feeds_failing {
-                let recorded = Trouble {
-                    location: here.clone(),
-                    feed_activation: None,
-                    loop_name: Some(name.to_string()),
-                    feed: Some(feed),
-                    run: None,
-                    unheard: None,
-                    why: failure.why,
-                    since: failure.since,
-                };
-                active.push(recorded);
-            }
-        }
-        issues.retain(|issue| issue.location != here || issue.feed.is_none());
-        issues.extend(active);
+    let result =
+        super::service_status(&dir(workspace)).and_then(|_| local_feeds(workspace, &mut issues));
+    let status = status_with(workspace, &issues);
+    match result {
+        Ok(()) => Ok(status + "\n"),
+        Err(why) => Err(format!("{status}\n  {why}")),
     }
-    Ok(status_with(workspace, &issues) + "\n")
+}
+
+/// Enrich only the requesting project. A failed read cannot clear a
+/// host notice, even if a different loop's record was available.
+fn local_feeds(workspace: &WorkspaceEnv, issues: &mut Vec<Trouble>) -> Result<(), String> {
+    if !workspace.paths().project().is_dir() {
+        return Ok(());
+    }
+    let here = super::served_location(workspace)?;
+    let loops = crate::loops::open(workspace)?;
+    let names = loops.names_now().map_err(|error| error.to_string())?;
+    issues.retain(|issue| {
+        issue.location != here
+            || issue.feed.is_none()
+            || names
+                .iter()
+                .any(|name| issue.loop_name.as_deref() == Some(name.as_str()))
+    });
+    let mut errors = Vec::new();
+    for name in names {
+        let state = match loops.state_now(&name) {
+            Ok(state) => state,
+            Err(error) => {
+                errors.push(error.to_string());
+                continue;
+            }
+        };
+        issues.retain(|issue| {
+            issue.location != here
+                || issue.feed.is_none()
+                || issue.loop_name.as_deref() != Some(name.as_str())
+                || issue.current_feed(&state)
+        });
+        for (feed, failure) in state.feeds_failing {
+            issues.push(Trouble {
+                location: here.clone(),
+                feed_activation: None,
+                loop_name: Some(name.to_string()),
+                feed: Some(feed),
+                run: None,
+                unheard: None,
+                why: failure.why,
+                since: failure.since,
+            });
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n  "))
+    }
 }
 
 fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
@@ -410,6 +432,14 @@ mod tests {
             "{status}"
         );
         assert!(!moved.exists());
+        std::fs::create_dir_all(unserved.paths().project().join("kernel-v2.sqlite"))?;
+        let unavailable = super::status(&unserved)
+            .err()
+            .ok_or("a directory cannot be opened as a store")?;
+        assert!(
+            unavailable.contains("can't read feed test/mail/inbox"),
+            "{unavailable}"
+        );
         super::super::troubles::troubled(
             &bell,
             &moved_env.location(),

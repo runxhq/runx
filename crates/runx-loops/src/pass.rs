@@ -3882,6 +3882,31 @@ methods:
         std::fs::copy(name.path(reopened.cwd()), other.path(reopened.cwd()))?;
         reopened.start(&other, &kam(), now)?;
         assert!(reopened.host_names_now()?.contains(&other));
+        // RunNow acts on the displayed loop. Its messages go to the
+        // conversation, which is held, so only that control is unavailable.
+        let reopened = reopened.conversing(name.clone());
+        let host = crate::Host {
+            status: runx_contracts::views::HostStatus {
+                on: false,
+                status: "off".into(),
+            },
+            troubles: Vec::new(),
+        };
+        let view =
+            reopened.moment(|read| crate::loop_view(&reopened, read, "ws", &other, &host, now))?;
+        assert_eq!(view.messages_to.as_str(), name.as_str());
+        assert!(
+            !view
+                .summary
+                .can
+                .contains(&runx_contracts::views::LoopAction::Message)
+        );
+        assert!(
+            view.summary
+                .can
+                .contains(&runx_contracts::views::LoopAction::RunNow)
+        );
+        assert!(reopened.message(&other, &kam(), "held").is_err());
         let before = reopened.state_now(&other)?.version;
         let routed = reopened.decide_now(&other, |_| {
             Ok(Decision::Commit {

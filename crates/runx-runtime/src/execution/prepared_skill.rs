@@ -463,9 +463,18 @@ pub(crate) fn prepare_skill_run_with_effects(
         }
         request.skill_path = recorded;
     }
-    let bound = crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
-        .map_err(super::skill_front::bind_error)?;
-    let loaded = std::sync::Arc::clone(&bound.loaded);
+    let (loaded, bound) = match started.as_deref().filter(|_| sealed) {
+        Some(started) => (
+            crate::skill_package::kept::declaration(&paths, started)?,
+            None,
+        ),
+        None => {
+            let bound =
+                crate::skill_package::kept::package(&request.skill_path, paths.project(), pins)
+                    .map_err(super::skill_front::bind_error)?;
+            (std::sync::Arc::clone(&bound.loaded), Some(bound))
+        }
+    };
     // A plain skill runs as runx's agent's turn, its manual as guidance, and
     // is prepared as that run.
     let Some(manifest) = loaded.manifest().cloned() else {
@@ -487,19 +496,7 @@ pub(crate) fn prepare_skill_run_with_effects(
         selected_method_name.or_else(|| started.as_ref().map(|s| s.method.as_str())),
     )?
     .clone();
-    let binding = if sealed {
-        if pins.package_digest != Some(package_digest.as_str())
-            || started
-                .as_ref()
-                .is_none_or(|start| start.method != method.name)
-        {
-            return Err(SkillRunError::Invalid(
-                "a sealed run must retain its original package and method".into(),
-            ));
-        }
-        entry.closure_digest = pins.closure_digest.map(str::to_owned);
-        None
-    } else {
+    let binding = if let Some(bound) = bound {
         let binding = bound
             .bind(&method.name, workspace.env(), &paths, pins)
             .map_err(super::skill_front::bind_error)?;
@@ -507,6 +504,17 @@ pub(crate) fn prepare_skill_run_with_effects(
             entry.closure_digest.clone_from(&binding.closure_digest);
         }
         Some(binding)
+    } else {
+        if started
+            .as_ref()
+            .is_none_or(|start| start.method != method.name)
+        {
+            return Err(SkillRunError::Invalid(
+                "a sealed run must retain its original method".into(),
+            ));
+        }
+        entry.closure_digest = pins.closure_digest.map(str::to_owned);
+        None
     };
     if started.is_none() {
         method

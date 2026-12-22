@@ -107,12 +107,14 @@ pub(crate) fn kept(
     else {
         return Ok(None);
     };
-    Ok(read(project, closure_digest, directory)
-        .map_err(BindError::Kept)?
-        .map(|kept| Bound {
-            loaded: kept.root,
-            kept: Some(kept.packages),
-        }))
+    Ok(
+        read(project, closure_digest, Selection::Execution(directory))
+            .map_err(BindError::Kept)?
+            .map(|kept| Bound {
+                loaded: kept.root,
+                kept: Some(kept.packages),
+            }),
+    )
 }
 
 /// A package a binding starts from, and the kept packages it binds from when
@@ -324,7 +326,8 @@ pub(crate) fn confirm_placement(
         return Err(invalid());
     }
     let directory = paths.installed(&started.skill_path);
-    let retained = read(project, digest, Some(&directory))?.ok_or_else(invalid)?;
+    let retained =
+        read(project, digest, Selection::Execution(Some(&directory)))?.ok_or_else(invalid)?;
     let pins = Pins {
         package_digest: Some(&started.package_digest),
         closure_digest: Some(digest),
@@ -606,13 +609,50 @@ fn keep(
         .map_err(io(format!("keeping {}", record_path.display())))
 }
 
+enum Selection<'a> {
+    Execution(Option<&'a Path>),
+    Declaration,
+}
+
+/// A seal needs the verified declaration, never an executable placement.
+/// Earlier writers shared the first copy between identical installations.
+pub(crate) fn declaration(
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+) -> Result<Arc<LoadedSkillPackage>, RuntimeError> {
+    let loaded = if started.bundled.is_some() {
+        Arc::new(super::load_validated_skill_package(
+            &paths.installed(&started.skill_path),
+        )?)
+    } else {
+        read(
+            paths.project(),
+            &started.closure_digest,
+            Selection::Declaration,
+        )?
+        .ok_or_else(|| RuntimeError::failed("reading a sealed run", "missing retained closure"))?
+        .root
+    };
+    if loaded.package.package_digest != started.package_digest
+        || loaded
+            .manifest()
+            .is_none_or(|m| m.skill != started.skill || !m.methods.contains_key(&started.method))
+    {
+        return Err(RuntimeError::failed(
+            "reading a sealed run",
+            "the retained declaration does not match the original package and method",
+        ));
+    }
+    Ok(loaded)
+}
+
 /// The closure `closure_digest` names, when it's kept: each package rebuilt
 /// from its kept files, each file checked against its digest and each package
 /// against its own, so what's read back is what was admitted.
 fn read(
     project: &Path,
     closure_digest: &str,
-    directory: Option<&Path>,
+    selection: Selection<'_>,
 ) -> Result<Option<Kept>, RuntimeError> {
     let record_path = closure_path(project, closure_digest);
     let bytes = match std::fs::read(&record_path) {
@@ -652,8 +692,9 @@ fn read(
         Some(base) => base.join(path),
         None => placed(project, path),
     };
-    let location = match directory {
-        Some(directory) => {
+    let location = match selection {
+        Selection::Declaration => record.root.clone(),
+        Selection::Execution(Some(directory)) => {
             let path = if let Some(base) = &original_base {
                 let normalized = crate::path_util::lexical_normalize(directory);
                 normalized
@@ -676,8 +717,8 @@ fn read(
                 path
             }
         }
-        None if record.placements.is_empty() => record.root.clone(),
-        None => {
+        Selection::Execution(None) if record.placements.is_empty() => record.root.clone(),
+        Selection::Execution(None) => {
             return Err(invalid(
                 "the loaded method has more than one installation".into(),
             ));
