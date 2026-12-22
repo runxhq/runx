@@ -40,6 +40,9 @@ pub(crate) enum Decision<T> {
     Commit {
         record: Vec<RecordEvent>,
         inbox: Option<Box<(LoopName, InboxEvent)>>,
+        // A proposal to act on another loop is answered in the same
+        // transaction that records that action.
+        acceptance: Option<Box<(LoopName, RecordEvent)>>,
         answer: T,
     },
     /// A run's start that committed the act's facts with it landed them, and
@@ -51,11 +54,25 @@ pub(crate) enum Decision<T> {
 }
 
 impl<T> Decision<T> {
+    pub(crate) fn action(
+        record: Vec<RecordEvent>,
+        answer: T,
+        acceptance: Option<(&LoopName, &RecordEvent)>,
+    ) -> Self {
+        Self::Commit {
+            record,
+            inbox: None,
+            answer,
+            acceptance: acceptance.map(|(from, event)| Box::new((from.clone(), event.clone()))),
+        }
+    }
+
     /// Commit nothing, and answer `answer`.
     pub(crate) const fn answer(answer: T) -> Self {
         Self::Commit {
             record: Vec::new(),
             inbox: None,
+            acceptance: None,
             answer,
         }
     }
@@ -65,6 +82,7 @@ impl<T> Decision<T> {
         Self::Commit {
             record,
             inbox: None,
+            acceptance: None,
             answer,
         }
     }
@@ -414,9 +432,16 @@ impl Loops {
                 Decision::Commit {
                     record,
                     inbox,
+                    acceptance,
                     answer,
                 } => {
-                    let landed = match self.land(name, state, &record, inbox.as_deref())? {
+                    let landed = match self.land(
+                        name,
+                        state,
+                        &record,
+                        inbox.as_deref(),
+                        acceptance.as_deref(),
+                    )? {
                         Landed::Done(version) => Some((version, Committed::Done)),
                         Landed::Duplicate(version) => Some((version, Committed::Duplicate)),
                         Landed::Overtaken => None,
@@ -488,6 +513,7 @@ impl Loops {
     pub(crate) fn put(&self, name: &LoopName, event: &InboxEvent) -> Result<Committed, LoopError> {
         self.decide(name, &mut LoopState::default(), |_| {
             Ok(Decision::Commit {
+                acceptance: None,
                 record: Vec::new(),
                 inbox: Some(Box::new((name.clone(), event.clone()))),
                 answer: (),
@@ -546,6 +572,7 @@ impl Loops {
         state: &LoopState,
         record: &[RecordEvent],
         mut inbox: Option<&(LoopName, InboxEvent)>,
+        acceptance: Option<&(LoopName, RecordEvent)>,
     ) -> Result<Landed, LoopError> {
         let inbox_keys = inbox.map(|(to, _)| Keys::of(to));
         let mut duplicate = false;
@@ -554,6 +581,19 @@ impl Loops {
             let mut appends = Self::record_append(name, state, record)?
                 .into_iter()
                 .collect::<Vec<_>>();
+            if let Some((from, event)) = acceptance {
+                let source = self.state_now(from)?;
+                if from == name
+                    || !matches!(event,RecordEvent::Answered{id,accepted:true,..} if source.proposals.contains_key(id))
+                {
+                    return Err(LoopError::Moved(from.to_string()));
+                }
+                appends.extend(Self::record_append(
+                    from,
+                    &source,
+                    std::slice::from_ref(event),
+                )?);
+            }
             if let (Some((_, event)), Some(keys)) = (inbox, &inbox_keys) {
                 let (event_type, data) = split(event)
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;

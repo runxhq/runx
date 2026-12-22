@@ -1440,7 +1440,7 @@ methods:
     #[test]
     fn a_child_keeps_the_original_tool_precedence_when_the_workspace_moves()
     -> Result<(), Box<dyn Error>> {
-        for existing in [true, false] {
+        for (existing, empty) in [(true, false), (false, false), (false, true)] {
             use crate::skill_package::kept::{Pins, package};
             let temp = tempdir()?;
             let entry = temp.path().join("skills/parent");
@@ -1456,6 +1456,9 @@ methods:
             let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
             write_file(&child.join(relative), original)?;
             let workspace_tool = original.replace("record_result", "replacement");
+            if empty {
+                fs::create_dir(temp.path().join("tools"))?;
+            }
             if existing {
                 write_file(&temp.path().join(relative), &workspace_tool)?;
             }
@@ -1495,6 +1498,25 @@ methods:
                 original
             };
             assert_eq!(tool.content.as_deref(), Some(expected));
+            if existing {
+                write_file(&temp.path().join(relative), original)?;
+                let options = crate::tools::ToolInspectOptions {
+                    tool: "example.record".into(),
+                    root: temp.path().into(),
+                    search_from_directory: child.clone(),
+                    source: None,
+                    allow_explicit_manifest_path: false,
+                    tool_roots: vec![temp.path().join("tools"), child.join("tools")],
+                };
+                let result = crate::tools::inspect::resolve_tool_document(
+                    &options,
+                    Some(&verified.packages),
+                );
+                assert!(
+                    result
+                        .is_err_and(|error| error.to_string().contains("changed since admission"))
+                );
+            }
         }
         Ok(())
     }

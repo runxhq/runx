@@ -174,7 +174,7 @@ impl BoundRun {
                         request,
                         &request_context,
                         &self.method,
-                        &self.workspace.paths().installation(&self.skill_dir),
+                        (self.workspace.paths(), &self.skill_dir),
                         &self.package_digest,
                         closure_digest,
                     )?;
@@ -818,7 +818,7 @@ fn continuation_identity<'a>(
     request: &SkillRunRequest,
     request_context: &CallerContext,
     method: &SkillMethodDefinition,
-    skill_path: &str,
+    installation: (&crate::RunxPaths, &std::path::Path),
     package_digest: &str,
     closure_digest: &str,
 ) -> Result<&'a crate::execution::run_record::Started, SkillRunError> {
@@ -830,7 +830,7 @@ fn continuation_identity<'a>(
             "run identity cannot replace its original {field}: a continuation runs under the identity the run started with"
         ))
     };
-    if started.skill_path != skill_path {
+    if !super::same_installation(installation.0, installation.1, started)? {
         return Err(refuse("skill directory"));
     }
     if started.method != method.name {

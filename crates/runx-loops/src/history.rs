@@ -98,6 +98,16 @@ pub(crate) struct Proposed {
     pub(crate) proposal: Proposal,
 }
 
+impl Proposed {
+    pub(crate) fn exchange_since(&self, removal: u64) -> bool {
+        (removal == 0 || self.origin > removal)
+            && !matches!(
+                self.proposal,
+                Proposal::Wake { .. } | Proposal::Notice { .. }
+            )
+    }
+}
+
 /// A person's answer to a proposal.
 #[derive(Clone, Debug)]
 pub(crate) struct Answered {
@@ -192,14 +202,30 @@ impl History {
             }
         }
         if self.proposed.len() > kept {
-            for proposed in self.proposed.drain(..self.proposed.len() - kept) {
-                if proposed.origin > self.last_removal
-                    && matches!(proposed.proposal, Proposal::Reply { .. })
-                {
-                    let_go.exchanges += 1;
+            // Historical views need recent facts, while a late retired
+            // reply must not displace an exchange of the current loop.
+            let recent = self.proposed.len() - kept;
+            let since = self.last_removal;
+            let earliest = self
+                .proposed
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, p)| p.exchange_since(since))
+                .take(kept)
+                .last()
+                .map_or(recent, |(index, _)| index);
+            let mut index = 0;
+            self.proposed.retain(|p| {
+                let exchange = p.exchange_since(since);
+                let retain = index >= recent || (index >= earliest && exchange);
+                index += 1;
+                if !retain {
+                    let_go.exchanges += usize::from(exchange);
+                    until(&p.at, &mut let_go);
                 }
-                until(&proposed.at, &mut let_go);
-            }
+                retain
+            });
         }
         if self.answered.len() > kept {
             for answered in self.answered.drain(..self.answered.len() - kept) {

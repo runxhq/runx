@@ -37,6 +37,7 @@ pub(crate) struct Executed {
     pub run: Option<String>,
     pub setup: Vec<runx_contracts::SetupRequirement>,
     pub setup_revision: Option<String>,
+    pub setup_loop: Option<String>,
     pub connection: Option<Value>,
     /// For a command that asks for a wake, while runx isn't on for its
     /// workspace, the host's line saying so: nothing wakes until it is.
@@ -252,6 +253,7 @@ pub(crate) fn execute(
     let mut started = None;
     let mut setup = Vec::new();
     let mut setup_revision = None;
+    let mut setup_loop = None;
     let mut connection = None;
     if let Some((name, act)) = as_a_loop(command, &giver)
         && loops
@@ -451,6 +453,7 @@ pub(crate) fn execute(
                     && let Some(plan) =
                         crate::loops::converse(&loops, workspace, &name, person, now)?
                 {
+                    setup_loop = Some(name.to_string());
                     setup_revision = Some(plan.revision);
                     setup = plan.requirements;
                 }
@@ -511,6 +514,7 @@ pub(crate) fn execute(
                         Err(runx_loops::LoopError::NeedsSetup(plan))
                             if matches!(&giver, Giver::Person(_)) =>
                         {
+                            setup_loop = Some(name.to_string());
                             setup_revision = Some(plan.revision);
                             setup = plan.requirements;
                             format!("complete setup before starting {name}")
@@ -616,6 +620,7 @@ pub(crate) fn execute(
                 Giver::Person(person) | Giver::Agent(person) => {
                     if let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
                     {
+                        setup_loop = Some(to.to_string());
                         setup_revision = Some(plan.revision);
                         setup = plan.requirements;
                     }
@@ -696,6 +701,7 @@ pub(crate) fn execute(
                     Some(runx_loops::Proposal::Start { target, .. }) => target.as_str(),
                     _ => name.as_str(),
                 };
+                setup_loop = Some(started.to_owned());
                 format!("accepted: complete setup before starting {started}")
             } else {
                 accepted.map_err(fail)?;
@@ -769,6 +775,7 @@ pub(crate) fn execute(
             if let Giver::Person(person) | Giver::Agent(person) = &giver
                 && let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
             {
+                setup_loop = Some(to.to_string());
                 setup_revision = Some(plan.revision);
                 setup = plan.requirements;
             }
@@ -1075,6 +1082,7 @@ pub(crate) fn execute(
         run: started,
         setup,
         setup_revision,
+        setup_loop,
         connection,
         not_on: asks_a_wake
             .then(|| crate::always_on::not_on_here(workspace))

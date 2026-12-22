@@ -498,7 +498,12 @@ pub(super) fn continuation_directory(
     supplied: &Path,
     started: &crate::execution::run_record::Started,
 ) -> Result<std::path::PathBuf, SkillRunError> {
-    let recorded = paths.in_workspace(&started.skill_path);
+    let recorded = paths.installed(&started.skill_path);
+    if !same_installation(paths, &recorded, started)? {
+        return Err(invalid(
+            "submitted path does not name the recorded skill directory",
+        ));
+    }
     let same = |path: &Path| paths.named(path) == paths.named(&recorded);
     if same(supplied) {
         return Ok(recorded);
@@ -510,6 +515,28 @@ pub(super) fn continuation_directory(
         return Ok(recorded);
     }
     Err(invalid("submitted path does not name the recorded skill"))
+}
+
+/// Relative paths in an older external project identify a workspace
+/// only when the original closure has one unambiguous placement.
+pub(super) fn same_installation(
+    paths: &crate::RunxPaths,
+    directory: &Path,
+    started: &crate::execution::run_record::Started,
+) -> Result<bool, SkillRunError> {
+    if paths.installation(directory) == started.skill_path {
+        return Ok(true);
+    }
+    if Path::new(&started.skill_path).is_absolute() || paths.named(directory) != started.skill_path
+    {
+        return Ok(false);
+    }
+    let retained = crate::skill_package::kept::kept(paths.project(),started_pins(started),None)
+        .map_err(|error|invalid(format!("cannot establish the original skill directory: {error} Reconcile the workspace with the original project before resuming")))?;
+    Ok(
+        retained
+            .is_some_and(|bound| bound.loaded.directory == paths.installed(&started.skill_path)),
+    )
 }
 
 pub(super) fn request_pins<'a>(
@@ -719,7 +746,7 @@ pub fn admitted_method(
         started_under(&paths, run_id)?.ok_or_else(|| invalid("the run hasn't started"))?;
     let pins = started_pins(&started);
     let bound = crate::skill_package::kept::package(
-        &paths.in_workspace(&started.skill_path),
+        &paths.installed(&started.skill_path),
         paths.project(),
         pins,
     )
@@ -857,7 +884,7 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
         historical_context: Vec::new(),
         run_authority: None,
         act: None,
-        skill_path: workspace.paths().in_workspace(&started.skill_path),
+        skill_path: workspace.paths().installed(&started.skill_path),
         receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
         run_id: Some(run_id.to_owned()),
         answers: None,
@@ -924,7 +951,7 @@ pub(crate) fn bind_paused_run(
             run_authority: None,
             act: None,
             skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
-                .in_workspace(&paused.skill_path),
+                .installed(&paused.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
             run_id: Some(paused.run_id),
             answers: continuation.answers.cloned(),
@@ -1011,7 +1038,7 @@ fn bind_sealed_run(
             run_authority: None,
             act: None,
             skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
-                .in_workspace(&sealed.skill_path),
+                .installed(&sealed.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
             run_id: Some(run_id.to_owned()),
             answers: None,

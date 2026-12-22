@@ -24,6 +24,52 @@ use crate::adapter::SkillAdapter;
 use crate::host::Host;
 use crate::lifecycle::LifecycleEvent;
 
+/// Earlier closures lacked evidence of empty and sibling tool directories.
+/// The signed-off request holds their exact ordering. Check its digest
+/// before using its roots. AnsweringHost still checks the entire rebuilt
+/// turn before it drives a call.
+fn held_turn_environment(
+    held: &PendingRequest,
+    address: &str,
+    current: &BTreeMap<String, String>,
+) -> Result<Option<BTreeMap<String, String>>, RuntimeError> {
+    if held.id != address {
+        return Ok(None);
+    }
+    let request = super::turn::resolution_request(held)?;
+    let runx_contracts::ResolutionRequest::Turn { id, invocation } = &request else {
+        return Ok(None);
+    };
+    let rejected = || RuntimeError::ContinuationRejected {
+        reason: format!("{address} is not the request the run waited on"),
+    };
+    if id.as_str() != address || invocation.id != *id || request_digest(&request)? != held.digest {
+        return Err(rejected());
+    }
+    let Some(location) = &invocation.envelope.execution_location else {
+        return Ok(None);
+    };
+    let recorded = location
+        .tool_roots
+        .as_ref()
+        .map(|roots| {
+            std::env::join_paths(roots.iter().map(|root| root.as_str()))
+                .map_err(|_| rejected())
+                .and_then(|roots| roots.into_string().map_err(|_| rejected()))
+        })
+        .transpose()?;
+    if current.get("RUNX_TOOL_ROOTS") == recorded.as_ref() {
+        return Ok(None);
+    }
+    let mut env = current.clone();
+    if let Some(value) = recorded {
+        env.insert("RUNX_TOOL_ROOTS".to_owned(), value);
+    } else {
+        env.remove("RUNX_TOOL_ROOTS");
+    }
+    Ok(Some(env))
+}
+
 pub(super) struct WorkflowExecution {
     workflow_index: ExecutionWorkflowIndex,
     planning_cursor: usize,
@@ -359,7 +405,30 @@ impl WorkflowExecution {
                     step_id: step_id.clone(),
                 })?
                 .attempts;
-            self.run_one_step(runtime, workflow_dir, workflow, &step_id, attempt, host)?;
+            if let Some(Hold::Request(held)) = &self.suspended_hold
+                && let Some(env) = held_turn_environment(
+                    held,
+                    &runtime.options.run.address(&step_id),
+                    &runtime.options.env,
+                )?
+            {
+                // Only this held turn and its calls inherit the recorded roots.
+                let mut options = runtime.options().clone();
+                options.env = env;
+                let adapter: Box<dyn SkillAdapter + '_> = Box::new(
+                    crate::adapter::BorrowedSkillAdapter::new(&runtime.configured_adapter),
+                );
+                let resumed = Runtime::with_native_services(
+                    adapter,
+                    options,
+                    runtime.javascript.clone(),
+                    runtime.local_artifacts.clone(),
+                )
+                .with_inherited_provenance(runtime.inherited_provenance.clone());
+                self.run_one_step(&resumed, workflow_dir, workflow, &step_id, attempt, host)?;
+            } else {
+                self.run_one_step(runtime, workflow_dir, workflow, &step_id, attempt, host)?;
+            }
         }
         loop {
             self.mark_when_skipped_steps(runtime, workflow)?;
@@ -1584,6 +1653,38 @@ mod tests {
             },
         }))
         .expect("a turn request")
+    }
+
+    #[test]
+    fn only_the_verified_turn_restores_its_empty_or_missing_tool_roots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let address = "run-a#draft";
+        for root in [None, Some("/original/tools")] {
+            let mut request = turn("run-a", address, "A review.");
+            if let ResolutionRequest::Turn { invocation, .. } = &mut request {
+                invocation.envelope.execution_location = Some(runx_contracts::ExecutionLocation {
+                    skill_directory: "skills/demo".into(),
+                    tool_roots: root.map(|path| vec![path.into()]),
+                });
+            }
+            let mut held = super::PendingRequest {
+                id: address.into(),
+                changes: false,
+                digest: super::request_digest(&request)?,
+                value: JsonValue::from_serialize(&request)?,
+            };
+            let env = std::collections::BTreeMap::from([(
+                "RUNX_TOOL_ROOTS".to_owned(),
+                "/new/tools".to_owned(),
+            )]);
+            let restored =
+                super::held_turn_environment(&held, address, &env)?.ok_or("missing roots")?;
+            assert_eq!(restored.get("RUNX_TOOL_ROOTS").map(String::as_str), root);
+            assert!(super::held_turn_environment(&held, "other", &env)?.is_none());
+            held.digest.clear();
+            assert!(super::held_turn_environment(&held, address, &env).is_err());
+        }
+        Ok(())
     }
 
     /// An answer to an approval is kept with the type of the gate it

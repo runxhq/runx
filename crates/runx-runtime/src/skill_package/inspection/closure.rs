@@ -150,6 +150,10 @@ struct ExecutionPackageBinding {
     #[serde(skip)]
     workspace_tools: Option<bool>,
     #[serde(skip)]
+    workspace_manifests: BTreeMap<PathBuf, Option<String>>,
+    #[serde(skip)]
+    directory: PathBuf,
+    #[serde(skip)]
     guidance_signatures: BTreeMap<String, String>,
     source_kind: ExecutionPackageSourceKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -590,6 +594,52 @@ fn closure_accumulators(
 }
 
 impl ClosureAccumulator {
+    /// A child inherits its caller's root before its own. Bind only the
+    /// names reached by this closure, including script and agent allowances.
+    fn bind_workspace_tools(&mut self) -> Result<(), SkillInspectionError> {
+        let manifests = self
+            .components
+            .iter()
+            .filter_map(|component| {
+                crate::tools::inspect::named_manifest(component.strip_prefix("tool:")?).ok()
+            })
+            .collect::<Vec<_>>();
+        if manifests.is_empty() {
+            return Ok(());
+        }
+        let mut by_root = BTreeMap::new();
+        for package in self.packages.values_mut() {
+            if package.workspace_tools != Some(true) {
+                continue;
+            }
+            let Some(root) = LoadedSkillPackage::workspace_tools_dir(&package.directory) else {
+                continue;
+            };
+            let documents = by_root.entry(root.clone()).or_insert_with(BTreeMap::new);
+            if documents.is_empty() {
+                for relative in &manifests {
+                    documents.insert(
+                        relative.clone(),
+                        LoadedSkillPackage::workspace_manifest(&root.join(relative))?,
+                    );
+                }
+            }
+            Arc::make_mut(package).workspace_manifests = documents.clone();
+        }
+        if !by_root.is_empty() {
+            self.package_bindings = std::mem::take(&mut self.package_bindings)
+                .into_iter()
+                .map(|mut entry| {
+                    if let Some(package) = self.packages.get(&entry.directory) {
+                        entry.workspace_manifests = package.workspace_manifests.clone();
+                    }
+                    entry
+                })
+                .collect();
+        }
+        Ok(())
+    }
+
     fn into_local_closure(self) -> LocalClosure {
         LocalClosure {
             packages: self.local_packages,
@@ -858,6 +908,9 @@ impl<'a> ClosureInspector<'a> {
             },
             &mut walk,
         )?;
+        if self.kept.is_none() {
+            closure.bind_workspace_tools()?;
+        }
         // A method's result is a declared artifact when a step its
         // `result_from` names declares a packet or `result_as`, whatever kind
         // of step it is: the packets its inspection lists.
@@ -1140,6 +1193,8 @@ impl<'a> ClosureInspector<'a> {
             .insert(ExecutionPackageBinding {
                 empty_tool_root: loaded.empty_tool_root,
                 workspace_tools: loaded.workspace_tools,
+                workspace_manifests: loaded.workspace_manifests.clone(),
+                directory: skill_directory.clone(),
                 // Legacy project records omitted all signing evidence. An
                 // unsigned admission must never recreate a lost legacy key.
                 // Bundled starts keep their distinct home-copy contract.
@@ -1738,6 +1793,17 @@ fn closure_digest(
                 },
             );
         }
+        for (path, digest) in &binding.workspace_manifests {
+            append_digest_field(&mut canonical, b"workspace manifest");
+            append_digest_field(
+                &mut canonical,
+                path.to_string_lossy().replace('\\', "/").as_bytes(),
+            );
+            append_digest_field(
+                &mut canonical,
+                digest.as_deref().unwrap_or_default().as_bytes(),
+            );
+        }
         if binding.empty_tool_root {
             append_digest_field(&mut canonical, b"empty tools directory");
         }
@@ -1873,6 +1939,8 @@ mod tests {
             signature: None,
             empty_tool_root: false,
             workspace_tools: None,
+            workspace_manifests: BTreeMap::new(),
+            directory: PathBuf::new(),
             guidance_signatures: BTreeMap::new(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),

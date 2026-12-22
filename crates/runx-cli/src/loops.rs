@@ -454,17 +454,9 @@ fn execute(plan: &LoopsPlan, workspace: &WorkspaceEnv) -> Result<Done, String> {
             let executed = crate::commands::execute(&command, workspace, &by, runx_loops::now())
                 .map_err(|refused| refused.why)?;
             if !executed.setup.is_empty() {
-                let name = match &command {
-                    Command::LoopStart(args) => args.name.0.clone(),
-                    Command::LoopMessage(args) => args.name.0.clone(),
-                    // Asking for changes told the conversation, whose setup
-                    // this is.
-                    Command::ProposalDecline(args) if args.changes.is_some() => loops
-                        .messages_to(&self::name(&args.name.0)?)
-                        .map_err(|error| error.to_string())?
-                        .to_string(),
-                    _ => return Err("the loop command returned setup without a loop".to_owned()),
-                };
+                let name = executed
+                    .setup_loop
+                    .ok_or("the loop command returned setup without a loop")?;
                 return Ok(Done::Setup {
                     said: executed.said,
                     name,

@@ -3308,16 +3308,7 @@ where
                 // paths without ./, even for a reserved bundle name.
                 let local = bound.is_some()
                     && crate::registry::is_bundled_reference(skill.as_str())
-                    && self
-                        .loads()
-                        .map_err(|error| error.to_string())?
-                        .iter()
-                        .any(|load| {
-                            load.projects
-                                .iter()
-                                .any(|project| project.directory == *skill)
-                                && load.tools.iter().any(|tool| tool.target == *target)
-                        });
+                    && self.local_load(target).map_err(|error| error.to_string())?;
                 // Only an unbound script call uses a name from the allowance.
                 let listed = if local {
                     Some(format!("./{skill}"))
@@ -3856,21 +3847,48 @@ where
     }
 
     fn loads_where(&self, visible: impl Fn(u32) -> bool) -> Result<Vec<TurnLoad>, RuntimeError> {
-        self.recorded()?
+        self.completed_loads(visible)?
+            .map(|item| item.map(|(_, load)| load))
+            .collect()
+    }
+
+    /// Signed local packages have no project binding. Keep the distinction
+    /// from a bundle by consulting the successful load that offered this
+    /// exact method, including its package and closure digests.
+    fn local_load(&self, target: &CallTarget) -> Result<bool, RuntimeError> {
+        for entry in self.completed_loads(|_| true)? {
+            let (call, load) = entry?;
+            if load.tools.iter().any(|tool| &tool.target == target)
+                && let Some(reference) = call.input.get("skill").and_then(JsonValue::as_str)
+            {
+                return Ok(runx_parser::registry_ref(reference).is_none()
+                    && !crate::registry::is_bundled_reference(reference));
+            }
+        }
+        Ok(false)
+    }
+
+    fn completed_loads(
+        &self,
+        visible: impl Fn(u32) -> bool,
+    ) -> Result<impl Iterator<Item = Result<(&RecordedCall, TurnLoad), RuntimeError>>, RuntimeError>
+    {
+        Ok(self
+            .recorded()?
             .iter()
-            .filter(|call| call.target == CallTarget::Load && visible(call.index))
+            .filter(move |call| call.target == CallTarget::Load && visible(call.index))
             .filter_map(|call| match &call.outcome {
-                CallOutcome::Completed(run) if run.outcome.succeeded() => Some(run),
+                CallOutcome::Completed(run) if run.outcome.succeeded() => Some((call, run)),
                 _ => None,
             })
-            .map(|run| {
+            .map(|(call, run)| {
                 JsonValue::Object(run.contract.clone())
                     .deserialize_into::<TurnLoad>()
+                    .map(|load| (call, load))
                     .map_err(|error| {
                         RuntimeError::effect_state("reading a load", error.to_string())
                     })
-            })
-            .collect()
+            }))
     }
 
     /// Whether a load of this turn offers `target`.

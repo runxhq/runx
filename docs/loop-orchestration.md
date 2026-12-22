@@ -301,6 +301,14 @@ home and project together. Before opening traffic, compare the running loops,
 waiting requests and their digests, last resolved positions and reservations
 on the same snapshot. Leave approvals unanswered.
 
+If several workspaces share a project, check the original installation
+of each outstanding run. Earlier records can name a skill relative to the
+workspace even when the project was external. A single retained installation
+can identify it. If the evidence is ambiguous, restore the original project
+and workspace snapshot together before resuming. Keep any local process
+files at their approved paths. A changed tool manifest cannot stand in for
+the one the run admitted.
+
 Older records can contain a refusal without an inbox position or a goal marker.
 runx checks whether a goal was due and which events were pending at the refusal's
 commit. A refusal with one possible owner keeps that owner's deadline. When

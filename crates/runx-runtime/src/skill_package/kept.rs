@@ -204,6 +204,8 @@ struct Package {
     empty_tool_root: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    workspace_manifests: BTreeMap<PathBuf, Option<String>>,
     files: BTreeMap<String, String>,
     symlinks: Vec<String>,
     /// The digest of the `signature.json` it carried, kept beside its files,
@@ -233,23 +235,23 @@ fn file_path(project: &Path, digest: &str) -> PathBuf {
 /// resolved one, so a workspace moved or restored elsewhere binds what its
 /// runs kept; as it is when it lies outside.
 fn recorded(project: &Path, directory: &Path) -> PathBuf {
-    let Some(workspace) = project.parent() else {
-        return directory.to_path_buf();
-    };
-    let resolved = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    [workspace, resolved.as_path()]
-        .iter()
-        .find_map(|root| directory.strip_prefix(root).ok())
-        .map_or_else(|| directory.to_path_buf(), Path::to_path_buf)
+    crate::paths::project_workspace(project)
+        .and_then(|root| {
+            directory.strip_prefix(&root).ok().or_else(|| {
+                // An alias of the owning workspace can still name a removed
+                // skill. An alias of the project alone cannot.
+                let lexical = project.parent()?;
+                let relative = directory.strip_prefix(lexical).ok()?;
+                (lexical.canonicalize().ok()? == root).then_some(relative)
+            })
+        })
+        .unwrap_or(directory)
+        .to_path_buf()
 }
 
-/// A kept directory where the workspace the project lies in is now, resolved
-/// as a binding resolves the directories it reaches.
 fn placed(project: &Path, directory: PathBuf) -> PathBuf {
-    match project.parent() {
-        Some(workspace) if directory.is_relative() => std::fs::canonicalize(workspace)
-            .unwrap_or_else(|_| workspace.to_path_buf())
-            .join(directory),
+    match crate::paths::project_workspace(project) {
+        Some(workspace) if directory.is_relative() => workspace.join(directory),
         _ => directory,
     }
 }
@@ -397,6 +399,7 @@ fn keep(
                 .ok_or_else(incompatible)?;
             let package = &packages.packages[directory];
             if kept.workspace_tools != package.workspace_tools
+                || kept.workspace_manifests != package.workspace_manifests
                 || kept.empty_tool_root != package.empty_tool_root
                 || kept.signature
                     != package
@@ -466,6 +469,7 @@ fn keep(
         kept.push(Package {
             empty_tool_root: package.empty_tool_root,
             workspace_tools: package.workspace_tools,
+            workspace_manifests: package.workspace_manifests.clone(),
             packets: Some(packets),
             directory: paths[directory].clone(),
             children: children_of(directory),
@@ -658,6 +662,7 @@ fn read(
             kept.packets,
             kept.empty_tool_root,
             kept.workspace_tools,
+            kept.workspace_manifests,
             package,
             kept_signature,
         ));
@@ -670,6 +675,7 @@ fn read(
         bindings,
         empty_tool_root,
         workspace_tools,
+        workspace_manifests,
         mut package,
         kept_signature,
     ) in verified
@@ -717,6 +723,7 @@ fn read(
             Arc::new(LoadedSkillPackage {
                 empty_tool_root,
                 workspace_tools,
+                workspace_manifests,
                 directory,
                 package_root,
                 profile_path,

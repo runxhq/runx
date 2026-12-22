@@ -341,7 +341,7 @@ fn summary(
                     wakes_on: proposed_wakes(&pending.proposal),
                     acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
                     proposal: pending.proposal.clone(),
-                    outdated: loops.outdated_at(read, state, pending)?,
+                    outdated: loops.outdated_at(read, Some(name), state, pending)?,
                 })
             })
             .collect::<Result<_, LoopError>>()?,

@@ -75,6 +75,25 @@ pub(crate) fn resolve_tool_document(
     options: &ToolInspectOptions,
     owner: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<LocalToolResolution, ToolError> {
+    // Normalize a workspace alias before comparing roots. Resolving a
+    // candidate file here could follow a replacement inside the workspace.
+    let mut resolved;
+    let options = if owner.is_some()
+        && let Ok(root) = options.root.canonicalize()
+        && root != options.root
+    {
+        let within = |path: &Path| {
+            path.strip_prefix(&options.root)
+                .map_or_else(|_| path.to_path_buf(), |tail| root.join(tail))
+        };
+        resolved = options.clone();
+        resolved.search_from_directory = within(&options.search_from_directory);
+        resolved.tool_roots = options.tool_roots.iter().map(|path| within(path)).collect();
+        resolved.root = root;
+        &resolved
+    } else {
+        options
+    };
     let admitted = |path: &Path| {
         let owner = owner?.owner_of(path)?;
         let relative = path.strip_prefix(&owner.package_root).ok()?;
@@ -89,6 +108,8 @@ pub(crate) fn resolve_tool_document(
     let manifest_path = resolve_local_manifest(options, |path| {
         if owner.and_then(|p| p.owner_of(path)).is_some() {
             admitted(path).is_some()
+        } else if let Some(selection) = owner.and_then(|p| p.workspace_manifest(path)) {
+            selection.is_some()
         } else {
             path.is_file()
         }
@@ -107,6 +128,14 @@ pub(crate) fn resolve_tool_document(
         });
     }
     let document = super::manifest::read_document(&manifest_path)?;
+    if let Some(Some(expected)) = owner.and_then(|p| p.workspace_manifest(&manifest_path))
+        && runx_contracts::sha256_prefixed(document.source.as_bytes()) != expected
+    {
+        return Err(ToolError::InvalidManifest {
+            path: manifest_path,
+            message: "tool manifest changed since admission".into(),
+        });
+    }
     Ok(LocalToolResolution {
         manifest_path,
         manifest_source: document.source,
@@ -157,11 +186,9 @@ fn resolve_local_manifest(
         return Ok(path);
     }
 
-    let segments = tool_segments(&options.tool)?;
+    let relative = named_manifest(&options.tool)?;
     for root in resolve_tool_roots(options) {
-        let manifest = root
-            .join(segments.iter().collect::<PathBuf>())
-            .join("manifest.json");
+        let manifest = root.join(&relative);
         if available(&manifest) {
             return Ok(manifest);
         }
@@ -199,7 +226,7 @@ fn explicit_manifest_path(
     Ok(None)
 }
 
-fn tool_segments(tool: &str) -> Result<Vec<&str>, ToolError> {
+pub(crate) fn named_manifest(tool: &str) -> Result<PathBuf, ToolError> {
     let segments = tool
         .split('.')
         .filter(|segment| !segment.is_empty())
@@ -209,7 +236,12 @@ fn tool_segments(tool: &str) -> Result<Vec<&str>, ToolError> {
             "Tool '{tool}' must include a namespace, for example fs.read."
         )));
     }
-    Ok(segments)
+    if segments.iter().any(|s| s.contains(['/', '\\'])) {
+        return Err(ToolError::InvalidRequest(
+            "a named tool must not contain a path separator".into(),
+        ));
+    }
+    Ok(segments.iter().collect::<PathBuf>().join("manifest.json"))
 }
 
 fn resolve_tool_roots(options: &ToolInspectOptions) -> Vec<PathBuf> {

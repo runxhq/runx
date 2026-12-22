@@ -482,16 +482,31 @@ impl Loops {
         state: &crate::LoopState,
         pending: &crate::state::Pending,
     ) -> Result<bool, LoopError> {
-        self.moment(|read| self.outdated_at(read, state, pending))
+        let source = if matches!(pending.proposal, Proposal::Change { target: None, .. }) {
+            self.loop_of(&pending.run)?.map(|(name, _)| name)
+        } else {
+            None
+        };
+        self.moment(|read| self.outdated_at(read, source.as_ref(), state, pending))
     }
 
     pub(crate) fn outdated_at(
         &self,
         read: &runx_runtime::Read<'_>,
+        source: Option<&LoopName>,
         state: &crate::LoopState,
         pending: &crate::state::Pending,
     ) -> Result<bool, LoopError> {
         let (target, starts) = match &pending.proposal {
+            Proposal::Change { target: None, .. } => {
+                let Some(name) = source else {
+                    return Ok(true);
+                };
+                return Ok(state.outdated(pending)
+                    || self
+                        .read_written_file(name)?
+                        .is_none_or(|file| file.revision != pending.revision));
+            }
             Proposal::Change {
                 target: Some(target),
                 ..
@@ -555,7 +570,7 @@ impl Loops {
         why: &str,
         now: DateTime<Utc>,
     ) -> Result<String, LoopError> {
-        let _change = self.lock_file_change(target)?;
+        let _change = self.lock_files(from, target)?;
         let (file, base) = written_file(self, target)?;
         let token = self.state_now(target)?.revision_token(&base);
         if token != revision {
@@ -603,7 +618,7 @@ impl Loops {
         });
         // One change to a loop for each run: a second the run gives replaces
         // its first, the latest being what it asks.
-        let id = format!("{run}/change/{target}/{token}");
+        let id = crate::pass::fresh("change")?;
         self.submit_proposal(
             from,
             run,
@@ -752,8 +767,9 @@ impl Loops {
         if new.why.trim().is_empty() {
             return Err(LoopError::at("/why", GIVE_WHY));
         }
+        let _change = self.lock_files(from, &LoopName::new(&new.name)?)?;
         check_new_loop(self, &mut new, true)?;
-        let id = format!("{run}/new_loop/{}", new.name);
+        let id = crate::pass::fresh("new_loop")?;
         self.submit_proposal(
             from,
             run,
@@ -802,7 +818,7 @@ impl Loops {
                 format!("{target} is the run's own loop: a run doesn't start or remove itself"),
             ));
         }
-        let _change = self.lock_file_change(target)?;
+        let _change = self.lock_files(from, target)?;
         let (_, base) = written_file(self, target)?;
         let state = self.state_now(target)?;
         if expected.is_some_and(|expected| expected != state.revision_token(&base)) {
@@ -839,7 +855,7 @@ impl Loops {
                 },
             )
         };
-        let id = format!("{run}/{kind}/{target}/{}", state.revision_token(&base));
+        let id = crate::pass::fresh(kind)?;
         self.submit_proposal(
             from,
             run,
@@ -901,31 +917,35 @@ impl Loops {
         authority: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
-        // Keep the file and target lifetime stable through the acceptance
-        // commit. A conflict must release the previous lock before retrying.
-        let mut publication = None;
-        let mut selected = None;
-        let (mut state, accepted) = self.decide_now(name, |state| {
-            drop(publication.take());
-            let pending = state.proposals.get(id).cloned().ok_or_else(|| {
+        let selected =
+            self.state_now(name)?.proposals.remove(id).ok_or_else(|| {
                 LoopError::Refused(format!("loop {name} has no open proposal {id}"))
             })?;
-            if selected.get_or_insert_with(||pending.clone()) != &pending {
+        let target = match &selected.proposal {
+            Proposal::Change {
+                target: Some(target),
+                ..
+            }
+            | Proposal::Start { target, .. }
+            | Proposal::Remove { target, .. }
+            | Proposal::NewLoop { name: target, .. } => LoopName::new(target)?,
+            _ => name.clone(),
+        };
+        // Keep the selected answer exclusive through the action, including
+        // the gap between a durable acceptance and writing the file.
+        let _locks = self.lock_files(name, &target)?;
+        let (mut state, accepted) = self.decide_now(name, |state| {
+            if state.proposals.get(id) != Some(&selected) {
                 return Err(LoopError::Moved(name.to_string()));
             }
-            let target = match &pending.proposal {
-                Proposal::Change { target, .. } => Some(target.as_deref().map(LoopName::new).transpose()?.unwrap_or_else(||name.clone())),
-                Proposal::NewLoop { name, .. } => Some(LoopName::new(name)?),
-                _ => None
-            };
-            if let Some(target) = target {
-                publication = Some(self.lock_file_change(&target)?);
+            let pending = selected.clone();
+            if matches!(pending.proposal,Proposal::Change{..}|Proposal::NewLoop{..}) {
                 self.ensure_unclaimed_file(&target)?;
             }
             // A change was proposed against its loop's file as it was then.
             // One taken since, an accepted change or the person's own edit,
             // would be undone by it, so it can only be declined.
-            if self.outdated(state, &pending)? {
+            if self.moment(|read|self.outdated_at(read,Some(name),state,&pending))? {
                 return Err(LoopError::Refused(match &pending.proposal {
                     Proposal::Start { target, .. } => format!(
                         "proposal {id} no longer stands: loop {target}'s file changed since it was made, or it runs already: decline it (`runx loop decline {name} {id}`)"
@@ -1057,10 +1077,8 @@ impl Loops {
                         Accepted::Writes,
                     ))
                 }
-                // A run's start or removal, accepted: the person's own, on
-                // the file the run read, done before the answer is kept, so a
-                // process that stops between leaves the proposal open to
-                // accept again.
+                // A start or removal commits the answer on this record
+                // together with the action on the other loop's record.
                 Proposal::Start { target, .. } => Ok(Decision::answer(Accepted::On {
                     target,
                     revision: pending.revision,
@@ -1088,9 +1106,8 @@ impl Loops {
                 _ => Err(LoopError::Refused(format!("proposal {id} takes no answer"))),
             }
         })?;
-        drop(publication);
         match accepted {
-            Accepted::Writes => self.write_accepted(name, &mut state, now),
+            Accepted::Writes => self.write_accepted(name, &mut state, now, Some(&target)),
             Accepted::On {
                 target,
                 revision,
@@ -1115,36 +1132,22 @@ impl Loops {
         removes: bool,
     ) -> Result<(), LoopError> {
         let target = LoopName::new(target)?;
-        let done = if removes {
-            self.remove_revision(&target, by, now, Some(revision), false)
-        } else {
-            self.start_revision(&target, by, now, Some(revision))
-                .map(|_| ())
+        let event = RecordEvent::Answered {
+            id: id.to_owned(),
+            accepted: true,
+            by: by.clone(),
+            words: None,
+            changes: false,
+            writes: None,
+            at: stamp(now),
         };
-        if let Err(error) = &done
-            && !matches!(error, LoopError::NeedsSetup(_))
-        {
-            return done;
+        let acceptance = Some((name, &event));
+        if removes {
+            self.remove_locked(&target, by, now, Some(revision), false, acceptance)
+        } else {
+            self.start_locked(&target, by, now, Some(revision), acceptance)
+                .map(drop)
         }
-        self.decide_now(name, |state| {
-            // Answered once: one answered meanwhile stands as it was.
-            if !state.proposals.contains_key(id) {
-                return Ok(Decision::answer(()));
-            }
-            Ok(Decision::commit(
-                vec![RecordEvent::Answered {
-                    id: id.to_owned(),
-                    accepted: true,
-                    by: by.clone(),
-                    words: None,
-                    changes: false,
-                    writes: None,
-                    at: stamp(now),
-                }],
-                (),
-            ))
-        })?;
-        done
     }
 
     /// Write each file an accepted proposal of loop `name`, at `state`,
@@ -1157,6 +1160,7 @@ impl Loops {
         name: &LoopName,
         state: &mut LoopState,
         now: DateTime<Utc>,
+        locked_target: Option<&LoopName>,
     ) -> Result<(), LoopError> {
         let (superseded, _) = self.decide(name, state, |state| {
             let mut record = Vec::new();
@@ -1166,7 +1170,13 @@ impl Loops {
                     Some(other) => LoopName::new(other)?,
                     None => name.clone(),
                 };
-                let _change = self.lock_file_change(&target)?;
+                if locked_target.is_some_and(|selected| selected != &target) {
+                    continue;
+                }
+                let _change = locked_target
+                    .is_none()
+                    .then(|| self.lock_file_change(&target))
+                    .transpose()?;
                 // A crash may leave the accepted write in the record even
                 // though it was published and the person removed the file.
                 // Only store order is comparable across these two loops.
@@ -1175,6 +1185,9 @@ impl Loops {
                     at: stamp(now),
                 };
                 if self.publication_retired(name, &target, writes, state.version)? {
+                    if locked_target.is_some() {
+                        superseded = Some(target);
+                    }
                     record.push(resolved);
                     continue;
                 }
@@ -1331,6 +1344,7 @@ impl Loops {
                 return Err(LoopError::Moved(name.to_string()));
             }
             Ok(Decision::Commit {
+                acceptance:None,
                 record: Self::no(id, by, Some(words), true, now),
                 inbox: Some(Box::new((told.to.clone(), message))),
                 answer: told,
@@ -1350,6 +1364,7 @@ impl Loops {
         changes: bool,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
+        let _change = self.lock_file_change(name)?;
         self.decide_now(name, |state| {
             if !state.proposals.contains_key(id) {
                 return Err(LoopError::Refused(format!(

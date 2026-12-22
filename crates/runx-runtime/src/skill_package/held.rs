@@ -214,6 +214,14 @@ pub(super) fn packages_read<'a>(
                 if dir.is_dir() != present {
                     return None;
                 }
+                for (relative, digest) in &package.workspace_manifests {
+                    let path = dir.join(relative);
+                    let stamp = super::file_stamp(&path).ok()??;
+                    if &super::LoadedSkillPackage::workspace_manifest(&path).ok()? != digest {
+                        return None;
+                    }
+                    once(Read::File { path, stamp });
+                }
                 once(Read::ToolRoot { dir, present });
             }
             once(Read::Package {

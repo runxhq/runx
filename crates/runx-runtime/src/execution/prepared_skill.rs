@@ -304,7 +304,11 @@ impl PreparedSkillRun {
         // Another admission can win between preparation and execution.
         // The resolved directory is part of the run even for identical bytes.
         if let Some(started) = &started
-            && paths.installation(&self.report.request.skill_path) != started.skill_path
+            && !super::skill_front::same_installation(
+                &paths,
+                &self.report.request.skill_path,
+                started,
+            )?
         {
             return Err(SkillRunError::Invalid(
                 "prepared skill directory differs from the recorded run".into(),
@@ -983,7 +987,7 @@ mod tests {
 
     #[test]
     fn a_competing_admission_cannot_move_a_prepared_run() -> Result<(), Box<dyn Error>> {
-        for shared_project in [true, false] {
+        for (shared_project, alias) in [(true, false), (false, false), (true, cfg!(unix))] {
             let temp = tempdir()?;
             let orchestrator = LocalOrchestrator::default();
             let mut first = request(temp.path());
@@ -998,10 +1002,19 @@ mod tests {
                     candidate
                         .env
                         .insert("RUNX_CWD".into(), candidate.cwd.display().to_string());
-                    candidate.env.insert(
-                        "RUNX_PROJECT_DIR".into(),
-                        temp.path().join(".state").display().to_string(),
-                    );
+                    let state = temp.path().join(".state");
+                    if alias {
+                        #[cfg(unix)]
+                        {
+                            std::fs::create_dir_all(&state)?;
+                            std::fs::create_dir_all(&candidate.cwd)?;
+                            std::os::unix::fs::symlink(&state, candidate.cwd.join(".runx"))?;
+                        }
+                    } else {
+                        candidate
+                            .env
+                            .insert("RUNX_PROJECT_DIR".into(), state.display().to_string());
+                    }
                 }
             }
             for path in [&first.skill_path, &other.skill_path] {
@@ -1015,6 +1028,46 @@ mod tests {
                 return Err("the losing installation was used".into());
             };
             assert!(error.to_string().contains("skill directory"), "{error}");
+            if shared_project {
+                // Both preparations retained the same bytes. The old
+                // relative spelling cannot select either installation.
+                let paths = crate::RunxPaths::resolve(&other.env, &other.cwd);
+                let mut legacy = prepared
+                    .run_log()
+                    .ok_or("missing log")?
+                    .started()?
+                    .ok_or("missing run")?;
+                legacy.skill_path = "same".to_owned();
+                let verify = crate::execution::skill_front::same_installation;
+                let failure = verify(&paths, &other.skill_path, &legacy)
+                    .err()
+                    .ok_or("ambiguous installation allowed")?;
+                assert!(
+                    failure.to_string().contains("more than one installation"),
+                    "{failure}"
+                );
+
+                // A run with only one retained placement needs no migration.
+                other.run_id = Some("run_original".into());
+                other.skill_path = other.cwd.join("original");
+                write_skill(&other.skill_path, "", "# Original")?;
+                let original = orchestrator.prepare_skill(
+                    other.clone(),
+                    None,
+                    PreparedEntryProvenance::default(),
+                )?;
+                orchestrator.run_skill_with_binding(&other, None, None, None)?;
+                let mut legacy = original
+                    .run_log()
+                    .ok_or("missing original log")?
+                    .started()?
+                    .ok_or("missing original run")?;
+                legacy.skill_path = "original".to_owned();
+                assert!(verify(&paths, &other.skill_path, &legacy)?);
+                let losing = prepared.request();
+                let different = crate::RunxPaths::resolve(&losing.env, &losing.cwd);
+                assert!(!verify(&different, &losing.cwd.join("original"), &legacy)?);
+            }
         }
         Ok(())
     }

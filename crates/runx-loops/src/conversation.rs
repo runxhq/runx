@@ -134,20 +134,12 @@ impl Loops {
         Ok(told)
     }
 
-    // Lock before resolving the route, through the inbox commit. Only the
-    // designated conversation can be a second destination, always taken last.
+    // Hold both possible destinations through the inbox commit.
     pub(crate) fn lock_route(
         &self,
         name: &LoopName,
     ) -> Result<(std::fs::File, Option<std::fs::File>), LoopError> {
-        let source = self.lock_file_change(name)?;
-        let destination = self
-            .conversation
-            .as_ref()
-            .filter(|other| *other != name)
-            .map(|other| self.lock_file_change(other))
-            .transpose()?;
-        Ok((source, destination))
+        self.lock_files(name, self.conversation.as_ref().unwrap_or(name))
     }
 
     /// Where a message from `by` to loop `name` goes, and the message, not
@@ -480,7 +472,7 @@ impl Loops {
         let state = self.state(read, name)?;
         let mut actionable = std::collections::BTreeSet::new();
         for pending in state.proposals.values() {
-            if !self.outdated_at(read, &state, pending)? {
+            if !self.outdated_at(read, Some(name), &state, pending)? {
                 actionable.insert(pending.id.as_str());
             }
         }
@@ -543,7 +535,7 @@ fn exchanges_of(
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     for proposed in &history.proposed {
-        if history.last_removal != 0 && proposed.origin <= history.last_removal {
+        if !proposed.exchange_since(history.last_removal) {
             continue;
         }
         // A reply is given only by a wake that took a message.

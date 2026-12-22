@@ -57,6 +57,21 @@ impl Loops {
         open().map_err(|error| LoopError::io(format!("locking loop {name}"), error))
     }
 
+    /// Hold the source decision and its destination in a single order.
+    pub(crate) fn lock_files(
+        &self,
+        one: &LoopName,
+        other: &LoopName,
+    ) -> Result<(std::fs::File, Option<std::fs::File>), LoopError> {
+        let first = one.min(other);
+        let last = one.max(other);
+        let held = self.lock_file_change(first)?;
+        let second = (first != last)
+            .then(|| self.lock_file_change(last))
+            .transpose()?;
+        Ok((held, second))
+    }
+
     /// Loop `name`'s file as written now, when it has one.
     ///
     /// # Errors
@@ -275,12 +290,24 @@ impl Loops {
         expected: Option<&str>,
         draft_only: bool,
     ) -> Result<(), LoopError> {
+        let _change = self.lock_file_change(name)?;
+        self.remove_locked(name, by, now, expected, draft_only, None)
+    }
+
+    pub(crate) fn remove_locked(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
+        draft_only: bool,
+        acceptance: Option<(&LoopName, &RecordEvent)>,
+    ) -> Result<(), LoopError> {
         if draft_only && expected.is_none() {
             return Err(LoopError::Refused(
                 "discard needs the reviewed draft revision".to_owned(),
             ));
         }
-        let _change = self.lock_file_change(name)?;
         let path = name.path(self.cwd());
         let mut state = self.state_now(name)?;
         if draft_only && !state.removed && state.status != Status::New {
@@ -342,9 +369,10 @@ impl Loops {
                 by: by.clone(),
                 at: crate::pass::stamp(now),
             });
-            Ok(Decision::commit(
+            Ok(Decision::action(
                 record,
                 state.goal.checking.as_ref().map(|check| check.run.clone()),
+                acceptance,
             ))
         })?;
         // Removal owns exactly the check observed at its commit, even if

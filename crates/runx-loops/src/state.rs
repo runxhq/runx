@@ -1097,6 +1097,33 @@ impl LoopState {
                     | Proposal::Start { .. }
                     | Proposal::Remove { .. }
                     | Proposal::NewLoop { .. } => {
+                        // Replacing the proposal retires its old decision
+                        // handle. A page still showing it cannot approve
+                        // different instructions from the same run.
+                        self.proposals.retain(|_, prior| {
+                            if prior.run != *run {
+                                return true;
+                            }
+                            match (&prior.proposal, proposal) {
+                                (
+                                    Proposal::Change { target: a, .. },
+                                    Proposal::Change { target: b, .. },
+                                ) => a != b,
+                                (
+                                    Proposal::NewLoop { name: a, .. },
+                                    Proposal::NewLoop { name: b, .. },
+                                )
+                                | (
+                                    Proposal::Start { target: a, .. },
+                                    Proposal::Start { target: b, .. },
+                                )
+                                | (
+                                    Proposal::Remove { target: a, .. },
+                                    Proposal::Remove { target: b, .. },
+                                ) => a != b,
+                                _ => true,
+                            }
+                        });
                         self.proposals.insert(
                             id.clone(),
                             Pending {

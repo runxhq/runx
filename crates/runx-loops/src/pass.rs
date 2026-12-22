@@ -239,7 +239,7 @@ impl Loops {
         }
         // A removed loop can still owe a file to another loop.
         if !state.unwritten.is_empty()
-            && let Err(error) = self.write_accepted(name, &mut state, clock())
+            && let Err(error) = self.write_accepted(name, &mut state, clock(), None)
         {
             errors.push(format!("could not publish accepted changes: {error}"));
         }
@@ -552,6 +552,7 @@ impl Loops {
                 let late = due.count > 1 || behind > file.policy.grace.0;
                 let skip = file.policy.late == Late::Skip && behind > file.policy.grace.0;
                 Ok(Decision::Commit {
+                    acceptance: None,
                     record: vec![RecordEvent::Frontier {
                         trigger: id.clone(),
                         revision: frontier.revision.clone(),
@@ -597,6 +598,7 @@ impl Loops {
                     return Ok(Decision::answer(()));
                 };
                 Ok(Decision::Commit {
+                    acceptance: None,
                     record: vec![RecordEvent::Fired {
                         identity: identity.clone(),
                     }],
@@ -2084,6 +2086,17 @@ impl Loops {
         expected: Option<&str>,
     ) -> Result<LoopState, LoopError> {
         let _change = self.lock_file_change(name)?;
+        self.start_locked(name, by, now, expected, None)
+    }
+
+    pub(crate) fn start_locked(
+        &self,
+        name: &LoopName,
+        by: &Actor,
+        now: DateTime<Utc>,
+        expected: Option<&str>,
+        acceptance: Option<(&LoopName, &RecordEvent)>,
+    ) -> Result<LoopState, LoopError> {
         let Some(crate::Written {
             bytes,
             file: parsed,
@@ -2126,12 +2139,12 @@ impl Loops {
                     .collect::<Vec<_>>()
             };
             if !setup.requirements.is_empty() {
-                return Ok(Decision::commit(
+                return Ok(Decision::action(
                     setup_now(&setup.requirements),
                     Err(LoopError::NeedsSetup(runx_contracts::views::LoopSetup {
                         revision: state.revision_token(&revision),
                         requirements: setup.requirements,
-                    })),
+                    })),acceptance,
                 ));
             }
             if state.status == Status::Running
@@ -2139,7 +2152,7 @@ impl Loops {
                 && state.active.as_deref() == Some(revision.as_str())
                 && state.pending.is_none()
             {
-                return Ok(Decision::commit(setup_now(&[]), Ok(())));
+                return Ok(Decision::action(setup_now(&[]), Ok(()),acceptance));
             }
             let mut record = Vec::new();
             if state.removed || state.invalid_file || !state.revisions.contains_key(&revision) {
@@ -2160,7 +2173,7 @@ impl Loops {
                 revision: revision.clone(),
                 at: stamp(now),
             });
-            Ok(Decision::commit(record, Ok(())))
+            Ok(Decision::action(record, Ok(()),acceptance))
         })?;
         started.map(|()| state)
     }
@@ -3821,6 +3834,22 @@ methods:
             "update",
             now,
         )?;
+        let replaced = change;
+        let change = loops.propose_change(
+            (&name, &run),
+            &target,
+            &token,
+            &crate::Edit {
+                brief: Some("A different counter."),
+                ..Default::default()
+            },
+            "replace",
+            now,
+        )?;
+        assert_ne!(change, replaced);
+        assert!(!loops.state_now(&name)?.proposals.contains_key(&replaced));
+        assert!(loops.accept(&name, &replaced, &kam(), None, now).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
         loops.remove(&target, &kam(), now)?;
         std::fs::write(&path, &bytes)?;
         let state = loops.state_now(&name)?;
@@ -3869,6 +3898,36 @@ methods:
         );
         loops.accept(&name, &change, &kam(), None, now)?;
         assert!(std::fs::read_to_string(&path)?.contains("Current counter."));
+        let token = loops
+            .written_file(&target)?
+            .ok_or("no current file")?
+            .revision;
+        let start = loops.propose_start_or_removal(
+            (&name, &run),
+            &target,
+            Some(&token),
+            (false, "run"),
+            now,
+        )?;
+        loops.accept(&name, &start, &kam(), None, now)?;
+        assert!(!loops.state_now(&name)?.proposals.contains_key(&start));
+        let removal = loops.propose_start_or_removal(
+            (&name, &run),
+            &target,
+            Some(&token),
+            (true, "finish"),
+            now,
+        )?;
+        let (yes, no) = std::thread::scope(|scope| {
+            let yes = scope.spawn(|| loops.accept(&name, &removal, &kam(), None, now));
+            let no = loops.decline(&name, &removal, &kam(), None, now);
+            (yes.join(), no)
+        });
+        let yes = yes.map_err(|_| "acceptance panicked")?;
+        assert_ne!(yes.is_ok(), no.is_ok());
+        assert_eq!(path.exists(), no.is_ok());
+        assert_eq!(loops.state_now(&target)?.removed, yes.is_ok());
+        assert!(!loops.state_now(&name)?.proposals.contains_key(&removal));
         Ok(())
     }
 
@@ -4452,6 +4511,7 @@ methods:
         let mut state = loops.state_now(&name)?;
         let ((), committed) = loops.decide(&name, &mut state, |_| {
             Ok(Decision::Commit {
+                acceptance: None,
                 record: vec![RecordEvent::Token {
                     name: "beside".to_owned(),
                     digest: "sha256:beside".to_owned(),
