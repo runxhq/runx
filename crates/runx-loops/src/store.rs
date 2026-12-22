@@ -635,6 +635,21 @@ impl Loops {
         acceptance: Option<&(LoopName, RecordEvent)>,
     ) -> Result<Landed, LoopError> {
         let inbox_keys = inbox.map(|(to, _)| Keys::of(to));
+        // A routed answer appends to the source record and depends on the
+        // destination record. The inbox version below guards the other
+        // half of the destination's eligibility in the same transaction.
+        let routed = match inbox {
+            Some((to, _)) if to != name => Some(self.state_now(to)?),
+            _ => None,
+        };
+        let destination = routed.as_ref().unwrap_or(state);
+        if let Some((to, _)) = inbox
+            && destination.delivery_hold.is_some()
+        {
+            return Err(LoopError::Refused(format!(
+                "loop {to} has incompatible delivery identities. Reconcile its inbox against a stopped snapshot."
+            )));
+        }
         let mut duplicate = false;
         // A try that loses saw another writer add first: try until this lands.
         loop {
@@ -654,17 +669,11 @@ impl Loops {
                     std::slice::from_ref(event),
                 )?);
             }
-            if let (Some((to, event)), Some(keys)) = (inbox, &inbox_keys) {
+            if let (Some((_, event)), Some(keys)) = (inbox, &inbox_keys) {
                 let (event_type, data) = split(event)
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;
-                let validated = to == name && state.last_removal != 0 && event.provider_delivery();
-                let version = if validated {
-                    if state.delivery_hold.is_some() {
-                        return Err(LoopError::Refused(format!(
-                            "loop {name} has incompatible delivery identities. Reconcile its inbox against a stopped snapshot."
-                        )));
-                    }
-                    state.checked_deliveries
+                let version = if destination.last_removal != 0 {
+                    destination.checked_deliveries
                 } else {
                     self.streams.version(self.streams.store(), &keys.inbox)?
                 };
@@ -675,8 +684,8 @@ impl Loops {
                     data: to_store(data)?,
                 });
                 let key = keys.seen(event.identity());
-                let expected = if validated {
-                    self.seen_before_removal(keys, &key, state.last_removal)?
+                let expected = if event.provider_delivery() && destination.last_removal != 0 {
+                    self.seen_before_removal(keys, &key, destination.last_removal)?
                 } else {
                     None
                 };
@@ -700,9 +709,12 @@ impl Loops {
             // An inbox-only delivery relies on a record it leaves
             // unchanged. Guard that read in the same store transaction.
             let keys = Keys::of(name);
-            let guard = record
-                .is_empty()
-                .then_some((keys.record.as_str(), state.version));
+            let guard = match (&routed, &inbox_keys) {
+                (Some(dest), Some(to)) => Some((to.record.as_str(), dest.version)),
+                _ => record
+                    .is_empty()
+                    .then_some((keys.record.as_str(), state.version)),
+            };
             match self.streams.append_if(appends, guard) {
                 // The record's facts are its first append, when it has any.
                 Ok(versions) => {

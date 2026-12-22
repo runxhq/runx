@@ -115,13 +115,25 @@ pub(super) fn loops_listed(
     let list = dir.join("workspaces.json");
     let locations = match workspaces(dir) {
         Ok(locations) => {
-            troubled(bell, &list, None, None);
+            troubled(
+                bell,
+                &super::troubles::path_location(&list),
+                None,
+                None,
+                None,
+            );
             unlisted(bell, &list, &locations);
             locations
         }
         Err(error) => {
             log(&error);
-            troubled(bell, &list, None, Some(error));
+            troubled(
+                bell,
+                &super::troubles::path_location(&list),
+                None,
+                None,
+                Some(error),
+            );
             return None;
         }
     };
@@ -132,13 +144,13 @@ pub(super) fn loops_listed(
         match listing(&mut listings, &location) {
             Ok((listing, anew)) => {
                 if anew {
-                    troubled(bell, &location.workspace, None, None);
+                    troubled(bell, &location, None, None, None);
                 }
                 listed.extend(listing.loops.iter().cloned());
             }
             Err(error) => {
                 log(&format!("{}: {error}", location.workspace.display()));
-                troubled(bell, &location.workspace, None, Some(error));
+                troubled(bell, &location, None, None, Some(error));
             }
         }
     }

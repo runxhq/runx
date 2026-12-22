@@ -144,7 +144,8 @@ jobs:
     needs: classify
     if: needs.classify.outputs.full == 'true' || needs.classify.outputs.skills == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # The full Rust suite can take 25 minutes before policy and skill checks.
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

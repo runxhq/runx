@@ -557,6 +557,14 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
                 let keep = feeding.contains(reading);
                 if !keep {
                     stop.store(true, Ordering::Release);
+                    let ((location, name), feed) = reading;
+                    super::troubles::troubled(
+                        &bell,
+                        location,
+                        Some(name),
+                        Some((feed, None)),
+                        None,
+                    );
                 }
                 keep
             });

@@ -122,7 +122,18 @@ fn a_linked_project_keeps_its_confirmed_workspace_after_the_source_moves() -> Te
     fs::rename(root.join(".runx"), &project)?;
     std::os::unix::fs::symlink(project.canonicalize()?, root.join(".runx"))?;
     fs::rename(root.join("skills"), root.join("archived"))?;
+    let records = project.join("kept/closures");
+    let retained = fs::read_dir(&records)?
+        .next()
+        .ok_or("missing retained gate")??
+        .path();
+    let original = fs::read(&retained)?;
     let ended = finish(stored, &root)?;
+    assert_eq!(
+        fs::read(&retained)?,
+        original,
+        "a second run may require the original reader"
+    );
     (stored.ended)(&root, &ended)?;
     store_verifies(&root)?;
     receipts_verify(&root, &run_id(stored))

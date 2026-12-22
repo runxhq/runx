@@ -3877,10 +3877,32 @@ methods:
                 )
                 .is_err()
         );
+        assert!(reopened.run_now(&name, &kam()).is_err());
         let other = LoopName::new("unrelated")?;
         std::fs::copy(name.path(reopened.cwd()), other.path(reopened.cwd()))?;
         reopened.start(&other, &kam(), now)?;
         assert!(reopened.host_names_now()?.contains(&other));
+        let before = reopened.state_now(&other)?.version;
+        let routed = reopened.decide_now(&other, |_| {
+            Ok(Decision::Commit {
+                acceptance: None,
+                record: vec![RecordEvent::Removed {
+                    by: kam(),
+                    at: stamp(now),
+                    unlink: None,
+                }],
+                inbox: Some(Box::new((
+                    name.clone(),
+                    InboxEvent::Manual {
+                        identity: "manual/routed".into(),
+                        by: kam(),
+                    },
+                ))),
+                answer: (),
+            })
+        });
+        assert!(routed.is_err());
+        assert_eq!(reopened.state_now(&other)?.version, before);
         reopened.run_now(&other, &kam())?;
         assert!(reopened.pass(&other, now)?.woke.is_some());
         reopened.note(

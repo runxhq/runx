@@ -454,8 +454,8 @@ impl LocalOrchestrator {
         if request.answers.document.close.is_some() {
             return Ok(super::skill_front::close_run(continuation)?);
         }
-        match super::skill_front::bind_paused_run(continuation, &self.effects) {
-            Ok(run) => Ok(run.execute()?),
+        match super::skill_front::resume_run(continuation, &self.effects) {
+            Ok(result) => Ok(result),
             // A driver lives: the answers go to the run's inbox, which it
             // applies between its actions.
             Err(error) if error.is_driven() => Ok(super::skill_front::deliver_answers(
@@ -537,6 +537,17 @@ impl LocalOrchestrator {
                 "prepared skill run requires its context to be bound".to_owned(),
             )
             .into());
+        }
+        if let Some(log) = prepared.run_log()
+            && let Some(result) = super::skill_front::replay_seal(
+                log,
+                prepared.request(),
+                Some(prepared.selected_method()),
+                Some(prepared.package_digest()),
+                prepared.closure_digest(),
+            )?
+        {
+            return Ok(result);
         }
         let (loaded, packages) = prepared.verify_artifacts()?;
         let overrides = super::skill_front::SkillRunOverrides {

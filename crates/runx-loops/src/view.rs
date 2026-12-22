@@ -25,11 +25,14 @@ use serde::{Deserialize, Serialize};
 /// view of what they touch shows them, so none is in its log alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trouble {
-    pub workspace: PathBuf,
+    pub location: runx_runtime::WorkspaceLocation,
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub loop_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed: Option<String>,
+    /// The reader that encountered this failure, when reported by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_activation: Option<String>,
     /// A run the host can't take on, after a person answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -39,6 +42,24 @@ pub struct Trouble {
     pub unheard: Option<PathBuf>,
     pub why: String,
     pub since: String,
+}
+
+impl Trouble {
+    /// Whether a feed failure is still owned by this loop revision and is
+    /// missing from its durable record. The caller matches location and loop.
+    #[must_use]
+    pub fn current_feed(&self, state: &LoopState) -> bool {
+        let (Some(feed), Some(activation)) = (&self.feed, &self.feed_activation) else {
+            return false;
+        };
+        !state.feeds_failing.contains_key(feed)
+            && state.sources().is_ok_and(|sources| {
+                sources
+                    .feeds
+                    .iter()
+                    .any(|reader| &reader.activation == activation && reader.to_string() == *feed)
+            })
+    }
 }
 
 /// The always-on runx as a view of a workspace reads it: whether it's on,
@@ -332,7 +353,7 @@ fn summary(
             .inspect(|next| read.observe_deadline((*next).into()))
             .map(stamp),
         retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
-        failing: failing(name, state, &host.troubles),
+        failing: failing(loops, name, state, &host.troubles),
         notice: state.notices.last().map(notice),
         proposals: state
             .proposals
@@ -553,7 +574,12 @@ pub(crate) fn waits_on_of(waits: RunWaits) -> (WaitsOn, Option<String>) {
 
 /// Each feed the loop can't read, and what the always-on runx can't do for
 /// it: a feed the loop's record holds failing is shown once.
-fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Failing> {
+fn failing(
+    loops: &Loops,
+    name: &LoopName,
+    state: &LoopState,
+    troubles: &[Trouble],
+) -> Vec<Failing> {
     let mut failing = state
         .feeds_failing
         .iter()
@@ -585,14 +611,34 @@ fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Fail
         .iter()
         .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))
     {
-        if trouble.feed.is_none() {
-            failing.push(Failing {
-                what: FailingWhat::Host,
-                feed: None,
-                since: trouble.since.clone(),
-                why: trouble.why.clone(),
-            });
+        let location = &trouble.location;
+        if location.workspace != loops.cwd() {
+            continue;
         }
+        let paths = runx_runtime::RunxPaths::resolve(&loops.env, loops.cwd());
+        if location
+            .project
+            .clone()
+            .unwrap_or_else(|| location.workspace.join(".runx"))
+            != paths.project()
+            || location.receipts.as_deref() != paths.receipts_override()
+        {
+            continue;
+        }
+        let what = if trouble.feed.is_some() {
+            if !trouble.current_feed(state) {
+                continue;
+            }
+            FailingWhat::Feed
+        } else {
+            FailingWhat::Host
+        };
+        failing.push(Failing {
+            what,
+            feed: trouble.feed.clone(),
+            since: trouble.since.clone(),
+            why: trouble.why.clone(),
+        });
     }
     failing
 }
@@ -609,9 +655,13 @@ fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction
         if matches!(state.status, Status::Running | Status::Paused { .. }) {
             can.push(LoopAction::Stop);
         }
-        can.push(LoopAction::RunNow);
+        if state.delivery_hold.is_none() {
+            can.push(LoopAction::RunNow);
+        }
     }
-    can.push(LoopAction::Message);
+    if state.delivery_hold.is_none() {
+        can.push(LoopAction::Message);
+    }
     if state.can_retry() {
         can.push(LoopAction::Retry);
     }

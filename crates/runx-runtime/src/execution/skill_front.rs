@@ -380,6 +380,21 @@ pub(crate) fn execute_bound_skill_run_with_overrides(
     expected_package_digest: Option<&str>,
     expected_closure_digest: Option<&str>,
 ) -> Result<RunResult, SkillRunError> {
+    if let Some(id) = &request.run_id
+        && overrides.host_events.is_none()
+    {
+        let paths = crate::RunxPaths::resolve(&request.env, &request.cwd);
+        let log = run_log(&paths, id)?;
+        if let Some(result) = replay_seal(
+            &log,
+            request,
+            overrides.method.as_deref(),
+            expected_package_digest,
+            expected_closure_digest,
+        )? {
+            return Ok(result);
+        }
+    }
     bind_skill_run(
         request,
         overrides,
@@ -725,9 +740,13 @@ pub(crate) fn submitted_run(
     let pins = started_pins(&started);
     let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
         .map_err(bind_error)?;
-    bound
-        .bind(method, &request.env, &paths, pins)
-        .map_err(bind_error)?;
+    if record.sealed.is_none() {
+        bound
+            .bind(method, &request.env, &paths, pins)
+            .map_err(bind_error)?;
+    } else if bound.loaded.package.package_digest != started.package_digest {
+        return Err(invalid("the retained method does not belong to this run"));
+    }
     let loaded = &bound.loaded;
     let manifest = loaded
         .manifest()
@@ -754,6 +773,14 @@ fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
 ) -> Result<(Option<Box<crate::execution::run_record::Started>>, bool), SkillRunError> {
+    let log = run_log(paths, run_id)?;
+    Ok(log.start_and_seal()?)
+}
+
+fn run_log(
+    paths: &crate::RunxPaths,
+    run_id: &str,
+) -> Result<crate::execution::run_record::RunLog, SkillRunError> {
     let store = crate::kernel::store::KernelStore::for_project(paths)
         .map_err(crate::execution::run_record::RunRecordError::from)?;
     let log = crate::execution::run_record::RunLog::open(
@@ -761,7 +788,7 @@ fn started_under(
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
     refuse_stranded(&log)?;
-    Ok(log.start_and_seal()?)
+    Ok(log)
 }
 
 fn started_pins(
@@ -982,30 +1009,67 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     ))
 }
 
+/// A sealed run is a receipt lookup. Never try to admit its method again.
+pub(crate) fn resume_run(
+    continuation: Continuation<'_>,
+    effects: &RuntimeEffectRegistry,
+) -> Result<RunResult, SkillRunError> {
+    let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
+    let log = run_log(&paths, continuation.run_id)?;
+    if let Some(sealed) = log.sealed_start()? {
+        let request = SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: paths.installed(&sealed.skill_path),
+            receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
+            run_id: Some(continuation.run_id.to_owned()),
+            answers: continuation.answers.cloned(),
+            inputs: JsonObject::new(),
+            env: continuation.env.clone(),
+            cwd: continuation.cwd.to_path_buf(),
+            drive: continuation.drive,
+        };
+        return replay_seal(
+            &log,
+            &request,
+            Some(&sealed.method),
+            continuation.package_digest,
+            continuation.closure_digest,
+        )?
+        .ok_or_else(|| invalid("missing recorded seal"));
+    }
+    bind_open_run(continuation, effects, log)?.execute()
+}
+
 /// Bind a paused run again: its skill, method and digests come from its
 /// record, never from the caller.
 pub(crate) fn bind_paused_run(
     continuation: Continuation<'_>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<BoundRun, SkillRunError> {
-    let run_id = continuation.run_id;
-    // The run's log is opened once, and the binding drives the run through it.
-    let store = crate::kernel::store::KernelStore::for_project(&crate::paths::RunxPaths::resolve(
-        continuation.env,
-        continuation.cwd,
-    ))
-    .map_err(crate::execution::run_record::RunRecordError::from)?;
-    let log = crate::execution::run_record::RunLog::open(
-        store,
-        crate::execution::run_record::validate_run_id(run_id)?,
-    )?;
-    refuse_stranded(&log)?;
+    let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
+    let log = run_log(&paths, continuation.run_id)?;
+    bind_open_run(continuation, effects, log)
+}
+
+fn bind_open_run(
+    continuation: Continuation<'_>,
+    effects: &RuntimeEffectRegistry,
+    log: crate::execution::run_record::RunLog,
+) -> Result<BoundRun, SkillRunError> {
     let recover = continuation
         .answers
         .is_some_and(|answers| answers.document == runx_contracts::ResumeDocument::default());
     let paused = match log.continuable(recover)? {
         Some(paused) => paused,
-        None => return bind_sealed_run(continuation, log, effects),
+        None => {
+            return Err(invalid(format!(
+                "run {} is not paused",
+                continuation.run_id
+            )));
+        }
     };
     check_pins(
         &continuation,
@@ -1063,69 +1127,77 @@ fn check_pins(
     Ok(())
 }
 
-/// Bind a resume of a run that isn't paused. A sealed run's resume that
-/// brings nothing new, no answer or only answers it took already, returns
-/// what it sealed, as starting it again by its id does; one that brings
-/// anything else is refused, since nothing waits for it. A run that is
-/// neither is not paused.
-fn bind_sealed_run(
-    continuation: Continuation<'_>,
-    log: crate::execution::run_record::RunLog,
-    effects: &RuntimeEffectRegistry,
-) -> Result<BoundRun, SkillRunError> {
-    let run_id = continuation.run_id;
-    let Some(sealed) = log.sealed_start()? else {
-        return Err(invalid(format!("run {run_id} is not paused")));
+/// Use only the retained declaration to decode the recorded steps. A
+/// completed run neither grants executable authority nor resolves tools.
+pub(crate) fn replay_seal(
+    log: &crate::execution::run_record::RunLog,
+    request: &SkillRunRequest,
+    method: Option<&str>,
+    package_digest: Option<&str>,
+    closure_digest: Option<&str>,
+) -> Result<Option<RunResult>, SkillRunError> {
+    use crate::execution::run_record::Origin;
+    let Some(record) = log.load()?.filter(|record| record.sealed.is_some()) else {
+        return Ok(None);
     };
-    // A host attaching to a run, with nothing to answer, finds it paused or
-    // not at all.
-    let Some(answers) = continuation.answers else {
-        return Err(invalid(format!("run {run_id} is not paused")));
+    let Origin::Run(started) = &record.origin else {
+        return Err(invalid("a child run continues only through its parent"));
     };
-    let mut brought = resolution_answers::ResolutionAnswers::from_document(
-        answers.document.clone(),
-        &answers.by,
-    )?;
-    if brought.names_unwaited(&[]) {
-        brought.pass_over_applied(&[], &log.applied()?);
+    let pins = request_pins(Some(started), package_digest, closure_digest)?;
+    if let Some(answers) = &request.answers {
+        let mut brought = resolution_answers::ResolutionAnswers::from_document(
+            answers.document.clone(),
+            &answers.by,
+        )?;
+        if brought.names_unwaited(&[]) {
+            brought.pass_over_applied(&[], &log.applied()?);
+        }
+        if !brought.is_empty() {
+            return Err(invalid(format!(
+                "run {} sealed, so nothing it waits on takes these answers",
+                log.run_id()
+            )));
+        }
     }
-    if !brought.is_empty() {
-        return Err(invalid(format!(
-            "run {run_id} sealed, so nothing it waits on takes these answers"
-        )));
+    let workspace =
+        WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
+    let paths = workspace.paths();
+    let directory = continuation_directory(paths, &request.skill_path, started, true)?;
+    let kept = crate::skill_package::kept::package(&directory, paths.project(), pins)
+        .map_err(bind_error)?;
+    let manifest = kept
+        .loaded
+        .manifest()
+        .ok_or_else(|| invalid("missing recorded method declaration"))?;
+    let method = selected_method(manifest, method.or(Some(&started.method)))?;
+    if kept.loaded.package.package_digest != started.package_digest
+        || manifest.skill != started.skill
+        || method.name != started.method
+    {
+        return Err(invalid(
+            "a sealed run must retain its original package and method",
+        ));
     }
-    check_pins(
-        &continuation,
-        &sealed.package_digest,
-        &sealed.closure_digest,
+    let mut original = request.clone();
+    restore_inputs(&mut original, record.inputs.clone())?;
+    let context = crate::execution::run_record::CallerContext {
+        current: request.current_context.clone(),
+        historical: request.historical_context.clone(),
+        rules: Vec::new(),
+        goal: None,
+    };
+    workflow::continuation_identity(
+        &record,
+        &original,
+        &context,
+        method,
+        (paths, &directory),
+        &started.package_digest,
+        &started.closure_digest,
     )?;
-    bind_skill_run(
-        &SkillRunRequest {
-            current_context: Vec::new(),
-            historical_context: Vec::new(),
-            run_authority: None,
-            act: None,
-            skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
-                .installed(&sealed.skill_path),
-            receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
-            run_id: Some(run_id.to_owned()),
-            answers: None,
-            inputs: JsonObject::new(),
-            env: continuation.env.clone(),
-            cwd: continuation.cwd.to_path_buf(),
-            drive: continuation.drive,
-        },
-        &SkillRunOverrides {
-            method: Some(sealed.method),
-            bundled: sealed.bundled,
-            purchase: sealed.purchase,
-            run_log: Some(log),
-            ..SkillRunOverrides::default()
-        },
-        effects,
-        Some(&sealed.package_digest),
-        Some(&sealed.closure_digest),
-    )
+    let receipts =
+        ReceiptServices::resolve(&workspace).map_err(|error| invalid(error.to_string()))?;
+    workflow::restore_sealed_run(request, &workspace, &receipts, method, log, record).map(Some)
 }
 
 pub(crate) fn execute_prepared_skill_run_with_resolved(
@@ -1413,6 +1485,11 @@ pub(crate) fn restore_continuation_inputs(
             Ok(Some(log))
         };
     };
+    restore_inputs(request, inputs)?;
+    Ok(Some(log))
+}
+
+fn restore_inputs(request: &mut SkillRunRequest, inputs: JsonObject) -> Result<(), SkillRunError> {
     if request
         .inputs
         .iter()
@@ -1423,7 +1500,7 @@ pub(crate) fn restore_continuation_inputs(
         ));
     }
     request.inputs = inputs;
-    Ok(Some(log))
+    Ok(())
 }
 
 /// A run that waits: the requests it waits on, each with its id.

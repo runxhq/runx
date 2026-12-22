@@ -12,7 +12,7 @@ use super::{dir, kept_port, login_unit, read_serving, running, serves, workspace
 /// The always-on runx as a view of `workspace` reads it: whether it's on,
 /// in its own words, and what it can't do for the workspace.
 pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
-    let here = workspace.location().workspace;
+    let here = workspace.location();
     let troubles = troubles(workspace);
     runx_loops::Host {
         status: runx_contracts::views::HostStatus {
@@ -21,7 +21,7 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
         },
         troubles: troubles
             .into_iter()
-            .filter(|trouble| trouble.workspace == here)
+            .filter(|trouble| trouble.location == here)
             .collect(),
     }
 }
@@ -64,7 +64,7 @@ fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
         Ok(listed) => {
             let cant_serve = |location: &WorkspaceLocation| {
                 troubles.iter().any(|trouble| {
-                    trouble.workspace == location.workspace
+                    trouble.location == *location
                         && trouble.loop_name.is_none()
                         && trouble.feed.is_none()
                         && trouble.run.is_none()
@@ -122,12 +122,25 @@ pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
     let mut issues = troubles(workspace);
     if workspace.paths().project().is_dir() {
         let loops = crate::loops::open(workspace)?;
-        let root = workspace.paths().workspace();
+        let here = workspace.location();
+        let mut active = Vec::new();
         for name in loops.names_now().map_err(|error| error.to_string())? {
             let state = loops.state_now(&name).map_err(|error| error.to_string())?;
+            // Replace the host's copy with the recorded outage when both
+            // are available. A reader can fail before any record is written.
+            for issue in &issues {
+                if issue.location == here
+                    && issue.feed.is_some()
+                    && issue.loop_name.as_deref() == Some(name.as_str())
+                    && issue.current_feed(&state)
+                {
+                    active.push(issue.clone());
+                }
+            }
             for (feed, failure) in state.feeds_failing {
                 let recorded = Trouble {
-                    workspace: root.to_path_buf(),
+                    location: here.clone(),
+                    feed_activation: None,
                     loop_name: Some(name.to_string()),
                     feed: Some(feed),
                     run: None,
@@ -135,9 +148,11 @@ pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
                     why: failure.why,
                     since: failure.since,
                 };
-                issues.push(recorded);
+                active.push(recorded);
             }
         }
+        issues.retain(|issue| issue.location != here || issue.feed.is_none());
+        issues.extend(active);
     }
     Ok(status_with(workspace, &issues) + "\n")
 }
@@ -364,6 +379,45 @@ mod tests {
         );
         assert_eq!(here.status.status.matches("is gone").count(), 1);
         assert!(!moved.exists(), "nothing is made where it was");
+        // The feed reader fails before the store opens. This other
+        // workspace sees the outage, but never recreates the missing one.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = runx_loops::LoopName::new("mail")?;
+        let feed = runx_loops::Feed {
+            activation: "first".into(),
+            connector: "test/mail".into(),
+            feed: "inbox".into(),
+        };
+        super::super::feeds::read_feed(
+            ((moved_env.location(), name.clone()), feed.clone()),
+            Arc::clone(&bell),
+            Arc::clone(&stop),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !super::troubles(&served)
+            .iter()
+            .any(|issue| issue.feed.is_some())
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let status = super::status(&served)?;
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        bell.1.notify_all();
+        assert_eq!(
+            status.matches("can't read feed test/mail/inbox").count(),
+            1,
+            "{status}"
+        );
+        assert!(!moved.exists());
+        super::super::troubles::troubled(
+            &bell,
+            &moved_env.location(),
+            Some(&name),
+            Some((&feed, None)),
+            None,
+        );
+        assert!(!super::status(&served)?.contains("can't read feed test/mail/inbox"));
         // Forgotten, it's off the list, and the next pass lets its trouble go.
         assert!(super::super::forget_gone(&served, &moved)?);
         loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;

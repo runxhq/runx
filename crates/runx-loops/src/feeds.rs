@@ -62,10 +62,9 @@ pub struct Polled {
     pub more: bool,
 }
 
-impl Loops {
-    /// What loop `name` takes events from, read once from its state.
-    pub fn sources(&self, name: &LoopName) -> Result<Sources, LoopError> {
-        let state = self.state_now(name)?;
+impl crate::LoopState {
+    pub(crate) fn sources(&self) -> Result<Sources, LoopError> {
+        let state = self;
         let Some(activation) = state.active_token() else {
             return Ok(Sources::default());
         };
@@ -92,6 +91,13 @@ impl Loops {
             }
         }
         Ok(sources)
+    }
+}
+
+impl Loops {
+    /// What loop `name` takes events from, read once from its state.
+    pub fn sources(&self, name: &LoopName) -> Result<Sources, LoopError> {
+        self.state_now(name)?.sources()
     }
 
     /// Each feed `file` names, one its connector here offers.

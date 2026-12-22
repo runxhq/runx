@@ -487,12 +487,27 @@ pub(crate) fn prepare_skill_run_with_effects(
         selected_method_name.or_else(|| started.as_ref().map(|s| s.method.as_str())),
     )?
     .clone();
-    let binding = bound
-        .bind(&method.name, workspace.env(), &paths, pins)
-        .map_err(super::skill_front::bind_error)?;
-    if entry.closure_digest.is_none() {
-        entry.closure_digest = binding.closure_digest;
-    }
+    let binding = if sealed {
+        if pins.package_digest != Some(package_digest.as_str())
+            || started
+                .as_ref()
+                .is_none_or(|start| start.method != method.name)
+        {
+            return Err(SkillRunError::Invalid(
+                "a sealed run must retain its original package and method".into(),
+            ));
+        }
+        entry.closure_digest = pins.closure_digest.map(str::to_owned);
+        None
+    } else {
+        let binding = bound
+            .bind(&method.name, workspace.env(), &paths, pins)
+            .map_err(super::skill_front::bind_error)?;
+        if entry.closure_digest.is_none() {
+            entry.closure_digest.clone_from(&binding.closure_digest);
+        }
+        Some(binding)
+    };
     if started.is_none() {
         method
             .require_launch(runx_contracts::views::SkillLaunch::Run)
@@ -511,7 +526,22 @@ pub(crate) fn prepare_skill_run_with_effects(
     };
     let request_summary = request_summary(&request, &skill_dir, &method.name, entry);
     let context = input_failure.as_ref().map_or_else(
-        || resolve_prepared_context(&request, &loaded, &binding.packages, &method, effects),
+        || match &binding {
+            Some(binding) => {
+                resolve_prepared_context(&request, &loaded, &binding.packages, &method, effects)
+            }
+            None => PreparedContextResolution {
+                status: PreparedSkillRunStatus::Ready,
+                chain: None,
+                blocked_reason: None,
+                trace: vec![PreparedTraceEntry {
+                    node_path: "entry".into(),
+                    stage: "read_seal".into(),
+                    outcome: "resolved".into(),
+                    detail: "Retrieve the recorded result".into(),
+                }],
+            },
+        },
         |error| {
             blocked_prepared_context(
                 vec![PreparedTraceEntry {
@@ -584,7 +614,8 @@ pub(crate) fn prepare_skill_run_with_effects(
     let guards = context
         .chain
         .as_ref()
-        .map(|chain| artifact_guards(chain, &binding.packages))
+        .zip(binding.as_ref())
+        .map(|(chain, binding)| artifact_guards(chain, &binding.packages))
         .unwrap_or_default();
     Ok(PreparedSkillRun {
         request,

@@ -2413,7 +2413,12 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
     let host = Host {
         troubles: vec![
             Trouble {
-                workspace: root.to_path_buf(),
+                location: runx_runtime::WorkspaceLocation {
+                    workspace: root.into(),
+                    project: None,
+                    receipts: None,
+                },
+                feed_activation: Some(feeds[0].activation.clone()),
                 loop_name: Some("acme".to_owned()),
                 feed: Some("example/mail/inbox".to_owned()),
                 run: None,
@@ -2422,7 +2427,12 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
                 since: "2026-11-17T00:00:00Z".to_owned(),
             },
             Trouble {
-                workspace: root.to_path_buf(),
+                location: runx_runtime::WorkspaceLocation {
+                    workspace: root.into(),
+                    project: None,
+                    receipts: None,
+                },
+                feed_activation: None,
                 loop_name: Some("acme".to_owned()),
                 feed: None,
                 run: None,
@@ -2457,6 +2467,13 @@ fn a_feed_that_can_t_be_read_says_so_on_the_loop_until_it_reads_again() -> TestR
         loops.state_now(&acme)?.feeds_failing.is_empty(),
         "a read that works clears it"
     );
+    let mut host = host;
+    let unavailable = loop_view(&loops, "work", &acme, &host, Utc::now())?;
+    assert_eq!(unavailable.summary.failing.len(), 2);
+    host.troubles[0].feed_activation = Some("retired".into());
+    let mut other = host.troubles[1].clone();
+    other.location.project = Some(root.join("different"));
+    host.troubles.push(other);
     let cleared = loop_view(&loops, "work", &acme, &host, Utc::now())?;
     assert_eq!(cleared.summary.failing.len(), 1);
     assert_eq!(cleared.summary.failing[0].what, FailingWhat::Host);

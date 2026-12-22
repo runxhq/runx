@@ -241,7 +241,14 @@ impl BoundRun {
             return Ok(RunResult::accepted(log.run_id()));
         }
         if let Some(record) = existing.as_ref().filter(|record| record.sealed.is_some()) {
-            return self.restore_sealed_run(&log, record.clone());
+            return restore_sealed_run(
+                &self.request,
+                &self.workspace,
+                &self.receipts,
+                &self.method,
+                &log,
+                record.clone(),
+            );
         }
         if !self.setup.is_empty() {
             let result = RunResult::needs_setup(
@@ -350,11 +357,16 @@ impl BoundRun {
         )?;
         // The run starts as its own method needs: its scripts' declared
         // operations admitted, then its worker started if it runs JavaScript.
-        let workflow = self.workflow(
+        let workflow = run_workflow(
+            &self.method,
+            self.purchase(),
             &workflow_inputs,
             run_act.as_ref(),
             log.run_id(),
-            runtime.options().run_authority.as_ref(),
+            crate::execution::workflow::RunPlace {
+                workspace: Some(self.workspace.paths()),
+                authority: runtime.options().run_authority.as_ref(),
+            },
         )?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
         match started {
@@ -573,35 +585,6 @@ impl BoundRun {
         self.method.offer.is_some().then_some(reference)
     }
 
-    /// The workflow the run drives: the method's own, or for a purchase one step
-    /// that calls the method through the registry, which the kernel buys as
-    /// it buys any call.
-    fn workflow(
-        &self,
-        inputs: &JsonObject,
-        act: Option<&CallAct>,
-        run_id: &str,
-        authority: Option<&RunAuthority>,
-    ) -> Result<Workflow, RuntimeError> {
-        match self.purchase() {
-            Some(reference) => Ok(crate::execution::workflow::purchase_workflow(
-                reference,
-                &self.method.name,
-                inputs,
-            )),
-            None => bind_run_inputs(
-                self.method.workflow.clone(),
-                inputs,
-                act,
-                run_id,
-                crate::execution::workflow::RunPlace {
-                    workspace: Some(self.workspace.paths()),
-                    authority,
-                },
-            ),
-        }
-    }
-
     /// The run's runtime for one pass: the skill's environment, what the run
     /// was granted, its prepared context, its log, the stops its host brings,
     /// and the JavaScript session it started.
@@ -764,60 +747,82 @@ impl BoundRun {
             &waiting,
         ))
     }
+}
 
-    /// A sealed run returns what it sealed, from its record alone.
-    fn restore_sealed_run(
-        &self,
-        log: &RunLog,
-        record: RunRecord,
-    ) -> Result<RunResult, SkillRunError> {
-        let sealed = record
-            .sealed
-            .clone()
-            .ok_or_else(|| invalid("the run has no seal"))?;
-        let authority = match &record.origin {
-            crate::execution::run_record::Origin::Run(started) => started.run_authority.clone(),
-            _ => None,
-        };
-        let workflow = self.workflow(
-            &record.inputs,
-            record.act.as_ref(),
-            log.run_id(),
-            authority.as_ref(),
-        )?;
-        let run = sealed_workflow_run(workflow, record, log.store())?;
-        write_workflow_receipts(
-            &self.request,
-            &self.workspace,
-            &self.receipts,
-            &run,
-            log.store(),
-        )?;
-        let result = match sealed.terminal_result {
-            Some(result) => result,
-            None => workflow_run_result(&run)?,
-        };
-        let output = workflow_run_skill_output(&result, &run)?;
-        Ok(sealed_output(
-            &self.manifest.skill,
-            &self.method.name,
-            log.run_id(),
-            &output,
-            &result,
-            SkillOutputDiagnostics {
-                context: Some(workflow_run_context(&run)),
-                trace: Some(workflow_run_trace(&run)),
-                refusal: run.refusal.clone(),
-            },
-            &run.receipt,
-        ))
+/// Execution and receipt reconstruction use the same step identities.
+fn run_workflow(
+    method: &SkillMethodDefinition,
+    purchase: Option<&str>,
+    inputs: &JsonObject,
+    act: Option<&CallAct>,
+    run_id: &str,
+    place: crate::execution::workflow::RunPlace<'_>,
+) -> Result<Workflow, RuntimeError> {
+    match purchase {
+        Some(reference) => Ok(crate::execution::workflow::purchase_workflow(
+            reference,
+            &method.name,
+            inputs,
+        )),
+        None => bind_run_inputs(method.workflow.clone(), inputs, act, run_id, place),
     }
+}
+
+/// Rebuild only the output projection, with no execution binding, driver,
+/// journal recovery or step dispatch.
+pub(super) fn restore_sealed_run(
+    request: &SkillRunRequest,
+    workspace: &WorkspaceEnv,
+    receipts: &ReceiptServices,
+    method: &SkillMethodDefinition,
+    log: &RunLog,
+    record: RunRecord,
+) -> Result<RunResult, SkillRunError> {
+    let sealed = record
+        .sealed
+        .clone()
+        .ok_or_else(|| invalid("the run has no seal"))?;
+    let Origin::Run(started) = &record.origin else {
+        return Err(invalid("a child run has no standalone result"));
+    };
+    let skill = started.skill.clone();
+    let workflow = run_workflow(
+        method,
+        started.purchase.as_deref(),
+        &record.inputs,
+        record.act.as_ref(),
+        log.run_id(),
+        crate::execution::workflow::RunPlace {
+            workspace: Some(workspace.paths()),
+            authority: started.run_authority.as_ref(),
+        },
+    )?;
+    let run = sealed_workflow_run(workflow, record, log.store())?;
+    write_workflow_receipts(request, workspace, receipts, &run, log.store())?;
+    let result = match sealed.terminal_result {
+        Some(result) => result,
+        None => workflow_run_result(&run)?,
+    };
+    let output = workflow_run_skill_output(&result, &run)?;
+    Ok(sealed_output(
+        &skill,
+        &method.name,
+        log.run_id(),
+        &output,
+        &result,
+        SkillOutputDiagnostics {
+            context: Some(workflow_run_context(&run)),
+            trace: Some(workflow_run_trace(&run)),
+            refusal: run.refusal.clone(),
+        },
+        &run.receipt,
+    ))
 }
 
 /// A continuation must present the identity its run was started with. A
 /// request that leaves inputs or context empty continues with the recorded
 /// ones.
-fn continuation_identity<'a>(
+pub(super) fn continuation_identity<'a>(
     record: &'a RunRecord,
     request: &SkillRunRequest,
     request_context: &CallerContext,

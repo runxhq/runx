@@ -1,18 +1,19 @@
-//! What the always-on can't do, by workspace, loop, run and the path
+//! What the always-on can't do, by workspace, loop, feed, run and the path
 //! it can't hear: held until it can, from when it began, and kept in its
 //! directory for `runx status` and the views.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
-use runx_loops::{LoopName, Trouble};
+use runx_loops::{Feed, LoopName, Trouble};
 use runx_runtime::{WorkspaceEnv, WorkspaceLocation};
 
 use super::{Bell, Ringer, dir, running, write_atomic};
 
 /// A trouble as a line of `runx status`.
 pub(super) fn trouble_line(trouble: &Trouble) -> String {
-    let workspace = trouble.workspace.display();
+    let workspace = trouble.location.workspace.display();
     let since = &trouble.since;
     if trouble.run.is_some() {
         return format!("in {workspace} (since {since}): {}", trouble.why);
@@ -40,45 +41,74 @@ pub(super) fn trouble_line(trouble: &Trouble) -> String {
     }
 }
 
-/// Say what the host couldn't do for `workspace` (and `name`),
+/// Say what the host couldn't do for `workspace` (and `name` and `feed`),
 /// or, with no `why`, that it can again.
 pub(super) fn troubled(
     bell: &Ringer,
-    workspace: &Path,
+    location: &WorkspaceLocation,
     name: Option<&LoopName>,
+    feed: Option<(&Feed, Option<&AtomicBool>)>,
     why: Option<String>,
 ) {
     trouble(
         bell,
         Trouble {
-            workspace: workspace.to_path_buf(),
+            location: location.clone(),
             loop_name: name.map(ToString::to_string),
-            feed: None,
+            feed: feed.map(|(feed, _)| feed.to_string()),
+            feed_activation: feed.map(|(feed, _)| feed.activation.clone()),
             run: None,
             unheard: None,
             why: String::new(),
             since: String::new(),
         },
         why,
+        feed.and_then(|(_, stop)| stop),
     );
 }
 
 /// Say that the host can't take run `run` of `workspace` on after a person
 /// answered it, or, with no `why`, that it could.
-pub(super) fn run_troubled(bell: &Ringer, workspace: &Path, run: &str, why: Option<String>) {
+pub(super) fn run_troubled(
+    bell: &Ringer,
+    location: &WorkspaceLocation,
+    run: &str,
+    why: Option<String>,
+) {
     trouble(
         bell,
         Trouble {
-            workspace: workspace.to_path_buf(),
+            location: location.clone(),
             loop_name: None,
             feed: None,
+            feed_activation: None,
             run: Some(run.to_owned()),
             unheard: None,
             why: String::new(),
             since: String::new(),
         },
         why,
+        None,
     );
+}
+
+/// The workspace index and watch paths are host diagnostics, independent
+/// of any loop, run or feed reader.
+pub(super) fn path_location(path: &Path) -> WorkspaceLocation {
+    WorkspaceLocation {
+        workspace: path.to_owned(),
+        project: None,
+        receipts: None,
+    }
+}
+
+fn listed_here(what: &Trouble, list: &Path, registrations: &[WorkspaceLocation]) -> bool {
+    if what.unheard.is_some() {
+        return registrations
+            .iter()
+            .any(|location| location.workspace == what.location.workspace);
+    }
+    what.location.workspace == list || registrations.contains(&what.location)
 }
 
 /// Say that the host can't hear `path` of `workspace` change, or, with no
@@ -87,26 +117,43 @@ pub(super) fn unheard(bell: &Ringer, workspace: &Path, path: &Path, why: Option<
     trouble(
         bell,
         Trouble {
-            workspace: workspace.to_path_buf(),
+            location: path_location(workspace),
             loop_name: None,
             feed: None,
+            feed_activation: None,
             run: None,
             unheard: Some(path.to_path_buf()),
             why: String::new(),
             since: String::new(),
         },
         why,
+        None,
     );
 }
 
 /// Hold `what`'s trouble with `why`, from when it began, or let it go.
-fn trouble(bell: &Ringer, what: Trouble, why: Option<String>) {
+fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&AtomicBool>) {
     let Ok(mut state) = bell.0.lock() else {
         return;
     };
+    // Retirement clears this key under the same lock before a new
+    // reader starts. Its predecessor can no longer publish or clear it.
+    if stopped.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return;
+    }
+    // A retiring pass can finish after its replacement was registered.
+    // A clear only ever addresses its own complete registration key.
+    if why.is_some()
+        && (what.loop_name.is_some() || what.run.is_some())
+        && super::workspaces(&state.home)
+            .is_ok_and(|registered| !registered.contains(&what.location))
+    {
+        return;
+    }
     let key = (
-        what.workspace.display().to_string(),
+        what.location.clone(),
         what.loop_name.clone(),
+        what.feed.clone().zip(what.feed_activation.clone()),
         what.run.clone(),
         what.unheard.clone(),
     );
@@ -134,12 +181,9 @@ pub(super) fn unlisted(bell: &Ringer, list: &Path, listed: &[WorkspaceLocation])
         return;
     };
     let before = state.troubles.len();
-    state.troubles.retain(|_, trouble| {
-        trouble.workspace == list
-            || listed
-                .iter()
-                .any(|location| location.workspace == trouble.workspace)
-    });
+    state
+        .troubles
+        .retain(|_, trouble| listed_here(trouble, list, listed));
     if state.troubles.len() != before {
         keep(&state);
     }
@@ -154,8 +198,14 @@ fn keep(state: &Bell) {
     }
 }
 
-/// A trouble by its workspace, loop, run and the path it can't hear.
-pub(super) type TroubleKey = (String, Option<String>, Option<String>, Option<PathBuf>);
+/// A trouble by its workspace, loop, feed, run and the path it can't hear.
+pub(super) type TroubleKey = (
+    WorkspaceLocation,
+    Option<String>,
+    Option<(String, String)>,
+    Option<String>,
+    Option<PathBuf>,
+);
 
 pub(super) const TROUBLES: &str = "troubles.json";
 
@@ -165,14 +215,23 @@ pub(super) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
     if !running(&dir) {
         return Vec::new();
     }
-    let mut issues: Vec<Trouble> = std::fs::read(dir.join(TROUBLES))
+    // Match the host's own registrations. A status read must never open
+    // another project's store. Discard legacy entries with no owner.
+    let issues: Vec<serde_json::Value> = std::fs::read(dir.join(TROUBLES))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    // A provider failure belongs to the loop record in its project.
-    // Earlier hosts also cached a copy here without the project identity.
-    issues.retain(|issue| issue.feed.is_none());
+    let registrations = super::workspaces(&dir);
+    let list = dir.join("workspaces.json");
     issues
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<Trouble>(entry).ok())
+        .filter(|issue| {
+            registrations
+                .as_ref()
+                .map_or(true, |locations| listed_here(issue, &list, locations))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -197,39 +256,131 @@ mod tests {
             }),
             Condvar::new(),
         ));
-        let workspace = std::path::Path::new("/work/acme");
+        let workspace = &super::path_location(std::path::Path::new("/work/acme"));
+        super::super::write_list(home.path(), std::slice::from_ref(workspace))?;
         let name = runx_loops::LoopName::new("outreach")?;
+        let feed = runx_loops::Feed {
+            activation: "original".into(),
+            connector: "mail".to_owned(),
+            feed: "events".to_owned(),
+        };
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let retired = std::sync::atomic::AtomicBool::new(true);
         let kept = || -> Tested<Vec<Trouble>> {
             Ok(serde_json::from_slice(&std::fs::read(
                 home.path().join(super::TROUBLES),
             )?)?)
         };
-        let report = || {
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&active))),
+            Some("no term covers it".to_owned()),
+        );
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&retired))),
+            None,
+        );
+        let first = kept()?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].feed_activation.as_deref(), Some("original"));
+        let next = runx_loops::Feed {
+            activation: "replacement".into(),
+            ..feed.clone()
+        };
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&next, Some(&active))),
+            None,
+        );
+        assert_eq!(kept()?, first);
+        assert_eq!(
+            trouble_line(&first[0]),
+            format!(
+                "outreach in /work/acme can't read feed mail/events (since {}): no term covers it",
+                first[0].since
+            )
+        );
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&active))),
+            Some("no term covers it".to_owned()),
+        );
+        assert_eq!(
+            kept()?,
+            first,
+            "met again, it's the one trouble since it began"
+        );
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            None,
+            Some("its store is locked".to_owned()),
+        );
+        assert_eq!(kept()?.len(), 2);
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&active))),
+            None,
+        );
+        super::troubled(&bell, workspace, Some(&name), None, None);
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&retired))),
+            Some("late".into()),
+        );
+        assert!(kept()?.is_empty(), "what works again is no trouble");
+        let replacement = runx_runtime::WorkspaceLocation {
+            project: Some("/other/store".into()),
+            ..workspace.clone()
+        };
+        let locations = std::slice::from_ref(&replacement);
+        super::troubled(&bell, workspace, Some(&name), None, Some("before".into()));
+        super::super::write_list(home.path(), locations)?;
+        super::unlisted(&bell, &home.path().join("workspaces.json"), locations);
+        assert!(kept()?.is_empty());
+        super::troubled(
+            &bell,
+            &replacement,
+            Some(&name),
+            None,
+            Some("current".into()),
+        );
+        super::run_troubled(&bell, &replacement, "same", Some("run".into()));
+        super::troubled(
+            &bell,
+            &replacement,
+            Some(&name),
+            Some((&feed, Some(&active))),
+            Some("store unavailable".into()),
+        );
+        let current = kept()?;
+        assert_eq!(current.len(), 3);
+        for why in [Some(String::from("retired")), None] {
+            super::troubled(&bell, workspace, Some(&name), None, why.clone());
+            super::run_troubled(&bell, workspace, "same", why.clone());
             super::troubled(
                 &bell,
                 workspace,
                 Some(&name),
-                Some("its store is locked".into()),
-            )
-        };
-        report();
-        let first = kept()?;
-        assert_eq!(first.len(), 1);
-        assert_eq!(
-            trouble_line(&first[0]),
-            format!(
-                "outreach in /work/acme can't be served (since {}): its store is locked",
-                first[0].since
-            )
-        );
-        report();
-        assert_eq!(kept()?, first);
-        super::run_troubled(&bell, workspace, "another", Some("pending".into()));
-        assert_eq!(kept()?.len(), 2);
-        super::run_troubled(&bell, workspace, "another", None);
-        assert_eq!(kept()?, first);
-        super::troubled(&bell, workspace, Some(&name), None);
-        assert!(kept()?.is_empty());
+                Some((&feed, Some(&active))),
+                why,
+            );
+            assert_eq!(kept()?, current);
+        }
         Ok(())
     }
 }

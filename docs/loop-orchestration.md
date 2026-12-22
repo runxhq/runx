@@ -333,8 +333,10 @@ different open journal root, a second confirmation, a driver in flight
 or a different closure prevents confirmation. Reconcile a stranded provider
 action on its original runtime first. When the project's directory was
 linked, confirmation verifies the retained package and closure before
-binding relative locations under the original workspace. Retrieving a
-sealed result requires no confirmation and starts no work. Earlier readers cannot
+binding relative locations under the original workspace. It leaves shared
+closures unchanged, including separately loaded packages. Reading a sealed
+result uses the retained declaration and receipts without confirming a
+workspace, resolving executable tools or driving steps. Earlier readers cannot
 read this event. Keep the stopped snapshot for recovery.
 
 The released host wrote unprefixed provider IDs and no workspace marker.
@@ -344,7 +346,9 @@ marker were never published. Keep their test stores isolated from
 operational projects. Restore the pre-test snapshot before upgrading
 any disposable project opened with those builds. Replaying a recreated
 loop with unsupported provider IDs holds that lifetime before another
-delivery can land. Other loops continue and retain their run ownership. For an earlier unreadable removal identity, reconcile the file
+delivery can land. While the hold is active, the inbox also refuses manual
+runs, routed messages and proposal replies. Other loops continue and retain
+their run ownership. For an earlier unreadable removal identity, reconcile the file
 against the stopped backup and move it aside before retrying the removal.
 Wait for the removal to finish before reinstalling a verified replacement.
 
@@ -392,9 +396,13 @@ This applies to deliveries accepted before the upgrade as well.
 
 Rust callers obtain each `Feed` with its activation from `Loops::sources`.
 Refresh the listing after a superseded poll. The poll reports neither a
-failure nor a successful read for that retired activation. Read feed failures
-from the loop record in the current project. Host trouble files from other
-workspaces cannot establish ownership of a feed.
+failure nor a successful read for that retired activation. Construct `Trouble`
+with `location` from `WorkspaceEnv::location()` in place of the workspace
+path alone. Include the reader's `feed_activation` on feed failures.
+The host reports outages even when a store cannot record them. The loop
+view prefers the stored failure if both exist. Global status reads the
+host's notices without opening another project's store. Replacing a
+registration or reader retires its notices.
 A turn's `LoadStep` carries `reserved_names` and `declared_connectors`.
 Loading a connector with an existing requirement keeps the original
 operation list. Direct calls, scripts and repeated load calls see the same

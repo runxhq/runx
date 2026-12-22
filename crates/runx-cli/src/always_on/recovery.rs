@@ -97,7 +97,7 @@ pub(super) fn recover_sessions(home: &WorkspaceEnv, bell: &Ringer) {
                 Ok(false) => {}
                 Err(why) => run_troubled(
                     bell,
-                    workspace.cwd(),
+                    &workspace.location(),
                     &run,
                     Some(format!("session {run} can't be read: {why}")),
                 ),
@@ -125,7 +125,7 @@ pub(super) fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
                     if let Some(run) = run {
                         run_troubled(
                             bell,
-                            workspace.cwd(),
+                            &workspace.location(),
                             run,
                             Some(format!("run {run} can't go on: {why}")),
                         );

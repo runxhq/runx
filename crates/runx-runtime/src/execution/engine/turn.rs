@@ -855,6 +855,7 @@ pub(super) struct TurnScript {
 
 #[derive(Clone)]
 struct OfferedLoad {
+    index: u32,
     local: bool,
     load: TurnLoad,
 }
@@ -3072,10 +3073,15 @@ where
             CallOutcome::Completed(run) if run.outcome.succeeded() => TurnCallOutcome::Completed {
                 output: if self.maker == Maker::Agent && made.target == CallTarget::Load {
                     let mut values = run.values();
-                    let tools = JsonValue::from_serialize(&self.effective_load(run)?.tools)
-                        .map_err(|error| {
-                            RuntimeError::effect_state("reporting a load", error.to_string())
+                    let named = self
+                        .named_loads(&self.fixed_tools()?, Some((made.index, run)))?
+                        .pop()
+                        .ok_or_else(|| {
+                            RuntimeError::effect_state("reporting a load", "no recorded load")
                         })?;
+                    let tools = JsonValue::from_serialize(&named.load.tools).map_err(|error| {
+                        RuntimeError::effect_state("reporting a load", error.to_string())
+                    })?;
                     values.insert("tools".to_owned(), tools);
                     values
                 } else if self.maker == Maker::Agent {
@@ -3818,14 +3824,15 @@ where
         let describing =
             |message: String| RuntimeError::effect_state("describing an operation", message);
         let declared = self
-            .declared(allowed.requirement.as_str())?
+            .scope
+            .connectors
+            .get(allowed.requirement.as_str())
             .ok_or_else(|| {
                 describing(format!(
                     "requirement {} is not declared",
                     allowed.requirement
                 ))
             })?;
-        let declared = &declared;
         let connectors = declared
             .references(allowed.requirement.as_str())
             .into_iter()
@@ -3921,11 +3928,9 @@ where
         )
     }
 
-    /// The loads this turn completed, in order.
-    fn direct_tools(
-        &self,
-        visible: Option<&dyn Fn(u32) -> bool>,
-    ) -> Result<Vec<TurnTool>, RuntimeError> {
+    // The fixed allowance, including controls, reserves its names before
+    // any load. It cannot depend on what a later load happened to add.
+    fn fixed_tools(&self) -> Result<Vec<TurnTool>, RuntimeError> {
         let allowance = &self.scope.allowance;
         let mut tools = Vec::new();
         for tool in &allowance.tools {
@@ -3956,15 +3961,6 @@ where
                 false,
             ));
         }
-        // What a load added, as it described it when it bound it: a package
-        // that changed since is refused at its call, never re-read here.
-        let loads = match visible {
-            Some(visible) => self.loads_where(visible)?,
-            None => self.loads()?,
-        };
-        for load in loads {
-            tools.extend(load.tools);
-        }
         if allowance.asks {
             tools.push(offered(
                 "ask_human",
@@ -3976,6 +3972,46 @@ where
             ));
         }
         distinct_names(&mut tools, &[]);
+        Ok(tools)
+    }
+
+    /// Allocate in call order before restricting visibility. A filtered
+    /// offer cannot reassign a name held by an earlier, invisible call.
+    /// A newly settled load may not yet appear in this ledger snapshot.
+    fn named_loads(
+        &self,
+        fixed: &[TurnTool],
+        settling: Option<(u32, &StepRun)>,
+    ) -> Result<Vec<OfferedLoad>, RuntimeError> {
+        let mut loads = self.completed_loads(|i| settling.is_none_or(|(at, _)| i < at))?;
+        if let Some((index, run)) = settling {
+            loads.push(OfferedLoad {
+                index,
+                local: false,
+                load: self.effective_load(run)?,
+            });
+        }
+        let names = fixed
+            .iter()
+            .map(|tool| tool.name.as_str().to_owned())
+            .collect::<Vec<_>>();
+        distinct_names(
+            loads.iter_mut().flat_map(|entry| &mut entry.load.tools),
+            &names,
+        );
+        Ok(loads)
+    }
+
+    fn direct_tools(
+        &self,
+        visible: Option<&dyn Fn(u32) -> bool>,
+    ) -> Result<Vec<TurnTool>, RuntimeError> {
+        let mut tools = self.fixed_tools()?;
+        for entry in self.named_loads(&tools, None)? {
+            if visible.is_none_or(|show| show(entry.index)) {
+                tools.extend(entry.load.tools);
+            }
+        }
         Ok(tools)
     }
 
@@ -4040,8 +4076,11 @@ where
                         runx_parser::registry_ref(reference).is_none()
                             && !crate::registry::is_bundled_reference(reference)
                     });
-                self.effective_load(run)
-                    .map(|load| OfferedLoad { local, load })
+                self.effective_load(run).map(|load| OfferedLoad {
+                    index: call.index,
+                    local,
+                    load,
+                })
             })
             .collect()
     }
@@ -5178,7 +5217,10 @@ pub(super) fn additional_tools(tools: &mut Vec<TurnTool>, declared: impl Fn(&str
 /// Give each tool a distinct name, clear of the host's controls: a repeat
 /// takes the first free `_<n>` suffix, shortening the name to keep it within
 /// the grammar.
-pub(super) fn distinct_names(tools: &mut [TurnTool], reserved: &[String]) {
+pub(super) fn distinct_names<'a>(
+    tools: impl IntoIterator<Item = &'a mut TurnTool>,
+    reserved: &[String],
+) {
     let mut seen = std::collections::BTreeSet::from([
         TURN_STATUS_TOOL.to_owned(),
         TURN_READ_TOOL.to_owned(),
