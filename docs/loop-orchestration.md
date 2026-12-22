@@ -344,14 +344,26 @@ to retrieve its result. A second installation can share the same saved
 code without being authorized to continue the first run. An explicit
 submission still checks code present at that path and rejects changed
 inputs or authority. Rust command clients can use `resolve_skill_submission`
-and `declared_inputs_from_text` to use the admitted method's input types
-after the source moves. No connector instance needs to be resolved again.
+and pass its `SkillSubmission.recorded` declaration to
+`declared_inputs_from_text` after the source moves. Use
+`LocalOrchestrator::prepare_submission` with that same submission so the
+driver can reuse the run log. Repeating a registry name keeps its admitted
+version and purchase route. A supplied registry content digest still has
+to match the admitted bytes. No connector instance needs to be resolved again.
 For a manual without a profile, repeat the original manual and inputs while
 the manual is available. The recorded turn supplies the time and agent
 installation. If the manual is gone, use the run ID to retrieve the result
 through `resume`. A repeated asynchronous submission must carry the same
 spending limit, delegations, brief and inputs as the original. A sealed
 run stays closed even when its last request was for setup.
+
+For a new loop invocation, `resolve_project_method` returns the selected
+`ResolvedSkillRef`. Use its signed name for the owner when present. Pass
+`entry.signed.as_ref()` as the final argument of `run_claimed` or
+`submit_claimed`. A control submission uses the entry returned by
+`resolve_project_submission` and passes the same argument to `submit_skill`.
+An explicit local invocation supplies `None`. A registry installation must
+match the verified name, version and signed bytes at admission.
 
 Control clients use `resolve_project_submission` before
 `setup_declared_inputs` to check the original input contract and apply
@@ -478,6 +490,16 @@ were approved for the recovery and retry repair.
   An inbox-only delivery can use `HostStreams::append_if` with the
   record key and version that authorized it. A conflict invalidates
   the decision even when the destination inbox is unchanged.
+
+### When the receipt store is busy
+
+A close can commit before the host publishes its receipt copies. Check the
+run ID before taking further action. A sealed run stays closed. The host
+retains the failure for that workspace and run across restarts and retries
+publication in its normal dispatch queue. A repair releases its slot if
+the store is locked and tries again on the next recovery pass. Restoring
+the store's availability lets the host copy the recorded receipts without
+running the skill again. An explicit `resume` also retrieves a sealed run.
 
 ## What Belongs Where
 

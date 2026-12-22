@@ -1044,7 +1044,7 @@ fn read_optional(path: &Path) -> Result<Option<String>, InstallError> {
     }
 }
 
-fn digest_matches(expected: &str, actual_prefixed: &str) -> bool {
+pub(super) fn digest_matches(expected: &str, actual_prefixed: &str) -> bool {
     expected == actual_prefixed
         || actual_prefixed
             .strip_prefix("sha256:")

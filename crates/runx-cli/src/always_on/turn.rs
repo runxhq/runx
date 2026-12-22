@@ -20,7 +20,7 @@ use super::port::serve_port;
 use super::recovery::{recover_runs, recover_sessions};
 use super::sim::{Sim, take_sim_feeds};
 use super::status::{LINK, status_line};
-use super::troubles::{TROUBLES, unheard};
+use super::troubles::unheard;
 use super::{
     Bell, Key, LOG, Ringer, Serving, dir, listen, log, off, pause, workspaces, write_atomic,
 };
@@ -271,8 +271,6 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         workspace.env().clone(),
         workspace.cwd().to_path_buf(),
     ));
-    // A host starting knows of no trouble until it meets one.
-    let _ = std::fs::remove_file(dir.join(TROUBLES));
     let simulating = sim;
     let mut sim = sim.then(|| Sim::start(&dir)).transpose()?;
     let provider_clock = if simulating {
@@ -280,14 +278,13 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     } else {
         None
     };
-    let bell = Arc::new((
-        Mutex::new(Bell {
-            home: dir.clone(),
-            max_active,
-            ..Bell::default()
-        }),
-        Condvar::new(),
-    ));
+    let mut state = Bell {
+        home: dir.clone(),
+        max_active,
+        ..Bell::default()
+    };
+    super::troubles::restore(&mut state);
+    let bell = Arc::new((Mutex::new(state), Condvar::new()));
     // What another process commits, a person edits and a driver's end are
     // heard from the OS: what every served workspace's views read that
     // nothing in this process tells of.
@@ -435,6 +432,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
                 .is_ok_and(|since| since >= MOST_WAIT)
         }) {
             recover_sessions(workspace, &bell);
+            super::troubles::reconcile_sealed(&bell);
             sessions_at = Some(now);
         }
         take_ended(&mut served);
@@ -531,9 +529,6 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             }
             drop(lock);
             return Err(binary.replace(sim.is_some()));
-        }
-        if rung && !upgrading {
-            super::troubles::reconcile_sealed(&bell);
         }
         if prefer_run && dispatch_run(&bell) {
             prefer_run = false;

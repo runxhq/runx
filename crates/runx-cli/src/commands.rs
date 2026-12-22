@@ -1242,6 +1242,7 @@ fn close(workspace: &WorkspaceEnv, run: &str, by: &Answerers) -> Result<(), Stri
             package_digest: None,
             closure_digest: None,
         })
+        .inspect_err(|error| crate::always_on::ring_failed_close(workspace, run, error))
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -1280,7 +1281,7 @@ fn submit_skill(
         .as_ref()
         .map(|brief| skill_brief(brief, submission, giver, now))
         .transpose()?;
-    let (path, definition) = runx_runtime::registry::resolve::resolve_project_submission(
+    let (entry, definition) = runx_runtime::registry::resolve::resolve_project_submission(
         workspace,
         std::path::Path::new(args.skill.as_str()),
         args.method.as_str(),
@@ -1320,7 +1321,7 @@ fn submit_skill(
     let result = orchestrator
         .submit_skill(
             &SkillRunRequest {
-                skill_path: path,
+                skill_path: entry.runnable_path,
                 run_id: Some(id.clone()),
                 inputs: inputs.into_iter().collect(),
                 run_authority: authority,
@@ -1335,6 +1336,7 @@ fn submit_skill(
             },
             args.method.as_str(),
             args.package_digest.as_ref(),
+            entry.signed.as_ref(),
         )
         .map_err(|error| error.to_string())?;
     Ok((id, result))

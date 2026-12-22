@@ -113,7 +113,10 @@ pub fn browser_sealed_roots(
 }
 /// Decide whether to resolve a sealed submission before preparing live
 /// code. A non-terminal head leaves the run stream unread for its driver.
-pub(crate) fn sealed_head(paths: &crate::RunxPaths, id: &str) -> Result<bool, RunRecordError> {
+///
+/// # Errors
+/// Refuses an invalid run ID or an unreadable store.
+pub fn sealed_head(paths: &crate::RunxPaths, id: &str) -> Result<bool, RunRecordError> {
     let id = validate_run_id(id)?;
     let path = paths
         .project()

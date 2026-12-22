@@ -1575,6 +1575,7 @@ fn write_workflow_receipts(
         &run.steps,
         &run.receipt,
         record,
+        crate::receipts::store::Mutation::Publish,
     )
 }
 

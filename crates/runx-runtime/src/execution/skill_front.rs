@@ -305,6 +305,8 @@ pub(crate) struct SkillRunOverrides {
     /// The registry reference the skill was resolved through, when its method
     /// is one the registry sells: the run buys it (S10).
     pub(crate) purchase: Option<String>,
+    /// The registry identity used by the host to choose this method's owner.
+    pub(crate) registry: Option<crate::registry::SignedPackage>,
     /// The log of the run a continuation drives, opened as it found the run
     /// paused, so the binding reads the run's record once.
     pub(crate) run_log: Option<crate::execution::run_record::RunLog>,
@@ -389,6 +391,7 @@ pub(crate) fn execute_bound_skill_run_with_overrides(
         let (Some(started), true) = log.start_and_seal()? else {
             return Err(invalid("missing recorded seal"));
         };
+        check_purchase(overrides, &started)?;
         let submitted =
             sealed_submission(request, overrides.method.as_deref(), &paths, &started, &log)?;
         if let Some(result) = replay_seal(
@@ -764,6 +767,7 @@ fn bind_pinned(
             host_events: overrides.host_events.clone(),
             javascript: overrides.javascript.clone(),
             purchase: overrides.purchase.clone(),
+            registry: overrides.registry.clone(),
             run_log: overrides.run_log.clone(),
             bundled: overrides.bundled.clone(),
         };
@@ -875,6 +879,7 @@ pub(crate) fn submitted_run(
     request: &SkillRunRequest,
     method: &str,
     package_digest: &str,
+    registry: Option<&crate::registry::SignedPackage>,
 ) -> Result<Option<RunResult>, SkillRunError> {
     use crate::execution::run_record::{Origin, RunLog, validate_run_id};
     let Some(run_id) = request.run_id.as_deref() else {
@@ -903,6 +908,16 @@ pub(crate) fn submitted_run(
     )?;
     check_source(request, &directory, started)?;
     let loaded = submitted_package(&paths, started, None)?;
+    if let Some(expected) = registry
+        && crate::identity::signed_skill(&loaded, &request.env, &paths)
+            .map_err(invalid)?
+            .as_ref()
+            != Some(expected)
+    {
+        return Err(invalid(
+            "this submission named a different registry package",
+        ));
+    }
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
@@ -924,7 +939,7 @@ pub(crate) fn started_under(
     Ok(log.start_and_seal()?)
 }
 
-fn run_log(
+pub(crate) fn run_log(
     paths: &crate::RunxPaths,
     run_id: &str,
 ) -> Result<crate::execution::run_record::RunLog, SkillRunError> {
@@ -1059,6 +1074,7 @@ pub fn restore_sealed_receipts(
         &steps,
         &sealed.receipt,
         log.store(),
+        crate::receipts::store::Mutation::Repair,
     )?;
     Ok(true)
 }
@@ -1070,6 +1086,7 @@ fn write_recorded_receipts(
     steps: &[super::engine::StepRun],
     receipt: &runx_contracts::Receipt,
     store: &std::sync::Arc<crate::kernel::store::KernelStore>,
+    mode: crate::receipts::store::Mutation,
 ) -> Result<(), SkillRunError> {
     receipts
         .write_sealed_receipts(
@@ -1079,6 +1096,7 @@ fn write_recorded_receipts(
                 .chain([receipt]),
             &workspace.receipt_path(directory),
             store,
+            mode,
         )
         .map_err(Into::into)
 }
@@ -1202,6 +1220,7 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
         &steps,
         &receipt,
         log.store(),
+        crate::receipts::store::Mutation::Publish,
     )?;
     Ok(sealed_output(
         &started.skill,
@@ -1409,6 +1428,16 @@ pub(crate) fn execute_prepared_skill_run_with_resolved(
     bind_resolved(resolved, true)?.execute()
 }
 
+fn check_purchase(
+    overrides: &SkillRunOverrides,
+    started: &crate::execution::run_record::Started,
+) -> Result<(), SkillRunError> {
+    if overrides.purchase.is_some() && overrides.purchase != started.purchase {
+        return Err(invalid("a repeated submission cannot change its purchase"));
+    }
+    Ok(())
+}
+
 fn bind_resolved(
     resolved: ResolvedSkillRun<'_>,
     trusted_prepared: bool,
@@ -1425,6 +1454,13 @@ fn bind_resolved(
         package_digest,
         closure_digest,
     } = resolved;
+    if let Some(expected) = &overrides.registry
+        && !matches!(packages.identity(&loaded.package_root),Some(crate::identity::PackageIdentity::Signed(signed)) if signed==expected)
+    {
+        return Err(invalid(
+            "the admitted package differs from the verified registry selection",
+        ));
+    }
     let submitted = request;
     let (mut request, workspace, receipts, run_log) = prepare_skill_execution(
         request,
@@ -1445,6 +1481,7 @@ fn bind_resolved(
     // admitted or sealed this ID while the caller was binding its code.
     // Resume supplies its log and keeps the recorded authority. Explicit
     // executions, including prepared ones, must supply matching terms.
+    let mut admitted = overrides.clone();
     let existing = run_log
         .as_ref()
         .map(|log| {
@@ -1453,6 +1490,8 @@ fn bind_resolved(
                     return Err(invalid("a child run continues only through its parent"));
                 };
                 let sealed = record.sealed.is_some();
+                check_purchase(overrides, started)?;
+                admitted.purchase.clone_from(&started.purchase);
                 if trusted_prepared || overrides.run_log.is_none() {
                     check_requested_authority(submitted, started)?;
                     let installation = continuation_directory(
@@ -1480,7 +1519,7 @@ fn bind_resolved(
         .transpose()?;
     let sealed = existing == Some(true);
     request.run_id = Some(run_id);
-    let can_need_setup = overrides.purchase.is_none() && packages.may_need_launch_setup;
+    let can_need_setup = admitted.purchase.is_none() && packages.may_need_launch_setup;
     let prior_setup = if can_need_setup && let Some(log) = &run_log {
         log.with_record(|record| {
             let waiting = record.setup.is_some();
@@ -1565,7 +1604,7 @@ fn bind_resolved(
         setup: setup.requirements,
         connections: setup.connections,
         request,
-        overrides: overrides.clone(),
+        overrides: admitted,
         skill_dir: skill_dir.to_path_buf(),
         packages,
         effects: effects.clone(),

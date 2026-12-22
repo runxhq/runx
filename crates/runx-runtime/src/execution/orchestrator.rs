@@ -348,10 +348,12 @@ impl LocalOrchestrator {
         request: &SkillRunRequest,
         method: Option<&str>,
         host_events: crate::kernel::host_streams::HostEvents,
+        registry: Option<&crate::registry::SignedPackage>,
     ) -> Result<RunResult, OrchestratorError> {
         let overrides = super::skill_front::SkillRunOverrides {
             method: method.map(str::to_owned),
             host_events: Some(host_events),
+            registry: registry.cloned(),
             ..Default::default()
         };
         Ok(super::skill_front::execute_bound_skill_run_with_overrides(
@@ -371,10 +373,12 @@ impl LocalOrchestrator {
         request: &SkillRunRequest,
         method: &str,
         host_events: crate::kernel::host_streams::HostEvents,
+        registry: Option<&crate::registry::SignedPackage>,
     ) -> Result<RunResult, OrchestratorError> {
         let overrides = super::skill_front::SkillRunOverrides {
             method: Some(method.to_owned()),
             host_events: Some(host_events),
+            registry: registry.cloned(),
             ..Default::default()
         };
         Ok(
@@ -411,13 +415,15 @@ impl LocalOrchestrator {
         request: &SkillRunRequest,
         method: &str,
         expected_package_digest: &str,
+        registry: Option<&crate::registry::SignedPackage>,
     ) -> Result<RunResult, OrchestratorError> {
         let overrides = super::skill_front::SkillRunOverrides {
             method: Some(method.to_owned()),
+            registry: registry.cloned(),
             ..Default::default()
         };
         if let Some(run) =
-            super::skill_front::submitted_run(request, method, expected_package_digest)?
+            super::skill_front::submitted_run(request, method, expected_package_digest, registry)?
         {
             return Ok(run);
         }
@@ -430,10 +436,13 @@ impl LocalOrchestrator {
         )
         .and_then(|run| run.submit(request));
         match result {
-            Err(error) if error.is_driven() => {
-                super::skill_front::submitted_run(request, method, expected_package_digest)?
-                    .ok_or_else(|| error.into())
-            }
+            Err(error) if error.is_driven() => super::skill_front::submitted_run(
+                request,
+                method,
+                expected_package_digest,
+                registry,
+            )?
+            .ok_or_else(|| error.into()),
             result => Ok(result?),
         }
     }
@@ -515,6 +524,25 @@ impl LocalOrchestrator {
             method,
             entry,
             &self.effects,
+            None,
+        )?)
+    }
+
+    /// Prepare a resolved command using the same projection that supplied
+    /// its input declaration. The run and workspace must still match.
+    pub fn prepare_submission(
+        &self,
+        request: SkillRunRequest,
+        method: Option<&str>,
+        entry: PreparedEntryProvenance,
+        submission: &crate::registry::resolve::SkillSubmission,
+    ) -> Result<PreparedSkillRun, OrchestratorError> {
+        Ok(prepare_skill_run_with_effects(
+            request,
+            method,
+            entry,
+            &self.effects,
+            submission.log.clone(),
         )?)
     }
 

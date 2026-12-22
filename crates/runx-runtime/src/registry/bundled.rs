@@ -215,7 +215,7 @@ pub(crate) fn available_bundle(reference: &str) -> Result<Option<&'static Bundle
 }
 
 impl BundledSkill {
-    fn version(&self) -> &str {
+    pub(crate) fn version(&self) -> &str {
         &self.version
     }
 

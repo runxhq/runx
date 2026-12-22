@@ -6030,6 +6030,22 @@ fn a_resume_of_a_sealed_run_returns_its_seal_and_refuses_new_answers()
         &workspace, run_id
     )?);
     assert!(copies.is_dir());
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(copies.join(".receipt-store.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let held = std::thread::spawn(move || {
+        std::thread::park_timeout(std::time::Duration::from_secs(5));
+        drop(lock);
+    });
+    let result = runx_runtime::skill_front::restore_sealed_receipts(&workspace, run_id);
+    held.thread().unpark();
+    held.join().map_err(|_| "lock holder failed")?;
+    assert!(
+        result.is_err(),
+        "a contested store must yield its dispatch slot"
+    );
     assert!(runx_runtime::skill_front::restore_sealed_receipts(
         &workspace, run_id
     )?);
@@ -6256,18 +6272,24 @@ fn resubmission_cannot_change_or_drop_a_runs_spending_limit()
         max_spend_micro_usd: Some(500),
         ..Default::default()
     });
-    host.submit_skill(&request, "default", digest)?;
-    host.submit_skill(&request, "default", digest)?;
+    host.submit_skill(&request, "default", digest, None)?;
+    host.submit_skill(&request, "default", digest, None)?;
     let mut changed = request.clone();
     changed
         .run_authority
         .as_mut()
         .ok_or("missing authority")?
         .max_spend_micro_usd = Some(501);
-    assert!(host.submit_skill(&changed, "default", digest).is_err());
+    assert!(
+        host.submit_skill(&changed, "default", digest, None)
+            .is_err()
+    );
     changed.run_authority = None;
-    assert!(host.submit_skill(&changed, "default", digest).is_err());
-    host.submit_skill(&request, "default", digest)?;
+    assert!(
+        host.submit_skill(&changed, "default", digest, None)
+            .is_err()
+    );
+    host.submit_skill(&request, "default", digest, None)?;
     Ok(())
 }
 
@@ -6492,17 +6514,17 @@ fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
         host.run_skill_with_binding(&full, Some("check"), Some(digest), None)
             .is_err()
     );
-    assert!(host.submit_skill(&full, "check", digest).is_err());
+    assert!(host.submit_skill(&full, "check", digest, None).is_err());
     assert!(
         host.prepare_skill(full, Some("check"), Default::default())
             .is_err()
     );
     let again = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
     assert_eq!(result.receipt_ids, again.receipt_ids);
-    host.submit_skill(&request, "check", digest)?;
+    host.submit_skill(&request, "check", digest, None)?;
     request.skill_path = support.join("run.yaml");
     fs::remove_file(&request.skill_path)?;
-    assert!(host.submit_skill(&request, "check", digest).is_err());
+    assert!(host.submit_skill(&request, "check", digest, None).is_err());
     assert!(
         host.run_skill_with_binding(&request, Some("check"), Some(digest), None)
             .is_err()

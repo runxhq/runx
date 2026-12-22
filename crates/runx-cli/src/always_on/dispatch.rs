@@ -17,20 +17,31 @@ use super::recovery::recover_session;
 use super::troubles::{run_troubled, troubled};
 use super::{Bell, Key, Ringer, RunKey, log};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Work {
+    Drive,
+    /// Never continues an open run, even if its record changed.
+    Receipts,
+}
+
 /// Queue only the keys of durable submissions or inbox work. Each workspace
 /// with ready work gets one turn before a workspace with a backlog goes again.
 #[derive(Default)]
 pub(super) struct RunQueue {
     workspaces: VecDeque<PathBuf>,
     by_workspace: BTreeMap<PathBuf, VecDeque<Arc<RunKey>>>,
-    pending: BTreeSet<Arc<RunKey>>,
+    pending: BTreeMap<Arc<RunKey>, Work>,
 }
 
 impl RunQueue {
-    fn push(&mut self, key: Arc<RunKey>) -> bool {
-        if !self.pending.insert(Arc::clone(&key)) {
+    fn push(&mut self, key: Arc<RunKey>, work: Work) -> bool {
+        if let Some(queued) = self.pending.get_mut(&key) {
+            if work == Work::Drive {
+                *queued = work;
+            }
             return false;
         }
+        self.pending.insert(Arc::clone(&key), work);
         let workspace = &key.0.workspace;
         if let Some(queue) = self.by_workspace.get_mut(workspace) {
             queue.push_back(key);
@@ -42,7 +53,7 @@ impl RunQueue {
         true
     }
 
-    fn take(&mut self, active: &BTreeSet<Arc<RunKey>>) -> Option<Arc<RunKey>> {
+    fn take(&mut self, active: &BTreeSet<Arc<RunKey>>) -> Option<(Arc<RunKey>, Work)> {
         for _ in 0..self.workspaces.len() {
             let workspace = self.workspaces.pop_front()?;
             let Some(queue) = self.by_workspace.get_mut(&workspace) else {
@@ -60,8 +71,8 @@ impl RunQueue {
                 self.workspaces.push_back(workspace);
             }
             if let Some(key) = ready {
-                self.pending.remove(&key);
-                return Some(key);
+                let work = self.pending.remove(&key)?;
+                return Some((key, work));
             }
         }
         None
@@ -182,11 +193,16 @@ pub(super) fn enqueue_run(bell: &Ringer, workspace: &WorkspaceEnv, run: String) 
 }
 
 pub(super) fn enqueue_key(bell: &Ringer, key: RunKey) {
+    enqueue(bell, key, Work::Drive);
+}
+
+pub(super) fn enqueue(bell: &Ringer, key: RunKey, work: Work) {
     let key = Arc::new(key);
     if let Ok(mut state) = bell.0.lock()
         && !state.draining
         && !state.off
-        && state.queued.push(key)
+        && !(work == Work::Receipts && state.active_runs.contains(&key))
+        && state.queued.push(key, work)
     {
         state.dispatch_changed = true;
         bell.1.notify_all();
@@ -194,7 +210,7 @@ pub(super) fn enqueue_key(bell: &Ringer, key: RunKey) {
 }
 
 pub(super) fn dispatch_run(bell: &Ringer) -> bool {
-    let (key, slot) = {
+    let (key, work, slot) = {
         let Ok(mut state) = bell.0.lock() else {
             return false;
         };
@@ -206,7 +222,7 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
             active_runs,
             ..
         } = &mut *state;
-        let Some(run) = queued.take(active_runs) else {
+        let Some((run, work)) = queued.take(active_runs) else {
             return false;
         };
         state.active_runs.insert(Arc::clone(&run));
@@ -215,19 +231,36 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
             bell: Arc::clone(bell),
             run: Some(Arc::clone(&run)),
         };
-        (run, slot)
+        (run, work, slot)
     };
     std::thread::spawn(move || {
         let (location, run) = key.as_ref();
         let giving_way = giving_way(&slot.bell);
+        // A repair is only for this exact registration. It never drives an
+        // open run, even if the workspace has since been replaced.
+        if work == Work::Receipts {
+            let home = match slot.bell.0.lock() {
+                Ok(state) => state.home.clone(),
+                Err(_) => return,
+            };
+            if !super::workspaces(&home).is_ok_and(|locations| locations.contains(location)) {
+                return;
+            }
+        }
         let driven = runx_runtime::interrupt::while_working(&giving_way, || {
             WorkspaceEnv::load_located(location)
                 .map_err(|error| error.to_string())
-                .and_then(|workspace| drive_run(&workspace, run))
+                .and_then(|workspace| match work {
+                    Work::Drive => drive_run(&workspace, run),
+                    Work::Receipts => {
+                        runx_runtime::skill_front::restore_sealed_receipts(&workspace, run)
+                            .map_err(|error| error.to_string())
+                    }
+                })
         });
         // A drive runx's giving way stopped is where it was, in its record,
         // for the runx that comes next.
-        if giving_way.load(Ordering::Acquire) {
+        if giving_way.load(Ordering::Acquire) && driven.is_ok() {
             return;
         }
         if !matches!(driven, Ok(false)) {
@@ -242,7 +275,9 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
         }
         // A competing driver or close may have changed a loop's next
         // deadline. A seal alone never proves its receipt writes succeeded.
-        if let Ok(mut state) = slot.bell.0.lock() {
+        if work == Work::Drive
+            && let Ok(mut state) = slot.bell.0.lock()
+        {
             state.rung = true;
         }
     });
@@ -256,7 +291,8 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
     })?
     .run;
     if started.state == RunState::Sealed {
-        return Ok(false);
+        return runx_runtime::skill_front::restore_sealed_receipts(workspace, run)
+            .map_err(|e| e.to_string());
     }
     let orchestrator =
         crate::runtime::local_orchestrator(workspace.env()).map_err(|error| error.to_string())?;
@@ -299,6 +335,7 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::Work;
     use std::sync::Arc;
 
     #[test]
@@ -320,14 +357,18 @@ mod tests {
         let second = key("/first", "second");
         let active = std::collections::BTreeSet::from([Arc::clone(&live)]);
         for run in [&live, &first, &second, &neighbor] {
-            assert!(queue.push(Arc::clone(run)));
+            assert!(queue.push(Arc::clone(run), Work::Receipts));
         }
-        assert!(!queue.push(Arc::clone(&neighbor)));
-        assert_eq!(queue.take(&active), Some(first));
-        assert_eq!(queue.take(&active), Some(neighbor));
-        assert_eq!(queue.take(&active), Some(second));
+        assert!(!queue.push(Arc::clone(&neighbor), Work::Drive));
+        assert!(!queue.push(Arc::clone(&neighbor), Work::Receipts));
+        assert_eq!(queue.take(&active), Some((first, Work::Receipts)));
+        assert_eq!(queue.take(&active), Some((neighbor, Work::Drive)));
+        assert_eq!(queue.take(&active), Some((second, Work::Receipts)));
         assert_eq!(queue.take(&active), None);
-        assert_eq!(queue.take(&Default::default()), Some(live));
+        assert_eq!(
+            queue.take(&Default::default()),
+            Some((live, Work::Receipts))
+        );
         assert_eq!(queue.take(&Default::default()), None);
     }
 }

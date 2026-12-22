@@ -424,12 +424,24 @@ pub(crate) fn prepare_skill_run_with_effects(
     selected_method_name: Option<&str>,
     mut entry: PreparedEntryProvenance,
     effects: &crate::RuntimeEffectRegistry,
+    log: Option<crate::RunLog>,
 ) -> Result<PreparedSkillRun, SkillRunError> {
     strip_untrusted_prepared_env(&mut request.env);
     let paths = crate::paths::RunxPaths::resolve(&request.env, &request.cwd);
     let workspace = crate::services::WorkspaceEnv::new(request.env.clone(), request.cwd.clone())
         .map_err(RuntimeError::from)?;
-    let run_log = super::skill_front::continuation_log(&request, &workspace, None)?;
+    if let Some(log) = &log
+        && (request.run_id.as_deref() != Some(log.run_id())
+            || log.store().path()
+                != crate::kernel::store::KernelStore::for_project(&paths)
+                    .map_err(crate::RunRecordError::from)?
+                    .path())
+    {
+        return Err(SkillRunError::Invalid(
+            "submission belongs to another run or workspace".into(),
+        ));
+    }
+    let run_log = super::skill_front::continuation_log(&request, &workspace, log)?;
     let (started, sealed) = run_log
         .as_ref()
         .map(crate::execution::run_record::RunLog::start_and_seal)
@@ -484,6 +496,7 @@ pub(crate) fn prepare_skill_run_with_effects(
             Some(super::skill_front::plain::METHOD),
             entry,
             effects,
+            run_log,
         );
     };
     let package_digest = loaded.package.package_digest.clone();

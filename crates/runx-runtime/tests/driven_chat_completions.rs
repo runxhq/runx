@@ -1331,6 +1331,7 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
             listener,
             [
                 json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"summary\":\"Merged two notes.\"}"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"call-final","type":"function","function":{"name":"turn_complete","arguments":"{\"summary\":\"Read the manual.\"}"}}]}}]}),
             ],
         )
     });
@@ -1385,6 +1386,20 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
     // Checked before the server is joined: a run that never asked its model
     // would leave the server waiting.
     assert_eq!(output["outcome"], "completed", "{output}");
+    let mut orientation = request.clone();
+    orientation.run_id = Some("run_orientation".into());
+    orientation.skill_path = runx_runtime::registry::materialize_bundled_skill(
+        "runx/runx",
+        &runx_runtime::RunxPaths::resolve(&request.env, &request.cwd),
+        None,
+    )?
+    .ok_or("no bundled manual")?
+    .destination
+    .parent()
+    .ok_or("no manual directory")?
+    .to_path_buf();
+    let oriented = host.run_skill_with_binding(&orientation, None, None, None)?;
+    assert!(!oriented.receipt_ids.is_empty());
     let requests = finish_server(server)?;
     // The synthetic model is gone. Both entry points must read the
     // existing result without starting a new turn or changing guidance.
@@ -1395,7 +1410,30 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
     let mut local = request.env.clone();
     local.insert("RUNX_CWD".into(), request.cwd.display().to_string());
     let workspace = runx_runtime::WorkspaceEnv::from_admitted(local)?;
-    let (manual, recorded) = resolve_skill_submission(
+    let manual = resolve_skill_submission(
+        std::path::Path::new("runx/runx"),
+        None,
+        orientation.run_id.as_deref(),
+        &workspace,
+        SkillResolverOptions {
+            env: workspace.env(),
+            registry: None,
+            expected_digest: None,
+            absent_pins: AbsentPins::Fail,
+            holder: Holder::Project,
+        },
+    )?;
+    assert!(manual.recorded.is_none());
+    orientation
+        .skill_path
+        .clone_from(&manual.resolved.runnable_path);
+    let mut repeat = host.prepare_submission(orientation, None, Default::default(), &manual)?;
+    repeat.bind_context()?;
+    assert_eq!(
+        host.run_prepared_skill(&repeat)?.receipt_ids,
+        oriented.receipt_ids
+    );
+    let submission = resolve_skill_submission(
         &request.skill_path,
         None,
         request.run_id.as_deref(),
@@ -1408,9 +1446,9 @@ fn a_plain_skill_runs_as_the_agents_turn_with_its_manual_as_guidance()
             holder: Holder::Project,
         },
     )?;
-    assert!(recorded.is_none());
+    assert!(submission.recorded.is_none());
     assert_eq!(
-        manual.runnable_path.canonicalize()?,
+        submission.resolved.runnable_path.canonicalize()?,
         request.skill_path.canonicalize()?
     );
     let prior = host.run_skill_with_binding(&request, None, None, None)?;

@@ -552,7 +552,12 @@ impl Loops {
             };
             let started = self.driving(|| {
                 self.orchestrator
-                    .run_claimed(&request, Some(&goal.evaluator.method), claim)
+                    .run_claimed(
+                        &request,
+                        Some(&goal.evaluator.method),
+                        claim,
+                        evaluator.registry.as_ref(),
+                    )
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             });

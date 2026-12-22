@@ -732,14 +732,14 @@ fn a_contending_submission_is_checked_again_under_the_driver()
     let package = crate::load_validated_skill_package(path)?;
     let digest = &package.package.package_digest;
     // Interleave precisely between the first caller's lookup and bind.
-    assert!(super::submitted_run(&pending, "run", digest)?.is_none());
+    assert!(super::submitted_run(&pending, "run", digest, None)?.is_none());
     let mut first = pending.clone();
     first.run_authority = Some(crate::RunAuthority {
         max_spend_micro_usd: Some(500),
         ..Default::default()
     });
     let host = crate::execution::orchestrator::LocalOrchestrator::default();
-    host.submit_skill(&first, "run", digest)?;
+    host.submit_skill(&first, "run", digest, None)?;
     let overrides = super::SkillRunOverrides {
         method: Some("run".into()),
         ..Default::default()
@@ -757,6 +757,127 @@ fn a_contending_submission_is_checked_again_under_the_driver()
         error.to_string().contains("original run authority"),
         "{error}"
     );
-    host.submit_skill(&first, "run", digest)?;
+    host.submit_skill(&first, "run", digest, None)?;
+    Ok(())
+}
+
+#[test]
+fn a_retry_keeps_the_admitted_registry_purchase_after_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::registry::resolve::{
+        AbsentPins, Holder, SkillResolverOptions, resolve_project_method, resolve_skill_submission,
+    };
+    use crate::registry::signature::testing::{sign, trusting};
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    let mut env = trusting("acme")?;
+    crate::paths::isolate(&mut env, cwd);
+    env.insert("RUNX_CWD".into(), cwd.display().to_string());
+    let workspace = crate::WorkspaceEnv::from_admitted(env.clone())?;
+    let path = workspace.paths().added_skills().join("acme/echo/0.1.0");
+    std::fs::create_dir_all(&path)?;
+    std::fs::write(
+        path.join("SKILL.md"),
+        "---\nname: echo\ndescription: Echo.\n---\n",
+    )?;
+    std::fs::write(
+        path.join("run.yaml"),
+        "minimum_runx: 0.12.0
+methods:
+  run:
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance, x402]
+    steps:
+      - id: value
+        tool: data.digest
+        inputs: {value: hello}
+",
+    )?;
+    let signed = sign(
+        &path,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/echo",
+        "0.1.0",
+    )?;
+    let reference = "registry:acme/echo@0.1.0";
+    let selected = resolve_project_method(std::path::Path::new(reference), "run", cwd, &env)?;
+    let id = "run_registry_resume";
+    let request = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path.clone(),
+        receipt_dir: None,
+        run_id: Some(id.into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env: env.clone(),
+        cwd: cwd.to_owned(),
+        drive: Default::default(),
+    };
+    let bind = |purchase: Option<&str>| {
+        super::bind_skill_run(
+            &request,
+            &super::SkillRunOverrides {
+                method: Some("run".into()),
+                purchase: purchase.map(str::to_owned),
+                registry: selected.signed.clone(),
+                ..Default::default()
+            },
+            &crate::RuntimeEffectRegistry::default(),
+            selected.package_digest.as_deref(),
+            None,
+        )
+    };
+    // A change between selection and admission, including just the signature, fails.
+    sign(
+        &path,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/other",
+        "0.1.0",
+    )?;
+    assert!(bind(Some(reference)).is_err());
+    sign(
+        &path,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/echo",
+        "0.1.0",
+    )?;
+    bind(Some(reference))?.submit(&request)?;
+    std::fs::remove_dir_all(&path)?;
+    let resolve = |name: &str, digest: Option<&str>| {
+        resolve_skill_submission(
+            std::path::Path::new(name),
+            Some("run"),
+            Some(id),
+            &workspace,
+            SkillResolverOptions {
+                env: &env,
+                registry: None,
+                expected_digest: digest,
+                absent_pins: AbsentPins::Fail,
+                holder: Holder::Project,
+            },
+        )
+    };
+    for name in [
+        reference,
+        "acme/echo@0.1.0",
+        "acme/echo",
+        "registry:acme/echo",
+    ] {
+        let selection = resolve(name, Some(&signed.content_digest))?;
+        assert_eq!(selection.resolved.signed, selected.signed);
+        assert!(selection.recorded.is_some());
+    }
+    assert!(resolve(reference, Some("different")).is_err());
+    assert!(resolve("registry:acme/echo@0.2.0", None).is_err());
+    assert!(resolve("registry:acme/other", None).is_err());
+    assert!(bind(Some("registry:acme/other@0.1.0")).is_err());
+    assert_eq!(bind(None)?.overrides.purchase.as_deref(), Some(reference));
+    assert!(!path.exists());
     Ok(())
 }

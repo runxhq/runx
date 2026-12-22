@@ -92,40 +92,19 @@ pub(super) fn run_troubled(
     );
 }
 
-/// A close from any channel rings the host. Check only its registered
-/// standalone failures. A seal retires a diagnostic once its receipt
-/// copies are safe, even when the failing drive committed the seal.
+/// Retry on the host's normal recovery interval, through its fair queue.
+/// Neither opening another workspace nor publishing receipts holds the bell.
 pub(super) fn reconcile_sealed(bell: &Ringer) {
-    let (home, runs) = {
-        let Ok(state) = bell.0.lock() else {
-            return;
-        };
-        let runs = state
+    let runs = {
+        let Ok(state) = bell.0.lock() else { return };
+        state
             .troubles
             .values()
             .filter_map(|issue| Some((issue.location.clone(), issue.run.clone()?)))
-            .collect::<Vec<_>>();
-        (state.home.clone(), runs)
+            .collect::<Vec<_>>()
     };
-    if runs.is_empty() {
-        return;
-    }
-    let Ok(registered) = super::workspaces(&home) else {
-        return;
-    };
-    for (location, run) in runs {
-        if !registered.contains(&location) {
-            continue;
-        }
-        let Ok(workspace) = WorkspaceEnv::load_located(&location) else {
-            continue;
-        };
-        let why = match runx_runtime::skill_front::restore_sealed_receipts(&workspace, &run) {
-            Ok(false) => continue,
-            Ok(true) => None,
-            Err(error) => Some(format!("run {run} can't restore receipts: {error}")),
-        };
-        run_troubled(bell, &location, &run, why);
+    for key in runs {
+        super::dispatch::enqueue(bell, key, super::dispatch::Work::Receipts);
     }
 }
 
@@ -252,13 +231,31 @@ pub(super) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
     if !running(&dir) {
         return Vec::new();
     }
+    read_listed(&dir)
+}
+
+/// Retain run failures through a handover. Open run recovery and receipt
+/// repair recheck them separately. Loop and feed diagnostics are rebuilt.
+pub(super) fn restore(state: &mut Bell) {
+    for issue in read_listed(&state.home) {
+        if let Some(run) = &issue.run {
+            state.troubles.insert(
+                (issue.location.clone(), None, None, Some(run.clone()), None),
+                issue,
+            );
+        }
+    }
+    keep(state);
+}
+
+fn read_listed(dir: &Path) -> Vec<Trouble> {
     // Match the host's own registrations. A status read must never open
     // another project's store. Discard legacy entries with no owner.
     let issues: Vec<serde_json::Value> = std::fs::read(dir.join(TROUBLES))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let registrations = super::workspaces(&dir);
+    let registrations = super::workspaces(dir);
     let list = dir.join("workspaces.json");
     issues
         .into_iter()
@@ -405,6 +402,17 @@ mod tests {
             Some("store unavailable".into()),
         );
         let current = kept()?;
+        let mut next = super::Bell {
+            home: home.path().to_owned(),
+            ..Default::default()
+        };
+        super::restore(&mut next);
+        let recovered = kept()?;
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].location, replacement);
+        assert_eq!(recovered[0].run.as_deref(), Some("same"));
+        // Continue checking the original bell's registration fencing.
+        super::keep(&*bell.0.lock().map_err(|_| "bell poisoned")?);
         assert_eq!(current.len(), 3);
         for why in [Some(String::from("retired")), None] {
             super::troubled(&bell, workspace, Some(&name), None, why.clone());

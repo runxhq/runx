@@ -129,23 +129,28 @@ pub(crate) fn verify_package_signature_files(
     kind: RegistrySubjectKind,
     keys: &[RegistryKey],
 ) -> Result<SignedPackage, String> {
-    verify_signed(document, kind, keys, || {
-        let mut signed = Vec::new();
-        for (path, bytes) in files {
-            if UNSIGNED_FILES.contains(&path.rsplit('/').next().unwrap_or(path)) {
-                continue;
-            }
-            let content = String::from_utf8(bytes.clone())
-                .map_err(|_| format!("{path} is not UTF-8 text, and nothing signed is"))?;
-            signed.push((path.clone(), content));
+    verify_signed(document, kind, keys, || files_content_digest(files))
+}
+
+/// The same registry digest for installed and retained files.
+pub(crate) fn files_content_digest(
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<String, String> {
+    let mut signed = Vec::new();
+    for (path, bytes) in files {
+        if UNSIGNED_FILES.contains(&path.rsplit('/').next().unwrap_or(path)) {
+            continue;
         }
-        registry_content_digest(
-            signed
-                .iter()
-                .map(|(path, content)| RegistryContentFile { path, content }),
-        )
-        .map_err(|error| error.to_string())
-    })
+        let content = String::from_utf8(bytes.clone())
+            .map_err(|_| format!("{path} is not UTF-8 text, and nothing signed is"))?;
+        signed.push((path.clone(), content));
+    }
+    registry_content_digest(
+        signed
+            .iter()
+            .map(|(path, content)| RegistryContentFile { path, content }),
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// A signed manifest, `document`, verified: signed by a key in `keys` whose

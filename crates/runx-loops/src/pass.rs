@@ -10,7 +10,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use runx_contracts::{JsonValue, ResolutionRequest, RunOutcome};
 use runx_runtime::Read;
 use runx_runtime::orchestrator::{DrivePolicy, ResumeRequest, RunResult, SkillRunRequest};
-use runx_runtime::registry::resolve::resolve_skill_method_path;
+use runx_runtime::registry::resolve::resolve_project_method;
 use runx_runtime::run_record::{RunJudged, RunStanding, RunWaits};
 use runx_runtime::{HostEvents, HostName, RunAuthority};
 use serde_json::{Map, Value, json};
@@ -93,6 +93,7 @@ pub(crate) enum Judged {
 pub(crate) struct Bound {
     pub(crate) skill_path: PathBuf,
     pub(crate) owner: String,
+    pub(crate) registry: Option<runx_runtime::registry::SignedPackage>,
     pub(crate) method: String,
 }
 
@@ -1249,7 +1250,12 @@ impl Loops {
         };
         let started = self.driving(|| {
             self.orchestrator
-                .run_claimed(&request, Some(&bound.method), claim)
+                .run_claimed(
+                    &request,
+                    Some(&bound.method),
+                    claim,
+                    bound.registry.as_ref(),
+                )
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });
@@ -1924,10 +1930,19 @@ impl Loops {
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
     /// the owner its streams are kept under.
     pub(crate) fn bind(&self, calls: &Calls) -> Result<Bound, String> {
-        let skill_path = self.package_path(calls)?;
-        let owner = runx_runtime::stream_owner(&self.env, &skill_path)?;
+        let entry = resolve_project_method(
+            std::path::Path::new(&calls.skill),
+            &calls.method,
+            &self.cwd,
+            &self.env,
+        )?;
+        let owner = match &entry.signed {
+            Some(signed) => signed.name.clone(),
+            None => runx_runtime::stream_owner(&self.env, &entry.runnable_path)?,
+        };
         Ok(Bound {
-            skill_path,
+            skill_path: entry.runnable_path,
+            registry: entry.signed,
             owner,
             method: calls.method.clone(),
         })
@@ -2851,9 +2866,11 @@ impl Loops {
                 .collect(),
         };
         let started = if here {
-            self.orchestrator.run_claimed(&request, Some(method), claim)
+            self.orchestrator
+                .run_claimed(&request, Some(method), claim, bound.registry.as_ref())
         } else {
-            self.orchestrator.submit_claimed(&request, method, claim)
+            self.orchestrator
+                .submit_claimed(&request, method, claim, bound.registry.as_ref())
         }
         .map_err(|error| error.to_string());
         Ok(
@@ -2877,17 +2894,6 @@ impl Loops {
     /// The package a loop's `calls` names, as a run resolves it.
     pub(crate) fn skill_path(&self, calls: &Calls) -> Result<PathBuf, String> {
         self.bind(calls).map(|bound| bound.skill_path)
-    }
-
-    /// The package a loop's `calls` names, for what reads only it, such as
-    /// one of its methods: who owns its streams isn't asked.
-    pub(crate) fn package_path(&self, calls: &Calls) -> Result<PathBuf, String> {
-        resolve_skill_method_path(
-            std::path::Path::new(&calls.skill),
-            &calls.method,
-            &self.cwd,
-            &self.env,
-        )
     }
 }
 

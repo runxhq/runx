@@ -5207,15 +5207,20 @@ fn a_hosts_claim_and_the_run_it_starts_commit_together() -> TestResult {
     };
     let mut expired = claim(None)?;
     expired.valid_before = Some(std::time::Instant::now());
-    let blocked = LocalOrchestrator::default().run_claimed(&request("run_expired"), None, expired);
+    let blocked =
+        LocalOrchestrator::default().run_claimed(&request("run_expired"), None, expired, None);
     assert!(blocked.is_err_and(|err| err.to_string().contains("expired before commit")));
     assert!(
         crate::support::at_once::read_run(&env(temp.path()), temp.path(), "run_expired", None)
             .is_err()
     );
     // Both halves rolled back: a fresh claim still expects no stream.
-    let sealed =
-        LocalOrchestrator::default().run_claimed(&request("run_claimed"), None, claim(None)?)?;
+    let sealed = LocalOrchestrator::default().run_claimed(
+        &request("run_claimed"),
+        None,
+        claim(None)?,
+        None,
+    )?;
     assert_eq!(
         object(object(&sealed.output)?.get("result").ok_or("no result")?)?.get("answered"),
         Some(&JsonValue::Bool(true))
@@ -5227,7 +5232,8 @@ fn a_hosts_claim_and_the_run_it_starts_commit_together() -> TestResult {
     )?;
     assert_eq!(streams.version(streams.store(), "acme/record")?, 1);
     // The same claim again finds the record moved: no run starts.
-    let stale = LocalOrchestrator::default().run_claimed(&request("run_stale"), None, claim(None)?);
+    let stale =
+        LocalOrchestrator::default().run_claimed(&request("run_stale"), None, claim(None)?, None);
     assert!(stale.is_err(), "a stale claim started a run: {stale:?}");
     assert!(
         crate::support::at_once::read_run(&env(temp.path()), temp.path(), "run_stale", None)
