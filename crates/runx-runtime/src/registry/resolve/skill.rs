@@ -369,6 +369,9 @@ fn recorded_submission(
         None
     };
     let canonical = || -> Result<String, String> {
+        if raw.ends_with('@') {
+            return Err("a registry version cannot be empty".into());
+        }
         if is_explicit_registry_ref(&raw, &parsed.skill_id) {
             return Ok(raw.to_string());
         }
@@ -813,6 +816,9 @@ fn resolve_skill_ref(
         return Ok(Some(resolved));
     }
     let registry = runx_parser::registry_ref(&raw_ref).is_some();
+    if raw_ref.ends_with('@') {
+        return Err("a registry version cannot be empty".into());
+    }
     if registry && split_skill_id(&parsed.skill_id).is_err() {
         return Err(format!(
             "Registry ref '{raw_ref}' names no publisher. A registry ref is '<publisher>/<name>'; run a root name as `runx skill {}`.",

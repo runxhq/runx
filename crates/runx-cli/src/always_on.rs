@@ -971,7 +971,7 @@ struct Bell {
     giving_way: Arc<AtomicBool>,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
-    troubles: BTreeMap<TroubleKey, Trouble>,
+    troubles: BTreeMap<TroubleKey, Arc<Trouble>>,
     home: PathBuf,
     /// When it last wasn't running, from and until: off, stopped or asleep.
     /// A clock's wake that came due in between is late for that.

@@ -427,12 +427,17 @@ mod tests {
             if blocked {
                 // The notification must survive an earlier drive exiting.
                 assert!(!dispatch::dispatch_run(&next));
-                let observed = || -> Tested<Option<runx_loops::Trouble>> {
+                let observed = || -> Tested<Option<std::sync::Arc<runx_loops::Trouble>>> {
                     let held = next.0.lock().map_err(|_| "broken bell")?;
                     Ok(troubles::observed_run(&held, &key))
                 };
                 troubles::run_troubled(&next, &key.0, run, Some("earlier drive".into()));
+                let first = observed()?;
+                troubles::run_troubled(&next, &key.0, run, Some("earlier drive".into()));
                 let prior = observed()?;
+                assert_eq!(first, prior);
+                troubles::resolved_run(&next, &key, first.as_ref());
+                assert!(observed()?.is_some());
                 troubles::resolved_run(&next, &key, prior.as_ref());
                 assert!(observed()?.is_none());
                 troubles::run_troubled(&next, &key.0, run, Some("publication pending".into()));

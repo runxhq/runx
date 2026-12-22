@@ -496,10 +496,11 @@ were approved for the recovery and retry repair.
   Use the loop view for retry timing. A single `LoopState.retry_through`
   cannot represent concurrent failures and has been removed. Count both
   `live` and `parked` when enumerating outstanding work.
-- `Passed.advanced` lists runs that this pass successfully continued, even
-  if they reached another wait. An accepted delivery to a competing driver
-  leaves the earlier diagnostic in place. A successful drive resolves only
-  the diagnostic it observed before starting.
+- Hosts can use `Loops::observing_drives` to observe each continuation
+  immediately before the attempt and record its outcome independently.
+  A successful drive resolves only the diagnostic it observed before
+  starting, even when it reaches another wait or a sibling later fails.
+  Delivery to a competing driver leaves the earlier diagnostic in place.
 - Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
   `ask_changes_on` after setup. The route carries both loop lifetimes.
   Hosts constructing `HostEvents` must set `valid_before` to the exclusive
@@ -516,6 +517,7 @@ in the same transaction. It clears that entry after verifying the copies.
 The host checks for pending exports on startup and on each recovery pass.
 A repair uses the normal queue and yields its slot if the store is busy.
 Under the receipt lock it checks whether publication is still outstanding.
+Expiration skips the whole receipt tree while a seal still needs publication.
 Delayed writers and automatic resumes cannot bring back expired copies.
 An explicit retrieval may restore them. Implicit proof reads give way to
 a concurrent writer immediately, even across a batch. Recovery never reruns

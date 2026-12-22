@@ -3,6 +3,7 @@
 //! directory for `runx status` and the views.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
@@ -96,17 +97,22 @@ fn run_key(key: &super::RunKey) -> TroubleKey {
     (key.0.clone(), None, None, Some(key.1.clone()), None)
 }
 
-pub(super) fn observed_run(state: &Bell, key: &super::RunKey) -> Option<Trouble> {
+pub(super) fn observed_run(state: &Bell, key: &super::RunKey) -> Option<Arc<Trouble>> {
     state.troubles.get(&run_key(key)).cloned()
 }
 
 /// A successful drive clears only the trouble it observed. A queued
 /// probe is not evidence of another failure.
-pub(super) fn resolved_run(bell: &Ringer, key: &super::RunKey, observed: Option<&Trouble>) {
+pub(super) fn resolved_run(bell: &Ringer, key: &super::RunKey, observed: Option<&Arc<Trouble>>) {
     let Some(observed) = observed else { return };
     let Ok(mut state) = bell.0.lock() else { return };
     let key = run_key(key);
-    if state.troubles.get(&key) == Some(observed) {
+    // Each report is a distinct occurrence, even when text and time agree.
+    if state
+        .troubles
+        .get(&key)
+        .is_some_and(|current| Arc::ptr_eq(current, observed))
+    {
         state.troubles.remove(&key);
         keep(&state);
     }
@@ -199,7 +205,7 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&A
                 || Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 |held| held.since.clone(),
             );
-            let trouble = Trouble { why, since, ..what };
+            let trouble = Arc::new(Trouble { why, since, ..what });
             state.troubles.insert(key, trouble.clone()) != Some(trouble)
         }
         None => state.troubles.remove(&key).is_some(),
@@ -228,7 +234,7 @@ pub(super) fn unlisted(bell: &Ringer, list: &Path, listed: &[WorkspaceLocation])
 /// Keep the troubles held in the host's directory, for `runx status` and
 /// the views.
 fn keep(state: &Bell) {
-    let troubles = state.troubles.values().collect::<Vec<_>>();
+    let troubles = state.troubles.values().map(Arc::as_ref).collect::<Vec<_>>();
     if let Ok(bytes) = serde_json::to_vec_pretty(&troubles) {
         let _ = write_atomic(&state.home.join(TROUBLES), &bytes);
     }
@@ -261,7 +267,7 @@ pub(super) fn restore(state: &mut Bell) {
         if let Some(run) = &issue.run {
             state.troubles.insert(
                 (issue.location.clone(), None, None, Some(run.clone()), None),
-                issue,
+                Arc::new(issue),
             );
         }
     }

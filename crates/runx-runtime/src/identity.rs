@@ -309,20 +309,14 @@ pub(crate) fn registry_copy_identity(
             crate::registry::SIGNATURE_FILE
         )
     })?;
-    let parsed = crate::registry::parse_registry_ref(reference);
-    if signed.name != parsed.skill_id
-        || parsed
-            .version
-            .as_deref()
-            .is_some_and(|version| version != signed.version)
-    {
-        return Err(format!(
+    signed.check_selector(reference).map_err(|_| {
+        format!(
             "{reference} resolves to {}, which is signed as {}@{}",
             loaded.package_root.display(),
             signed.name,
             signed.version
-        ));
-    }
+        )
+    })?;
     if crate::registry::signature::files_content_digest(&loaded.package.source.files)?
         != signed.content_digest
     {

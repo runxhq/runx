@@ -96,26 +96,25 @@ pub(super) fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Ke
 }
 
 fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
-    // The same run may be resumed by the loop or by answer dispatch.
-    // Capture the precise diagnostic before either can advance it.
-    let observed = bell
-        .0
-        .lock()
-        .ok()
-        .map(|state| {
-            state
-                .troubles
-                .values()
-                .filter(|issue| &issue.location == location)
-                .filter_map(|issue| Some((issue.run.clone()?, issue.clone())))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
         .map(|loops| {
-            let loops = loops.served(giving_way(bell));
+            let host = Arc::clone(bell);
+            let selected = location.clone();
+            let loops = loops.served(giving_way(bell)).observing_drives(move |run| {
+                let key = (selected.clone(), run.to_owned());
+                let bell = Arc::clone(&host);
+                let observed = bell
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|state| super::troubles::observed_run(&state, &key));
+                Box::new(move |result| match result {
+                    Ok(()) => super::troubles::resolved_run(&bell, &key, observed.as_ref()),
+                    Err(why) => run_troubled(&bell, &key.0, &key.1, Some(why)),
+                })
+            });
             match bell.0.lock().ok().and_then(|state| state.away) {
                 Some((from, until)) => loops.away(from, until),
                 None => loops,
@@ -130,15 +129,6 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
     match passed {
         Ok(passed) => {
             troubled(bell, location, Some(name), None, None);
-            for run in &passed.advanced {
-                if let Some(issue) = observed.get(run) {
-                    super::troubles::resolved_run(
-                        bell,
-                        &(location.clone(), run.clone()),
-                        Some(issue),
-                    );
-                }
-            }
             if let Some(run) = &passed.woke {
                 log(&format!("{name} woke: {run}"));
             }

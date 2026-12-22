@@ -525,6 +525,12 @@ impl LocalReceiptStore {
                 continue;
             }
             verify_stored_receipt_proof(&path, &receipt, signature_policy)?;
+            if record
+                .pending_receipt_copy(&id)
+                .map_err(|error| self.backing_error(error))?
+            {
+                continue;
+            }
             fs::remove_file(&path)
                 .map_err(|source| ReceiptStoreError::ReceiptUnreadable { path, source })?;
             expired.copies += 1;

@@ -167,6 +167,8 @@ pub fn written_names(cwd: &Path) -> Result<std::collections::BTreeSet<LoopName>,
     Ok(names)
 }
 
+type ObserveDrive = dyn Fn(&str) -> Box<dyn FnOnce(Result<(), String>)> + Send + Sync;
+
 /// The loops of one workspace, and the acts on them.
 pub struct Loops {
     env: BTreeMap<String, String>,
@@ -174,6 +176,7 @@ pub struct Loops {
     streams: HostStreams,
     orchestrator: LocalOrchestrator,
     giving_way: Option<GivingWay>,
+    observe_drive: Option<Box<ObserveDrive>>,
     /// The loop its host names the workspace's conversation, which answers
     /// what the person says to a loop that answers none.
     conversation: Option<LoopName>,
@@ -198,6 +201,7 @@ impl Loops {
             streams,
             orchestrator,
             giving_way: None,
+            observe_drive: None,
             conversation: None,
             workspace_id: None,
             away: None,
@@ -234,6 +238,18 @@ impl Loops {
     #[must_use]
     pub fn served(mut self, giving_way: GivingWay) -> Self {
         self.giving_way = Some(giving_way);
+        self
+    }
+
+    /// Observe each continuation where it is driven. The returned callback
+    /// receives confirmed progress or a failure immediately, even if a later
+    /// sibling fails the pass. A handoff without progress drops the callback.
+    #[must_use]
+    pub fn observing_drives(
+        mut self,
+        observe: impl Fn(&str) -> Box<dyn FnOnce(Result<(), String>)> + Send + Sync + 'static,
+    ) -> Self {
+        self.observe_drive = Some(Box::new(observe));
         self
     }
 

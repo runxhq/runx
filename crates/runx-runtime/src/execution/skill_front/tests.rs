@@ -785,6 +785,7 @@ fn a_retry_keeps_the_admitted_registry_purchase_after_removal()
         "minimum_runx: 0.12.0
 methods:
   run:
+    launches: [run, loop, loop_action]
     offer:
       price: {basis: fixed, amount_minor: 125}
       currency: USD
@@ -794,6 +795,15 @@ methods:
         agent: echo
         outputs:
           result: {type: object}
+  preview:
+    launches: [run, loop]
+    prerequisites:
+      - kind: loop_action
+        method: run
+    steps:
+      - id: hash
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
 ",
     )?;
     let signed = sign(
@@ -853,6 +863,18 @@ methods:
         (false, None),
     )?;
     assert!(!nested.needs_model && nested.requirements.is_empty());
+    let preview = crate::launch_setup(
+        &path,
+        "preview",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (true, selected.signed.as_ref()),
+    )?;
+    assert!(
+        !preview.needs_model && preview.requirements.is_empty() && preview.connections.is_empty()
+    );
     let id = "run_registry_resume";
     let request = super::SkillRunRequest {
         current_context: Vec::new(),
@@ -896,6 +918,19 @@ methods:
         )?;
         assert_eq!(direct.overrides.purchase.as_deref(), Some(reference));
     }
+    let free = super::bind_skill_run(
+        &request,
+        &super::SkillRunOverrides {
+            method: Some("preview".into()),
+            purchase: Some(reference.into()),
+            ..Default::default()
+        },
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )?;
+    assert!(free.overrides.purchase.is_none());
+    drop(free);
     // A change between selection and admission, including just the signature, fails.
     sign(
         &path,
@@ -916,6 +951,19 @@ methods:
         selected.package_digest.as_deref().ok_or("no pin")?,
         selected.signed.as_ref(),
     )?;
+    let digest = selected.package_digest.as_deref().ok_or("pin")?;
+    let runtime = crate::execution::orchestrator::LocalOrchestrator::default();
+    assert!(runtime.submit_skill(&request, "run", digest, None).is_err());
+    let other = super::SkillRunRequest {
+        run_id: Some("run_registry_local".into()),
+        ..request.clone()
+    };
+    runtime.submit_skill(&other, "run", digest, None)?;
+    assert!(
+        runtime
+            .submit_skill(&other, "run", digest, selected.signed.as_ref())
+            .is_err()
+    );
     std::fs::remove_dir_all(&path)?;
     let resolve = |name: &str, digest: Option<&str>| {
         resolve_skill_submission(
@@ -955,6 +1003,7 @@ methods:
     prepared.verify_artifacts()?;
     assert!(resolve(reference, Some("different")).is_err());
     assert!(resolve("registry:acme/echo@0.2.0", None).is_err());
+    assert!(resolve("registry:acme/echo@", None).is_err());
     assert!(resolve("registry:acme/other", None).is_err());
     assert!(bind(Some("registry:acme/other@0.1.0")).is_err());
     for spelling in ["acme/echo", "registry:acme/echo", "acme/echo@0.1.0"] {
@@ -1003,6 +1052,39 @@ methods:
         selected.signed
     );
     assert!(!path.exists());
+    let own = cwd.join("skills/acme/echo");
+    std::fs::create_dir_all(&own)?;
+    for (name, contents) in &step.package.package.source.files {
+        let dest = own.join(name);
+        std::fs::create_dir_all(dest.parent().ok_or("parent")?)?;
+        std::fs::write(dest, contents)?;
+    }
+    sign(
+        &own,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/echo",
+        "0.1.0",
+    )?;
+    let load = |reference: &str| {
+        let flow = crate::execution::workflow::purchase_workflow(reference, "run", &request.inputs);
+        crate::execution::workflow::load_step_skill(
+            &buyer,
+            &flow.steps[0],
+            crate::execution::workflow::StepSkillLoadOptions {
+                env: &env,
+                packages: None,
+            },
+        )
+    };
+    assert_eq!(
+        load(unversioned)?
+            .registry
+            .ok_or("missing signed release")?
+            .signed
+            .version,
+        "0.1.0"
+    );
+    assert!(load("registry:acme/echo@0.2.0").is_err());
     Ok(())
 }
 
@@ -1101,5 +1183,76 @@ fn a_registry_manual_reuses_the_original_version_and_full_guidance()
     assert_ne!(changed.content_digest, original.content_digest);
     assert!(resolve("registry:acme/guide", Some(&changed.content_digest)).is_err());
     assert!(resolve("registry:acme/guide", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn expiration_skips_a_tree_until_the_seal_is_published() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let cwd = temp.path();
+    let path = cwd.join("digest");
+    std::fs::create_dir_all(&path)?;
+    std::fs::write(
+        path.join("SKILL.md"),
+        "---\nname: digest\ndescription: Digest data.\n---\n# Digest\n",
+    )?;
+    std::fs::write(
+        path.join("run.yaml"),
+        "minimum_runx: 0.12.0
+methods:
+  run:
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+",
+    )?;
+    let mut env = BTreeMap::new();
+    crate::paths::isolate(&mut env, cwd);
+    env.insert("RUNX_CWD".into(), cwd.display().to_string());
+    let workspace = crate::WorkspaceEnv::from_admitted(env.clone())?;
+    let paths = workspace.paths();
+    let copies = paths.receipts();
+    std::fs::create_dir_all(&copies)?;
+    let lock = std::fs::File::create(copies.join(".receipt-store.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let id = "run_expire_while_pending";
+    let request = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path,
+        receipt_dir: None,
+        run_id: Some(id.into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env: env.clone(),
+        cwd: cwd.to_owned(),
+        drive: Default::default(),
+    };
+    assert!(
+        super::execute_skill_run_with_overrides(
+            &request,
+            &Default::default(),
+            &crate::RuntimeEffectRegistry::default()
+        )
+        .is_err()
+    );
+    drop(lock);
+    let log = super::run_log(paths, id)?;
+    let seal = log.load()?.and_then(|r| r.sealed).ok_or("seal missing")?;
+    let receipts = crate::LocalReceiptStore::of_project(copies, paths);
+    let keys = crate::RuntimeReceiptSignatureConfig::resolve(&env, paths)?;
+    // Proof reads recover the files without acknowledging publication.
+    let receipt = seal.receipt.id.as_str();
+    receipts.read_exact(receipt, keys.signature_policy())?;
+    assert_eq!(super::pending_receipt_exports(&workspace)?, [id]);
+    let expire = || receipts.expire_copies("2100-01-01T00:00:00Z", keys.signature_policy());
+    assert_eq!(expire()?.copies, 0);
+    super::recover_receipt_export(&workspace, id)?;
+    assert!(expire()?.copies >= 2);
+    super::recover_receipt_export(&workspace, id)?;
+    assert!(!receipts.receipt_path(receipt)?.exists());
     Ok(())
 }

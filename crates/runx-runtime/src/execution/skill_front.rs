@@ -962,20 +962,24 @@ pub(crate) fn submitted_run(
     )?;
     check_source(request, &directory, started)?;
     let loaded = submitted_package(&paths, started, None)?;
-    if let Some(expected) = registry
-        && crate::identity::signed_skill(&loaded, &request.env, &paths)
-            .map_err(invalid)?
-            .as_ref()
-            != Some(expected)
-    {
-        return Err(invalid(
-            "this submission named a different registry package",
-        ));
-    }
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
     let definition = selected_method(manifest, Some(method))?;
+    let signed = if registry.is_some() {
+        crate::identity::signed_skill(&loaded, &request.env, &paths).map_err(invalid)?
+    } else {
+        None
+    };
+    purchase_route(
+        &SkillRunOverrides {
+            registry: registry.cloned(),
+            ..Default::default()
+        },
+        Some(started),
+        signed.as_ref(),
+        definition.offer.is_some(),
+    )?;
     check_submission(request, &record, definition)?;
     // A setup wait is rechecked under the driver, even on a submission retry.
     Ok((record.sealed.is_some() || record.setup.is_none()).then(|| RunResult::accepted(run_id)))
@@ -1586,16 +1590,16 @@ fn purchase_route(
     signed: Option<&crate::registry::SignedPackage>,
     offered: bool,
 ) -> Result<Option<String>, SkillRunError> {
-    let requested = overrides.purchase.is_some() || (offered && overrides.registry.is_some());
+    let selected = overrides.purchase.is_some() || overrides.registry.is_some();
+    let requested = offered && selected;
     if started.is_some_and(|run| run.purchase.is_some() != requested) {
         return Err(invalid("a repeated submission cannot change its purchase"));
     }
-    if !requested {
+    if !selected {
         return Ok(None);
     }
-    let signed = signed
-        .filter(|_| offered)
-        .ok_or_else(|| invalid("a purchase requires an admitted signed offer"))?;
+    let signed =
+        signed.ok_or_else(|| invalid("a registry call requires an admitted signed package"))?;
     if let Some(expected) = &overrides.registry
         && signed != expected
     {
@@ -1612,7 +1616,7 @@ fn purchase_route(
     {
         signed.check_selector(reference).map_err(invalid)?;
     }
-    Ok(Some(signed.purchase_reference()))
+    Ok(requested.then(|| signed.purchase_reference()))
 }
 
 fn bind_resolved(

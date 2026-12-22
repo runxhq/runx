@@ -325,9 +325,9 @@ pub fn launch_setup(
         inputs,
     )
     .map_err(|error| error.into_runtime_error())?;
+    crate::identity::check_registry(&loaded, registry, env)
+        .map_err(SkillInspectionError::Identity)?;
     if method.offer.is_some() && registry.is_some() {
-        crate::identity::check_registry(&loaded, registry, env)
-            .map_err(SkillInspectionError::Identity)?;
         // The buyer runs a synthetic purchase step. Model, tool and
         // environment setup of the offered body belong to its seller.
         return Ok(LaunchSetup::default());
@@ -364,6 +364,11 @@ pub fn launch_setup(
                 &inherited,
             )
             .map_err(|error| error.into_runtime_error())?;
+            if registry.is_some() && action.offer.is_some() {
+                // A required purchase inherits the buyer's inputs, never
+                // the connections or environment of the offered body.
+                continue;
+            }
             let action_setup = project_launch_setup(
                 &loaded,
                 method.as_str(),

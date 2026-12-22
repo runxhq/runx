@@ -1517,8 +1517,16 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
         "a loop's own run is its pass's to drive"
     );
     assert!(unreadable.is_empty(), "{unreadable:?}");
-    let passed = loops.pass(&asking, start + Duration::seconds(20))?;
-    assert_eq!(passed.advanced, std::slice::from_ref(&run));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let loops = loops.observing_drives(move |id| {
+        let id = id.to_owned();
+        let tx = tx.clone();
+        Box::new(move |result| {
+            let _ = tx.send((id, result));
+        })
+    });
+    loops.pass(&asking, start + Duration::seconds(20))?;
+    assert_eq!(rx.try_recv()?, (run.clone(), Ok(())));
     let answered = lane(&loops)?;
     let wake = &answered.wakes[0];
     assert!(wake.ended.is_some() && wake.open.is_none(), "{wake:?}");

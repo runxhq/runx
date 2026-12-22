@@ -1504,6 +1504,22 @@ pub(crate) trait Source {
             .map_err(|source| self.store().database("listing pending exports", source))
     }
 
+    /// A seal may have published only part of its tree. Until the final
+    /// acknowledgement, retirement must leave the entire tree intact.
+    fn pending_receipt_copy(&self, id: &str) -> Result<bool, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
+        self.connection()?
+            .cached_row(
+                "SELECT EXISTS(SELECT 1 FROM kernel_receipts AS copy
+                JOIN kernel_receipts AS root ON copy.tree = root.tree
+                JOIN kernel_pending_exports AS pending ON pending.receipt_id = root.receipt_id
+                WHERE copy.receipt_id = ?1)",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.store().database("checking receipt retention", source))
+    }
+
     fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {
         self.note(Reading::Kind(RUN_KIND));
         self.connection()?

@@ -853,7 +853,20 @@ pub(crate) fn load_step_skill_package(
         Some(admitted) => admitted.get(&resolved.directory)?,
         None => Arc::new(crate::load_validated_skill_package(&resolved.directory)?),
     };
-    let registry = match resolved.registry_ref {
+    // A buyer can resolve a registry call to a workspace copy. The
+    // signed release still authorizes the purchase, wherever it lives.
+    let mut registry_ref = resolved.registry_ref;
+    if registry_ref.is_none()
+        && let Some(target) = step.skill()
+        && runx_parser::registry_ref(&target.skill).is_some()
+        && let Some(manifest) = package.manifest()
+        && select_step_method(manifest, target.method.as_deref())?
+            .offer
+            .is_some()
+    {
+        registry_ref = Some(target.skill.clone());
+    }
+    let registry = match registry_ref {
         Some(reference) => Some(
             registry_provenance(reference, &package, options)
                 .map_err(|reason| RuntimeError::step_failed(step.id.clone(), reason))?,
