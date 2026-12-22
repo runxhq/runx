@@ -2,6 +2,7 @@ name: slack-default-searches-messages
 inputs:
   query: {keywords: release readiness, channel_types: [public_channel, private_channel], limit: 20}
 setup:
+  authority: {max_spend_micro_usd: 1}
   connections: [slack]
 providers:
   processes:

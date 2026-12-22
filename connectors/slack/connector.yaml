@@ -22,6 +22,7 @@ operations:
   messages.search:
     description: Search messages the connected member can see.
     verb: read
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes: [messages.search]
     credentials: [token]
     target:
@@ -37,6 +38,7 @@ operations:
   thread.read:
     description: Read one page of messages in a thread.
     verb: read
+    cost: {usd_micro: 0, per: request, source: observed}
     scopes: [thread.read]
     credentials: [token]
     target:

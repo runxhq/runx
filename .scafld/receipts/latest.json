@@ -1,0 +1,67 @@
+{
+  "body": {
+    "schema_version": 1,
+    "task_id": "slack-read-cost",
+    "session_id": "slack-read-cost",
+    "verdict": "pass",
+    "snapshot_mode": "base_delta",
+    "base_ref": "bd5d29d04df2d454f0be022b3e37b599ff4b7fed",
+    "base_commit": "bd5d29d04df2d454f0be022b3e37b599ff4b7fed",
+    "head_commit": "bd5d29d04df2d454f0be022b3e37b599ff4b7fed",
+    "scope": [
+      "connectors/slack/connector.yaml"
+    ],
+    "tree_sha": "5eca3dc7eb24c781f3b470fe0a5a49040c9be776",
+    "file_digests": {
+      "connectors/slack/connector.yaml": "c8fa3e3b6bdd564d0e4a9005fef5c93cbf1988f8b0f692d1150ad9acdc952876"
+    },
+    "ignored_unreviewed": [],
+    "reviewed_context_provenance": [
+      {
+        "kind": "evidence_file",
+        "path": "connectors/slack/connector.yaml",
+        "sha256": "c8fa3e3b6bdd564d0e4a9005fef5c93cbf1988f8b0f692d1150ad9acdc952876"
+      }
+    ],
+    "reviewer": {
+      "provider": "claude",
+      "model": "claude-opus-5-5[1m]"
+    },
+    "host_under_review": {
+      "agent": "codex",
+      "session_id": "slack-read-cost"
+    },
+    "independence": {
+      "level": "cross_vendor",
+      "distinct": true,
+      "reason": "cross_vendor: reviewer \"claude\" and host \"codex\" are different model vendors; this is multi-model review that reduces correlated blind spots but remains single-party local tooling"
+    },
+    "spec_fingerprint": "c7e9d241ed6afda1d6a3c9948097b9690629fe31a7531452f64ef011ebfdc0a0",
+    "acceptance_declared": true,
+    "acceptance": [
+      {
+        "id": "ac1",
+        "command": "runx test ./skills/slack --json",
+        "expected_kind": "exit_code_zero",
+        "status": "pass",
+        "reason": "exit code was 0",
+        "output_sha256": "c814df9eed9443607c0a8f6cf44727684511ae9a6098a93777d2013dffc5ae22",
+        "diagnostic": "/Users/kam/Documents/Codex/2026-12-21/le-3/work/routing-oss/.scafld/runs/slack-read-cost/artifacts/commands/ac1-1797907612974062000.txt"
+      }
+    ],
+    "open_blockers": [],
+    "mutation_guard": {
+      "status": "clean",
+      "scope": [
+        "connectors/slack/connector.yaml"
+      ]
+    },
+    "ledger_head": "925459136e086aa8d573a735727585749ab3c888f65a4fd47751cfcdd87d1ae2",
+    "minted_at": "2026-12-22T02:46:40Z"
+  },
+  "signature": {
+    "alg": "ed25519",
+    "key_id": "ed25519:RGGe6gUQpsB6KGu0VcnMxGUL5IA1I1VDSKi3ecCzYOU",
+    "sig": "MUZujzKQW8ix3cDxrOD0E3UA0E6cQ2SfSuW9mUfMd6fSRRvcd28t0uwsV0bNdEFRDVqPn57T3crKtw9L/a8AAQ=="
+  }
+}
