@@ -1648,6 +1648,15 @@ impl std::fmt::Debug for RunLog {
 }
 
 impl RunLog {
+    /// Sample this attempt before the binding releases its driver.
+    pub(crate) fn execution_sequence(&self) -> Option<u64> {
+        self.0
+            .store
+            .read(|read| run_progress(read, &self.0.run_id))
+            .ok()
+            .map(|(sequence, _)| sequence)
+    }
+
     /// The log of `run_id`, positioned at the stream's current version.
     pub fn open(
         store: Arc<KernelStore>,

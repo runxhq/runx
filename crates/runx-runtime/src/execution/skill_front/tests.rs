@@ -804,7 +804,7 @@ methods:
   buy-loop:
     launches: [loop]
     inputs:
-      buyer_file: {type: string, default: buyer.txt}
+      buyer_file: {type: string, default: present.txt}
     prerequisites:
       - kind: loop_action
         method: local
@@ -911,6 +911,20 @@ methods:
     assert!(
         !preview.needs_model && preview.requirements.is_empty() && preview.connections.is_empty()
     );
+    assert!(preview.action_models.is_empty());
+    std::fs::write(cwd.join("present.txt"), "present")?;
+    let with_defaults = crate::launch_setup(
+        &path,
+        "buy-loop",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (true, selected.signed.as_ref()),
+    )?;
+    assert!(
+        matches!(with_defaults.requirements.as_slice(), [runx_contracts::SetupRequirement::WorkspaceFile{method,..}] if method.as_str()=="local")
+    );
     let activation = |method: &str, input: &str, signed: bool| {
         crate::launch_setup(
             &path,
@@ -942,6 +956,9 @@ methods:
         ("buy-loop", "buyer_file", true, "local"),
     ] {
         let setup = activation(method, input, signed)?;
+        if action == "run" {
+            assert_eq!(setup.action_models, ["run"]);
+        }
         assert!(
             matches!(setup.requirements.as_slice(), [runx_contracts::SetupRequirement::WorkspaceFile{method,..}] if method.as_str()==action),
             "{:?}",

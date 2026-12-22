@@ -295,6 +295,8 @@ fn connector_readiness(
 pub struct LaunchSetup {
     pub requirements: Vec<runx_contracts::SetupRequirement>,
     pub needs_model: bool,
+    /// Required actions run with their own method's selected model.
+    pub action_models: Vec<String>,
     pub connections: runx_contracts::admission::ConnectionSelections,
 }
 
@@ -319,6 +321,9 @@ pub fn launch_setup(
     method
         .require_launch(runx_contracts::views::SkillLaunch::Loop)
         .map_err(|why| RuntimeError::failed("launch".to_owned(), why))?;
+    // Person actions inherit only what the loop file supplied. Each
+    // method materializes its own defaults and constraints independently.
+    let explicit = inputs;
     let inputs = crate::input_contract::materialize_complete_method_inputs(
         &method.inputs,
         &method.input_constraints,
@@ -355,7 +360,7 @@ pub fn launch_setup(
                 continue;
             };
             let action = &manifest.methods[method.as_str()];
-            let inherited = inputs
+            let inherited = explicit
                 .iter()
                 .filter(|(name, _)| action.inputs.contains_key(*name))
                 .map(|(name, value)| (name.clone(), value.clone()))
@@ -380,6 +385,9 @@ pub fn launch_setup(
                 cwd,
                 (None, true, true),
             )?;
+            if action_setup.needs_model {
+                setup.action_models.push(method.to_string());
+            }
             setup.requirements.extend(action_setup.requirements);
             setup.connections.extend(action_setup.connections);
         }
@@ -525,15 +533,30 @@ pub(crate) fn project_launch_setup(
         // its caller's to give, so setup projects what it needs whatever
         // it's given. Each declaration is projected once, so a skill that
         // calls itself ends.
-        for step in steps.iter().rev().filter(|step| step.bindings.is_empty()) {
+        for step in steps
+            .iter()
+            .rev()
+            .filter(|step| required_action || step.bindings.is_empty())
+        {
             for (step, declared) in child_steps(step, declared_calls) {
                 let Some(target) = step.skill() else { continue };
-                if target.skill.starts_with('$')
-                    || (runx_parser::registry_ref(&target.skill).is_some()
-                        && !crate::execution::workflow::registry_holds_step_skill(
-                            &target.skill,
-                            env,
-                        )?)
+                if runx_parser::registry_ref(&target.skill).is_some()
+                    && !crate::execution::workflow::registry_holds_step_skill(&target.skill, env)?
+                {
+                    if required_action {
+                        return Err(RuntimeError::failed(
+                            step.id.clone(),
+                            format!(
+                                "required loop action needs {} installed before starting",
+                                target.skill
+                            ),
+                        )
+                        .into());
+                    }
+                    continue;
+                }
+                if !step.bindings.is_empty()
+                    || target.skill.starts_with('$')
                     || (declared
                         && !projected_calls.insert((
                             package.directory.clone(),
@@ -608,6 +631,7 @@ pub(crate) fn project_launch_setup(
     Ok(LaunchSetup {
         requirements: setup,
         needs_model,
+        action_models: Vec::new(),
         connections,
     })
 }
@@ -1535,6 +1559,55 @@ operations:
 
         // The root calls no operation itself; its child's is what a run admits.
         assert_eq!(projected(&root, temp.path())?, ["acme/notes notes.write"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_required_action_reports_its_uninstalled_dependency()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("SKILL.md"), ROOT_MANUAL)?;
+        fs::write(
+            root.join("run.yaml"),
+            "minimum_runx: 0.12.0
+methods:
+  schedule:
+    launches: [loop]
+    prerequisites:
+      - kind: loop_action
+        method: prepare
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+  prepare:
+    launches: [loop_action]
+    steps:
+      - id: prepare
+        skill: registry:acme/absent@0.1.0#run
+",
+        )?;
+        let mut env = std::collections::BTreeMap::new();
+        crate::paths::isolate(&mut env, temp.path());
+        let error = super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        )
+        .err()
+        .ok_or("missing dependency was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("required loop action needs registry:acme/absent"),
+            "{error}"
+        );
         Ok(())
     }
 

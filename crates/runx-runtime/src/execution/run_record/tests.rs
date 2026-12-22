@@ -568,6 +568,14 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
         .unwrap();
 
     assert_eq!(waiting_ids(&store, "run_triage_4"), ["review.approval"]);
+    let before = parent.execution_sequence().unwrap();
+    child
+        .record_request("confirm", 1, &approval("review.confirm"), false)
+        .unwrap();
+    let (sequence, waiting) = store
+        .read(|read| super::run_progress(read, "run_triage_4"))
+        .unwrap();
+    assert!(waiting && sequence > before);
     // A child continues only under the parent step that started it.
     assert!(matches!(
         child.start_child(ChildStart {
@@ -906,6 +914,7 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
     log.record_request("answer", 1, &turn_request, false)
         .unwrap();
     let turn = waiting_requests(&store, "run_turn_1").unwrap().remove(0);
+    let initial = log.execution_sequence().unwrap();
     let target = CallTarget::Tool {
         tool: "data.digest".into(),
     };
@@ -943,6 +952,10 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
         .unwrap();
     }
 
+    let (sequence, waiting) = store
+        .read(|read| super::run_progress(read, "run_turn_1"))
+        .unwrap();
+    assert!(waiting && sequence > initial);
     let listing = list_runs(&env, workspace.path(), &RunFilter::default()).unwrap();
     assert_eq!(listing.runs[0].state, RunState::Paused);
     assert_eq!(

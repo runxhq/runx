@@ -14,7 +14,7 @@ use runx_runtime::orchestrator::DrivePolicy;
 use runx_runtime::{ResumeRequest, WorkspaceEnv, WorkspaceLocation};
 
 use super::recovery::recover_session;
-use super::troubles::{run_troubled, troubled};
+use super::troubles::{drive_troubled, troubled};
 use super::{Bell, Key, Ringer, RunKey, log};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,17 +96,22 @@ pub(super) fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Ke
 }
 
 fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
-    let reported = Arc::new(AtomicBool::new(false));
+    let retry_drive = Arc::new(AtomicBool::new(false));
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
         .map(|loops| {
             let host = Arc::clone(bell);
             let selected = location.clone();
-            let failed = Arc::clone(&reported);
+            let failed = Arc::clone(&retry_drive);
             let loops = loops.served(giving_way(bell)).observing_drives(move |run| {
                 let key = Arc::new((selected.clone(), run.to_owned()));
-                let slot = ActiveRun::in_pass(&host, Arc::clone(&key))?;
+                let Some(slot) = ActiveRun::in_pass(&host, Arc::clone(&key)) else {
+                    // A receipt probe does not drive the run or ring the
+                    // loop. Keep the failed-pass retry in either case.
+                    failed.store(true, Ordering::Release);
+                    return None;
+                };
                 let observed = host
                     .0
                     .lock()
@@ -118,13 +123,8 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
                         Ok(()) => {
                             super::troubles::resolved_run(&slot.bell, &key, observed.as_ref())
                         }
-                        Err(why) => {
-                            run_troubled(
-                                &slot.bell,
-                                &key.0,
-                                &key.1,
-                                Some(format!("run {} can't go on: {why}", key.1)),
-                            );
+                        Err((why, progress)) => {
+                            drive_troubled(&slot.bell, &key, observed.as_ref(), why, progress);
                             failed.store(true, Ordering::Release);
                         }
                     }
@@ -154,14 +154,15 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
             if let Some(why) = &passed.couldnt {
                 log(&format!("{name} couldn't run: {why}"));
             }
-            PassEnd::Next(passed.next)
+            if retry_drive.load(Ordering::Acquire) {
+                PassEnd::Failed
+            } else {
+                PassEnd::Next(passed.next)
+            }
         }
         Err(error) => {
             log(&format!("{name}: {error}"));
-            // A continuation reports against its own run. Keep the
-            // failed-pass retry without a duplicate loop-wide issue.
-            let issue = (!reported.load(Ordering::Acquire)).then_some(error);
-            troubled(bell, location, Some(name), None, issue);
+            troubled(bell, location, Some(name), None, Some(error));
             PassEnd::Failed
         }
     }
@@ -299,11 +300,12 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
                 return;
             }
         }
+        let mut progress = None;
         let driven = runx_runtime::interrupt::while_working(&giving_way, || {
             WorkspaceEnv::load_located(location)
                 .map_err(|error| error.to_string())
                 .and_then(|workspace| match work {
-                    Work::Drive => drive_run(&workspace, run),
+                    Work::Drive => drive_run(&workspace, run, &mut progress),
                     Work::Receipts => {
                         runx_runtime::skill_front::recover_receipt_export(&workspace, run)
                             .map(|sealed| {
@@ -319,12 +321,12 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
         // A completed drive remains evidence during handover. Contention
         // and a wake handed to another driver do not resolve a failure.
         match driven {
-            Err(why) => run_troubled(
-                &slot.bell,
-                location,
-                run,
-                Some(format!("run {run} can't go on: {why}")),
-            ),
+            // A failed probe says nothing about progress on the recorded
+            // drive. Never replace its evidence with a failed observation.
+            Err(why) if work == Work::Receipts && observed.is_some() => {
+                log(&format!("checking receipt recovery for {run}: {why}"));
+            }
+            Err(why) => drive_troubled(&slot.bell, &key, observed.as_ref(), why, progress),
             Ok(true) => super::troubles::resolved_run(&slot.bell, &key, observed.as_ref()),
             Ok(false) => {}
         }
@@ -340,7 +342,11 @@ pub(super) fn dispatch_run(bell: &Ringer) -> bool {
 }
 
 /// Open the record only after dispatch. A sealed run needs no further drive.
-fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
+fn drive_run(
+    workspace: &WorkspaceEnv,
+    run: &str,
+    progress: &mut Option<u64>,
+) -> Result<bool, String> {
     let started = crate::workspace::read_now(workspace, |read| {
         runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), run)
     })?
@@ -354,25 +360,28 @@ fn drive_run(workspace: &WorkspaceEnv, run: &str) -> Result<bool, String> {
     if runx_runtime::run_record::is_session(workspace.env(), workspace.cwd(), run)
         .map_err(|error| error.to_string())?
     {
-        return recover_session(&orchestrator, workspace, run);
+        return recover_session(&orchestrator, workspace, run, progress);
     }
     let drive = match started.driver {
         RunDriver::Managed => DrivePolicy::Inline { max_rounds: None },
         RunDriver::Attached | RunDriver::Unassigned => DrivePolicy::HostDriven,
     };
-    let result = orchestrator.resume(&ResumeRequest {
-        run_id: run.to_owned(),
-        answers: runx_runtime::Answers {
-            document: Default::default(),
-            by: Answerers::runx(),
+    let result = orchestrator.resume_observing_progress(
+        &ResumeRequest {
+            run_id: run.to_owned(),
+            answers: runx_runtime::Answers {
+                document: Default::default(),
+                by: Answerers::runx(),
+            },
+            receipt_dir: None,
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+            drive,
+            package_digest: Some(started.package_digest.as_str().to_owned()),
+            closure_digest: Some(started.closure_digest.as_str().to_owned()),
         },
-        receipt_dir: None,
-        env: workspace.env().clone(),
-        cwd: workspace.cwd().to_path_buf(),
-        drive,
-        package_digest: Some(started.package_digest.as_str().to_owned()),
-        closure_digest: Some(started.closure_digest.as_str().to_owned()),
-    });
+        progress,
+    );
     match result {
         Err(runx_runtime::orchestrator::OrchestratorError::SkillRun(error))
             if matches!(

@@ -472,6 +472,26 @@ impl LocalOrchestrator {
 
     /// Continue a paused run with the answers its host brings.
     pub fn resume(&self, request: &ResumeRequest) -> Result<RunResult, OrchestratorError> {
+        self.resume_attempt(request, None)
+    }
+
+    /// Continue as in [Self::resume], returning the execution sequence
+    /// observed by this attempt for a host diagnostic. The marker is
+    /// captured before another driver can advance the run after a failure.
+    pub fn resume_observing_progress(
+        &self,
+        request: &ResumeRequest,
+        progress: &mut Option<u64>,
+    ) -> Result<RunResult, OrchestratorError> {
+        *progress = None;
+        self.resume_attempt(request, Some(progress))
+    }
+
+    fn resume_attempt(
+        &self,
+        request: &ResumeRequest,
+        progress: Option<&mut Option<u64>>,
+    ) -> Result<RunResult, OrchestratorError> {
         let continuation = super::skill_front::Continuation {
             run_id: &request.run_id,
             receipt_dir: request.receipt_dir.as_deref(),
@@ -486,7 +506,7 @@ impl LocalOrchestrator {
         if request.answers.document.close.is_some() {
             return Ok(super::skill_front::close_run(continuation)?);
         }
-        match super::skill_front::resume_run(continuation, &self.effects) {
+        match super::skill_front::resume_run(continuation, &self.effects, progress) {
             Ok(result) => Ok(result),
             // A driver lives: the answers go to the run's inbox, which it
             // applies between its actions.

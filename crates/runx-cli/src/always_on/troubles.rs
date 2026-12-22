@@ -66,6 +66,7 @@ pub(super) fn troubled(
         },
         why,
         feed.and_then(|(_, stop)| stop),
+        None,
     );
 }
 
@@ -77,25 +78,52 @@ pub(super) fn run_troubled(
     run: &str,
     why: Option<String>,
 ) {
-    trouble(
-        bell,
-        Trouble {
-            location: location.clone(),
-            loop_name: None,
-            feed: None,
-            feed_activation: None,
-            run: Some(run.to_owned()),
-            run_progress: why.as_ref().and_then(|_| {
-                let workspace = WorkspaceEnv::load_located(location).ok()?;
-                progress(&workspace, run).map(|(version, _)| version)
-            }),
-            unheard: None,
-            why: String::new(),
-            since: String::new(),
-        },
-        why,
-        None,
-    );
+    let marker = why.as_ref().and_then(|_| {
+        let workspace = WorkspaceEnv::load_located(location).ok()?;
+        progress(&workspace, run).map(|(sequence, _)| sequence)
+    });
+    trouble(bell, run_issue(location, run, marker), why, None, None);
+}
+
+fn run_issue(location: &WorkspaceLocation, run: &str, run_progress: Option<u64>) -> Trouble {
+    Trouble {
+        location: location.clone(),
+        loop_name: None,
+        feed: None,
+        feed_activation: None,
+        run: Some(run.to_owned()),
+        run_progress,
+        unheard: None,
+        why: String::new(),
+        since: String::new(),
+    }
+}
+
+/// An external driver may have resumed the run since this attempt
+/// released its lock. Compare with the attempt's evidence, and only
+/// replace the warning observed at reservation.
+pub(super) fn drive_troubled(
+    bell: &Ringer,
+    key: &super::RunKey,
+    observed: Option<&Arc<Trouble>>,
+    why: String,
+    marker: Option<u64>,
+) {
+    let issue = run_issue(&key.0, &key.1, marker);
+    if marker.is_some()
+        && WorkspaceEnv::load_located(&key.0)
+            .is_ok_and(|workspace| reached_wait(&workspace, &issue))
+    {
+        resolved_run(bell, key, observed);
+    } else {
+        trouble(
+            bell,
+            issue,
+            Some(format!("run {} can't go on: {why}", key.1)),
+            None,
+            Some(observed),
+        );
+    }
 }
 
 fn progress(workspace: &WorkspaceEnv, run: &str) -> Option<(u64, bool)> {
@@ -193,11 +221,18 @@ pub(super) fn unheard(bell: &Ringer, workspace: &Path, path: &Path, why: Option<
         },
         why,
         None,
+        None,
     );
 }
 
 /// Hold `what`'s trouble with `why`, from when it began, or let it go.
-fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&AtomicBool>) {
+fn trouble(
+    bell: &Ringer,
+    what: Trouble,
+    why: Option<String>,
+    stopped: Option<&AtomicBool>,
+    expected: Option<Option<&Arc<Trouble>>>,
+) {
     let Ok(mut state) = bell.0.lock() else {
         return;
     };
@@ -222,6 +257,11 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&A
         what.run.clone(),
         what.unheard.clone(),
     );
+    if let Some(expected) = expected
+        && expected.map(Arc::as_ptr) != state.troubles.get(&key).map(Arc::as_ptr)
+    {
+        return;
+    }
     let changed = match why {
         Some(why) => {
             let since = state.troubles.get(&key).map_or_else(

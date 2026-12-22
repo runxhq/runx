@@ -1570,6 +1570,22 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     assert_eq!(rx.try_recv()?, (run.clone(), Ok(())));
     assert!(position()?.0 > before.0);
     assert!(!position()?.1);
+    let settled = loop_view(
+        &loops,
+        "work",
+        &asking,
+        &host,
+        start + Duration::seconds(20),
+    )?;
+    assert_eq!(
+        settled
+            .summary
+            .failing
+            .iter()
+            .filter(|failure| failure.why == "earlier drive failed")
+            .count(),
+        1
+    );
     let answered = lane(&loops)?;
     let wake = &answered.wakes[0];
     assert!(wake.ended.is_some() && wake.open.is_none(), "{wake:?}");

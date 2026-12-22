@@ -189,19 +189,27 @@ pub fn run_standing(
         .and_then(|standing| standing.ok_or_else(|| unknown(run_id)))
 }
 
-/// The version of the event which moved the root run, and whether it
-/// reached a durable wait. Inbox deliveries, driver locks, approval changes
-/// and workspace confirmation cannot advance this version.
+/// The last committed execution sequence in a run tree and whether the
+/// tree is at a durable wait. Each child and call has its own stream
+/// version. Only the commit sequence orders them across the tree.
+/// Inbox deliveries, standing approvals and confirmations are not progress.
 ///
 /// # Errors
 /// Returns an error for an unreadable or unknown run.
 pub fn run_progress(read: &Read<'_>, run_id: &str) -> Result<(u64, bool), RunRecordError> {
     let id = validate_run_id(run_id)?;
-    let latest = standing_event(read, id)?.ok_or_else(|| unknown(id))?;
-    Ok((
-        latest.version,
-        standing(&latest.event).0 == RunState::Paused,
-    ))
+    let root = standing_event(read, id)?.ok_or_else(|| unknown(id))?;
+    let mut sequence = root.sequence;
+    for head in read.tree_heads::<RunEvent>(id)? {
+        if head.key != id
+            && head.sequence > sequence
+            && let Some(event) = standing_event(read, &head.key)?
+        {
+            sequence = sequence.max(event.sequence);
+        }
+    }
+    let waiting = standing(&root.event).0 == RunState::Paused && held(read, id)?.is_some();
+    Ok((sequence, waiting))
 }
 
 /// How run `run_id` stands at the moment `read` reads, in the paths `paths`

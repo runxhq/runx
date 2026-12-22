@@ -416,6 +416,22 @@ mod tests {
                 closure_digest: None,
             })?;
             assert!(troubles::reached_wait(&workspace, earlier));
+            let key = (workspace.location(), run.to_owned());
+            let late: Ringer = Arc::new((Mutex::new(state()), Condvar::new()));
+            troubles::drive_troubled(
+                &late,
+                &key,
+                None,
+                "late failure".into(),
+                earlier.run_progress,
+            );
+            assert!(
+                late.0
+                    .lock()
+                    .map_err(|_| "broken bell")?
+                    .troubles
+                    .is_empty()
+            );
             let mut restored = state();
             troubles::restore(&mut restored);
             assert!(restored.troubles.is_empty());

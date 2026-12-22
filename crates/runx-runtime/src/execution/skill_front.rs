@@ -1372,9 +1372,13 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
 pub(crate) fn resume_run(
     continuation: Continuation<'_>,
     effects: &RuntimeEffectRegistry,
+    mut progress: Option<&mut Option<u64>>,
 ) -> Result<RunResult, SkillRunError> {
     let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
     let log = run_log(&paths, continuation.run_id)?;
+    if let Some(marker) = progress.as_deref_mut() {
+        *marker = log.execution_sequence();
+    }
     let recover = continuation
         .answers
         .is_some_and(|answers| answers.document == runx_contracts::ResumeDocument::default());
@@ -1411,7 +1415,12 @@ pub(crate) fn resume_run(
         )?
         .ok_or_else(|| invalid("missing recorded seal"));
     }
-    bind_open_run(continuation, effects, log, *started)?.execute()
+    let bound = bind_open_run(continuation, effects, log.clone(), *started)?;
+    let result = bound.execute();
+    if let Some(marker) = progress {
+        *marker = log.execution_sequence().or(*marker);
+    }
+    result
 }
 
 /// Bind a paused run again: its skill, method and digests come from its

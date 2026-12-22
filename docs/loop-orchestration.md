@@ -496,6 +496,10 @@ were approved for the recovery and retry repair.
   Use the loop view for retry timing. A single `LoopState.retry_through`
   cannot represent concurrent failures and has been removed. Count both
   `live` and `parked` when enumerating outstanding work.
+- Check each method in `LaunchSetup.action_models` with its own model
+  selection and the applicable spending limit. A required action uses the
+  loop file's explicit inputs and its own defaults. Dependencies of a
+  purchased method stay with its seller.
 - Hosts can use `Loops::observing_drives` to observe each continuation
   immediately before the attempt and record its outcome independently.
   A successful drive resolves only the diagnostic it observed before
@@ -505,10 +509,14 @@ were approved for the recovery and retry repair.
   Delivery to a competing driver leaves the earlier diagnostic in place.
 - Set `Trouble.run_progress` to `None` for a feed or loop-wide error.
   The host uses `runx_runtime::run_record::run_progress` for run errors.
-  Its pair gives the version of the last event that moved the run and
-  whether that event reached a wait. A later wait can resolve an old
+  Use `LocalOrchestrator::resume_observing_progress` to bind that marker
+  to the attempt before its driver releases the lock. The failure callback
+  receives the reason and optional sequence. A host that owns a failure
+  must schedule its retry. Unrelated errors stay in the pass result.
+  The reader gives the last execution sequence across the run tree and
+  whether the tree is waiting. A later wait can resolve an old
   diagnostic even when the host was offline. Accepting an answer alone
-  leaves the version unchanged. Older cache entries without a version
+  leaves the sequence unchanged. Older cache entries without a marker
   need a confirmed drive or receipt recovery to clear them.
 - Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
   `ask_changes_on` after setup. The route carries both loop lifetimes.

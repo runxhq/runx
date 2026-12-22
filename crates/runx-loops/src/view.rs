@@ -333,7 +333,7 @@ fn summary(
         }) => (Some(calls), brief, wakes_on),
         None => (None, None, Vec::new()),
     };
-    let mut failing = failing(loops, name, state, &host.troubles);
+    let mut failing = failing(loops, read, name, state, &host.troubles)?;
     let (destination, message) = match loops.messages_to(name).and_then(|to| {
         let allowed = if &to == name {
             state.delivery_hold.is_none()
@@ -619,10 +619,11 @@ pub(crate) fn waits_on_of(waits: RunWaits) -> (WaitsOn, Option<String>) {
 /// it: a feed the loop's record holds failing is shown once.
 fn failing(
     loops: &Loops,
+    read: &Read<'_>,
     name: &LoopName,
     state: &LoopState,
     troubles: &[Trouble],
-) -> Vec<Failing> {
+) -> Result<Vec<Failing>, LoopError> {
     let mut failing = state
         .feeds_failing
         .iter()
@@ -650,18 +651,30 @@ fn failing(
             }
         }
     }
+    // A receipt warning can outlive settlement and the bounded list of
+    // recent runs. Find its original admission in this loop lifetime.
+    let mut owned = std::collections::BTreeSet::new();
+    let location = runx_runtime::WorkspaceLocation::served(&loops.env, loops.cwd()).ok();
+    let pending = troubles
+        .iter()
+        .filter(|issue| Some(&issue.location) == location.as_ref())
+        .filter_map(|issue| issue.run.as_deref())
+        .collect::<std::collections::BTreeSet<_>>();
+    if !pending.is_empty() {
+        loops.each_fact_after(read, name, state.last_removal, |_, fact| {
+            if let crate::RecordEvent::Woke { run, .. } | crate::RecordEvent::Ran { run, .. } = fact
+                && pending.contains(run.as_str())
+            {
+                owned.insert(run);
+            }
+            Ok(())
+        })?;
+    }
     for trouble in troubles.iter().filter(|trouble| {
         trouble.loop_name.as_deref() == Some(name.as_str())
-            || trouble
-                .run
-                .as_deref()
-                .is_some_and(|run| state.open_runs().any(|open| open == run))
+            || trouble.run.as_ref().is_some_and(|run| owned.contains(run))
     }) {
-        if runx_runtime::WorkspaceLocation::served(&loops.env, loops.cwd())
-            .as_ref()
-            .ok()
-            != Some(&trouble.location)
-        {
+        if location.as_ref() != Some(&trouble.location) {
             continue;
         }
         let what = if trouble.feed.is_some() {
@@ -679,7 +692,7 @@ fn failing(
             why: trouble.why.clone(),
         });
     }
-    failing
+    Ok(failing)
 }
 
 /// What a person may do with the loop at `state`, as its acts allow:

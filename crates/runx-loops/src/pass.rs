@@ -1826,9 +1826,10 @@ impl Loops {
             },
             None => None,
         };
+        let mut progress = None;
         let result = self.driving(|| {
             self.orchestrator
-                .resume(&self.continuation(run))
+                .resume_observing_progress(&self.continuation(run), &mut progress)
                 .map(|run| run.status)
                 .map_err(|error| error.to_string())
         });
@@ -1836,7 +1837,10 @@ impl Loops {
             Err(_) if self.giving_way() => Ok(()),
             Err(error) => {
                 if let Some(report) = report {
-                    report(Err(error.clone()));
+                    // The host owns this failure and its retry. Leave
+                    // other pass errors in the loop-wide result.
+                    report(Err((error, progress)));
+                    return Ok(());
                 }
                 Err(LoopError::Runtime(error))
             }
@@ -1933,13 +1937,6 @@ impl Loops {
             .map_err(|error| error.to_string())
             .and_then(|config| runx_runtime::turn_model(model, config, metered))
             .err()
-    }
-
-    /// The model runx's driver works `bound`'s turns on: the one the person
-    /// chose for its skill, else the default.
-    pub(crate) fn model_of(&self, bound: &Bound) -> Result<runx_runtime::ModelName, String> {
-        runx_runtime::chosen_model(&self.env, &self.cwd, &bound.owner, &bound.method)
-            .map_err(|error| error.to_string())
     }
 
     /// The skill a loop's `calls` names, resolved as a run resolves it, and
@@ -2240,17 +2237,26 @@ impl Loops {
         let metered = authority
             .as_ref()
             .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
-        if setup.needs_model
-            && let Some(guidance) = match self.model_of(bound) {
-                Ok(model) => self.unworkable(&model, metered),
-                Err(why) => Some(why),
-            }
+        for method in setup
+            .needs_model
+            .then_some(&bound.method)
+            .into_iter()
+            .chain(&setup.action_models)
         {
-            setup
-                .requirements
-                .push(runx_contracts::SetupRequirement::Model {
-                    guidance: guidance.into(),
-                });
+            if let Some(guidance) =
+                match runx_runtime::chosen_model(&self.env, &self.cwd, &bound.owner, method)
+                    .map_err(|error| error.to_string())
+                {
+                    Ok(model) => self.unworkable(&model, metered),
+                    Err(why) => Some(why),
+                }
+            {
+                setup
+                    .requirements
+                    .push(runx_contracts::SetupRequirement::Model {
+                        guidance: guidance.into(),
+                    });
+            }
         }
         let (feed_rows, feed_choices) = self.feed_setup(file, connections, now)?;
         setup.connections.extend(feed_choices);

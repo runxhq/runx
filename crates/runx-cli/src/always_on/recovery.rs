@@ -19,6 +19,7 @@ pub(super) fn recover_session(
     orchestrator: &runx_runtime::LocalOrchestrator,
     workspace: &WorkspaceEnv,
     run: &str,
+    progress: &mut Option<u64>,
 ) -> Result<bool, String> {
     let driven = |error: &runx_runtime::orchestrator::OrchestratorError| {
         matches!(
@@ -32,19 +33,22 @@ pub(super) fn recover_session(
                 )
         )
     };
-    match orchestrator.resume(&ResumeRequest {
-        run_id: run.to_owned(),
-        answers: runx_runtime::Answers {
-            document: Default::default(),
-            by: Answerers::runx(),
+    match orchestrator.resume_observing_progress(
+        &ResumeRequest {
+            run_id: run.to_owned(),
+            answers: runx_runtime::Answers {
+                document: Default::default(),
+                by: Answerers::runx(),
+            },
+            receipt_dir: None,
+            env: workspace.env().clone(),
+            cwd: workspace.cwd().to_path_buf(),
+            drive: DrivePolicy::HostDriven,
+            package_digest: None,
+            closure_digest: None,
         },
-        receipt_dir: None,
-        env: workspace.env().clone(),
-        cwd: workspace.cwd().to_path_buf(),
-        drive: DrivePolicy::HostDriven,
-        package_digest: None,
-        closure_digest: None,
-    }) {
+        progress,
+    ) {
         Ok(run)
             if matches!(
                 run.status,
