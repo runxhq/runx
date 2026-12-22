@@ -535,10 +535,13 @@ pub(super) fn sealed_submission(
 ) -> Result<SkillRunRequest, SkillRunError> {
     match continuation_directory(paths, &request.skill_path, started, true) {
         Ok(directory) => {
-            crate::skill_package::check_submitted_source(
-                &request.skill_path,
-                &started.package_digest,
-            )?;
+            crate::skill_package::check_submitted_source(&directory, &started.package_digest)?;
+            if request.skill_path != directory {
+                crate::skill_package::check_submitted_source(
+                    &request.skill_path,
+                    &started.package_digest,
+                )?;
+            }
             Ok(SkillRunRequest {
                 skill_path: directory,
                 ..request.clone()
@@ -791,6 +794,49 @@ fn check_requested_authority(
     Ok(())
 }
 
+/// A submission can find the ID occupied on the first read or only
+/// after acquiring its driver. Compare the caller's actual terms and
+/// inputs in both cases, before accepting a retry.
+fn check_submission(
+    request: &SkillRunRequest,
+    record: &crate::execution::run_record::RunRecord,
+    definition: &SkillMethodDefinition,
+) -> Result<(), SkillRunError> {
+    let crate::execution::run_record::Origin::Run(started) = &record.origin else {
+        return Err(invalid("a submission must name a root run"));
+    };
+    check_requested_authority(request, started)?;
+    // A retransmitted brief is stamped again on arrival. Check the
+    // entire entry except that timestamp and retain the original.
+    let mut current = request.current_context.clone();
+    for (entry, prior) in current.iter_mut().zip(&record.context.current) {
+        if entry.r#type.as_str() == "runx.skill.brief"
+            && entry.origin.producer.skill.as_str() == "runx/control"
+            && entry.origin.producer.method.as_str() == "skill_run"
+        {
+            entry.origin.created_at.clone_from(&prior.origin.created_at);
+        }
+    }
+    if started.act != request.act
+        || current != record.context.current
+        || request.historical_context != record.context.historical
+    {
+        return Err(invalid(
+            "this submission already named a different act or context",
+        ));
+    }
+    let inputs = crate::input_contract::materialize_complete_method_inputs(
+        &definition.inputs,
+        &definition.input_constraints,
+        &request.inputs,
+    )
+    .map_err(|error| error.into_runtime_error())?;
+    if inputs != record.inputs {
+        return Err(invalid("this submission already named different inputs"));
+    }
+    Ok(())
+}
+
 /// A retransmitted submission acknowledges the existing run, even while
 /// its driver holds it. A changed request cannot take over the same id.
 pub(crate) fn submitted_run(
@@ -809,24 +855,9 @@ pub(crate) fn submitted_run(
     let Some(record) = log.load()? else {
         return Ok(None);
     };
-    let Origin::Run(started) = record.origin else {
+    let Origin::Run(started) = &record.origin else {
         return Err(invalid("a submission must name a root run"));
     };
-    check_requested_authority(request, &started)?;
-    // A retransmitted brief is stamped again on arrival. Check the
-    // entire entry except that timestamp and retain the original.
-    let mut current = request.current_context.clone();
-    for (entry, prior) in current.iter_mut().zip(&record.context.current) {
-        entry.origin.created_at.clone_from(&prior.origin.created_at);
-    }
-    if started.act != request.act
-        || current != record.context.current
-        || request.historical_context != record.context.historical
-    {
-        return Err(invalid(
-            "this submission already named a different act or context",
-        ));
-    }
     if started.method != method || started.package_digest != package_digest {
         return Err(invalid(
             "this submission already named a different skill or method",
@@ -835,13 +866,13 @@ pub(crate) fn submitted_run(
     let directory = continuation_directory(
         &paths,
         &request.skill_path,
-        &started,
+        started,
         record.sealed.is_some(),
     )?;
     let loaded = if record.sealed.is_some() {
-        crate::skill_package::kept::declaration(&paths, &started)?
+        crate::skill_package::kept::declaration(&paths, started)?
     } else {
-        let pins = started_pins(&started);
+        let pins = started_pins(started);
         let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
             .map_err(bind_error)?;
         bound
@@ -853,15 +884,7 @@ pub(crate) fn submitted_run(
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
     let definition = selected_method(manifest, Some(method))?;
-    let inputs = crate::input_contract::materialize_complete_method_inputs(
-        &definition.inputs,
-        &definition.input_constraints,
-        &request.inputs,
-    )
-    .map_err(|error| error.into_runtime_error())?;
-    if inputs != record.inputs {
-        return Err(invalid("this submission already named different inputs"));
-    }
+    check_submission(request, &record, definition)?;
     // A setup wait is rechecked under the driver, even on a submission retry.
     Ok(record.setup.is_none().then(|| RunResult::accepted(run_id)))
 }
@@ -1132,7 +1155,12 @@ pub(crate) fn resume_run(
         let request = SkillRunRequest {
             current_context: Vec::new(),
             historical_context: Vec::new(),
-            run_authority: None,
+            // Only resume is constructed from the record. Every caller
+            // explicitly submitting a package must state its own terms.
+            run_authority: started
+                .run_authority
+                .clone()
+                .map(crate::kernel::admission::requested_authority),
             act: None,
             skill_path: paths.installed(&started.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
@@ -1277,11 +1305,7 @@ pub(crate) fn replay_seal(
     let method = selected_method(manifest, method.or(Some(&started.method)))?;
     let mut original = request.clone();
     restore_inputs(&mut original, record.inputs.clone(), method)?;
-    // A resume can omit the original terms. A new submission, even
-    // with an existing ID, must restate the same terms.
-    if request.run_authority.is_some() {
-        check_requested_authority(request, started)?;
-    }
+    check_requested_authority(request, started)?;
     original.run_authority.clone_from(&started.run_authority);
     let context = crate::execution::run_record::CallerContext {
         current: request.current_context.clone(),

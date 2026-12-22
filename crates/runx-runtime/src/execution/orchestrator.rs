@@ -379,7 +379,7 @@ impl LocalOrchestrator {
         };
         Ok(
             super::skill_front::bind_skill_run(request, &overrides, &self.effects, None, None)
-                .and_then(|run| run.submit())?,
+                .and_then(|run| run.submit(request))?,
         )
     }
 
@@ -428,7 +428,7 @@ impl LocalOrchestrator {
             Some(expected_package_digest),
             None,
         )
-        .and_then(|run| run.submit());
+        .and_then(|run| run.submit(request));
         match result {
             Err(error) if error.is_driven() => {
                 super::skill_front::submitted_run(request, method, expected_package_digest)?

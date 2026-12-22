@@ -1473,6 +1473,41 @@ fn position(loops: &Loops) -> Result<Position, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn retransmitting_a_brief_during_setup_keeps_the_original_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let workspace = WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+            ("RUNX_CWD".to_owned(), temp.path().display().to_string()),
+            (
+                "RUNX_HOME".to_owned(),
+                temp.path().join("home").display().to_string(),
+            ),
+        ]))?;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/google-calendar")
+            .canonicalize()?;
+        let skill = runx_runtime::load_validated_skill_package(&path)?;
+        let mut args: SkillRunArgs = serde_json::from_value(serde_json::json!({
+            "submission":"00000000-0000-4000-8000-000000000032",
+            "skill":path,"method":"events","package_digest":skill.package.package_digest,
+            "inputs":{"time_min":"2026-11-24T00:00:00Z","time_max":"2026-11-25T00:00:00Z"},
+            "brief":"Check the calendar."
+        }))?;
+        let giver = Giver::Person(Actor::person_at_terminal("test".into()));
+        let now = Utc::now();
+        let later = now + chrono::Duration::minutes(3);
+        let (id, first) = submit_skill(&workspace, &args, &giver, now).map_err(|e| e.why)?;
+        assert_eq!(first.status, runx_runtime::RunStatus::NeedsSetup);
+        let (reused, second) = submit_skill(&workspace, &args, &giver, later).map_err(|e| e.why)?;
+        assert_eq!(id, reused);
+        assert_eq!(second.status, first.status);
+        assert_eq!(second.pending_requests, first.pending_requests);
+        args.brief = None;
+        assert!(submit_skill(&workspace, &args, &giver, later).is_err());
+        Ok(())
+    }
+
     /// A run gives only what a run may: a person's command, an answer, an
     /// accept or decline, a run closed or what was seen, is refused from a run
     /// on any channel, saying so. A run's removal of a loop waits for the

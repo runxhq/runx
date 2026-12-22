@@ -188,6 +188,13 @@ pub fn materialize_bundled_skill(
     paths: &RunxPaths,
     expected_digest: Option<&str>,
 ) -> Result<Option<InstallLocalSkillResult>, String> {
+    let Some(skill) = available_bundle(reference)? else {
+        return Ok(None);
+    };
+    skill.materialize(paths, expected_digest).map(Some)
+}
+
+pub(crate) fn available_bundle(reference: &str) -> Result<Option<&'static BundledSkill>, String> {
     let parsed = super::parse_registry_ref(reference);
     let Some(skill) = bundled_skill(&parsed.skill_id)? else {
         return Ok(None);
@@ -204,11 +211,11 @@ pub fn materialize_bundled_skill(
             version
         ));
     }
-    skill.materialize(paths, expected_digest).map(Some)
+    Ok(Some(skill))
 }
 
 impl BundledSkill {
-    pub(crate) fn version(&self) -> &str {
+    fn version(&self) -> &str {
         &self.version
     }
 

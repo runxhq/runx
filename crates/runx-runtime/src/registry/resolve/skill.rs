@@ -141,19 +141,22 @@ pub fn available_skill_method(
     let paths = crate::RunxPaths::resolve(env, cwd);
     let parsed = parse_registry_ref(reference);
     let absent = || format!("no local declaration for {reference}#{method}");
-    if runx_parser::registry_ref(reference).is_none()
-        && crate::registry::is_bundled_reference(&parsed.skill_id)
+    let explicit_bundle = crate::registry::is_bundled_reference(reference);
+    let local = if explicit_bundle {
+        None
+    } else {
+        resolve_workspace_skill(
+            Path::new(reference),
+            &parsed.skill_id,
+            cwd,
+            &command_options(env),
+        )?
+    };
+    let directory = if let Some(local) = local {
+        local.runnable_path
+    } else if runx_parser::registry_ref(reference).is_none()
+        && let Some(skill) = crate::registry::bundled::available_bundle(reference)?
     {
-        let skill = crate::registry::bundled_skills()?
-            .iter()
-            .find(|skill| {
-                skill.skill_id == parsed.skill_id
-                    && parsed
-                        .version
-                        .as_deref()
-                        .is_none_or(|v| skill.version() == v)
-            })
-            .ok_or_else(absent)?;
         return skill
             .validated_package()
             .map_err(|e| e.to_string())?
@@ -161,17 +164,10 @@ pub fn available_skill_method(
             .and_then(|m| m.methods.get(method))
             .cloned()
             .ok_or_else(absent);
-    }
-    let directory = match resolve_workspace_skill(
-        Path::new(reference),
-        &parsed.skill_id,
-        cwd,
-        &command_options(env),
-    )? {
-        Some(local) => local.runnable_path,
-        None => crate::execution::workflow::installed_registry_skill(reference, &paths)
+    } else {
+        crate::execution::workflow::installed_registry_skill(reference, &paths)
             .map_err(|error| error.to_string())?
-            .ok_or_else(absent)?,
+            .ok_or_else(absent)?
     };
     let loaded =
         crate::load_validated_skill_package(&directory).map_err(|error| error.to_string())?;
@@ -219,15 +215,29 @@ pub fn resolve_skill_submission(
             && let (Some(started), true) = crate::skill_front::started_under(&paths, run_id)
                 .map_err(|error| error.to_string())?
         {
+            let raw = skill_ref.to_string_lossy();
+            let parsed = parse_registry_ref(&raw);
+            let local = if runx_parser::registry_ref(&raw).is_none()
+                && !crate::registry::is_bundled_reference(&raw)
+            {
+                resolve_workspace_skill(skill_ref, &parsed.skill_id, cwd, &options)?
+            } else {
+                None
+            };
             let candidates = [
                 workspace.typed_path(skill_ref),
                 paths.in_workspace(skill_ref),
             ];
             // Only a recorded path selects this branch. A registry or
             // bundled reference still has to establish its own identity.
-            if let Some(directory) = candidates.iter().find_map(|supplied| {
-                crate::skill_front::continuation_directory(&paths, supplied, &started, true).ok()
-            }) {
+            if let Some(directory) = candidates
+                .iter()
+                .chain(local.iter().map(|entry| &entry.runnable_path))
+                .find_map(|supplied| {
+                    crate::skill_front::continuation_directory(&paths, supplied, &started, true)
+                        .ok()
+                })
+            {
                 if options.expected_digest.is_some() {
                     return Err("a local submission cannot establish a registry digest".into());
                 }
@@ -242,7 +252,9 @@ pub fn resolve_skill_submission(
                     .manifest()
                     .and_then(|manifest| manifest.methods.get(&started.method))
                     .ok_or("missing recorded method")?;
-                let mut resolved = local_resolved(SkillRefKind::ExplicitPath, directory);
+                let mut resolved = local
+                    .filter(|entry| entry.runnable_path == directory)
+                    .unwrap_or_else(|| local_resolved(SkillRefKind::ExplicitPath, directory));
                 resolved.package_digest = Some(started.package_digest);
                 return Ok((resolved, Some(declaration.clone())));
             }
@@ -816,6 +828,9 @@ mod tests {
         crate::paths::isolate(&mut env, cwd);
         let paths = crate::RunxPaths::resolve(&env, cwd);
         available_skill_method("runx/agent", "converse", cwd, &env)?;
+        let bare = available_skill_method("agent", "converse", cwd, &env)?;
+        assert_eq!(bare.answers, Some(runx_parser::Answers::Messages));
+        assert!(available_skill_method("agent@99.0.0", "converse", cwd, &env).is_err());
         assert!(
             available_skill_method("registry:missing/example@0.1.0", "run", cwd, &env).is_err()
         );

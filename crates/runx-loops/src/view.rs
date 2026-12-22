@@ -331,7 +331,7 @@ fn summary(
         None => (None, None, Vec::new()),
     };
     let mut failing = failing(loops, name, state, &host.troubles);
-    let (destination, message) = match loops.viewed_destination(name).and_then(|to| {
+    let (destination, message) = match loops.messages_to(name).and_then(|to| {
         let allowed = if &to == name {
             state.delivery_hold.is_none()
         } else {
@@ -350,6 +350,30 @@ fn summary(
             (name.clone(), false)
         }
     };
+    let proposals = state
+        .proposals
+        .values()
+        .map(|pending| {
+            let (outdated, error) = loops.proposal_status(read, name, state, pending)?;
+            if let Some(error) = error {
+                failing.push(Failing {
+                    what: FailingWhat::Host,
+                    feed: None,
+                    since: pending.at.clone(),
+                    why: format!("Cannot check proposal {}: {error}", pending.id),
+                });
+            }
+            Ok(LoopProposal {
+                id: pending.id.clone().into(),
+                run: pending.run.clone().into(),
+                at: pending.at.clone(),
+                wakes_on: proposed_wakes(&pending.proposal),
+                acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
+                proposal: pending.proposal.clone(),
+                outdated,
+            })
+        })
+        .collect::<Result<_, LoopError>>()?;
     Ok((
         LoopSummary {
             name: name.as_str().into(),
@@ -378,21 +402,7 @@ fn summary(
             retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
             failing,
             notice: state.notices.last().map(notice),
-            proposals: state
-                .proposals
-                .values()
-                .map(|pending| {
-                    Ok(LoopProposal {
-                        id: pending.id.clone().into(),
-                        run: pending.run.clone().into(),
-                        at: pending.at.clone(),
-                        wakes_on: proposed_wakes(&pending.proposal),
-                        acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
-                        proposal: pending.proposal.clone(),
-                        outdated: loops.outdated_at(read, Some(name), state, pending)?,
-                    })
-                })
-                .collect::<Result<_, LoopError>>()?,
+            proposals,
             open,
             waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
             can: can(

@@ -48,7 +48,17 @@ impl BoundRun {
 
     /// Commit the admitted run without carrying out its steps. The host
     /// drives the same recorded run after acknowledging the submission.
-    pub(crate) fn submit(&self) -> Result<RunResult, SkillRunError> {
+    pub(crate) fn submit(
+        mut self,
+        submitted: &SkillRunRequest,
+    ) -> Result<RunResult, SkillRunError> {
+        // Binding owns the driver lock now. A concurrent admission may
+        // have won since the caller's first read. Use the original inputs,
+        // never the restored values, to verify that it was the same request.
+        if let Some(record) = self.log()?.load()? {
+            super::check_submission(submitted, &record, &self.method)?;
+            self.request.current_context = record.context.current;
+        }
         self.run(true)
     }
 

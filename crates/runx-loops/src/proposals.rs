@@ -496,6 +496,22 @@ impl Loops {
         })
     }
 
+    /// A view must retain a pending proposal even when its target cannot
+    /// be checked. Acceptance still calls outdated_at and requires a read.
+    pub(crate) fn proposal_status(
+        &self,
+        read: &runx_runtime::Read<'_>,
+        source: &LoopName,
+        state: &crate::LoopState,
+        pending: &crate::state::Pending,
+    ) -> Result<(bool, Option<LoopError>), LoopError> {
+        match self.outdated_at(read, Some(source), state, pending) {
+            Ok(outdated) => Ok((outdated, None)),
+            Err(error @ LoopError::Io { .. }) => Ok((true, Some(error))),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn outdated_at(
         &self,
         read: &runx_runtime::Read<'_>,

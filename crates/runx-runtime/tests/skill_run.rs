@@ -6232,24 +6232,23 @@ fn resubmission_cannot_change_or_drop_a_runs_spending_limit()
     let host = LocalOrchestrator::default();
     let mut request = with_test_signing_env(gate.request("run_submit_limit", None));
     let loaded = runx_runtime::load_validated_skill_package(&gate.parent)?;
-    let submit =
-        |req: &SkillRunRequest| host.submit_skill(req, "default", &loaded.package.package_digest);
+    let digest = &loaded.package.package_digest;
     request.run_authority = Some(runx_runtime::RunAuthority {
         max_spend_micro_usd: Some(500),
         ..Default::default()
     });
-    submit(&request)?;
-    submit(&request)?;
+    host.submit_skill(&request, "default", digest)?;
+    host.submit_skill(&request, "default", digest)?;
     let mut changed = request.clone();
     changed
         .run_authority
         .as_mut()
         .ok_or("missing authority")?
         .max_spend_micro_usd = Some(501);
-    assert!(submit(&changed).is_err());
+    assert!(host.submit_skill(&changed, "default", digest).is_err());
     changed.run_authority = None;
-    assert!(submit(&changed).is_err());
-    submit(&request)?;
+    assert!(host.submit_skill(&changed, "default", digest).is_err());
+    host.submit_skill(&request, "default", digest)?;
     Ok(())
 }
 
@@ -6374,6 +6373,60 @@ fn a_kept_file_that_changed_is_never_run() -> Result<(), Box<dyn std::error::Err
     assert!(
         missing.to_string().contains("missing retained closure"),
         "{missing}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let owner = gate.temp.path().join("skills/acme/acme");
+    let support = gate.temp.path().join("skills/acme/support");
+    fs::create_dir_all(owner.join("packets"))?;
+    fs::create_dir_all(&support)?;
+    fs::write(
+        owner.join("SKILL.md"),
+        "---\nname: acme\ndescription: Test.\n---\n",
+    )?;
+    let packet = runx_contracts::PacketId::new("acme/acme.plan.v1").ok_or("packet")?;
+    fs::write(
+        owner.join("packets/plan.v1.schema.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "$id":packet.schema_url(),"x-runx-packet-id":"acme/acme.plan.v1","type":"object"
+        }))?,
+    )?;
+    fs::write(
+        support.join("SKILL.md"),
+        "---\nname: support\ndescription: Test.\n---\n",
+    )?;
+    fs::write(
+        support.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  check:\n    inputs:\n      plan: {packet: acme/acme.plan.v1, optional: true}\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
+    )?;
+    let host = LocalOrchestrator::default();
+    let mut request = with_test_signing_env(gate.request("run_null_packet", None));
+    request.skill_path = support.clone();
+    request
+        .inputs
+        .insert("plan".into(), runx_contracts::JsonValue::Null);
+    let package = runx_runtime::load_validated_skill_package(&support)?;
+    let digest = &package.package.package_digest;
+    let result = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
+    assert!(result.succeeded(), "{result:?}");
+    fs::rename(&owner, gate.temp.path().join("aside"))?;
+    let again = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
+    assert_eq!(result.receipt_ids, again.receipt_ids);
+    host.submit_skill(&request, "check", digest)?;
+    request.skill_path = support.join("run.yaml");
+    fs::remove_file(&request.skill_path)?;
+    assert!(
+        host.run_skill_with_binding(&request, Some("check"), Some(digest), None)
+            .is_err()
+    );
+    assert!(
+        host.prepare_skill(request, Some("check"), Default::default())
+            .is_err()
     );
     Ok(())
 }

@@ -271,25 +271,9 @@ fn sealed(root: &Path, run: &str, skill: &str, method: &str) -> TestResult<serde
         runx_contracts::RunState::Sealed,
         "{run} sealed"
     );
-    let request = runx_runtime::orchestrator::SkillRunRequest {
-        current_context: Vec::new(),
-        historical_context: Vec::new(),
-        run_authority: None,
-        act: None,
-        skill_path: root.join(skill),
-        receipt_dir: None,
-        run_id: Some(run.to_owned()),
-        answers: None,
-        inputs: runx_contracts::JsonObject::new(),
-        env: env(root),
-        cwd: root.to_path_buf(),
-        drive: runx_runtime::orchestrator::DrivePolicy::HostDriven,
-    };
-    let sealed = orchestrator()?.run_skill_with_binding(&request, Some(method), None, None)?;
-    Ok(serde_json::to_value(&sealed.output)?
-        .get("result")
-        .cloned()
-        .ok_or("no result")?)
+    assert_eq!(read.run.skill_path.as_str(), skill);
+    assert_eq!(read.run.method.as_str(), method);
+    Ok(serde_json::to_value(read.result.ok_or("no result")?)?)
 }
 
 #[test]

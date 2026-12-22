@@ -190,44 +190,16 @@ impl Loops {
     ///
     /// Returns why the loop's file couldn't be read.
     pub fn messages_to(&self, name: &LoopName) -> Result<LoopName, LoopError> {
-        self.destination(name, || self.answers(name))
-    }
-
-    fn destination(
-        &self,
-        name: &LoopName,
-        answers: impl FnOnce() -> Result<bool, LoopError>,
-    ) -> Result<LoopName, LoopError> {
         match &self.conversation {
-            Some(conversation) if conversation != name && !answers()? => Ok(conversation.clone()),
+            Some(conversation) if conversation != name && !self.answers(name)? => {
+                Ok(conversation.clone())
+            }
             _ => Ok(name.clone()),
         }
     }
 
-    /// Views can only offer a route established without acquiring code.
-    /// The message command checks the destination again under its locks.
-    pub(crate) fn viewed_destination(&self, name: &LoopName) -> Result<LoopName, LoopError> {
-        self.destination(name, || {
-            let Some(written) = self.written(name)? else {
-                return Ok(false);
-            };
-            let Ok(file) = written.file else {
-                return Ok(false);
-            };
-            let method = runx_runtime::registry::resolve::available_skill_method(
-                &file.calls.skill,
-                &file.calls.method,
-                &self.cwd,
-                &self.env,
-            )
-            .map_err(LoopError::Runtime)?;
-            Ok(method.answers == Some(runx_parser::Answers::Messages))
-        })
-    }
-
-    /// Whether loop `name`'s method answers the person's messages, as its file
-    /// is written now. A loop whose file doesn't validate or bind answers
-    /// none: the conversation can say why.
+    /// Both the view and the locked command choose the inbox from
+    /// the same declaration. Acquisition is execution's responsibility.
     fn answers(&self, name: &LoopName) -> Result<bool, LoopError> {
         let Some(written) = self.written(name)? else {
             return Ok(false);
@@ -235,9 +207,14 @@ impl Loops {
         let Ok(file) = written.file else {
             return Ok(false);
         };
-        Ok(self
-            .package_path(&file.calls)
-            .is_ok_and(|skill| method_answers(&skill, &file.calls.method).unwrap_or(false)))
+        let method = runx_runtime::registry::resolve::available_skill_method(
+            &file.calls.skill,
+            &file.calls.method,
+            &self.cwd,
+            &self.env,
+        )
+        .map_err(LoopError::Runtime)?;
+        Ok(method.answers == Some(runx_parser::Answers::Messages))
     }
 
     /// Make loop `name` as skill `skill`'s own loop, with `inputs` in place
@@ -499,7 +476,7 @@ impl Loops {
         let state = self.state(read, name)?;
         let mut actionable = std::collections::BTreeSet::new();
         for pending in state.proposals.values() {
-            if !self.outdated_at(read, Some(name), &state, pending)? {
+            if !self.proposal_status(read, name, &state, pending)?.0 {
                 actionable.insert(pending.id.as_str());
             }
         }

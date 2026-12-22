@@ -1339,7 +1339,7 @@ impl Loops {
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&live.run, waiting)?;
+            self.drive_on(&live.run)?;
             ran += since(began);
             judged = self.judge(&live.run)?;
         }
@@ -1515,7 +1515,7 @@ impl Loops {
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&person.run, waiting)?;
+            self.drive_on(&person.run)?;
             ended += since(began);
             judged = self.judge(&person.run)?;
         }
@@ -1804,45 +1804,14 @@ impl Loops {
             }
     }
 
-    /// Drive an open run on: at its time, or at a model's turn, resumed with
-    /// nothing new; after its process died, started again by its id, which
-    /// continues it from its record. One the host's giving way stopped stays
-    /// where it is, for the host that comes next: that's no trouble of the
-    /// pass's.
-    pub(crate) fn drive_on(&self, run: &str, waiting: &RunWaits) -> Result<(), LoopError> {
-        let continuation = if matches!(waiting, RunWaits::Orphaned) {
-            // This is the same admitted execution. Its original path, method
-            // and pins come from the record, even if the source has moved.
-            let admitted = self.moment(|read| self.standing(read, run))?.run;
-            let path = self.cwd.join(admitted.skill_path.as_str());
-            Some((self.continuation(&path, run)?, admitted))
-        } else {
-            None
-        };
+    /// An empty resume recovers a lost driver as well as a waiting run.
+    /// Its recorded method, installation and authority remain the runtime's.
+    pub(crate) fn drive_on(&self, run: &str) -> Result<(), LoopError> {
         let result = self.driving(|| {
-            match &continuation {
-                None => self.orchestrator.resume(&ResumeRequest {
-                    run_id: run.to_owned(),
-                    answers: runx_runtime::Answers {
-                        document: runx_contracts::ResumeDocument::default(),
-                        by: runx_contracts::Answerers::runx(),
-                    },
-                    receipt_dir: None,
-                    env: self.env.clone(),
-                    cwd: self.cwd.clone(),
-                    drive: DrivePolicy::Inline { max_rounds: None },
-                    package_digest: None,
-                    closure_digest: None,
-                }),
-                Some((continuation, admitted)) => self.orchestrator.run_skill_with_binding(
-                    continuation,
-                    Some(admitted.method.as_str()),
-                    Some(admitted.package_digest.as_str()),
-                    Some(admitted.closure_digest.as_str()),
-                ),
-            }
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            self.orchestrator
+                .resume(&self.continuation(run))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
         });
         match result {
             Err(_) if self.giving_way() => Ok(()),
@@ -2028,21 +1997,20 @@ impl Loops {
         Ok(Some(authority))
     }
 
-    /// The request that continues run `run`, which takes its inputs and its
-    /// context from its record, its turns driven by runx.
-    fn continuation(
-        &self,
-        path: &std::path::Path,
-        run: &str,
-    ) -> Result<SkillRunRequest, LoopError> {
-        self.request(
-            path,
-            run,
-            &Map::new(),
-            Vec::new(),
-            None,
-            DrivePolicy::Inline { max_rounds: None },
-        )
+    fn continuation(&self, run: &str) -> ResumeRequest {
+        ResumeRequest {
+            run_id: run.to_owned(),
+            answers: runx_runtime::Answers {
+                document: runx_contracts::ResumeDocument::default(),
+                by: runx_contracts::Answerers::runx(),
+            },
+            receipt_dir: None,
+            env: self.env.clone(),
+            cwd: self.cwd.clone(),
+            drive: DrivePolicy::Inline { max_rounds: None },
+            package_digest: None,
+            closure_digest: None,
+        }
     }
 
     /// The request that starts run `run` of a loop's skill, driven as `drive` says.
@@ -2655,16 +2623,9 @@ impl Loops {
                 return Ok(Some((PersonRunStart::Opened(run), None)));
             }
             PersonRun::Open { run } => {
-                let admitted = self.moment(|read| self.standing(read, &run))?.run;
-                let path = self.cwd.join(admitted.skill_path.as_str());
                 let result = self
                     .orchestrator
-                    .run_skill_with_binding(
-                        &self.continuation(&path, &run)?,
-                        Some(admitted.method.as_str()),
-                        Some(admitted.package_digest.as_str()),
-                        Some(admitted.closure_digest.as_str()),
-                    )
+                    .resume(&self.continuation(&run))
                     .map_err(|error| LoopError::Runtime(error.to_string()))?;
                 (PersonRunStart::Opened(run.clone()), run, result)
             }
@@ -4407,6 +4368,34 @@ methods:
             "replace",
             now,
         )?;
+        // Freshness is unknown while the proposal target is unreadable.
+        // Only its actions are disabled. The pending proposals survive.
+        std::fs::remove_file(&path)?;
+        std::fs::create_dir(&path)?;
+        let host = crate::Host {
+            status: runx_contracts::views::HostStatus {
+                on: false,
+                status: "off".into(),
+            },
+            troubles: Vec::new(),
+        };
+        let blocked =
+            loops.moment(|read| crate::loop_view(&loops, read, "ws", &name, &host, now))?;
+        assert_eq!(blocked.summary.proposals.len(), 2);
+        assert!(blocked.summary.proposals.iter().all(|p| p.outdated));
+        assert!(
+            blocked
+                .summary
+                .failing
+                .iter()
+                .any(|failure| failure.why.contains("Cannot check proposal"))
+        );
+        assert!(loops.accept(&name, &change, &kam(), None, now).is_err());
+        std::fs::remove_dir(&path)?;
+        std::fs::write(&path, &bytes)?;
+        let restored =
+            loops.moment(|read| crate::loop_view(&loops, read, "ws", &name, &host, now))?;
+        assert!(restored.summary.proposals.iter().all(|p| !p.outdated));
         assert_ne!(change, replaced);
         assert!(!loops.state_now(&name)?.proposals.contains_key(&replaced));
         assert!(loops.accept(&name, &replaced, &kam(), None, now).is_err());

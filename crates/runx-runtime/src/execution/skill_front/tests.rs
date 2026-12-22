@@ -698,3 +698,66 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
         refused("nobody#write")
     );
 }
+
+#[test]
+fn a_contending_submission_is_checked_again_under_the_driver()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    std::fs::write(
+        path.join("SKILL.md"),
+        "---\nname: contend\ndescription: Test.\n---\n",
+    )?;
+    std::fs::write(
+        path.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
+    )?;
+    let mut env = BTreeMap::new();
+    let state = tempfile::tempdir()?;
+    crate::paths::isolate(&mut env, state.path());
+    let pending = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path.to_path_buf(),
+        receipt_dir: None,
+        run_id: Some("run_contended".into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env,
+        cwd: path.to_path_buf(),
+        drive: Default::default(),
+    };
+    let package = crate::load_validated_skill_package(path)?;
+    let digest = &package.package.package_digest;
+    // Interleave precisely between the first caller's lookup and bind.
+    assert!(super::submitted_run(&pending, "run", digest)?.is_none());
+    let mut first = pending.clone();
+    first.run_authority = Some(crate::RunAuthority {
+        max_spend_micro_usd: Some(500),
+        ..Default::default()
+    });
+    let host = crate::execution::orchestrator::LocalOrchestrator::default();
+    host.submit_skill(&first, "run", digest)?;
+    let overrides = super::SkillRunOverrides {
+        method: Some("run".into()),
+        ..Default::default()
+    };
+    let bound = super::bind_skill_run(
+        &pending,
+        &overrides,
+        &crate::RuntimeEffectRegistry::default(),
+        Some(digest),
+        None,
+    )?;
+    let error = bound
+        .submit(&pending)
+        .expect_err("omitted authority cannot take over an ID");
+    assert!(
+        error.to_string().contains("original run authority"),
+        "{error}"
+    );
+    host.submit_skill(&first, "run", digest)?;
+    Ok(())
+}
