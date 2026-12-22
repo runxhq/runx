@@ -20,6 +20,17 @@ use crate::{LoopError, LoopFile, LoopName, Loops};
 pub(crate) fn removal_file(path: &std::path::Path) -> Result<Option<(String, Vec<u8>)>, LoopError> {
     use std::io::Read;
     let failed = |error| LoopError::io(format!("reading {}", path.display()), error);
+    match std::fs::symlink_metadata(path) {
+        Ok(entry) if !entry.is_file() => {
+            return Err(LoopError::Refused(format!(
+                "cannot remove {}: expected a regular loop file",
+                path.display()
+            )));
+        }
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    }
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -105,6 +116,16 @@ impl Loops {
         Ok((held, second))
     }
 
+    /// Caller holds the file lock, so a routing or proposal decision
+    /// cannot straddle removal of this file.
+    pub(crate) fn file_state(&self, name: &LoopName) -> Result<crate::LoopState, LoopError> {
+        let state = self.state_now(name)?;
+        if state.removing() {
+            return Err(LoopError::Unknown(name.to_string()));
+        }
+        Ok(state)
+    }
+
     /// Loop `name`'s file as written now, when it has one.
     ///
     /// # Errors
@@ -120,6 +141,9 @@ impl Loops {
         name: &LoopName,
         state: &crate::LoopState,
     ) -> Result<Option<WrittenFile>, LoopError> {
+        if state.removing() {
+            return Ok(None);
+        }
         let Some(mut written) = self.read_written_file(name)? else {
             return Ok(None);
         };
@@ -342,7 +366,7 @@ impl Loops {
             ));
         }
         let path = name.path(self.cwd());
-        let mut state = self.state_now(name)?;
+        let mut state = self.file_state(name)?;
         if draft_only && !state.removed && state.status != Status::New {
             return Err(LoopError::Refused(
                 "this loop has already started; discard only removes a draft".to_owned(),

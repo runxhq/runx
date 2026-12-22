@@ -1044,10 +1044,16 @@ mod tests {
                     .ok_or("missing log")?
                     .started()?
                     .ok_or("missing run")?;
-                legacy.skill_path = "same".to_owned();
-                let verify = crate::execution::skill_front::same_installation;
                 let losing = prepared.request();
                 let different = crate::RunxPaths::resolve(&losing.env, &losing.cwd);
+                assert!(!crate::execution::skill_front::same_installation(
+                    &different,
+                    &other.skill_path,
+                    &legacy
+                )?);
+                legacy.execution_workspace = None;
+                legacy.skill_path = "same".to_owned();
+                let verify = crate::execution::skill_front::same_installation;
                 assert!(verify(&different, &losing.skill_path, &legacy).is_err());
                 let failure = verify(&paths, &other.skill_path, &legacy)
                     .err()
@@ -1072,6 +1078,7 @@ mod tests {
                     .ok_or("missing original log")?
                     .started()?
                     .ok_or("missing original run")?;
+                legacy.execution_workspace = None;
                 legacy.skill_path = "original".to_owned();
                 assert!(verify(&paths, &other.skill_path, &legacy)?);
                 assert!(!verify(&different, &losing.cwd.join("original"), &legacy)?);

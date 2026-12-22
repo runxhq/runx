@@ -408,6 +408,16 @@ impl LoopState {
 }
 
 impl LoopState {
+    // A committed removal can outlive its file operation. Until the
+    // host settles it, no visible file belongs to the next lifetime.
+    pub(crate) fn removing(&self) -> bool {
+        self.removed
+            && self
+                .unwritten
+                .iter()
+                .any(|w| w.target.is_none() && w.bytes.is_none())
+    }
+
     pub(crate) fn publishing(&self) -> bool {
         self.unwritten.iter().any(|write| write.target.is_none())
     }

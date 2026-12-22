@@ -80,7 +80,12 @@ pub(crate) fn sync_file(file: &File) -> std::io::Result<()> {
 /// Make the names `directory` holds durable, so a file renamed into it is
 /// there after a power cut. Windows can't flush a directory as std opens
 /// one, so there the file's own flush is what holds.
-pub(crate) fn sync_directory(directory: &Path) -> std::io::Result<()> {
+///
+/// # Errors
+///
+/// Returns the failure to open or flush the directory. Keep pending
+/// publication or deletion work until a subsequent flush succeeds.
+pub fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         let _ = directory;

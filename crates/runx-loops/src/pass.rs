@@ -623,6 +623,9 @@ impl Loops {
     /// its file as written, refused in its own words when it doesn't
     /// validate; none when it has neither.
     pub fn file(&self, name: &LoopName, state: &LoopState) -> Result<Option<LoopFile>, LoopError> {
+        if state.removing() {
+            return Ok(None);
+        }
         if let Some(file) = state.active_file() {
             return file.map(Some);
         }
@@ -2267,11 +2270,13 @@ impl Loops {
         name: &LoopName,
         now: DateTime<Utc>,
     ) -> Result<runx_contracts::views::LoopSetup, LoopError> {
+        let _change = self.lock_file_change(name)?;
+        let state = self.file_state(name)?;
         let written = self
             .written(name)?
             .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
         let revision = digest(written.bytes.as_bytes());
-        let state = self.state_now(name)?;
+        drop(_change);
         let setup =
             self.check_setup(name, &written.file?, state.connections.get(&revision), now)?;
         Ok(runx_contracts::views::LoopSetup {
@@ -2299,6 +2304,9 @@ impl Loops {
         now: DateTime<Utc>,
         state: &LoopState,
     ) -> Result<(String, Vec<runx_contracts::SetupRequirement>), LoopError> {
+        if state.removing() {
+            return Err(LoopError::Unknown(name.to_string()));
+        }
         if let Some(written) = self.written(name)? {
             let digest = digest(written.bytes.as_bytes());
             if state.revision_token(&digest) == revision {
@@ -2519,11 +2527,9 @@ impl Loops {
     }
 
     pub(crate) fn require(&self, name: &LoopName) -> Result<(), LoopError> {
-        if self.written(name)?.is_none() {
-            let state = self.state_now(name)?;
-            if state.removed || state.version == 0 {
-                return Err(LoopError::Unknown(name.to_string()));
-            }
+        let state = self.file_state(name)?;
+        if (state.removed || state.version == 0) && self.written(name)?.is_none() {
+            return Err(LoopError::Unknown(name.to_string()));
         }
         Ok(())
     }
@@ -2705,14 +2711,9 @@ impl Loops {
     ) -> Result<Decision<PersonRun>, LoopError> {
         let preparing = std::time::Instant::now();
         let here = driven == Driven::Here;
-        let file = match state.active_file() {
-            Some(file) => file?,
-            None => {
-                self.written(name)?
-                    .ok_or_else(|| LoopError::Unknown(name.to_string()))?
-                    .file?
-            }
-        };
+        let file = self
+            .file(name, state)?
+            .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
         if matches!(by, Actor::Run { .. }) && given.values().any(names_absolute_path) {
             return Err(LoopError::Refused(
                 "a run cannot grant filesystem access to another loop through its inputs"
@@ -3664,6 +3665,71 @@ methods:
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn removal_refuses_link_entries_before_committing() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let path = name.path(temp.path());
+        let linked = path.with_extension("original");
+        std::fs::rename(&path, &linked)?;
+        std::os::unix::fs::symlink(&linked, &path)?;
+        for dangling in [false, true] {
+            if dangling {
+                std::fs::remove_file(&linked)?;
+            }
+            assert!(matches!(
+                loops.remove(&name, &kam(), crate::now()),
+                Err(LoopError::Refused(_))
+            ));
+            assert!(path.is_symlink());
+            assert!(!loops.state_now(&name)?.removed);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absent_file_still_requires_a_durable_removal() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let path = name.path(temp.path());
+        let now = crate::now();
+        let (token, _) = crate::edits::removal_file(&path)?.ok_or("no file")?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: Some(token),
+            }],
+        )?;
+        std::fs::remove_file(&path)?;
+        let directory = path.parent().ok_or("no directory")?;
+        let moved = temp.path().join("moved");
+        std::fs::rename(directory, &moved)?;
+        let mut state = loops.state_now(&name)?;
+        assert!(loops.write_accepted(&name, &mut state, now, None).is_err());
+        assert!(loops.state_now(&name)?.removing());
+        std::fs::rename(moved, directory)?;
+        let env = loops.env.clone();
+        drop(loops);
+        let loops = Loops::open(
+            env,
+            temp.path(),
+            runx_runtime::LocalOrchestrator::with_effects(
+                runx_runtime::RuntimeEffectRegistry::local()?,
+            ),
+        )?;
+        loops.pass(&name, now)?;
+        assert!(!loops.state_now(&name)?.removing());
+        assert!(!path.exists());
+        assert!(!loops.host_names_now()?.contains(&name));
+        Ok(())
+    }
+
     #[test]
     fn a_committed_removal_finishes_only_its_original_unlink()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3682,6 +3748,13 @@ methods:
                     at: stamp(now),
                 }],
             )?;
+            assert!(!loops.moment(|read| loops.names(read))?.contains(&name));
+            assert!(loops.host_names_now()?.contains(&name));
+            assert!(loops.written_file(&name)?.is_none());
+            assert!(loops.run_now(&name, &kam()).is_err());
+            assert!(loops.message_route(&name).is_err());
+            assert!(loops.inspect_setup(&name, now).is_err());
+            assert!(loops.remove(&name, &kam(), now).is_err());
             if replace {
                 let previous = path.with_extension("old");
                 std::fs::rename(&path, &previous)?;
@@ -3699,6 +3772,8 @@ methods:
             loops.pass(&name, now)?;
             assert_eq!(path.exists(), replace);
             assert!(!loops.state_now(&name)?.publishing());
+            assert_eq!(loops.run_now(&name, &kam()).is_ok(), replace);
+            assert_eq!(loops.written_file(&name)?.is_some(), replace);
         }
         Ok(())
     }
@@ -3852,7 +3927,30 @@ methods:
         let bytes = std::fs::read(temp.path().join("loops/acme.yaml"))?;
         let path = temp.path().join("loops/other.yaml");
         std::fs::write(&path, &bytes)?;
-        loops.remove(&target, &kam(), now)?;
+        let (unlink, _) = crate::edits::removal_file(&path)?.ok_or("no target")?;
+        loops.note(
+            &target,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: Some(unlink),
+            }],
+        )?;
+        for removes in [false, true] {
+            assert!(matches!(
+                loops.propose_start_or_removal(
+                    (&name, &run),
+                    &target,
+                    None,
+                    (removes, "interrupted"),
+                    now
+                ),
+                Err(LoopError::Unknown(_))
+            ));
+        }
+        assert!(loops.state_now(&name)?.proposals.is_empty());
+        loops.pass(&target, now)?;
+        assert!(!path.exists());
         std::fs::write(&path, &bytes)?;
         let token = loops.written_file(&target)?.ok_or("no file")?.revision;
         let remove = loops.propose_start_or_removal(

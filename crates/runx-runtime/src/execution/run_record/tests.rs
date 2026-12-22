@@ -40,6 +40,7 @@ fn start_waiting(log: &RunLog, inputs: &JsonObject, setup: Option<&JsonValue>) {
         StartRequest {
             skill: "triage",
             skill_path: "skills/triage",
+            execution_workspace: None,
             method: "default",
             description: None,
             package_digest: "sha256:package",
@@ -264,6 +265,7 @@ fn a_second_driver_of_the_same_run_is_refused() {
             .begin(StartRequest {
                 skill: "triage",
                 skill_path: "skills/triage",
+                execution_workspace: None,
                 method: "default",
                 description: None,
                 package_digest: "sha256:package",
@@ -2740,6 +2742,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
         .begin(StartRequest {
             skill: "triage",
             skill_path: "skills/triage",
+            execution_workspace: None,
             method: "default",
             description: None,
             package_digest: "sha256:package",

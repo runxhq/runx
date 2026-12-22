@@ -476,6 +476,7 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
         log.begin(StartRequest {
             skill: "skill-lab",
             skill_path: &loaded.directory.display().to_string(),
+            execution_workspace: None,
             method: "go",
             description: None,
             package_digest: &loaded.package.package_digest,
@@ -633,6 +634,7 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
     log.begin(StartRequest {
         skill: "agent",
         skill_path: "skills/agent",
+        execution_workspace: None,
         method: "session",
         description: None,
         package_digest: "sha256:package",

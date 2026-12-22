@@ -132,6 +132,23 @@ impl Bound {
         pins: Pins<'_>,
     ) -> Result<ExecutionBinding, BindError> {
         let project = paths.project();
+        // Admission and dispatch share the caller's resolved workspace,
+        // even for a package outside it or before any markers exist.
+        let mut resolved;
+        let cwd = crate::paths::RUNX_CWD_ENV;
+        let env = if env
+            .get(cwd)
+            .is_some_and(|path| Path::new(path) == paths.workspace())
+        {
+            env
+        } else {
+            resolved = env.clone();
+            resolved.insert(
+                cwd.to_owned(),
+                paths.workspace().to_string_lossy().into_owned(),
+            );
+            &resolved
+        };
         let fresh = self.kept.is_none();
         let held = fresh
             .then(|| super::held::binding(&self.loaded, method, env, project, pins))
@@ -205,7 +222,7 @@ struct Package {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    workspace_manifests: BTreeMap<PathBuf, Option<String>>,
+    tool_selections: crate::tools::inspect::ToolSelections,
     files: BTreeMap<String, String>,
     symlinks: Vec<String>,
     /// The digest of the `signature.json` it carried, kept beside its files,
@@ -399,7 +416,7 @@ fn keep(
                 .ok_or_else(incompatible)?;
             let package = &packages.packages[directory];
             if kept.workspace_tools != package.workspace_tools
-                || kept.workspace_manifests != package.workspace_manifests
+                || kept.tool_selections != package.tool_selections
                 || kept.empty_tool_root != package.empty_tool_root
                 || kept.signature
                     != package
@@ -469,7 +486,7 @@ fn keep(
         kept.push(Package {
             empty_tool_root: package.empty_tool_root,
             workspace_tools: package.workspace_tools,
-            workspace_manifests: package.workspace_manifests.clone(),
+            tool_selections: package.tool_selections.clone(),
             packets: Some(packets),
             directory: paths[directory].clone(),
             children: children_of(directory),
@@ -662,7 +679,7 @@ fn read(
             kept.packets,
             kept.empty_tool_root,
             kept.workspace_tools,
-            kept.workspace_manifests,
+            kept.tool_selections,
             package,
             kept_signature,
         ));
@@ -675,7 +692,7 @@ fn read(
         bindings,
         empty_tool_root,
         workspace_tools,
-        workspace_manifests,
+        tool_selections,
         mut package,
         kept_signature,
     ) in verified
@@ -723,7 +740,7 @@ fn read(
             Arc::new(LoadedSkillPackage {
                 empty_tool_root,
                 workspace_tools,
-                workspace_manifests,
+                tool_selections,
                 directory,
                 package_root,
                 profile_path,

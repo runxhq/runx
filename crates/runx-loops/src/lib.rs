@@ -303,10 +303,11 @@ impl Loops {
     fn listed_names(&self, read: &Read<'_>, host: bool) -> Result<Vec<LoopName>, LoopError> {
         let mut names = written_names(&self.cwd)?;
         for name in self.recorded_names(read)? {
-            if names.contains(&name) {
+            let state = self.state(read, &name)?;
+            if !host && state.removing() {
+                names.remove(&name);
                 continue;
             }
-            let state = self.state(read, &name)?;
             if !state.removed
                 || (host
                     && (state.open_wakes().next().is_some()

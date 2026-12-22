@@ -99,22 +99,6 @@ impl BoundRun {
         // A pass that executes a call apart from its session's driver writes
         // nothing of the run's own, and reads the run as it finds it.
         let log = if host.executes() { log.reading() } else { log };
-        // A change a crash left half-applied is rolled back before the run
-        // goes further.
-        if !host.submits && host.recovers() {
-            crate::filesystem::recover(
-                log.store(),
-                log.run_id(),
-                self.workspace.paths().workspace(),
-                || {
-                    crate::workspace_lock::WorkspaceLock::take(
-                        self.workspace.paths(),
-                        self.workspace.env(),
-                        crate::workspace_lock::LockMode::Alone,
-                    )
-                },
-            )?;
-        }
         let existing = log.load()?;
         let prior_setup = existing
             .as_ref()
@@ -179,6 +163,23 @@ impl BoundRun {
                         closure_digest,
                     )?;
                     host.check_driver(log.run_id(), started.driver)?;
+                    // A change a crash left half-applied is rolled back before the run
+                    // goes further.
+                    if !host.submits && host.recovers() {
+                        crate::filesystem::recover(
+                            log.store(),
+                            log.run_id(),
+                            self.workspace.paths().workspace(),
+                            || {
+                                crate::workspace_lock::WorkspaceLock::take(
+                                    self.workspace.paths(),
+                                    self.workspace.env(),
+                                    crate::workspace_lock::LockMode::Alone,
+                                )
+                            },
+                        )?;
+                    }
+
                     host.work.working.driver = started.driver;
                     host.work.working.model = started.model.clone();
                     if started.is_session() {
@@ -259,6 +260,7 @@ impl BoundRun {
                     StartRequest {
                         skill: &self.manifest.skill,
                         skill_path: &self.workspace.paths().installation(&self.skill_dir),
+                        execution_workspace: Some(self.workspace.paths().execution_workspace()),
                         method: &self.method.name,
                         description: self.method.description.as_deref(),
                         package_digest: &self.package_digest,
@@ -393,6 +395,7 @@ impl BoundRun {
                 StartRequest {
                     skill: &self.manifest.skill,
                     skill_path: &self.workspace.paths().installation(&self.skill_dir),
+                    execution_workspace: Some(self.workspace.paths().execution_workspace()),
                     method: &self.method.name,
                     description: self.method.description.as_deref(),
                     package_digest: &self.package_digest,
@@ -1725,6 +1728,7 @@ methods:
             log.begin(StartRequest {
                 skill: "drive-workflow-failure",
                 skill_path: "skill",
+                execution_workspace: None,
                 method: "default",
                 description: None,
                 package_digest: "sha256:package",

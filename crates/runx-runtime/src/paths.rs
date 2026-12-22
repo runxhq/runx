@@ -199,14 +199,25 @@ impl RunxPaths {
         &self.project
     }
 
+    /// A workspace moving with its project retains the same owner. A
+    /// project opened from elsewhere cannot supply that caller's file root.
+    pub(crate) fn execution_workspace(&self) -> PathBuf {
+        let root = self
+            .workspace()
+            .canonicalize()
+            .unwrap_or_else(|_| self.workspace.clone());
+        if project_workspace(self.project()).as_ref() == Some(&root) {
+            PathBuf::from(".")
+        } else {
+            root
+        }
+    }
+
     /// A relative skill path identifies one installation only when its
     /// workspace owns the project. A shared external project can be opened
     /// from several workspaces using the same relative names.
     pub(crate) fn installation(&self, directory: &Path) -> String {
-        let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if project_workspace(self.project())
-            .is_some_and(|parent| parent == resolved(self.workspace()))
-        {
+        if self.execution_workspace() == Path::new(".") {
             self.named(directory)
         } else {
             directory.to_string_lossy().into_owned()

@@ -216,15 +216,21 @@ pub(super) fn packages_read<'a>(
                 }
                 once(Read::ToolRoot { dir, present });
             }
-            if !package.workspace_manifests.is_empty() {
+            if !package.tool_selections.is_empty() {
                 let paths = crate::RunxPaths::resolve(env, &package.directory);
-                for (key, digest) in &package.workspace_manifests {
-                    let path = paths.installed(key.to_str()?);
-                    let stamp = super::file_stamp(&path).ok()??;
-                    if &super::LoadedSkillPackage::workspace_manifest(&path).ok()? != digest {
-                        return None;
+                for selection in package.tool_selections.values() {
+                    for (key, digest) in selection.files() {
+                        let path = paths.installed(key.to_str()?);
+                        let stamp = super::file_stamp(&path).ok()??;
+                        if super::LoadedSkillPackage::workspace_manifest(&path)
+                            .ok()?
+                            .as_deref()
+                            != digest
+                        {
+                            return None;
+                        }
+                        once(Read::File { path, stamp });
                     }
-                    once(Read::File { path, stamp });
                 }
             }
             once(Read::Package {

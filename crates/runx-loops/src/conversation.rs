@@ -75,11 +75,11 @@ impl Loops {
 
     fn route(&self, name: &LoopName) -> Result<Told, LoopError> {
         let to = self.messages_to(name)?;
-        let origin = self.state_now(name)?.last_removal;
+        let origin = self.file_state(name)?.last_removal;
         let destination = if to == *name {
             origin
         } else {
-            self.state_now(&to)?.last_removal
+            self.file_state(&to)?.last_removal
         };
         Ok(Told {
             about: (to != *name).then(|| name.clone()),

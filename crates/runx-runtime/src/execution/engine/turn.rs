@@ -1802,7 +1802,19 @@ where
             self.scope.workflow_dir,
         );
         let workspace = std::fs::canonicalize(paths.workspace()).ok()?;
-        let directory = std::fs::canonicalize(self.scope.workflow_dir.join(package)).ok()?;
+        let directory = self
+            .scope
+            .runtime
+            .options
+            .packages
+            .as_ref()
+            .and_then(|packages| {
+                packages
+                    .child(self.scope.workflow_dir, package, false)
+                    .map(|edge| edge.directory.clone())
+                    .or_else(|| packages.local_child(self.scope.workflow_dir, package))
+            })
+            .or_else(|| std::fs::canonicalize(self.scope.workflow_dir.join(package)).ok())?;
         let relative = directory.strip_prefix(&workspace).ok()?.to_string_lossy();
         (!relative.is_empty()).then(|| relative.into_owned())
     }
@@ -1842,6 +1854,27 @@ where
                     _ => name,
                 })
             }
+            CallTarget::Skill {
+                skill,
+                bound: Some(_),
+                ..
+            } => {
+                let name = script_name(target)?;
+                if self
+                    .scope
+                    .allowance
+                    .named_skills()
+                    .any(|listed| listed.as_str() == name)
+                {
+                    // An explicit local reference may collide with a
+                    // declared bundle. Only its explicit spelling is local.
+                    return skill
+                        .as_str()
+                        .starts_with("./")
+                        .then(|| format!("./{name}"));
+                }
+                Some(name)
+            }
             target => script_name(target),
         }
     }
@@ -1861,7 +1894,7 @@ where
         for load in self.loads()? {
             for tool in load.tools {
                 if matches!(tool.target, CallTarget::Skill { bound: Some(_), .. })
-                    && script_name(&tool.target).as_deref() == Some(skill.as_str())
+                    && self.scripted_name(&tool.target).as_deref() == Some(skill.as_str())
                 {
                     return Ok(tool.target);
                 }
@@ -3829,14 +3862,14 @@ where
         let package = match &loaded.registry {
             Some(registry) => registry.signed.name.clone(),
             None => {
-                let directory = std::fs::canonicalize(&loaded.directory).map_err(|error| {
-                    describing(format!("{}: {error}", loaded.directory.display()))
-                })?;
+                // The admitted directory is already resolved, even if
+                // its source tree has since been replaced or moved.
+                let directory = &loaded.directory;
                 let paths = crate::paths::RunxPaths::resolve(
                     &self.scope.runtime.options.env,
                     self.scope.workflow_dir,
                 );
-                unregistered_package_name(&directory, &paths, &reference).map_err(describing)?
+                unregistered_package_name(directory, &paths, &reference).map_err(describing)?
             }
         };
         let method = crate::execution::workflow::turn_skill_target(skill.as_str()).method;
@@ -5003,7 +5036,7 @@ fn load_schema() -> Result<JsonObject, RuntimeError> {
 pub(crate) fn script_name(target: &CallTarget) -> Option<String> {
     match target {
         // A loaded local target is already workspace-relative. Its ./
-        // prefix only disambiguates it at execution, never in script names.
+        // prefix also disambiguates colliding offers in scripted_name.
         CallTarget::Skill {
             skill,
             method: Some(method),

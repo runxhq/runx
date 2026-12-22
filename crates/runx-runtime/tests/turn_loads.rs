@@ -844,7 +844,9 @@ fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestRe
         "---\nname: calling\ndescription: Calls the notes.\n---\n# Calling\n\n## Agent task: work\n\nCall the notes, then summarize.\n",
         "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        calls:\n          skills: [../skills/notes#jot, ../skills/tools/clip]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
     )?;
-    let called = tool_names(&project.open(&project.start(calling)?)?)?;
+    let caller = project.start(calling)?;
+    let called_names = tool_names(&project.open(&caller)?)?;
+    let called = &called_names;
     assert!(
         called.contains(&"skill__notes__jot".to_owned())
             && called.contains(&"skill__tools_clip".to_owned()),
@@ -900,6 +902,41 @@ fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestRe
         serde_json::json!({"digested":true})
     );
     let loaded_names = tool_names(&turn)?;
+    drop(turn);
+    std::fs::rename(
+        project.root.join("skills/notes"),
+        project.root.join("archived-notes"),
+    )?;
+    let reopened = project.open(&caller)?;
+    assert_eq!(tool_names(&reopened)?, called_names);
+    let direct = reopened.call(
+        TURN,
+        "skill__notes__jot",
+        None,
+        input(serde_json::json!({"value":"direct"}))?,
+    )?;
+    assert!(
+        matches!(direct.outcome, TurnCallOutcome::Completed { .. }),
+        "{direct:?}"
+    );
+    let scripted = reopened.call(
+        TURN,
+        "script",
+        None,
+        input(serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            const child=await ctx.skill("skills/notes#jot", { value: "scripted" });
+            return {digested:Object.keys(child).length>0};
+        }"##,"inputs":{}
+        }))?,
+    )?;
+    let TurnCallOutcome::Completed { output, .. } = &scripted.outcome else {
+        return Err(format!("reopened script failed: {scripted:?}").into());
+    };
+    assert_eq!(
+        serde_json::to_value(output)?,
+        serde_json::json!({"digested":true})
+    );
     assert!(
         loaded_names.contains(&"skill__notes__jot".to_owned()),
         "{loaded_names:?}"

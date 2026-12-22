@@ -150,9 +150,7 @@ struct ExecutionPackageBinding {
     #[serde(skip)]
     workspace_tools: Option<bool>,
     #[serde(skip)]
-    workspace_manifests: BTreeMap<PathBuf, Option<String>>,
-    #[serde(skip)]
-    directory: PathBuf,
+    tool_selection_digest: Option<String>,
     #[serde(skip)]
     guidance_signatures: BTreeMap<String, String>,
     source_kind: ExecutionPackageSourceKind,
@@ -594,75 +592,6 @@ fn closure_accumulators(
 }
 
 impl ClosureAccumulator {
-    /// A child inherits its caller's root before its own. Bind only the
-    /// names reached by this closure, including script and agent allowances.
-    fn bind_workspace_tools(
-        &mut self,
-        env: Option<&BTreeMap<String, String>>,
-        directory: &Path,
-    ) -> Result<(), SkillInspectionError> {
-        let manifests = self
-            .components
-            .iter()
-            .filter_map(|component| {
-                let tool = component.strip_prefix("tool:")?;
-                if crate::tools::native::is_core_tool(tool) {
-                    return None;
-                }
-                crate::tools::inspect::named_manifest(tool).ok()
-            })
-            .collect::<Vec<_>>();
-        if manifests.is_empty() {
-            return Ok(());
-        }
-        let empty = BTreeMap::new();
-        let env = env.unwrap_or(&empty);
-        let paths = crate::RunxPaths::resolve(env, directory);
-        // A dynamically loaded closure sees the caller's effective search
-        // path, even if its own package is outside skills/. Keep each
-        // candidate under the same workspace spelling across relocation.
-        let mut roots = crate::tools::dispatch::configured_tool_roots(env);
-        roots.extend(
-            self.packages
-                .values()
-                .filter(|package| package.workspace_tools == Some(true))
-                .filter_map(|package| LoadedSkillPackage::workspace_tools_dir(&package.directory)),
-        );
-        if !roots.is_empty() {
-            let mut documents = BTreeMap::new();
-            for root in roots {
-                for relative in &manifests {
-                    let path = root.join(relative);
-                    if self
-                        .packages
-                        .values()
-                        .any(|package| path.starts_with(&package.package_root))
-                    {
-                        continue;
-                    }
-                    let key = PathBuf::from(paths.named(&path));
-                    if let std::collections::btree_map::Entry::Vacant(entry) = documents.entry(key)
-                    {
-                        entry.insert(LoadedSkillPackage::workspace_manifest(&path)?);
-                    }
-                }
-            }
-            if let Some(package) = self.packages.get_mut(directory) {
-                Arc::make_mut(package).workspace_manifests = documents;
-            }
-            self.package_bindings = std::mem::take(&mut self.package_bindings)
-                .into_iter()
-                .map(|mut entry| {
-                    if let Some(package) = self.packages.get(&entry.directory) {
-                        entry.workspace_manifests = package.workspace_manifests.clone();
-                    }
-                    entry
-                })
-                .collect();
-        }
-        Ok(())
-    }
-
     fn into_local_closure(self) -> LocalClosure {
         LocalClosure {
             packages: self.local_packages,
@@ -912,6 +841,10 @@ impl<'a> ClosureInspector<'a> {
         let mut walk = ExecutionWalkState {
             closure: &mut closure,
             visited: &mut visited,
+            tool_roots: self
+                .env
+                .map(crate::tools::dispatch::configured_tool_roots)
+                .unwrap_or_default(),
         };
         let profile_path = self
             .root
@@ -931,9 +864,6 @@ impl<'a> ClosureInspector<'a> {
             },
             &mut walk,
         )?;
-        if self.kept.is_none() {
-            closure.bind_workspace_tools(self.env, &self.root_directory)?;
-        }
         // A method's result is a declared artifact when a step its
         // `result_from` names declares a packet or `result_as`, whatever kind
         // of step it is: the packets its inspection lists.
@@ -958,6 +888,10 @@ impl<'a> ClosureInspector<'a> {
         let mut walk = ExecutionWalkState {
             closure: &mut closure,
             visited: &mut visited,
+            tool_roots: self
+                .env
+                .map(crate::tools::dispatch::configured_tool_roots)
+                .unwrap_or_default(),
         };
         let methods = loaded
             .manifest()
@@ -1211,13 +1145,38 @@ impl<'a> ClosureInspector<'a> {
             }
             None => false,
         };
+        let inherited = walk.tool_roots.len();
+        walk.tool_roots
+            .extend(crate::services::package_tool_roots(&loaded));
+        let empty = BTreeMap::new();
+        let paths = crate::RunxPaths::resolve(self.env.unwrap_or(&empty), &self.root_directory);
+        let selections = crate::tools::inspect::admit_tools(
+            &method.workflow,
+            &loaded,
+            &paths,
+            &walk.tool_roots,
+            &walk.closure.packages,
+            self.kept.is_some(),
+        )?;
+        let tool_selection_digest = if selections.is_empty() {
+            None
+        } else {
+            let bytes =
+                serde_json::to_vec(&selections).map_err(|source| SkillInspectionError::Json {
+                    context: "binding named tools",
+                    source,
+                })?;
+            if let Some(package) = walk.closure.packages.get_mut(&skill_directory) {
+                Arc::make_mut(package).tool_selections.extend(selections);
+            }
+            Some(sha256_prefixed(&bytes))
+        };
         walk.closure
             .package_bindings
             .insert(ExecutionPackageBinding {
                 empty_tool_root: loaded.empty_tool_root,
                 workspace_tools: loaded.workspace_tools,
-                workspace_manifests: loaded.workspace_manifests.clone(),
-                directory: skill_directory.clone(),
+                tool_selection_digest,
                 // Legacy project records omitted all signing evidence. An
                 // unsigned admission must never recreate a lost legacy key.
                 // Bundled starts keep their distinct home-copy contract.
@@ -1271,6 +1230,7 @@ impl<'a> ClosureInspector<'a> {
             &method.workflow,
             walk,
         )?;
+        walk.tool_roots.truncate(inherited);
         Ok(())
     }
 
@@ -1612,6 +1572,7 @@ struct WorkflowWalkContext<'a> {
 struct ExecutionWalkState<'a> {
     closure: &'a mut ClosureAccumulator,
     visited: &'a mut BTreeSet<(PathBuf, String, bool)>,
+    tool_roots: Vec<PathBuf>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -1816,16 +1777,9 @@ fn closure_digest(
                 },
             );
         }
-        for (path, digest) in &binding.workspace_manifests {
-            append_digest_field(&mut canonical, b"workspace manifest");
-            append_digest_field(
-                &mut canonical,
-                path.to_string_lossy().replace('\\', "/").as_bytes(),
-            );
-            append_digest_field(
-                &mut canonical,
-                digest.as_deref().unwrap_or_default().as_bytes(),
-            );
+        if let Some(digest) = &binding.tool_selection_digest {
+            append_digest_field(&mut canonical, b"selected tools");
+            append_digest_field(&mut canonical, digest.as_bytes());
         }
         if binding.empty_tool_root {
             append_digest_field(&mut canonical, b"empty tools directory");
@@ -1962,8 +1916,7 @@ mod tests {
             signature: None,
             empty_tool_root: false,
             workspace_tools: None,
-            workspace_manifests: BTreeMap::new(),
-            directory: PathBuf::new(),
+            tool_selection_digest: None,
             guidance_signatures: BTreeMap::new(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),

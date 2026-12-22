@@ -1,7 +1,131 @@
 // Module rationale: tool inspection keeps local manifest
 // resolution, provenance, and JSON projection in one read-only diagnostic
 // surface.
+use crate::LoadedSkillPackage;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+
+pub(crate) type ToolSelections = BTreeMap<String, Selection>;
+
+/// Only paths searched before a successful match matter to this call.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Selection {
+    misses: Vec<PathBuf>,
+    selected: Option<Selected>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Selected {
+    Package { digest: String, manifest: PathBuf },
+    Workspace { digest: String, manifest: PathBuf },
+}
+
+impl Selection {
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&Path, Option<&str>)> {
+        self.misses
+            .iter()
+            .map(|p| (p.as_path(), None))
+            .chain(self.selected.iter().filter_map(|selected| match selected {
+                Selected::Workspace { digest, manifest } => {
+                    Some((manifest.as_path(), Some(digest.as_str())))
+                }
+                Selected::Package { .. } => None,
+            }))
+    }
+}
+
+pub(crate) fn admit_tools(
+    workflow: &runx_parser::Workflow,
+    loaded: &LoadedSkillPackage,
+    paths: &crate::RunxPaths,
+    roots: &[PathBuf],
+    packages: &BTreeMap<PathBuf, std::sync::Arc<LoadedSkillPackage>>,
+    kept: bool,
+) -> Result<ToolSelections, crate::RuntimeError> {
+    let mut names = BTreeSet::new();
+    for step in &workflow.steps {
+        let allowance = match &step.kind {
+            runx_parser::StepKind::Agent(agent) => Some(&agent.allowance),
+            runx_parser::StepKind::Script(script) => Some(&script.allowance),
+            _ => None,
+        };
+        if let Some(allowance) = allowance {
+            names.extend(allowance.tools.iter().map(|name| name.as_str()));
+        }
+        names.extend(step.named_tool());
+    }
+    let mut selections = ToolSelections::new();
+    for name in names {
+        if super::native::is_core_tool(name) {
+            continue;
+        }
+        let Ok(relative) = named_manifest(name) else {
+            continue;
+        };
+        if kept {
+            if let Some(selection) = loaded.tool_selections.get(name) {
+                selections.insert(name.to_owned(), selection.clone());
+            }
+            continue;
+        }
+        let options = ToolInspectOptions {
+            root: paths.installed("."),
+            search_from_directory: loaded.directory.clone(),
+            tool_roots: roots.to_vec(),
+            tool: name.to_owned(),
+            source: None,
+            allow_explicit_manifest_path: false,
+        };
+        let mut choice = Selection {
+            misses: Vec::new(),
+            selected: None,
+        };
+        for root in resolve_tool_roots(&options) {
+            let path = root.join(&relative);
+            let path = paths.installed(&paths.named(&path));
+            if let Some(owner) = packages
+                .values()
+                .filter(|p| path.starts_with(&p.package_root))
+                .max_by_key(|p| p.package_root.components().count())
+            {
+                if let Some((manifest, _, _)) = package_tool(owner, &path) {
+                    choice.selected = Some(Selected::Package {
+                        digest: owner.package.package_digest.clone(),
+                        manifest: manifest.into(),
+                    });
+                    break;
+                }
+                continue;
+            }
+            let key = PathBuf::from(paths.named(&path));
+            if let Some(digest) = LoadedSkillPackage::workspace_manifest(&path)? {
+                choice.selected = Some(Selected::Workspace {
+                    digest,
+                    manifest: key,
+                });
+                break;
+            }
+            choice.misses.push(key);
+        }
+        selections.insert(name.to_owned(), choice);
+    }
+    Ok(selections)
+}
+
+fn package_tool<'a>(
+    owner: &'a LoadedSkillPackage,
+    path: &Path,
+) -> Option<(String, &'a runx_parser::ValidatedTool, &'a [u8])> {
+    let relative = path.strip_prefix(&owner.package_root).ok()?;
+    let key = relative
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    let tool = &owner.package.tools.get(&key)?.tool;
+    let source = owner.package.source.files.get(&key)?;
+    Some((key, tool, source))
+}
 
 use runx_contracts::tools::{
     ToolInspectOrigin, ToolInspectProvenance, ToolInspectReport, ToolInspectResult,
@@ -94,29 +218,43 @@ pub(crate) fn resolve_tool_document(
     } else {
         options
     };
-    let admitted = |path: &Path| {
-        let owner = owner?.owner_of(path)?;
-        let relative = path.strip_prefix(&owner.package_root).ok()?;
-        let manifest = relative
-            .iter()
-            .map(|part| part.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        let declaration = owner.package.tools.get(&manifest)?;
-        Some((declaration, owner.package.source.files.get(&manifest)?))
+    let selection = owner
+        .and_then(|p| p.at(&options.search_from_directory))
+        .and_then(|package| package.tool_selections.get(&options.tool));
+    let address = |path: &Path| {
+        path.strip_prefix(&options.root)
+            .unwrap_or(path)
+            .to_path_buf()
     };
     let manifest_path = resolve_local_manifest(options, |path| {
-        if owner.and_then(|p| p.owner_of(path)).is_some() {
-            admitted(path).is_some()
-        } else if let Some(selection) =
-            owner.and_then(|p| p.workspace_manifest(&options.root, path))
-        {
-            selection.is_some()
-        } else {
-            path.is_file()
+        if let Some(package) = owner.and_then(|p| p.owner_of(path)) {
+            return package_tool(package, path).is_some();
         }
+        if let Some(selection) = selection {
+            if selection.misses.contains(&address(path))
+                || selection.misses.iter().any(|p| p == path)
+            {
+                return false;
+            }
+            if matches!(&selection.selected,Some(Selected::Workspace{manifest,..}) if *manifest==address(path) || manifest==path)
+            {
+                return true;
+            }
+        }
+        path.is_file()
     })?;
-    if let Some((declaration, source)) = admitted(&manifest_path) {
+    let drift = || ToolError::InvalidManifest {
+        path: manifest_path.clone(),
+        message: "tool manifest changed since admission".into(),
+    };
+    if let Some(package) = owner.and_then(|p| p.owner_of(&manifest_path))
+        && let Some((manifest, tool, source)) = package_tool(package, &manifest_path)
+    {
+        if let Some(selection) = selection
+            && !matches!(&selection.selected,Some(Selected::Package{digest,manifest:expected}) if *digest==package.package.package_digest && expected==Path::new(&manifest))
+        {
+            return Err(drift());
+        }
         let manifest_source = std::str::from_utf8(source)
             .map_err(|error| ToolError::InvalidManifest {
                 path: manifest_path.clone(),
@@ -126,18 +264,14 @@ pub(crate) fn resolve_tool_document(
         return Ok(LocalToolResolution {
             manifest_path,
             manifest_source,
-            tool: declaration.tool.clone(),
+            tool: tool.clone(),
         });
     }
     let document = super::manifest::read_document(&manifest_path)?;
-    if let Some(Some(expected)) =
-        owner.and_then(|p| p.workspace_manifest(&options.root, &manifest_path))
-        && runx_contracts::sha256_prefixed(document.source.as_bytes()) != expected
+    if let Some(selection) = selection
+        && !matches!(&selection.selected,Some(Selected::Workspace{digest,manifest}) if (*manifest==address(&manifest_path)|| *manifest==manifest_path) && *digest==runx_contracts::sha256_prefixed(document.source.as_bytes()))
     {
-        return Err(ToolError::InvalidManifest {
-            path: manifest_path,
-            message: "tool manifest changed since admission".into(),
-        });
+        return Err(drift());
     }
     Ok(LocalToolResolution {
         manifest_path,

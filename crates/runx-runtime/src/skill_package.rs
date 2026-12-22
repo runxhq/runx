@@ -72,9 +72,8 @@ pub struct LoadedSkillPackage {
     /// Did this source admit its sibling workspace tools directory?
     /// Earlier records without this evidence keep their original discovery.
     pub(crate) workspace_tools: Option<bool>,
-    /// Candidate paths named by the workspace. Absence binds
-    /// search precedence just as a digest binds a selected document.
-    workspace_manifests: BTreeMap<PathBuf, Option<String>>,
+    /// Named process tools are selected once, under this method's search roots.
+    pub(crate) tool_selections: crate::tools::inspect::ToolSelections,
 }
 
 impl LoadedSkillPackage {
@@ -86,7 +85,7 @@ impl LoadedSkillPackage {
             .map(|root| root.join("tools"))
     }
 
-    fn workspace_manifest(path: &Path) -> Result<Option<String>, RuntimeError> {
+    pub(crate) fn workspace_manifest(path: &Path) -> Result<Option<String>, RuntimeError> {
         match fs::read(path) {
             Ok(bytes) => Ok(Some(runx_contracts::sha256_prefixed(&bytes))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -173,7 +172,7 @@ impl LoadedSkillPackage {
         Ok(Self {
             empty_tool_root: false,
             workspace_tools: None,
-            workspace_manifests: BTreeMap::new(),
+            tool_selections: BTreeMap::new(),
             directory: directory.to_owned(),
             package_root: directory.to_owned(),
             profile_path,
@@ -290,24 +289,6 @@ impl AdmittedPackages {
                     .and_then(|parent| parent.owner_of(path)),
             )
             .max_by_key(|p| p.package_root.components().count())
-    }
-
-    /// An inherited root keeps its caller's selection even for a loaded
-    /// method with its own callable closure.
-    pub(crate) fn workspace_manifest(&self, workspace: &Path, path: &Path) -> Option<Option<&str>> {
-        let key = path.strip_prefix(workspace).unwrap_or(path);
-        self.inherited_tools
-            .as_ref()
-            .and_then(|caller| caller.workspace_manifest(workspace, path))
-            .or_else(|| {
-                self.packages.values().find_map(|package| {
-                    package
-                        .workspace_manifests
-                        .get(key)
-                        .or_else(|| package.workspace_manifests.get(path))
-                        .map(Option::as_deref)
-                })
-            })
     }
 
     pub(crate) fn at(&self, directory: &Path) -> Option<&LoadedSkillPackage> {
@@ -526,7 +507,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
         .map_err(|reason| RuntimeError::failed("reading the package signature", reason))?;
     let loaded = LoadedSkillPackage {
         workspace_tools,
-        workspace_manifests: BTreeMap::new(),
+        tool_selections: BTreeMap::new(),
         empty_tool_root: directory.join("tools").is_dir()
             && !contains_tools(&package_root, &directory, &package),
         directory,
@@ -608,7 +589,7 @@ pub(crate) fn own_loaded(
     Ok(LoadedSkillPackage {
         empty_tool_root: false,
         workspace_tools: None,
-        workspace_manifests: BTreeMap::new(),
+        tool_selections: BTreeMap::new(),
         package_root: directory.clone(),
         directory,
         profile_path,

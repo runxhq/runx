@@ -307,7 +307,13 @@ workspace even when the project was external. A single retained installation
 can identify it. If the evidence is ambiguous, restore the original project
 and workspace snapshot together before resuming. Keep any local process
 files at their approved paths. A changed tool manifest cannot stand in for
-the one the run admitted.
+the one the run admitted. The run binds the selected named tool and the
+locations searched before it, including implicit workspace directories. A
+new manifest in a previously empty location cannot displace the selection.
+Keep the order of configured roots when restoring the workspace. A run that
+shares a project outside its workspace must also keep its execution workspace.
+Before rollback or continuation, restore the original workspace and skill.
+A project that moved with its workspace keeps relative names.
 
 Older records can contain a refusal without an inbox position or a goal marker.
 runx checks whether a goal was due and which events were pending at the refusal's
@@ -322,7 +328,11 @@ Skip is available only for a known failed batch.
 
 Removal records the decision before deleting the file. If interrupted, the
 host finishes the deletion only when the original file still matches.
-Recreating a file starts a new lifetime, even with the same contents.
+While removal is pending the original cannot receive work or provide a
+revision for an edit. The host confirms the directory change before retiring
+the deletion, even if the file is already absent. Removal accepts regular
+files only. Recreating a file starts a new lifetime, even with the same
+contents.
 
 Use the same or a newer reader once the upgraded host accepts work. Older
 readers may reject the installation evidence on a new run or miss a pending
@@ -330,6 +340,27 @@ file deletion. They cannot replay the ownership of overlapping conversation
 runs, targeted retries or superseded checks. Before any downgrade, reconcile those runs and reservations
 with the snapshot and account for effects outside the workspace. An empty
 queue alone does not establish that an older reader can replay the record.
+
+### Rust callers
+
+Update the runtime, loop library and host together. These Rust API changes
+were approved for the recovery and retry repair.
+
+- When matching `RecordEvent::Removed`, `Resumed` or `Couldnt`, include
+  `..` if you do not consume the new fields. Historical facts without them
+  still decode. `Removed.unlink` binds deletion to the original file.
+  An absent write body represents that conditional removal. Use the loop
+  removal operation to record it. After removing a name, the publisher calls
+  `runx_runtime::durable::sync_directory` before recording completion.
+- `Resumed.batch` names the first inbox position of the retry. A wake
+  refusal carries `Couldnt.through`, and a goal refusal sets `Couldnt.check`.
+  Use the loop view for retry timing. A single `LoopState.retry_through`
+  cannot represent concurrent failures and has been removed. Count both
+  `live` and `parked` when enumerating outstanding work.
+- Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
+  `ask_changes_on` after setup. The route carries both loop lifetimes.
+  Hosts constructing `HostEvents` must set `valid_before` to the exclusive
+  monotonic admission deadline, or `None` for an untimed transaction.
 
 ## What Belongs Where
 

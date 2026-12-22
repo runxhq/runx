@@ -250,3 +250,100 @@ fn a_rollback_follows_no_link_and_rolls_back_a_moved_workspace_where_it_is() -> 
     assert!(!moved.join("made").exists());
     Ok(())
 }
+
+#[test]
+fn only_the_original_workspace_may_recover_or_close_a_begun_bundle() -> TestResult {
+    use crate::execution::orchestrator::{
+        Answers, DrivePolicy, LocalOrchestrator, ResumeRequest, SkillRunRequest,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let owner = root.join("owner");
+    let competitor = root.join("competitor");
+    let skill = owner.join("skill");
+    fs::create_dir_all(&skill)?;
+    fs::create_dir(&competitor)?;
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: skill\ndescription: Reviews a change.\n---\n# Review\n\n## Agent task: review\n\nReview.\n",
+    )?;
+    fs::write(
+        skill.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  main:\n    steps:\n      - id: review\n        agent: review\n        outputs:\n          result: {type: object}\n",
+    )?;
+    let run = "run_shared_journal";
+    let project = competitor.join(".runx");
+    let env_for = |dir: &std::path::Path| {
+        BTreeMap::from([
+            ("RUNX_HOME".into(), root.join("home").display().to_string()),
+            ("RUNX_PROJECT_DIR".into(), project.display().to_string()),
+            (RUNX_CWD_ENV.into(), dir.display().to_string()),
+        ])
+    };
+    let orchestrator = LocalOrchestrator::default();
+    let request = SkillRunRequest {
+        current_context: vec![],
+        historical_context: vec![],
+        run_authority: None,
+        act: None,
+        skill_path: skill,
+        receipt_dir: None,
+        run_id: Some(run.into()),
+        answers: None,
+        inputs: Default::default(),
+        env: env_for(&owner),
+        cwd: owner.clone(),
+        drive: DrivePolicy::HostDriven,
+    };
+    orchestrator.run_skill_with_binding(&request, None, None, None)?;
+    let mut env = env_for(&owner);
+    env.insert(crate::RUNX_RUN_ID_ENV.into(), run.into());
+    let journal = Journal::of_run(&env, &owner)?.ok_or("no journal")?;
+    fs::write(owner.join("kept.md"), "before\n")?;
+    fs::write(owner.join("gone.md"), "gone\n")?;
+    let admitted = admit_text_bundle("fs.apply_bundle", &owner, &bundle(), Reach::Workspace)?;
+    let snapshots = snapshot_paths(&admitted)?;
+    journal.begin(
+        &admitted,
+        &snapshots,
+        &missing_parent_directories(&admitted)?,
+    )?;
+    apply_admitted_bundle(&admitted, &snapshots)?;
+    fs::write(competitor.join("kept.md"), "after\n")?;
+    let resume = |dir: &std::path::Path,
+                  document: serde_json::Value|
+     -> Result<ResumeRequest, serde_json::Error> {
+        Ok(ResumeRequest {
+            run_id: run.into(),
+            answers: Answers {
+                document: serde_json::from_value(document)?,
+                by: runx_contracts::Answerers::terminal("person".into()),
+            },
+            receipt_dir: None,
+            env: env_for(dir),
+            cwd: dir.to_path_buf(),
+            drive: DrivePolicy::HostDriven,
+            package_digest: None,
+            closure_digest: None,
+        })
+    };
+    let close = serde_json::json!({"close":{"outcome":"superseded"}});
+    for document in [serde_json::json!({}), close.clone()] {
+        assert!(
+            orchestrator
+                .resume(&resume(&competitor, document)?)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(owner.join("kept.md"))?, "after\n");
+        assert_eq!(fs::read_to_string(competitor.join("kept.md"))?, "after\n");
+        assert_eq!(journal.store.read_stream::<BundleEvent>(run)?.len(), 1);
+    }
+    orchestrator.resume(&resume(&owner, close)?)?;
+    assert_eq!(fs::read_to_string(owner.join("kept.md"))?, "before\n");
+    assert_eq!(fs::read_to_string(competitor.join("kept.md"))?, "after\n");
+    let events = journal.store.read_stream::<BundleEvent>(run)?;
+    assert!(
+        matches!(events.last().map(|r|&r.event), Some(BundleEvent::Ended(e)) if e.outcome==Outcome::RolledBack)
+    );
+    Ok(())
+}

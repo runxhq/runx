@@ -173,7 +173,11 @@ pub fn loop_view(
         return Err(LoopError::Unknown(name.to_string()));
     }
     let (file, invalid) = runs(loops, name, &state)?;
-    let written = match loops.read_written_file(name) {
+    let written = match if state.removing() {
+        Ok(None)
+    } else {
+        loops.read_written_file(name)
+    } {
         Ok(written) => written,
         Err(LoopError::Invalid(_)) => None,
         Err(error) => return Err(error),

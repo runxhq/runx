@@ -363,7 +363,7 @@ pub(crate) fn check_new_loop(
 ) -> Result<crate::LoopState, LoopError> {
     let name = LoopName::new(&new.name).map_err(|error| LoopError::at("/loop", error))?;
     // A loop the person removed leaves its name free; its record carries on.
-    let state = loops.state_now(&name)?;
+    let state = loops.file_state(&name)?;
     if name.path(loops.cwd()).exists() || (state.version > 0 && !state.removed) {
         return Err(LoopError::at(
             "/loop",
@@ -522,10 +522,13 @@ impl Loops {
             _ => return Ok(state.outdated(pending)),
         };
         let target = LoopName::new(target)?;
+        let state = self.state(read, &target)?;
+        if state.removing() {
+            return Ok(true);
+        }
         let path = target.path(self.cwd());
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let state = self.state(read, &target)?;
                 let base = digest(&bytes);
                 if matches!(pending.proposal, Proposal::Change { target: None, .. }) {
                     return Ok(base != pending.revision);
@@ -580,8 +583,9 @@ impl Loops {
         now: DateTime<Utc>,
     ) -> Result<String, LoopError> {
         let _change = self.lock_files(from, target)?;
+        let state = self.file_state(target)?;
         let (file, base) = written_file(self, target)?;
-        let token = self.state_now(target)?.revision_token(&base);
+        let token = state.revision_token(&base);
         if token != revision {
             return Err(LoopError::at(
                 "/revision",
@@ -828,8 +832,8 @@ impl Loops {
             ));
         }
         let _change = self.lock_files(from, target)?;
+        let state = self.file_state(target)?;
         let (_, base) = written_file(self, target)?;
-        let state = self.state_now(target)?;
         if expected.is_some_and(|expected| expected != state.revision_token(&base)) {
             return Err(LoopError::at(
                 "/expected_revision",
@@ -1215,6 +1219,14 @@ impl Loops {
                     {
                         return Err(LoopError::io(format!("deleting {}", path.display()), error));
                     }
+                    // Even an absent file may be the result of an unlink
+                    // interrupted before the containing directory was synced.
+                    let directory = path.parent().ok_or_else(|| {
+                        LoopError::Invalid("loop file has no parent directory".into())
+                    })?;
+                    runx_runtime::durable::sync_directory(directory).map_err(|error| {
+                        LoopError::io(format!("syncing {}", directory.display()), error)
+                    })?;
                     record.push(resolved);
                     continue;
                 };

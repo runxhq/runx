@@ -524,10 +524,11 @@ pub(super) fn same_installation(
     directory: &Path,
     started: &crate::execution::run_record::Started,
 ) -> Result<bool, SkillRunError> {
-    if started.project_relative
-        || started.bundled.is_some()
-        || Path::new(&started.skill_path).is_absolute()
-    {
+    if let Some(original) = &started.execution_workspace {
+        return Ok(*original == paths.execution_workspace()
+            && paths.installation(directory) == started.skill_path);
+    }
+    if started.bundled.is_some() || Path::new(&started.skill_path).is_absolute() {
         return Ok(paths.installation(directory) == started.skill_path);
     }
     if paths.named(directory) != started.skill_path {
@@ -843,6 +844,18 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     // A closed run leaves no change half-applied: once it's known to be
     // this open run's to close, never before.
     crate::filesystem::recover(log.store(), run_id, workspace.paths().workspace(), || {
+        // This callback runs only for an outstanding filesystem bundle.
+        // Closing a run without one needs no package or source tree.
+        let paths = workspace.paths();
+        let matches = same_installation(paths, &paths.installed(&started.skill_path), started)
+            .map_err(|error| RuntimeError::ContinuationRejected {
+                reason: error.to_string(),
+            })?;
+        if !matches {
+            return Err(RuntimeError::ContinuationRejected {
+                reason: "the run belongs to another workspace or skill directory".into(),
+            });
+        }
         crate::workspace_lock::WorkspaceLock::take(
             workspace.paths(),
             workspace.env(),

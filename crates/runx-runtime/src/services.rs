@@ -6,6 +6,7 @@ mod receipt_read;
 mod receipts;
 mod skill_packages;
 mod tool_roots;
+pub(crate) use tool_roots::package_tool_roots;
 mod verified_receipts;
 mod workspace_files;
 
