@@ -294,6 +294,33 @@ impl ResolutionAnswers {
             .map(|(approvals, by)| (approvals.as_slice(), by))
     }
 
+    /// An explicit answer always takes precedence over a standing rule.
+    /// Readiness and admission expand the same rules against the same gates.
+    pub(super) fn resolve(
+        &mut self,
+        recorded: Vec<Answer>,
+        waiting: &[PendingRequest],
+        artifacts: &std::path::Path,
+    ) -> Result<(), SkillRunError> {
+        self.join_recorded(recorded);
+        if let Some((approvals, by)) = self.standing.clone() {
+            for request in waiting {
+                if self.get(&request.id, &request.digest).is_some() {
+                    continue;
+                }
+                let value: ResolutionRequest = serde_json::to_value(&request.value)
+                    .and_then(serde_json::from_value)
+                    .map_err(|source| {
+                        crate::RuntimeError::json("reading a waited request", source)
+                    })?;
+                if crate::execution::engine::floor::covers(&value, &approvals, artifacts)? {
+                    self.grant(&request.id, &request.digest, &by);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Approve the request at `address` for `by`, as a standing approval
     /// they just granted covers it; a decision this host brings for it
     /// stands instead.

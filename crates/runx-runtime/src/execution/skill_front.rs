@@ -288,16 +288,19 @@ pub(crate) fn answers_waiting(
     if waiting.is_empty() {
         return Ok(std::collections::BTreeSet::new());
     }
-    let (_, answers) = waiting_answers(store, run_id, 0, &waiting)?;
-    let admitted = super::run_record::admitted_decisions(store, run_id)?;
+    let (_, mut answers) = waiting_answers(store, run_id, 0, &waiting)?;
+    let artifacts = store
+        .store()
+        .path()
+        .with_file_name(crate::paths::ARTIFACTS_DIR);
+    answers.resolve(
+        super::run_record::admitted_decisions(store, run_id)?,
+        &waiting,
+        &artifacts,
+    )?;
     Ok(waiting
         .into_iter()
-        .filter(|request| {
-            answers.get(&request.id, &request.digest).is_some()
-                || admitted.iter().any(|answer| {
-                    answer.request_id == request.id && answer.request_digest == request.digest
-                })
-        })
+        .filter(|request| answers.get(&request.id, &request.digest).is_some())
         .map(|request| request.id)
         .collect())
 }

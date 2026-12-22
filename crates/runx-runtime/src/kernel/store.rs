@@ -687,6 +687,38 @@ impl KernelStore {
         durability: Durability,
         standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
+        for (index, append) in batch.iter().enumerate() {
+            if batch[..index]
+                .iter()
+                .any(|other| other.kind == append.kind && other.key == append.key)
+            {
+                return Err(KernelStoreError::InvalidBatch);
+            }
+        }
+        self.commit_series(batch, durability, standing)
+    }
+
+    /// Commit successive events together only while the input stream is
+    /// unchanged. Each append must expect the preceding event's version.
+    pub(crate) fn append_series_while<E: StreamEvent>(
+        &self,
+        key: &str,
+        through: u64,
+        batch: Vec<Append>,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        self.commit_series(
+            batch,
+            Durability::Durable,
+            Some(Standing::Stream(E::KIND, key, through)),
+        )
+    }
+
+    fn commit_series(
+        &self,
+        batch: Vec<Append>,
+        durability: Durability,
+        standing: Option<Standing<'_>>,
+    ) -> Result<Vec<u64>, KernelStoreError> {
         let wrote = batch.iter().map(Wrote::of).collect::<Vec<_>>();
         let versions = self.write(batch, durability, standing)?;
         tell(&self.path, &wrote);
@@ -701,14 +733,6 @@ impl KernelStore {
     ) -> Result<Vec<u64>, KernelStoreError> {
         if batch.is_empty() || batch.len() > MAX_BATCH {
             return Err(KernelStoreError::InvalidBatch);
-        }
-        for (index, append) in batch.iter().enumerate() {
-            if batch[..index]
-                .iter()
-                .any(|other| other.kind == append.kind && other.key == append.key)
-            {
-                return Err(KernelStoreError::InvalidBatch);
-            }
         }
         let committed_at = crate::time::now_iso8601();
         let mut connection = self.lock();

@@ -267,6 +267,9 @@ impl EdgeDepth {
 pub(crate) enum UnheldRegistryRefs {
     /// Record it as an unresolved edge, so a host can supply it and inspect again.
     Report,
+    /// Discover the dependencies of a buyer's run. The signed target
+    /// belongs to the buyer's resolution, its implementation to the seller.
+    Buyer,
     /// Fail: binding and packaging need every reference present.
     Reject,
 }
@@ -583,8 +586,11 @@ pub(super) fn unheld_registry_refs(
                 return Ok(BTreeSet::new());
             };
             let method_name = method.name.clone();
-            let mut inspector =
-                ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
+            let policy = match scope {
+                RegistryReferenceScope::Run(_) => UnheldRegistryRefs::Buyer,
+                _ => UnheldRegistryRefs::Report,
+            };
+            let mut inspector = ClosureInspector::new(loaded, Some(env), policy)?;
             vec![inspector.inspect_root_method_accumulator(&method_name)?]
         }
     };
@@ -1221,7 +1227,7 @@ impl<'a> ClosureInspector<'a> {
                     if guidance.contains_key(reference) {
                         continue;
                     }
-                    if self.unheld_registry_refs == UnheldRegistryRefs::Report
+                    if self.unheld_registry_refs != UnheldRegistryRefs::Reject
                         && !crate::execution::skill_context::registry_holds_context_skill(
                             reference, env,
                         )?
@@ -1385,7 +1391,7 @@ impl<'a> ClosureInspector<'a> {
             walk.closure
                 .registry_refs
                 .extend(context_registry_refs.cloned());
-            if self.unheld_registry_refs == UnheldRegistryRefs::Report
+            if self.unheld_registry_refs != UnheldRegistryRefs::Reject
                 && let Some(env) = self.env
             {
                 for reference in &step.context_skills {
@@ -1529,6 +1535,27 @@ impl<'a> ClosureInspector<'a> {
                     );
                 }
                 if let Some(nested) = nested {
+                    if self.unheld_registry_refs == UnheldRegistryRefs::Buyer
+                        && let Some(manifest) = nested.loaded.manifest()
+                        && let Some(method) = manifest.methods.get(&nested.method_name)
+                        && crate::kernel::purchase::PaidMethod::reached(
+                            reference,
+                            manifest.version.as_deref(),
+                            &nested.method_name,
+                            method.offer.as_ref(),
+                        )
+                        .is_some()
+                    {
+                        let root =
+                            loaded_directory(&nested.loaded.package_root, "purchased skill")?;
+                        self.record_identity(
+                            &nested.loaded,
+                            &root,
+                            Reach::Registry(nested.signed),
+                            walk,
+                        )?;
+                        continue;
+                    }
                     let carrier = loaded_directory(&loaded.package_root, "bound workflow package")?;
                     let reach = if runx_parser::registry_ref(reference).is_some() {
                         Reach::Registry(nested.signed)
@@ -1600,7 +1627,7 @@ impl<'a> ClosureInspector<'a> {
         let (nested, signed) = if let Some(reached) = self.reached.get(&reached) {
             reached.clone()
         } else {
-            if self.unheld_registry_refs == UnheldRegistryRefs::Report
+            if self.unheld_registry_refs != UnheldRegistryRefs::Reject
                 && runx_parser::registry_ref(reference).is_some()
                 && !crate::execution::workflow::registry_holds_step_skill(reference, env)?
             {

@@ -120,41 +120,56 @@ impl Loops {
             crate::pass::stored_inputs(&inputs).map_err(|error| refuse(error.to_string()))?;
         runx_runtime::check_method_inputs(&bound.skill_path, &goal.evaluator.method, &inputs)
             .map_err(|why| refuse(format!("its inputs don't validate: {why}")))?;
-        // A check's turns are worked as its loop's runs' are, and metered as
-        // they are.
-        if runx_runtime::method_opens_turns(
-            &self.env,
-            &self.cwd,
-            &goal.evaluator.skill,
-            &goal.evaluator.method,
-        )
-        .map_err(refuse)?
-        {
-            let metered = self
-                .authority(
-                    file,
-                    None,
-                    file.policy.spend.per_day_micro_usd(),
-                    crate::now(),
-                )
-                .map_err(refuse)?
-                .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
-            let model = runx_runtime::chosen_model(
-                &self.env,
-                &self.cwd,
-                &bound.owner,
-                &goal.evaluator.method,
+        let authority = self
+            .check_authority(
+                file,
+                goal,
+                &bound,
+                file.policy.spend.per_day_micro_usd(),
+                crate::now(),
             )
-            .map_err(|error| refuse(error.to_string()))?;
-            if let Some(why) = self.unworkable(&model, metered) {
-                return Err(refuse(format!("it opens a model's turn, and {why}")));
-            }
-        }
+            .map_err(refuse)?;
+        self.evaluator_models(&bound, &inputs, authority.as_ref())
+            .map_err(refuse)?;
         if let Some(revise) = &goal.revise {
             self.revise_ready(file, revise)
                 .map_err(|why| format!("its goal's revise {}#{revise}: {why}", file.calls.skill))?;
         }
         Ok(bound)
+    }
+
+    fn check_authority(
+        &self,
+        file: &LoopFile,
+        goal: &Goal,
+        bound: &Bound,
+        reserved: Option<u64>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<runx_runtime::RunAuthority>, String> {
+        let owner = (goal.evaluator.skill == file.calls.skill).then_some(bound.owner.as_str());
+        Ok(self
+            .authority(file, owner, reserved, now)?
+            .map(|mut authority| {
+                authority.effects = Effects::None;
+                authority
+            }))
+    }
+
+    fn evaluator_models(
+        &self,
+        bound: &Bound,
+        inputs: &runx_contracts::JsonObject,
+        authority: Option<&runx_runtime::RunAuthority>,
+    ) -> Result<(), String> {
+        let setup = self
+            .launch_requirements(bound, inputs, authority, true)
+            .map_err(|error| error.to_string())?;
+        for requirement in setup.requirements {
+            if let runx_contracts::SetupRequirement::Model { guidance } = requirement {
+                return Err(format!("it opens a model's turn, and {guidance}"));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the goal's `revise`, a method of the loop's skill, can start
@@ -482,20 +497,14 @@ impl Loops {
             // authority alone. Either way it changes nothing, and, where the
             // loop's day limit meters its runs, it's held to what's left of
             // the day as they are.
-            let owner =
-                (goal.evaluator.skill == file.calls.skill).then_some(evaluator.owner.as_str());
             let reserved = file
                 .policy
                 .spend
                 .per_day_micro_usd()
                 .map(|limit| state.left_today(limit, &day));
             let authority = self
-                .authority(file, owner, reserved, now)
-                .map_err(LoopError::Refused)?
-                .map(|mut authority| {
-                    authority.effects = Effects::None;
-                    authority
-                });
+                .check_authority(file, goal, evaluator, reserved, now)
+                .map_err(LoopError::Refused)?;
             let reserved = authority
                 .as_ref()
                 .and_then(|authority| authority.max_spend_micro_usd)
@@ -529,6 +538,12 @@ impl Loops {
                 &window,
                 (subject.reference.as_str(), subject.revision.as_str()),
             ));
+            self.evaluator_models(
+                evaluator,
+                &crate::pass::stored_inputs(&inputs)?,
+                authority.as_ref(),
+            )
+            .map_err(LoopError::Refused)?;
             let request = self.request(
                 &evaluator.skill_path,
                 &run,
@@ -660,6 +675,7 @@ impl Loops {
             self.close_check(&checking.run)?;
             judged = self.judge(&checking.run)?;
         }
+        passed.recheck_driver(&judged, ended);
         let (ending, spent) = match judged {
             Judged::Open(waiting) => {
                 if let RunWaits::Until(at) = waiting

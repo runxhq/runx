@@ -1142,6 +1142,11 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
     })
     .unwrap();
 
+    let standing = store
+        .read(|read| super::run_standing(read, &BTreeMap::new(), _root.path(), "run_tree_1"))
+        .unwrap();
+    assert!(!standing.turn_models.contains_key("answer"));
+    assert!(!standing.turn_models.contains_key("answer/0#report"));
     assert_eq!(
         waiting_ids(&store, "run_tree_1"),
         ["answer", "answer/0#report", "answer/0#report/0"],

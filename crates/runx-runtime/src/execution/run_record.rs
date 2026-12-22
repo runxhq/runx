@@ -2869,37 +2869,84 @@ impl RunLog {
         )
     }
 
-    /// An answer a resume admits, recorded before the run goes further, so
-    /// the next driver to reach its request uses it even after a crash.
+    #[cfg(test)]
     pub(crate) fn record_answer(&self, answer: &Answer) -> Result<(), RunRecordError> {
-        let value = Blob::json(&answer.value)?;
-        self.append(
-            RunEvent::Answered(Box::new(AnsweredEvent {
-                request_id: answer.request_id.clone(),
-                request_digest: answer.request_digest.clone(),
-                value: value.digest().to_owned(),
-                by: answer.by.clone(),
-            })),
-            vec![value],
-            Durability::Ordered,
+        self.admit(
+            self.store().version::<inbox::InboxEvent>(self.run_id())?,
+            None,
+            std::slice::from_ref(answer),
         )
     }
 
-    /// The person's new standing approvals, recorded before the run goes
-    /// further.
-    pub(crate) fn record_standing(
+    /// Publish the person's decisions, including every grant covered by
+    /// their new standing set, in one transaction. An intervening delivery
+    /// invalidates the selection before any decision becomes effective.
+    pub(crate) fn admit(
         &self,
-        approvals: &[StandingApproval],
-        by: &runx_contracts::Actor,
+        through: u64,
+        standing: Option<(&[StandingApproval], &runx_contracts::Actor)>,
+        answers: &[Answer],
     ) -> Result<(), RunRecordError> {
-        self.append(
-            RunEvent::Standing(Box::new(StandingEvent {
-                approvals: approvals.to_vec(),
-                by: by.clone(),
-            })),
-            Vec::new(),
-            Durability::Ordered,
-        )
+        if standing.is_none() && answers.is_empty() {
+            return Ok(());
+        }
+        let mut logs = BTreeMap::new();
+        let mut batch = Vec::new();
+        let mut add = |log: Self,
+                       event: RunEvent,
+                       blobs: Vec<Blob>|
+         -> Result<(), RunRecordError> {
+            let key = log.run_id().to_owned();
+            let (_, version) = logs.entry(key.clone()).or_insert_with(|| {
+                let version = *log.version();
+                (log, version)
+            });
+            if *version == 0 {
+                return Err(RunRecordError::UnknownRun { run_id: key });
+            }
+            batch.push(Append::kernel(key, Expected::Version(*version), &event)?.with_blobs(blobs));
+            *version += 1;
+            Ok(())
+        };
+        if let Some((approvals, by)) = standing {
+            add(
+                self.clone(),
+                RunEvent::Standing(Box::new(StandingEvent {
+                    approvals: approvals.to_vec(),
+                    by: by.clone(),
+                })),
+                Vec::new(),
+            )?;
+        }
+        for answer in answers {
+            let log = self.log_of(&run_of_address(self.run_id(), &answer.request_id))?;
+            let value = Blob::json(&answer.value)?;
+            add(
+                log,
+                RunEvent::Answered(Box::new(AnsweredEvent {
+                    request_id: answer.request_id.clone(),
+                    request_digest: answer.request_digest.clone(),
+                    value: value.digest().to_owned(),
+                    by: answer.by.clone(),
+                })),
+                vec![value],
+            )?;
+        }
+        match self
+            .store()
+            .append_series_while::<inbox::InboxEvent>(self.run_id(), through, batch)
+        {
+            Ok(_) => {
+                for (log, version) in logs.into_values() {
+                    *log.version() = version;
+                }
+                Ok(())
+            }
+            Err(KernelStoreError::Conflict { .. }) => Err(RunRecordError::Contended {
+                run_id: self.run_id().to_owned(),
+            }),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Every answer this run's tree has taken: each a resume admitted, used

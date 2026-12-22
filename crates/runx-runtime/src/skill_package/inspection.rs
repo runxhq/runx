@@ -464,9 +464,11 @@ pub(crate) fn project_launch_setup(
         Cow::Borrowed(inputs),
         vec![root],
         "launch".to_owned(),
+        Vec::new(),
     )];
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
-    while let Some((package, method, inputs, chain, run_path)) = pending.pop() {
+    while let Some((package, method, inputs, chain, run_path, mut ancestors)) = pending.pop() {
+        ancestors.push((package.directory.clone(), method.clone()));
         let manifest = package
             .manifest()
             .ok_or(SkillInspectionError::ManifestUnavailable)?;
@@ -613,6 +615,28 @@ pub(crate) fn project_launch_setup(
                 {
                     continue;
                 }
+                // An unresolved binding is not an omitted input. In
+                // particular, a string default cannot stand in for a path
+                // the preceding step still has to produce.
+                if required_action && !step.bindings.is_empty() {
+                    return Err(RuntimeError::failed(step.id.clone(),format!(
+                        "setup for required child {} depends on inputs unknown before activation",target.skill
+                    )).into());
+                }
+                if !declared
+                    && ancestors.iter().any(|(dir, name)| {
+                        *dir == child.package.directory && *name == child_method.name
+                    })
+                {
+                    return Err(RuntimeError::failed(
+                        step.id.clone(),
+                        format!(
+                            "recursive setup for {}#{} cannot be established before activation",
+                            target.skill, child_method.name
+                        ),
+                    )
+                    .into());
+                }
                 let Some(inputs) = crate::input_contract::materialize_complete_method_inputs(
                     &child_method.inputs,
                     &child_method.input_constraints,
@@ -636,6 +660,7 @@ pub(crate) fn project_launch_setup(
                     Cow::Owned(inputs),
                     child_chain,
                     format!("{run_path}/{}", step.id),
+                    ancestors.clone(),
                 ));
             }
         }
@@ -1691,7 +1716,7 @@ methods:
         inputs: {source: $steps.hash.digest_result.digest}
   assess:\n    inputs:\n      source: {type: string}",
         );
-        fs::write(root.join("run.yaml"), bound)?;
+        fs::write(root.join("run.yaml"), &bound)?;
         match super::launch_setup(
             &root,
             "schedule",
@@ -1712,6 +1737,53 @@ methods:
                 "{why}"
             ),
         }
+        let defaulted = bound.replace(
+            "source: {type: string}",
+            "source: {type: string, default: exists.txt}
+    prerequisites:
+      - kind: workspace_file
+        input: source
+        guidance: Provide the file.",
+        );
+        fs::write(temp.path().join("exists.txt"), "ok")?;
+        fs::write(root.join("run.yaml"), &defaulted)?;
+        let setup = || {
+            super::launch_setup(
+                &root,
+                "schedule",
+                &JsonObject::new(),
+                None,
+                &env,
+                temp.path(),
+                (true, None),
+            )
+        };
+        let error = setup()
+            .err()
+            .ok_or("unknown path was replaced with its default")?;
+        assert!(
+            error.to_string().contains("setup for required child"),
+            "{error}"
+        );
+        fs::write(
+            root.join("run.yaml"),
+            defaulted.replace(
+                "        inputs: {source: $steps.hash.digest_result.digest}\n",
+                "",
+            ),
+        )?;
+        assert!(setup()?.requirements.is_empty());
+        let recursive = direct.replace(
+            "registry:acme/absent@0.1.0#run",
+            ".#cycle
+  cycle:
+    steps:
+      - id: again
+        skill: .#cycle",
+        );
+        fs::write(root.join("run.yaml"), recursive)?;
+        let error = setup().err().ok_or("recursive action was accepted")?;
+        assert!(error.to_string().contains("recursive setup"), "{error}");
         Ok(())
     }
 

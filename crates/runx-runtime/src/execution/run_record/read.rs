@@ -456,7 +456,12 @@ pub(super) fn others_turns(
             && let Some((owner, skill, method, model)) =
                 super::worked_by(store, &super::run_of_address(root, waited.address.as_str()))?
         {
-            models.insert(waited.address.as_str().to_owned(), model);
+            // A parent still appears in the raw waits while its calls are
+            // open. Only the leaves can ask their own models for work.
+            let run = super::run_of_address(root, waited.address.as_str());
+            if super::held(store, &run)?.is_some_and(|hold| hold.waiting.is_empty()) {
+                models.insert(waited.address.as_str().to_owned(), model);
+            }
             if owner != driver {
                 turns.push(runx_contracts::WaitedTurn {
                     id: waited.address,

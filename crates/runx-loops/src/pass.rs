@@ -57,6 +57,15 @@ pub struct Passed {
 }
 
 impl Passed {
+    /// A driver in another process can release its lock without committing
+    /// anything else. The owning loop must observe that release eventually.
+    pub(crate) fn recheck_driver(&mut self, judged: &Judged, now: DateTime<Utc>) {
+        if matches!(judged, Judged::Open(RunWaits::Driving)) {
+            let at = now + chrono::Duration::seconds(60);
+            self.people_until = Some(self.people_until.map_or(at, |other| other.min(at)));
+        }
+    }
+
     fn finish(
         mut self,
         trouble: Option<LoopError>,
@@ -300,13 +309,15 @@ impl Loops {
         {
             errors.push(format!("could not continue {check}: {error}"));
         }
-        let trouble = (!errors.is_empty()).then(|| LoopError::Runtime(errors.join("; ")));
+        let trouble = |errors: Vec<String>| {
+            (!errors.is_empty()).then(|| LoopError::Runtime(errors.join("; ")))
+        };
         let now = clock();
         // A file that doesn't validate starts nothing until it does: no wake
         // runs on the revision before it as if nothing were wrong.
         if !valid || state.active_token().is_none() {
             passed.couldnt = state.couldnt.clone();
-            return passed.finish(trouble, next);
+            return passed.finish(trouble(errors), next);
         }
         let revision = state.active_token();
         let stale = |state: &LoopState| state.active_token() != revision;
@@ -314,92 +325,105 @@ impl Loops {
             // A loop whose end came stops before anything else runs, a late
             // clock time among it (§20).
             let end = file.end()?;
-            if let Some(end) = end
-                && end <= now
-                && matches!(state.status, Status::Running | Status::Paused { .. })
-            {
-                self.reach_end(name, &mut state, &file, end)?;
-                if stale(&state) {
-                    return passed.finish(trouble, next);
-                }
-            }
-            let running = state.status == Status::Running;
-            if running {
-                self.fire(name, &mut state, &file, now)?;
-                if stale(&state) {
-                    return passed.finish(trouble, next);
-                }
-            }
-            // The person's "run now" or message wakes the loop whatever its
-            // state: their explicit act. The loop stays as it was. A host
-            // giving way claims no new wake, however long settling took.
-            if (state.live.is_none()
-                || (self.conversation() == Some(name) && passed.waiting == Some(RunWaits::Person)))
-                && !self.giving_way()
-            {
-                self.wake(name, &mut state, &file, clock(), &mut passed)?;
-                if stale(&state) {
-                    return passed.finish(trouble, next);
-                }
-            }
-            // A wake or evaluator may have run inline across a deadline
-            // or into a new billing day. Re-read time before every admission.
-            let after = |state: &mut LoopState, at| -> Result<(), LoopError> {
+            let work = (|| -> Result<(), LoopError> {
                 if let Some(end) = end
-                    && end <= at
+                    && end <= now
                     && matches!(state.status, Status::Running | Status::Paused { .. })
                 {
-                    self.reach_end(name, state, &file, end)?;
+                    self.reach_end(name, &mut state, &file, end)?;
+                    if stale(&state) {
+                        return Ok(());
+                    }
                 }
-                Ok(())
-            };
-            let mut now = clock();
-            after(&mut state, now)?;
-            if stale(&state) {
-                return passed.finish(trouble, next);
-            }
-            if state.status == Status::Running && !self.giving_way() {
-                self.check_when_due(name, &mut state, &file, clock(), &mut passed)?;
+                let running = state.status == Status::Running;
+                if running {
+                    self.fire(name, &mut state, &file, now)?;
+                    if stale(&state) {
+                        return Ok(());
+                    }
+                }
+                // The person's "run now" or message wakes the loop whatever its
+                // state: their explicit act. The loop stays as it was. A host
+                // giving way claims no new wake, however long settling took.
+                if (state.live.is_none()
+                    || (self.conversation() == Some(name)
+                        && passed.waiting == Some(RunWaits::Person)))
+                    && !self.giving_way()
+                {
+                    self.wake(name, &mut state, &file, clock(), &mut passed)?;
+                    if stale(&state) {
+                        return Ok(());
+                    }
+                }
+                // A wake or evaluator may have run inline across a deadline
+                // or into a new billing day. Re-read time before every admission.
+                let after = |state: &mut LoopState, at| -> Result<(), LoopError> {
+                    if let Some(end) = end
+                        && end <= at
+                        && matches!(state.status, Status::Running | Status::Paused { .. })
+                    {
+                        self.reach_end(name, state, &file, end)?;
+                    }
+                    Ok(())
+                };
+                let mut now = clock();
+                after(&mut state, now)?;
                 if stale(&state) {
-                    return passed.finish(trouble, next);
-                }
-                if file.goal.is_some() {
-                    now = clock();
-                    after(&mut state, now)?;
-                }
-                if stale(&state) {
-                    return passed.finish(trouble, next);
+                    return Ok(());
                 }
                 if state.status == Status::Running && !self.giving_way() {
-                    self.revise_when_owed(name, &mut state, &file, clock())?;
-                    now = clock();
-                    if !stale(&state) {
+                    self.check_when_due(name, &mut state, &file, clock(), &mut passed)?;
+                    if stale(&state) {
+                        return Ok(());
+                    }
+                    if file.goal.is_some() {
+                        now = clock();
                         after(&mut state, now)?;
                     }
                     if stale(&state) {
-                        return passed.finish(trouble, next);
+                        return Ok(());
+                    }
+                    if state.status == Status::Running && !self.giving_way() {
+                        self.revise_when_owed(name, &mut state, &file, clock())?;
+                        now = clock();
+                        if !stale(&state) {
+                            after(&mut state, now)?;
+                        }
+                        if stale(&state) {
+                            return Ok(());
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = work {
+                errors.push(error.to_string());
+            }
+            // Keep independent deadlines even when a queued message cannot
+            // be judged. A changed revision gets a fresh pass.
+            let now = clock();
+            if !stale(&state) {
+                if matches!(state.status, Status::Running | Status::Paused { .. }) {
+                    passed.next = end;
+                }
+                if state.status == Status::Running {
+                    let mut consider =
+                        |at| passed.next = Some(passed.next.map_or(at, |next| next.min(at)));
+                    if let Some(at) = Self::clock_due(&state, &file) {
+                        consider(at);
+                    }
+                    if let Some(at) = Self::check_due(&state, &file) {
+                        consider(at.max(now));
+                    }
+                    match self.moment(|read| self.message_due(read, name, &state, &file, now)) {
+                        Ok(Some(at)) => consider(at),
+                        Ok(None) => {}
+                        Err(error) => errors.push(error.to_string()),
                     }
                 }
             }
-            if state.status == Status::Running {
-                // Its host comes back for its goal's next check too, which
-                // is no wake of the loop's.
-                passed.next = match (
-                    self.moment(|read| self.next_due(read, name, &state, &file, now))?,
-                    Self::check_due(&state, &file).map(|due| due.max(now)),
-                ) {
-                    (Some(wake), Some(check)) => Some(wake.min(check)),
-                    (wake, check) => wake.or(check),
-                };
-            }
-            // And for its end, paused or running.
-            if let Some(end) = end
-                && matches!(state.status, Status::Running | Status::Paused { .. })
-            {
-                passed.next = Some(passed.next.map_or(end, |next| next.min(end)));
-            }
         }
-        passed.finish(trouble, next)
+        passed.finish(trouble(errors), next)
     }
 
     /// Stop loop `name`, whose job was over at `end`, by its file's `ends`,
@@ -669,7 +693,14 @@ impl Loops {
             return Ok(None);
         }
         match state.active_file().transpose()? {
-            Some(file) => self.next_due(at, name, state, &file, now),
+            Some(file) => {
+                let next = Self::clock_due(state, &file)
+                    .into_iter()
+                    .chain(self.message_due(at, name, state, &file, now)?)
+                    .min();
+                let end = file.end()?;
+                Ok(next.filter(|at| end.is_none_or(|end| *at < end)))
+            }
             None => Ok(None),
         }
     }
@@ -933,15 +964,7 @@ impl Loops {
             .filter(|at| end.is_none_or(|end| (*at).max(now) < end)))
     }
 
-    /// When something of the loop is next due.
-    fn next_due(
-        &self,
-        at: &Read<'_>,
-        name: &LoopName,
-        state: &LoopState,
-        file: &LoopFile,
-        now: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, LoopError> {
+    fn clock_due(state: &LoopState, file: &LoopFile) -> Option<DateTime<Utc>> {
         let mut next: Option<DateTime<Utc>> = None;
         let mut consider = |at: DateTime<Utc>| next = Some(next.map_or(at, |next| next.min(at)));
         for trigger in file.on.iter().filter(|trigger| trigger.is_clock()) {
@@ -955,6 +978,18 @@ impl Loops {
         for wake in state.wakes.values() {
             consider(wake.at);
         }
+        next
+    }
+
+    /// When the next eligible message can run.
+    fn message_due(
+        &self,
+        at: &Read<'_>,
+        name: &LoopName,
+        state: &LoopState,
+        file: &LoopFile,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, LoopError> {
         let after = state
             .live
             .as_ref()
@@ -971,16 +1006,14 @@ impl Loops {
                     .retry_deadline(name, state, file, &events, now)?
                     .unwrap_or(now)
                     .max(now);
-                consider(if setup {
+                return Ok(Some(if setup {
                     retry.max(now + chrono::Duration::seconds(30))
                 } else {
                     retry
-                });
+                }));
             }
         }
-        // Nothing wakes a loop past its end, which stops it (§20).
-        let end = file.end()?;
-        Ok(next.filter(|next| end.is_none_or(|end| *next < end)))
+        Ok(None)
     }
 
     /// Claim the inbox's events past the loop's position and start the run
@@ -1373,6 +1406,7 @@ impl Loops {
             judged = self.judge(&live.run)?;
         }
         let ended = now + ran;
+        passed.recheck_driver(&judged, ended);
         match judged {
             Judged::Open(waiting) => {
                 if state.parked.contains_key(&live.run) {
@@ -1553,6 +1587,7 @@ impl Loops {
             ended += since(began);
             judged = self.judge(&person.run)?;
         }
+        passed.recheck_driver(&judged, ended);
         if let Judged::Open(RunWaits::Until(at)) = &judged
             && (!deferred || *at > now)
         {
@@ -1715,12 +1750,13 @@ impl Loops {
         if standing.run.driven || !matches!(waited.request, ResolutionRequest::Turn { .. }) {
             return false;
         }
-        let model = standing
+        standing
             .turn_models
             .get(waited.address.as_str())
-            .unwrap_or(&standing.model);
-        self.unworkable(model, standing.money_limit.is_some())
-            .is_some()
+            .is_some_and(|model| {
+                self.unworkable(model, standing.money_limit.is_some())
+                    .is_some()
+            })
     }
 
     /// How run `run`, whose `standing` says it's sealed with nothing it
@@ -2273,19 +2309,38 @@ impl Loops {
             || authority.clone(),
             |connections| RunAuthority::with_connections(authority.clone(), connections),
         );
+        let mut setup = self.launch_requirements(bound, &inputs, authority.as_ref(), activating)?;
+        let (feed_rows, feed_choices) = self.feed_setup(file, connections, now)?;
+        setup.connections.extend(feed_choices);
+        setup
+            .requirements
+            .extend(feed_rows.into_iter().map(|readiness| {
+                runx_contracts::SetupRequirement::Connector {
+                    readiness: Box::new(readiness),
+                }
+            }));
+        runx_contracts::admission::group_setup_requirements(&mut setup.requirements);
+        Ok(setup)
+    }
+
+    pub(crate) fn launch_requirements(
+        &self,
+        bound: &Bound,
+        inputs: &runx_contracts::JsonObject,
+        authority: Option<&RunAuthority>,
+        activating: bool,
+    ) -> Result<runx_runtime::LaunchSetup, LoopError> {
         let mut setup = runx_runtime::launch_setup(
             &bound.skill_path,
             &bound.method,
-            &inputs,
-            authority.as_ref(),
+            inputs,
+            authority,
             &self.env,
             &self.cwd,
             (activating, bound.registry.as_ref()),
         )
         .map_err(|error| LoopError::Refused(error.to_string()))?;
-        let metered = authority
-            .as_ref()
-            .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
+        let metered = authority.is_some_and(|authority| authority.max_spend_micro_usd.is_some());
         for (package, method) in &setup.model_methods {
             if let Some(guidance) =
                 match runx_runtime::chosen_model(&self.env, &self.cwd, package, method)
@@ -2302,16 +2357,6 @@ impl Loops {
                     });
             }
         }
-        let (feed_rows, feed_choices) = self.feed_setup(file, connections, now)?;
-        setup.connections.extend(feed_choices);
-        setup
-            .requirements
-            .extend(feed_rows.into_iter().map(|readiness| {
-                runx_contracts::SetupRequirement::Connector {
-                    readiness: Box::new(readiness),
-                }
-            }));
-        runx_contracts::admission::group_setup_requirements(&mut setup.requirements);
         Ok(setup)
     }
 
@@ -5357,6 +5402,48 @@ methods:
         assert_eq!(state.failures, 1);
         assert_eq!(state.answered_through(), 0);
         assert_eq!(state.serial_retry_through(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_wake_holds_followups_without_hiding_the_end()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(temp.path())?.conversing(name.clone());
+        let source = temp.path().join("loops/acme.yaml");
+        let now = crate::now();
+        let end = now + chrono::Duration::seconds(12);
+        std::fs::write(
+            &source,
+            format!(
+                "{}ends: {}\n",
+                std::fs::read_to_string(&source)?,
+                stamp(end)
+            ),
+        )?;
+        let revision = loops
+            .start(&name, &kam(), now)?
+            .active
+            .ok_or("no revision")?;
+        loops.message(&name, &kam(), "first")?;
+        loops.message(&name, &kam(), "second")?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Woke {
+                run: "bad#run".to_owned(),
+                from: 1,
+                through: 1,
+                revision,
+                reserved_micro_usd: 0,
+                day: "today".into(),
+                at: stamp(now),
+            }],
+        )?;
+        let mut next = None;
+        assert!(loops.pass_with_deadline(&name, now, &mut next).is_err());
+        assert_eq!(next.map(stamp), Some(stamp(end)));
+        assert_eq!(loops.state_now(&name)?.live.ok_or("lost wake")?.through, 1);
         Ok(())
     }
 

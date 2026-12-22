@@ -119,8 +119,10 @@ impl BoundRun {
         host.check_owners(&log)?;
         // What the run's inbox delivered while it was driven reaches it here,
         // under the driver, before the host's own answers.
+        let mut through = None;
         if !host.executes() {
-            let mut answers = self.delivered(&log, &waiting)?;
+            let (read_to, mut answers) = self.delivered(&log, &waiting)?;
+            through = Some(read_to);
             answers.absorb(std::mem::take(&mut host.answers));
             host.answers = answers;
         }
@@ -468,32 +470,21 @@ impl BoundRun {
         // Decisions recorded earlier that no step has used yet are used now.
         // The person's new standing approvals replace the run's set for every
         // later step, and approve each open local effect they cover.
-        if let Some((approvals, by)) = host
-            .answers
-            .standing()
-            .map(|(approvals, by)| (approvals.to_vec(), by.clone()))
-            && existing.is_some()
-        {
-            log.record_standing(&approvals, &by)?;
-            let artifacts = self.workspace.paths().artifacts();
-            for request in &waiting {
-                let request_value: ResolutionRequest = serde_json::to_value(&request.value)
-                    .and_then(serde_json::from_value)
-                    .map_err(|source| RuntimeError::json("reading a waited request", source))?;
-                if crate::execution::engine::floor::covers(&request_value, &approvals, &artifacts)?
-                {
-                    host.answers.grant(&request.id, &request.digest, &by);
-                }
+        if let Some(read_to) = through {
+            if existing.is_some() {
+                host.answers.resolve(
+                    log.admitted()?,
+                    &waiting,
+                    &self.workspace.paths().artifacts(),
+                )?;
+                log.admit(read_to, host.answers.standing(), &host.answers.brought())?;
             }
-        }
-        if existing.is_some() {
+            *self
+                .inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = read_to;
+        } else if existing.is_some() {
             host.answers.join_recorded(log.admitted()?);
-            for answer in host.answers.brought() {
-                match answer.request_id.split_once('#') {
-                    Some((path, _)) => log.child(path)?.record_answer(&answer)?,
-                    None => log.record_answer(&answer)?,
-                }
-            }
         }
         if let Some(suspension) = suspension {
             match &suspension.hold {
@@ -676,15 +667,12 @@ impl BoundRun {
         &self,
         log: &RunLog,
         waiting: &[PendingRequest],
-    ) -> Result<ResolutionAnswers, SkillRunError> {
-        let mut through = self
+    ) -> Result<(u64, ResolutionAnswers), SkillRunError> {
+        let through = *self
             .inbox
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (read_to, answers) =
-            super::waiting_answers(log.store(), log.run_id(), *through, waiting)?;
-        *through = read_to;
-        Ok(answers)
+        super::waiting_answers(log.store(), log.run_id(), through, waiting)
     }
 
     /// What works an attached session's children: the drivers the person

@@ -253,7 +253,34 @@ fn a_later_recorded_decline_survives_reopening_an_older_inbox() {
     assert_eq!(reopen(), Some(decision(false)));
     queue();
     assert_eq!(reopen(), Some(decision(true)));
-    log.record_answer(&decline).unwrap();
+    let (through, stale) = super::waiting_answers(log.store(), &run_id, 0, &waiting).unwrap();
+    assert_eq!(stale.brought()[0].value, decision(true));
+    let mut newer = approve.clone();
+    newer
+        .document
+        .approvals
+        .get_mut(request.id.as_str())
+        .unwrap()
+        .approved = Some(false);
+    run_record::inbox::deliver(log.store(), &run_id, &newer, log.standing().unwrap()).unwrap();
+    let before = log.standing().unwrap();
+    assert!(matches!(
+        log.admit(through, Some((&[], &decline.by)), &stale.brought()),
+        Err(run_record::RunRecordError::Contended { .. })
+    ));
+    assert_eq!(log.standing().unwrap(), before);
+    assert_eq!(reopen(), Some(decision(false)));
+    let (through, current) = super::waiting_answers(log.store(), &run_id, 0, &waiting).unwrap();
+    log.admit(through, Some((&[], &decline.by)), &current.brought())
+        .unwrap();
+    let committed = super::run_log(&paths, &run_id)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert_eq!(committed.standing, Some(Vec::new()));
+    assert_eq!(committed.admitted.len(), 1);
+    assert_eq!(committed.admitted[0].value, decision(false));
     let result = crate::LocalOrchestrator::default()
         .resume(&crate::ResumeRequest {
             run_id: run_id.clone(),
@@ -879,6 +906,20 @@ methods:
         agent: echo
         outputs:
           result: {type: object}
+  seller:
+    launches: [run, loop]
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance]
+    steps:
+      - id: value
+        agent: echo
+        context:
+          skills:
+            - registry:acme/private@0.1.0
+        outputs:
+          result: {type: object}
   buy-loop:
     launches: [loop]
     inputs:
@@ -958,8 +999,26 @@ methods:
     std::fs::write(
         buyer.join("run.yaml"),
         "minimum_runx: 0.12.0
+default_method: buy
 methods:
+  schedule:
+    launches: [loop]
+    prerequisites:
+      - kind: loop_action
+        method: order
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+  order:
+    launches: [loop_action]
+    steps:
+      - id: order
+        skill: registry:acme/echo@0.1.0#seller
+        outputs:
+          result: {type: object}
   buy:
+    launches: [run, loop, loop_action]
     steps:
       - id: buy
         skill: registry:acme/echo@0.1.0#run
@@ -977,6 +1036,16 @@ methods:
         (false, None),
     )?;
     assert!(!nested.needs_model && nested.requirements.is_empty());
+    let activated = crate::launch_setup(
+        &buyer,
+        "schedule",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (true, None),
+    )?;
+    assert!(!activated.needs_model && activated.requirements.is_empty());
     let preview = crate::launch_setup(
         &path,
         "preview",

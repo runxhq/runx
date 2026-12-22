@@ -44,7 +44,11 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   // page stands as it will while it's read.
   if (!view) return error ? <Unread title="Run" error={error} /> : <RunReading workspace={workspace} id={id} />;
   const run = view.run, loop = view.wake?.loop, home = homeOf(workspace, loop), t = now.value;
-  const waiting = view.waiting.length > 0 && run.state !== "sealed";
+  // Today owns human requests. Runtime waits also include model turns
+  // and decisions a driver has yet to consume.
+  const asks = run.state === "sealed" ? undefined : today?.waiting.find((w) => w.workspace === workspace && w.run === run.run_id);
+  const requests = asks?.requests ?? [], waiting = requests.length > 0;
+  const pending = requests.map(({ waited }) => waited);
   const cls = waiting ? "waiting" : run.outcome === "completed" ? "done" : run.outcome ?? run.state;
   const failed = run.outcome === "failed" || run.outcome === "blocked" || run.outcome === "timed_out";
   // Its own steps, each round of one a part. A run one of them started is drawn under what started it, inside its time.
@@ -61,7 +65,7 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
   const own = (c: Call) => { const all = callMs(c); if (!all || !c.ended) return 0; const from = instant(c.started), to = instant(c.ended); return Math.max(0, all - spans.reduce((sum, span) => sum + Math.max(0, Math.min(to, instant(span.until)) - Math.max(from, instant(span.from))), 0)); };
   const model = parts.reduce((sum, p) => sum + modelMs(p), 0), acts = parts.reduce((sum, p) => sum + p.calls.reduce((s, c) => s + own(c), 0), 0), total = model + acts || 1;
   const hasBreakdown = model > 0 || acts > 0 || waiting || waited > 0;
-  const scale = waiting || waited ? 0.8 : 1, waitFrom = view.waiting_since ? instant(view.waiting_since) : t;
+  const scale = waiting || waited ? 0.8 : 1, waitFrom = requests.reduce((from, q) => Math.min(from, instant(q.since)), t);
   /** The person's answers, each drawn under the call it answered. One that answered its step itself, a step that is
       one gated call, is drawn at the step's end. */
   const called = new Set(view.steps.flatMap((step) => stepCalls(step).map((c) => c.address)));
@@ -76,15 +80,13 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
     : [<b>{`Round ${f.round}`}</b>, "spent on one read · ", <code>{f.address}</code>, ` · ${num(f.bytes)} bytes`];
   const started = instant(run.created_at), sealed = run.state === "sealed" ? instant(run.updated_at) : null;
   const elapsed = sealed == null ? null : recordedDuration(started, sealed);
-  // What waits on the person is Today's to say and to answer: the run as Today holds it, its requests there.
-  const asks = today?.waiting.find((w) => w.workspace === workspace && w.run === run.run_id);
   const go = (sel?: string) => { if (asks) { pickToday(ui, sel ?? waitingSel(asks)); location.hash = "#today"; } };
   return <section class="page run">
     <header class="rhead">
       <Crumbs workspace={workspace} loop={loop} home={home}><span class="crumb line" title={run.run_id}>{when(started, t)}</span></Crumbs>
       <div class="rt"><LoopTile workspace={workspace} name={loop ?? skillOf(run.skill)} cls="xl" /><h1><code>{`${run.skill}#${run.method}`}</code></h1><Chip text={OUTCOME[cls] ?? cls} cls={cls} /></div>
       {view.line ? <p class={`brief${failed && run.why?.trim() === view.line ? " bad" : ""}`}>{inline(view.line)}</p> : null}
-      <Facts rows={[view.wake && ["Woken by", view.wake.woken_by.by?.kind === "run" ? <a href={runHref(workspace, view.wake.woken_by.by.id)}>{wokenWords(view.wake.woken_by)}</a> : wokenWords(view.wake.woken_by)], view.wake?.late && ["Due", `${clock(instant(view.wake.late.due))}${view.wake.late.away ? ` · runx was off until ${clock(instant(view.wake.late.away.until))}` : ""}`, "late"], [waiting && view.waiting.some(({ request }) => request.kind === "setup") ? "Requested" : "Started", when(started, t)],
+      <Facts rows={[view.wake && ["Woken by", view.wake.woken_by.by?.kind === "run" ? <a href={runHref(workspace, view.wake.woken_by.by.id)}>{wokenWords(view.wake.woken_by)}</a> : wokenWords(view.wake.woken_by)], view.wake?.late && ["Due", `${clock(instant(view.wake.late.due))}${view.wake.late.away ? ` · runx was off until ${clock(instant(view.wake.late.away.until))}` : ""}`, "late"], [waiting && pending.some(({ request }) => request.kind === "setup") ? "Requested" : "Started", when(started, t)],
         [sealed ? "Ended" : waiting ? "Waiting since" : run.state === "running" ? "Running for" : "Last active", sealed ? when(sealed, t) : waiting ? when(waitFrom, t) : run.state === "running" ? ago(t - started) : when(instant(run.updated_at), t)], elapsed != null && ["Elapsed", ms(elapsed)], ["Rounds", parts.filter((p) => p.round != null).length],
         ["Model", view.usage ? `${tok(view.usage.tokens.input_tokens)} in · ${tok(view.usage.tokens.output_tokens)} out · ${tok(view.usage.tokens.cached_input_tokens ?? 0)} cached` : "–"], run.why?.trim() && run.why.trim() !== view.line && ["Reason", inline(run.why), failed ? "bad" : ""]]} />
       {hasBreakdown ? <><div class="strip">
@@ -95,7 +97,7 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
     </header>
     <div class="rbody">
       <div class="rmain" key={`${workspace}/${run.run_id}`}>
-        {waiting && view.waiting.filter((waited) => waited.request.kind === "setup").map((waited) => <section class="run-result" key={waited.address}><SetupWait workspace={workspace} run={id} waited={waited} /></section>)}
+        {waiting && pending.filter((waited) => waited.request.kind === "setup").map((waited) => <section class="run-result" key={waited.address}><SetupWait workspace={workspace} run={id} waited={waited} /></section>)}
         <RunAsked view={view} workspace={workspace} loop={loop} asks={asks} go={go} />
         {view.result !== undefined && view.result !== null && <RunResult value={view.result} workspace={workspace} />}
         {view.result_too_large && <section class="run-result"><header><h2>Result</h2></header><p>The result is saved in the run record. It is too large to show here.</p></section>}
@@ -121,7 +123,7 @@ export function Run({ workspace, id }: { readonly workspace: string; readonly id
               {p.mc.map((mc) => (mc.text?.trim() ? <div class="text"><Said text={mc.text} /></div> : null))}
               <ol class="trail">{p.calls.map((c) => { const given = answersAt(c.address); return [<CallRow c={c} live={!sealed} />, i + 1 === pick && !(c.target.kind === "ask" && given.length) ? <Result key={c.address} c={c} workspace={workspace} /> : null, given.map(said), <Nested under={under} address={c.address} row={nested} heading={nativeChild} />]; })}
                 {last ? [<Nested under={under} address={p.step.address} row={nested} heading={nativeChild} />, answersOf(p.step.address).map(said)] : null}</ol>
-              {wait ? <Btn cls="go" onClick={() => go()}>{`${KIND[view.waiting[0].request.kind]} · ${view.waiting.length}`}<Icon name="arrow" /></Btn> : null}
+              {wait ? <Btn cls="go" onClick={() => go()}>{`${KIND[pending[0].request.kind]} · ${pending.length}`}<Icon name="arrow" /></Btn> : null}
             </RunPart>;
           })}
           {view.findings?.length ? <div class="finds"><h3>Worth a look<b>{view.findings.length}</b></h3>{view.findings.map((f) => <p>{finding(f)}</p>)}</div> : null}

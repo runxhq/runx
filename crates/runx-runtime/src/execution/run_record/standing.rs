@@ -30,7 +30,8 @@ pub struct RunStanding {
     pub waiting: Vec<WaitedRequest>,
     /// The turns it waits on that a driver other than its own works.
     pub turns: Vec<WaitedTurn>,
-    /// The recorded model for each pending turn, by full request address.
+    /// The recorded model for each turn ready for model work, by full request address.
+    /// Turns waiting for a call remain visible in the raw waits.
     pub turn_models: BTreeMap<String, crate::ModelName>,
     /// The request its step is held on, while it's paused.
     pub pending_request_id: Option<String>,
@@ -139,6 +140,11 @@ impl RunStanding {
                             ResolutionRequest::Retry { .. } => RunWaits::Until(
                                 self.retry_due.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
                             ),
+                            ResolutionRequest::Turn { .. }
+                                if !self.turn_models.contains_key(waited.address.as_str()) =>
+                            {
+                                continue;
+                            }
                             ResolutionRequest::Turn { .. } => RunWaits::Turn,
                             _ => RunWaits::Person,
                         }
@@ -146,14 +152,23 @@ impl RunStanding {
                     waits = Some(outranks(waits, this));
                 }
                 // A turn another driver works is a model's turn all the same.
-                if !self.turns.is_empty() {
+                if self
+                    .turns
+                    .iter()
+                    .any(|turn| self.turn_models.contains_key(turn.id.as_str()))
+                {
                     waits = Some(outranks(waits, RunWaits::Turn));
                 }
-                waits.unwrap_or(if self.pending_request_id.is_none() {
-                    RunWaits::Orphaned
-                } else {
-                    RunWaits::Person
-                })
+                waits.unwrap_or(
+                    if self.pending_request_id.is_none()
+                        || !self.waiting.is_empty()
+                        || !self.turns.is_empty()
+                    {
+                        RunWaits::Orphaned
+                    } else {
+                        RunWaits::Person
+                    },
+                )
             }
             RunState::Sealed if judged.changes.unknown > 0 => RunWaits::Reconciling,
             RunState::Sealed => RunWaits::Ended,

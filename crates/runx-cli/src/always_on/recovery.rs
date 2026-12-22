@@ -152,17 +152,13 @@ pub(super) fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
     };
     for workspace in served {
         let ready = crate::loops::open(&workspace).and_then(|loops| {
-            runx_loops::ready_standalone_runs(
+            let mut failures = Vec::new();
+            let ready = runx_loops::ready_standalone_runs(
                 &loops,
                 crate::commands::is_skill_submission,
                 |run, why| {
                     if let Some(run) = run {
-                        run_troubled(
-                            bell,
-                            &workspace.location(),
-                            run,
-                            Some(format!("run {run} can't go on: {why}")),
-                        );
+                        failures.push((run.to_owned(), why));
                     } else {
                         log(&format!(
                             "finding loop ownership in {}: {why}",
@@ -171,7 +167,37 @@ pub(super) fn recover_runs(home: &WorkspaceEnv, bell: &Ringer) {
                     }
                 },
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+            for (run, why) in failures {
+                let key = (workspace.location(), run);
+                let observed = bell
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|state| super::troubles::observed_run(&state, &key));
+                // Bind the diagnostic to the very read that still fails.
+                // An offline repair can reach a new wait after discovery.
+                let failure = loops
+                    .moment(|read| {
+                        Ok(loops.waiting(read, &key.1).err().map(|error| {
+                            let marker = runx_runtime::run_record::run_progress(read, &key.1)
+                                .ok()
+                                .map(|(sequence, _)| sequence);
+                            (error, marker)
+                        }))
+                    })
+                    .unwrap_or(Some((why, None)));
+                if let Some((why, marker)) = failure {
+                    super::troubles::drive_troubled(
+                        bell,
+                        &key,
+                        observed.as_ref(),
+                        why.to_string(),
+                        marker,
+                    );
+                }
+            }
+            Ok(ready)
         });
         match ready {
             Ok(runs) => {

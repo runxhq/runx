@@ -1467,6 +1467,23 @@ fn a_wake_that_asks_the_person_waits_on_them() -> TestResult {
     };
     let before = position()?;
     assert!(before.1);
+    let held = runx_runtime::run_record::DriverLock::acquire(
+        &runx_runtime::RunxPaths::resolve(&env(root), root),
+        &run,
+    )?;
+    let checked = start + Duration::seconds(16);
+    let pass = loops.pass(&asking, checked)?;
+    assert_eq!(pass.waiting, Some(RunWaits::Driving));
+    assert!(
+        pass.next
+            .is_some_and(|due| due > checked && due < checked + Duration::seconds(65)),
+        "{pass:?}"
+    );
+    drop(held);
+    assert_eq!(
+        loops.moment(|read| loops.waiting(read, &run))?,
+        RunWaits::Person
+    );
     let asked = &read.waiting[0];
     let approval = runx_contracts::BoundApproval {
         request_digest: asked.request_digest.clone(),
