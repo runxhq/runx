@@ -3,7 +3,6 @@
 //! cross the same typed boundary before a successful receipt can be sealed.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use runx_contracts::{
     JsonObject, JsonValue, output_contract_digest, parse_output_contract as parse_contract_outputs,
@@ -155,16 +154,10 @@ pub(crate) fn method_contract_checks(
     payload: &JsonValue,
     raw_output: Option<&JsonObject>,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
 ) -> Result<ContractChecks, RuntimeError> {
     let output = raw_output.map(parse_output_contract).transpose()?;
-    output_contract_checks(
-        skill_name,
-        payload,
-        output.as_ref(),
-        artifacts,
-        skill_directory,
-    )
+    output_contract_checks(skill_name, payload, output.as_ref(), artifacts, packets_at)
 }
 
 /// Check a result against its declared output contract and packets. A
@@ -175,7 +168,7 @@ pub(crate) fn output_contract_checks(
     payload: &JsonValue,
     output: Option<&runx_contracts::DeclaredOutputs>,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
 ) -> Result<ContractChecks, RuntimeError> {
     let mut checks = ContractChecks::default();
     if let Some(output) = output {
@@ -209,7 +202,7 @@ pub(crate) fn output_contract_checks(
     checks.packet_schemas = crate::packet_validation::verify_declared_packets(
         &project_artifact_outputs(payload, artifacts),
         artifacts,
-        skill_directory,
+        packets_at,
     )?;
     Ok(checks)
 }
@@ -220,13 +213,11 @@ pub(crate) fn output_contract_checks(
 pub(crate) fn artifact_contract_checks(
     held: &JsonObject,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
 ) -> Result<ContractChecks, RuntimeError> {
     Ok(ContractChecks {
         packet_schemas: crate::packet_validation::verify_declared_packets(
-            held,
-            artifacts,
-            skill_directory,
+            held, artifacts, packets_at,
         )?,
         ..ContractChecks::default()
     })
@@ -288,7 +279,7 @@ mod tests {
                 &JsonValue::String("plain output".to_owned()),
                 None,
                 None,
-                Path::new("."),
+                crate::packet_schemas::PacketSource::Live(std::path::Path::new(".")),
             )?,
             ContractChecks::default()
         );

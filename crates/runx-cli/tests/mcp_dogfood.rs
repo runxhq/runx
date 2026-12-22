@@ -1755,7 +1755,7 @@ export async function count(ctx) {
     // The wake answers once it's put, naming no run and no result.
     let woke = call("runx__loop_run_now", json!({"loop": "hourly"}))?;
     let answered = &woke["outcome"]["output"]["provider_operation"]["result"];
-    assert_eq!(answered["said"], "hourly wakes now", "{woke}");
+    assert_eq!(answered["said"], "request queued for hourly", "{woke}");
     assert!(answered.get("result").is_none(), "{woke}");
     // Its run ends by itself; the session reads the runs until it has.
     let run = loop {

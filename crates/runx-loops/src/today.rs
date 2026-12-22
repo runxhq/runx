@@ -11,10 +11,10 @@ use runx_contracts::schema::NonEmptyString;
 use runx_contracts::views::{
     Changed, DayTally, Decided, DecidedWhat, FailingLoop, LoopProposal, LoopStateName, NextWake,
     Overdue, RunAfter, RunCall, RunRound, RunStep, ScheduleLane, StrandedRun, Through, TodayView,
-    TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun, WaitsOn,
+    TodayViewSchema, Unready, UnreadyWhat, WaitingProposal, WaitingRequest, WaitingRun,
 };
 use runx_contracts::{RunCallOutcome, RunOutcome, RunState, WaitedRequest};
-use runx_runtime::run_record::{RunFilter, glance, list_runs, run_standing, run_view};
+use runx_runtime::run_record::{RunFilter, RunWaits, glance, list_runs, run_view};
 
 use crate::pass::stamp;
 use crate::records::Ending;
@@ -62,9 +62,9 @@ pub fn today_part(
         let name = LoopName::new(summary.name.as_str())?;
         let state = loops.state(read, &name)?;
         let loop_name = summary.name.clone();
-        if let Some(live) = &summary.live {
-            runs_of.insert(live.run.to_string(), loop_name.to_string());
-            if live.waits_on == WaitsOn::Nothing {
+        for wake in state.open_wakes() {
+            runs_of.insert(wake.run.clone(), loop_name.to_string());
+            if loops.visible_wait(read, &wake.run)? == Some(RunWaits::Driving) {
                 running += 1;
             }
         }
@@ -88,11 +88,47 @@ pub fn today_part(
             LoopStateName::Failing | LoopStateName::CouldntRun | LoopStateName::Paused
         ) && state.asks().is_none()
         {
-            let since = state
-                .troubled_since
-                .clone()
+            use crate::view::Failure;
+            let selected = state.decision().or_else(|| state.next_batch());
+            let wake_since = selected
+                .map(|batch| batch.since.clone())
+                .or_else(|| state.troubled_since.clone())
                 .or_else(|| state.last().map(|last| last.at.clone()))
                 .unwrap_or_else(|| stamp(now));
+            let wake_count = state.failures.max(state.outages);
+            let (since, in_a_row, retry_at) = if summary.state == LoopStateName::Paused
+                && let Some(delay) = state.admission_for(0)
+            {
+                (stamp(delay.since), delay.attempts, None)
+            } else if summary.state == LoopStateName::Paused {
+                (
+                    wake_since,
+                    if state.decision().is_some() || wake_count > 0 {
+                        wake_count
+                    } else {
+                        state.goal.missed_in_a_row
+                    },
+                    None,
+                )
+            } else {
+                match crate::view::failure(&state) {
+                    Some(Failure::Check(delay)) => (
+                        delay.since.clone(),
+                        delay.attempts,
+                        summary
+                            .goal
+                            .as_ref()
+                            .and_then(|goal| goal.next_check.clone()),
+                    ),
+                    Some(Failure::Admission(delay)) => {
+                        (stamp(delay.since), delay.attempts, summary.retry_at.clone())
+                    }
+                    Some(Failure::Setup) if let Some(delay) = state.admission() => {
+                        (stamp(delay.since), delay.attempts, summary.retry_at.clone())
+                    }
+                    _ => (wake_since, wake_count, summary.retry_at.clone()),
+                }
+            };
             failing.push(FailingLoop {
                 notice: notice("failing", &[workspace, loop_name.as_str(), &since]),
                 workspace: workspace.into(),
@@ -103,19 +139,16 @@ pub fn today_part(
                     .unwrap_or_else(|| "it failed".to_owned())
                     .into(),
                 since: since.into(),
-                in_a_row: state
-                    .failures
-                    .max(state.couldnts)
-                    .max(state.outages)
-                    .max(state.goal.missed_in_a_row),
-                retry_at: summary.retry_at.clone(),
+                in_a_row,
+                retry_at,
                 paused: summary.state == LoopStateName::Paused,
             });
         }
-        if state.outages > 0
-            && let Some(last) = state.last()
-            && let Ending::Unavailable { why, model, .. } = &last.ending
-        {
+        for batch in state.batches.values().filter(|batch| batch.outages > 0) {
+            let last = &batch.last;
+            let Ending::Unavailable { why, model, .. } = &last.ending else {
+                continue;
+            };
             outages.push(Outage {
                 loop_name: format!("{workspace}/{loop_name}"),
                 why: why
@@ -169,32 +202,58 @@ pub fn today_part(
         // A reply is read in the conversation's thread: Today says in a line
         // what it answered, in the person's own words, never the reply again.
         if loops.conversation() == Some(&name) {
-            let history = loops.history(read, &name)?;
-            let said = history
-                .messages
-                .iter()
-                .filter_map(|message| match &message.event {
-                    crate::records::InboxEvent::Message { text, .. } => {
-                        Some((message.version, text))
+            // A reply can arrive days after the original message has left
+            // history. Find the reply by settlement, then read its own batch.
+            let history =
+                loops.history_since(read, &name, &stamp(seen_through.unwrap_or(day.from)))?;
+            for wake in &history.runs {
+                let Some((at, _)) = history
+                    .told
+                    .get(&wake.run)
+                    .and_then(|told| told.reply.as_ref())
+                else {
+                    continue;
+                };
+                let Some((from, through)) = wake.batch.filter(|_| unseen(at)) else {
+                    continue;
+                };
+                let text = history.messages.iter().find_map(|msg| match &msg.event {
+                    crate::records::InboxEvent::Message { text, by, .. }
+                        if msg.version == from && by.is_person() =>
+                    {
+                        Some(text.clone())
                     }
                     _ => None,
-                })
-                .collect::<BTreeMap<_, _>>();
-            let mut replied = BTreeSet::new();
-            for (version, answer) in crate::conversation::answers_in(&name, &history) {
-                if let runx_contracts::views::MessageAnswer::Replied { run, at, .. } = answer
-                    && unseen(at.as_str())
-                    && let Some(text) = said.get(&version)
-                    && replied.insert(run.clone())
-                {
+                });
+                let text = match text {
+                    Some(text) => Some(text),
+                    None => loops
+                        .inbox_after(
+                            read,
+                            &name,
+                            from - 1,
+                            u32::try_from(through - from + 1).unwrap_or(u32::MAX),
+                            u64::MAX,
+                        )?
+                        .into_iter()
+                        .find_map(|(_, event)| match event {
+                            crate::records::InboxEvent::Message { text, by, .. }
+                                if by.is_person() =>
+                            {
+                                Some(text)
+                            }
+                            _ => None,
+                        }),
+                };
+                if let Some(text) = text {
                     changed.push(Changed {
                         workspace: workspace.into(),
                         loop_name: loop_name.clone(),
-                        run: Some(run),
-                        at,
+                        run: Some(wake.run.clone().into()),
+                        at: at.clone().into(),
                         text: format!(
                             "Replied to “{}”",
-                            runx_runtime::run_record::first_line(text).unwrap_or_default()
+                            runx_runtime::run_record::first_line(&text).unwrap_or_default()
                         ),
                     });
                 }
@@ -345,7 +404,9 @@ fn decided(
         if given.is_empty() && closed.is_none() {
             continue;
         }
-        let standing = run_standing(read, &loops.env, &loops.cwd, run_id).map_err(runtime)?;
+        let Some(standing) = loops.recorded_standing(read, run_id)? else {
+            continue;
+        };
         let (loop_name, told) = of_loops.get(run_id).map_or((None, None), |(name, line)| {
             (Some((*name).clone()), line.cloned())
         });
@@ -363,6 +424,7 @@ fn decided(
                 },
             });
         }
+        let judged = runx_runtime::run_record::run_judged(read, &standing).map_err(runtime)?;
         let after = match (standing.run.state, standing.run.outcome) {
             (RunState::Sealed, Some(outcome)) => RunAfter::Ended {
                 at: standing.run.updated_at.clone(),
@@ -373,7 +435,7 @@ fn decided(
             _ if standing
                 .waiting
                 .iter()
-                .any(|waited| loops.persons(&waited.request, &standing)) =>
+                .any(|waited| loops.unanswered_for_person(waited, &standing, &judged)) =>
             {
                 RunAfter::Waiting {}
             }
@@ -482,7 +544,10 @@ fn unready_models(outages: Vec<Outage>) -> Vec<Unready> {
                 .into(),
             loops: outages
                 .into_iter()
-                .map(|outage| outage.loop_name.into())
+                .map(|outage| outage.loop_name)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(Into::into)
                 .collect(),
         })
         .collect()
@@ -515,7 +580,9 @@ fn waiting(
     let mut stranded = Vec::new();
     for entry in listing.runs {
         let run_id = entry.run_id.to_string();
-        let standing = run_standing(read, &loops.env, &loops.cwd, &run_id).map_err(runtime)?;
+        let Some(standing) = loops.recorded_standing(read, &run_id)? else {
+            continue;
+        };
         let judged = runx_runtime::run_record::run_judged(read, &standing).map_err(runtime)?;
         if let Some(older) = &judged.stranded {
             stranded.push(StrandedRun {
@@ -535,10 +602,7 @@ fn waiting(
         let asked = standing
             .waiting
             .iter()
-            .filter(|waited| {
-                loops.persons(&waited.request, &standing)
-                    && !judged.answered.contains(waited.address.as_str())
-            })
+            .filter(|waited| loops.unanswered_for_person(waited, &standing, &judged))
             .cloned()
             .collect::<Vec<_>>();
         if asked.is_empty() {

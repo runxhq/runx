@@ -199,6 +199,41 @@ impl RunxPaths {
         &self.project
     }
 
+    /// A workspace moving with its project retains the same owner. A
+    /// project opened from elsewhere cannot supply that caller's file root.
+    pub(crate) fn execution_workspace(&self) -> PathBuf {
+        let root = self
+            .workspace()
+            .canonicalize()
+            .unwrap_or_else(|_| self.workspace.clone());
+        if project_workspace(self.project()).as_ref() == Some(&root) {
+            PathBuf::from(".")
+        } else {
+            root
+        }
+    }
+
+    /// A relative skill path identifies one installation only when its
+    /// workspace owns the project. A shared external project can be opened
+    /// from several workspaces using the same relative names.
+    pub(crate) fn installation(&self, directory: &Path) -> String {
+        if self.execution_workspace() == Path::new(".") {
+            self.named(directory)
+        } else {
+            directory.to_string_lossy().into_owned()
+        }
+    }
+
+    /// Read an installation relative to the physical workspace without
+    /// following a link that replaced the package since admission.
+    pub(crate) fn installed(&self, name: &str) -> PathBuf {
+        let root = self
+            .workspace()
+            .canonicalize()
+            .unwrap_or_else(|_| self.workspace.clone());
+        lexical_normalize(&root.join(name))
+    }
+
     /// A path as a record keeps it: relative to the workspace when it lies
     /// inside, as the workspace or its resolved path names it, so a
     /// workspace moved or restored elsewhere keeps what it recorded; as
@@ -486,6 +521,20 @@ pub fn rooted_user_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
         .filter_map(|key| env.get(key))
         .map(PathBuf::from)
         .find(|home| home.has_root())
+}
+
+/// The workspace owning the same physical directory as KernelStore. A
+/// project link names the target's parent, even when opened via an alias.
+pub(crate) fn project_workspace(project: &Path) -> Option<PathBuf> {
+    project
+        .canonicalize()
+        .ok()
+        .and_then(|dir| dir.parent().map(Path::to_path_buf))
+        .or_else(|| {
+            project
+                .parent()
+                .map(|parent| parent.canonicalize().unwrap_or_else(|_| parent.into()))
+        })
 }
 
 #[cfg(test)]

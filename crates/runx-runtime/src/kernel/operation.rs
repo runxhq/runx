@@ -959,7 +959,7 @@ impl RuntimeEffect for OperationEffect {
         }
         let paths = crate::paths::RunxPaths::resolve(request.env, request.workflow_dir);
         let store = KernelStore::for_project(&paths).map_err(state)?;
-        let scope = ConnectorScope::in_project(request.workflow_dir, &paths)
+        let scope = ConnectorScope::for_workflow(request.workflow_dir, &paths, None)
             .map_err(|error| invalid(error.to_string()))?;
         let instances = Instances::new(Arc::clone(&store));
         admission::admit_declared(
@@ -989,7 +989,7 @@ impl RuntimeEffect for OperationEffect {
         let read = || {
             let paths = crate::paths::RunxPaths::resolve(request.env, request.workflow_dir);
             let store = KernelStore::for_project(&paths).map_err(state)?;
-            let scope = ConnectorScope::in_project(request.workflow_dir, &paths)
+            let scope = ConnectorScope::for_workflow(request.workflow_dir, &paths, None)
                 .map_err(|error| invalid(error.to_string()))?;
             let instances = Instances::new(Arc::clone(&store));
             let transport = self
@@ -1030,7 +1030,7 @@ impl RuntimeEffect for OperationEffect {
         let choose = || {
             let paths = crate::paths::RunxPaths::resolve(request.env, request.workflow_dir);
             let store = KernelStore::for_project(&paths).map_err(state)?;
-            let scope = ConnectorScope::in_project(request.workflow_dir, &paths)
+            let scope = ConnectorScope::for_workflow(request.workflow_dir, &paths, None)
                 .map_err(|error| invalid(error.to_string()))?;
             let instances = Instances::new(Arc::clone(&store));
             admission::slot_choice(

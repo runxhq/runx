@@ -24,6 +24,39 @@ use crate::adapter::SkillAdapter;
 use crate::host::Host;
 use crate::lifecycle::LifecycleEvent;
 
+/// Earlier closures did not record empty tool directories. Rebuild only
+/// the held request, never the execution environment or a call's roots.
+/// The drive verifies the complete reconstructed request before use.
+pub(super) fn restore_turn_location(
+    held: &PendingRequest,
+    request: &mut runx_contracts::ResolutionRequest,
+) -> Result<(), RuntimeError> {
+    use runx_contracts::ResolutionRequest::Turn;
+    let Turn { id, invocation } = request else {
+        return Ok(());
+    };
+    if held.id != id.as_str() {
+        return Ok(());
+    }
+    let original = super::turn::resolution_request(held)?;
+    if request_digest(&original)? != held.digest {
+        return Err(RuntimeError::ContinuationRejected {
+            reason: format!("{} is not the request the run waited on", held.id),
+        });
+    }
+    if let Turn {
+        invocation: old, ..
+    } = original
+        && let (Some(location), Some(previous)) = (
+            &mut invocation.envelope.execution_location,
+            old.envelope.execution_location,
+        )
+    {
+        location.tool_roots = previous.tool_roots;
+    }
+    Ok(())
+}
+
 pub(super) struct WorkflowExecution {
     workflow_index: ExecutionWorkflowIndex,
     planning_cursor: usize,
@@ -675,6 +708,20 @@ impl WorkflowExecution {
         let result = match floor {
             Err(error) => Err(error),
             Ok(admitted) => {
+                // Re-enter an operation's exact effects gate. The kernel
+                // must still apply its answer (including a decline or a
+                // revision) when a later standing rule also covers it.
+                let admitted = if matches!(context.step.kind, StepKind::Operation(_))
+                    && matches!(admitted, super::floor::Admitted::Standing(_))
+                    && let Some(held) = held
+                    && matches!(
+                        super::turn::resolution_request(held)?,
+                        runx_contracts::ResolutionRequest::Approval { .. }
+                    ) {
+                    super::floor::Admitted::Held
+                } else {
+                    admitted
+                };
                 // The claim the step reaches the world under: the one it
                 // stood on, taken further with nobody asked, or a new one,
                 // which carries a retried claim's links.
@@ -1584,6 +1631,38 @@ mod tests {
             },
         }))
         .expect("a turn request")
+    }
+
+    #[test]
+    fn only_the_verified_turn_restores_its_empty_or_missing_tool_roots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let address = "run-a#draft";
+        for root in [None, Some("/original/tools")] {
+            let mut request = turn("run-a", address, "A review.");
+            if let ResolutionRequest::Turn { invocation, .. } = &mut request {
+                invocation.envelope.execution_location = Some(runx_contracts::ExecutionLocation {
+                    skill_directory: "skills/demo".into(),
+                    tool_roots: root.map(|path| vec![path.into()]),
+                });
+            }
+            let mut held = super::PendingRequest {
+                id: address.into(),
+                changes: false,
+                digest: super::request_digest(&request)?,
+                value: JsonValue::from_serialize(&request)?,
+            };
+            let mut rebuilt = request.clone();
+            if let ResolutionRequest::Turn { invocation, .. } = &mut rebuilt
+                && let Some(location) = &mut invocation.envelope.execution_location
+            {
+                location.tool_roots = Some(vec!["/new/tools".into()]);
+            }
+            super::restore_turn_location(&held, &mut rebuilt)?;
+            assert_eq!(request, rebuilt);
+            held.digest.clear();
+            assert!(super::restore_turn_location(&held, &mut rebuilt).is_err());
+        }
+        Ok(())
     }
 
     /// An answer to an approval is kept with the type of the gate it

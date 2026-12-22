@@ -20,6 +20,9 @@ use crate::{LoopError, Loops};
 /// One of a loop's feeds, as its file names it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Feed {
+    /// The source activation that commissioned this reader. Obtain the
+    /// complete feed from Loops::sources, including on a host restart.
+    pub activation: String,
     pub connector: String,
     pub feed: String,
 }
@@ -51,16 +54,20 @@ pub struct Sources {
 /// What one poll took into the inbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Polled {
+    /// The source changed during a read. Neither failure nor recovery.
+    pub superseded: bool,
     /// The events new to the inbox, a gap among them.
     pub taken: usize,
     /// More events follow at once.
     pub more: bool,
 }
 
-impl Loops {
-    /// What loop `name` takes events from, read once from its state.
-    pub fn sources(&self, name: &LoopName) -> Result<Sources, LoopError> {
-        let state = self.state_now(name)?;
+impl crate::LoopState {
+    pub(crate) fn sources(&self) -> Result<Sources, LoopError> {
+        let state = self;
+        let Some(activation) = state.active_token() else {
+            return Ok(Sources::default());
+        };
         if !matches!(state.status, Status::Running | Status::Paused { .. }) {
             return Ok(Sources::default());
         }
@@ -71,6 +78,7 @@ impl Loops {
         for trigger in &file.on {
             match trigger {
                 Trigger::Feed { connector, feed } => sources.feeds.push(Feed {
+                    activation: activation.clone(),
                     connector: connector.clone(),
                     feed: feed.clone(),
                 }),
@@ -83,6 +91,13 @@ impl Loops {
             }
         }
         Ok(sources)
+    }
+}
+
+impl Loops {
+    /// What loop `name` takes events from, read once from its state.
+    pub fn sources(&self, name: &LoopName) -> Result<Sources, LoopError> {
+        self.state_now(name)?.sources()
     }
 
     /// Each feed `file` names, one its connector here offers.
@@ -152,38 +167,71 @@ impl Loops {
     /// once for each reason, until one succeeds, so a loop that can't hear
     /// its feed says so wherever the loop is read.
     pub fn poll(&self, name: &LoopName, feed: &Feed, wait: Duration) -> Result<Polled, LoopError> {
-        let polled = self.read_page(name, feed, wait);
+        let original = self.state_now(name)?;
         let key = feed.key();
-        let at = stamp(crate::now());
-        // Whether it reads is kept as it changes, once. Saying it is best
-        // effort: a record that can't be written is the host's to show, with
-        // this same reason, and a read that worked stays one.
-        let _ = self.decide_now(name, |state| {
-            let said = state.feeds_failing.get(&key).map(|failing| &failing.why);
-            Ok(match &polled {
-                Ok(_) if said.is_some() => Decision::commit(
-                    vec![RecordEvent::FeedReads {
-                        feed: key.clone(),
-                        at: at.clone(),
-                    }],
-                    (),
-                ),
-                Err(error) if said != Some(&error.to_string()) => Decision::commit(
-                    vec![RecordEvent::FeedFailing {
-                        feed: key.clone(),
-                        why: error.to_string(),
-                        at: at.clone(),
-                    }],
-                    (),
-                ),
-                _ => Decision::answer(()),
+        let active = original.active_token();
+        let current = |state: &crate::LoopState| {
+            active.as_ref() == Some(&feed.activation)
+                && active == state.active_token()
+                && matches!(state.status, Status::Running | Status::Paused { .. })
+                && state
+                    .active
+                    .as_ref()
+                    .is_some_and(|r| state.connections.get(r) == original.connections.get(r))
+                && state.cursors.get(&key) == original.cursors.get(&key)
+        };
+        let named=original.active_file().transpose()?.is_some_and(|file| {
+            file.on.iter().any(|source|{
+                matches!(source,Trigger::Feed{connector,feed:named} if connector==&feed.connector && named==&feed.feed)
             })
         });
-        polled
+        if !current(&original) || !named {
+            return Ok(Polled {
+                superseded: true,
+                ..Default::default()
+            });
+        }
+        let result = self
+            .read_page(name, feed, wait, &original)
+            .and_then(|page| self.take_page(name, feed, &original, page, &current));
+        let Err(error) = result else {
+            return result;
+        };
+        let why = error.to_string();
+        let at = stamp(crate::now());
+        // Failure reporting is best effort, only for the source read.
+        let reported = self.decide_now(name, |state| {
+            if !current(state) {
+                return Ok(Decision::answer(false));
+            }
+            if state.feeds_failing.get(&key).is_some_and(|f| f.why == why) {
+                return Ok(Decision::answer(true));
+            }
+            Ok(Decision::commit(
+                vec![RecordEvent::FeedFailing {
+                    feed: key.clone(),
+                    why: why.clone(),
+                    at: at.clone(),
+                }],
+                true,
+            ))
+        });
+        if matches!(reported, Ok((_, false))) {
+            return Ok(Polled {
+                superseded: true,
+                ..Default::default()
+            });
+        }
+        Err(error)
     }
 
-    fn read_page(&self, name: &LoopName, feed: &Feed, wait: Duration) -> Result<Polled, LoopError> {
-        let state = self.state_now(name)?;
+    fn read_page(
+        &self,
+        name: &LoopName,
+        feed: &Feed,
+        wait: Duration,
+        state: &crate::LoopState,
+    ) -> Result<runx_runtime::FeedPage, LoopError> {
         let file = state
             .active_file()
             .transpose()?
@@ -208,8 +256,7 @@ impl Loops {
                     runx_runtime::RunAuthority::with_connections(authority.clone(), connections)
                 },
             );
-        let page = self
-            .orchestrator
+        self.orchestrator
             .read_feed(&FeedRead {
                 connector: &feed.connector,
                 feed: &feed.feed,
@@ -219,7 +266,25 @@ impl Loops {
                 env: &self.env,
                 workspace: &self.cwd,
             })
-            .map_err(|why| LoopError::Runtime(format!("feed {feed}: {why}")))?;
+            .map_err(|why| LoopError::Runtime(format!("feed {feed}: {why}")))
+    }
+
+    fn take_page(
+        &self,
+        name: &LoopName,
+        feed: &Feed,
+        state: &crate::LoopState,
+        page: runx_runtime::FeedPage,
+        current: &impl Fn(&crate::LoopState) -> bool,
+    ) -> Result<Polled, LoopError> {
+        let key = feed.key();
+        let check = |latest: &crate::LoopState| {
+            if current(latest) {
+                Ok(())
+            } else {
+                Err(LoopError::Moved(name.to_string()))
+            }
+        };
         let mut taken = 0;
         for event in page.events {
             let data = serde_json::to_value(&event.data)
@@ -231,7 +296,7 @@ impl Loops {
                 event_id: event.id,
                 data,
             };
-            if self.put(name, &event)? == Committed::Done {
+            if self.put_if(name, &event, check)? == Committed::Done {
                 taken += 1;
             }
         }
@@ -243,34 +308,40 @@ impl Loops {
                 feed: feed.feed.clone(),
                 cursor: from.clone(),
             };
-            if self.put(name, &event)? == Committed::Done {
+            if self.put_if(name, &event, check)? == Committed::Done {
                 taken += 1;
             }
         }
-        if let Some(next) = page.cursor {
-            let next = serde_json::to_string(&next)
-                .map_err(|error| LoopError::json("a feed's cursor", &error))?;
-            if from.as_ref() != Some(&next) {
-                self.move_cursor(name, key, next)?;
+        let next = page
+            .cursor
+            .map(|next| serde_json::to_string(&next))
+            .transpose()
+            .map_err(|error| LoopError::json("a feed's cursor", &error))?;
+        self.decide_now(name, |latest| {
+            check(latest)?;
+            let mut facts = Vec::new();
+            let at = stamp(crate::now());
+            if let Some(cursor) = &next
+                && from.as_ref() != Some(cursor)
+            {
+                facts.push(RecordEvent::Cursor {
+                    feed: key.clone(),
+                    cursor: cursor.clone(),
+                    at: at.clone(),
+                });
             }
-        }
+            if latest.feeds_failing.contains_key(&key) {
+                facts.push(RecordEvent::FeedReads {
+                    feed: key.clone(),
+                    at,
+                });
+            }
+            Ok(Decision::commit(facts, ()))
+        })?;
         Ok(Polled {
+            superseded: false,
             taken,
             more: page.more,
         })
-    }
-
-    /// Record that `key`'s events are taken up to `cursor`, as the loop's
-    /// record stands when it's written.
-    fn move_cursor(&self, name: &LoopName, key: String, cursor: String) -> Result<(), LoopError> {
-        self.note(
-            name,
-            vec![RecordEvent::Cursor {
-                feed: key,
-                cursor,
-                at: stamp(crate::now()),
-            }],
-        )
-        .map(drop)
     }
 }

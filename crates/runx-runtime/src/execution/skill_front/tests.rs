@@ -157,9 +157,7 @@ fn a_run_starts_a_worker_only_when_its_method_can_run_javascript() {
     }
 }
 
-#[test]
-fn a_resume_takes_its_run_whole_once() {
-    let test = concat!(module_path!(), "::a_resume_takes_its_run_whole_once");
+fn two_approval_run() -> (tempfile::TempDir, BTreeMap<String, String>, String) {
     let root = tempfile::tempdir().unwrap();
     let env: BTreeMap<String, String> = [
         ("RUNX_CWD".to_owned(), root.path().display().to_string()),
@@ -207,6 +205,136 @@ fn a_resume_takes_its_run_whole_once() {
         .as_str()
         .unwrap()
         .to_owned();
+    (root, env, run_id)
+}
+
+#[test]
+fn a_later_recorded_decline_survives_reopening_an_older_inbox() {
+    use crate::execution::run_record::{self, Answer};
+    let (root, env, run_id) = two_approval_run();
+    let paths = crate::RunxPaths::resolve(&env, root.path());
+    let log = super::run_log(&paths, &run_id).unwrap();
+    let waiting = log.waiting().unwrap();
+    let request = &waiting[0];
+    let approve = crate::Answers {
+        document: serde_json::from_value(serde_json::json!({"approvals":{
+            request.id.as_str():{"request_digest":request.digest,"approved":true}
+        }}))
+        .unwrap(),
+        by: runx_contracts::Answerers::terminal("person".into()),
+    };
+    let decision = |approved| {
+        runx_contracts::JsonValue::Object(JsonObject::from([(
+            "approved".to_owned(),
+            runx_contracts::JsonValue::Bool(approved),
+        )]))
+    };
+    let queue = || {
+        run_record::inbox::deliver(log.store(), &run_id, &approve, log.standing().unwrap()).unwrap()
+    };
+    let reopen = || {
+        let log = super::run_log(&paths, &run_id).unwrap();
+        let (_, mut choices) =
+            super::waiting_answers(log.store(), &run_id, 0, &log.waiting().unwrap()).unwrap();
+        choices.join_recorded(log.admitted().unwrap());
+        choices.get(&request.id, &request.digest).cloned()
+    };
+    queue();
+    assert_eq!(reopen(), Some(decision(true)));
+    let decline = Answer {
+        request_id: request.id.clone(),
+        request_digest: request.digest.clone(),
+        value: decision(false),
+        by: runx_contracts::Actor::person_at_terminal("person".into()),
+        input_digest: None,
+        gate: None,
+    };
+    log.record_answer(&decline).unwrap();
+    assert_eq!(reopen(), Some(decision(false)));
+    queue();
+    assert_eq!(reopen(), Some(decision(true)));
+    let (through, stale) = super::waiting_answers(log.store(), &run_id, 0, &waiting).unwrap();
+    assert_eq!(stale.brought()[0].value, decision(true));
+    // Reopening a recorded answer, with nothing new to publish, also
+    // binds its later consumption to the inbox that selected the answer.
+    log.admit(through, None, &stale.brought()).unwrap();
+    let recovery = super::run_log(&paths, &run_id).unwrap();
+    let (seen, mut cached) =
+        super::waiting_answers(recovery.store(), &run_id, 0, &waiting).unwrap();
+    cached.join_recorded(recovery.admitted().unwrap());
+    assert!(cached.brought().is_empty());
+    recovery.took_inbox(seen);
+    let mut newer = approve.clone();
+    newer
+        .document
+        .approvals
+        .get_mut(request.id.as_str())
+        .unwrap()
+        .approved = Some(false);
+    run_record::inbox::deliver(log.store(), &run_id, &newer, log.standing().unwrap()).unwrap();
+    let before = log.standing().unwrap();
+    let request_value =
+        serde_json::from_value(serde_json::to_value(&request.value).unwrap()).unwrap();
+    assert!(matches!(
+        recovery.record_claim(
+            "holds",
+            1,
+            &request_value,
+            &recovery.admitted().unwrap(),
+            crate::kernel::store::Durability::Durable,
+            (run_record::Leaves::World, false)
+        ),
+        Err(run_record::RunRecordError::Contended { .. })
+    ));
+    assert_eq!(log.standing().unwrap(), before);
+    assert!(matches!(
+        log.admit(through, Some((&[], &decline.by)), &stale.brought()),
+        Err(run_record::RunRecordError::Contended { .. })
+    ));
+    assert_eq!(log.standing().unwrap(), before);
+    assert_eq!(reopen(), Some(decision(false)));
+    let (through, current) = super::waiting_answers(log.store(), &run_id, 0, &waiting).unwrap();
+    log.admit(through, Some((&[], &decline.by)), &current.brought())
+        .unwrap();
+    let committed = super::run_log(&paths, &run_id)
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert_eq!(committed.standing, Some(Vec::new()));
+    assert_eq!(committed.admitted.len(), 1);
+    assert_eq!(committed.admitted[0].value, decision(false));
+    let result = crate::LocalOrchestrator::default()
+        .resume(&crate::ResumeRequest {
+            run_id: run_id.clone(),
+            answers: crate::Answers {
+                document: Default::default(),
+                by: runx_contracts::Answerers::runx(),
+            },
+            receipt_dir: Some(root.path().join("receipts")),
+            env,
+            cwd: root.path().to_owned(),
+            drive: Default::default(),
+            package_digest: None,
+            closure_digest: None,
+        })
+        .unwrap();
+    let recovered = super::run_log(&paths, &run_id).unwrap();
+    let record = recovered.load().unwrap().unwrap();
+    assert!(record.admitted.is_empty());
+    assert_eq!(record.answers.len(), 1);
+    assert_eq!(record.answers[0].request_id, decline.request_id);
+    assert_eq!(record.answers[0].value, decline.value);
+    let pending = recovered.waiting().unwrap();
+    assert_eq!(pending.len(), 1, "{:?}", result.output);
+    assert_eq!(pending[0].id, "holds.again");
+}
+
+#[test]
+fn a_resume_takes_its_run_whole_once() {
+    let test = concat!(module_path!(), "::a_resume_takes_its_run_whole_once");
+    let (root, env, run_id) = two_approval_run();
+    let orchestrator = crate::execution::orchestrator::LocalOrchestrator::default();
     let held = crate::execution::run_record::test_reads::read_run(&env, root.path(), &run_id, None)
         .unwrap()
         .waiting
@@ -454,15 +582,30 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
             "go",
             env,
             None,
+            bundled,
             None,
         )
         .unwrap();
         let paths = crate::paths::RunxPaths::resolve(env, workspace);
+        // Only bundled starts omit retention. Admit the project copy as
+        // a real project start would, even at a home-owned location.
+        if bundled.is_none() {
+            let pins = crate::skill_package::kept::Pins::default();
+            let admitted = crate::skill_package::kept::package(package, paths.project(), pins)
+                .unwrap()
+                .bind("go", env, &paths, pins)
+                .unwrap();
+            assert_eq!(
+                admitted.closure_digest.as_deref(),
+                Some(closure.digest.as_str())
+            );
+        }
         let store = crate::kernel::store::KernelStore::for_project(&paths).unwrap();
         let log = RunLog::open(store, "run_skill-lab_1").unwrap();
         log.begin(StartRequest {
             skill: "skill-lab",
             skill_path: &loaded.directory.display().to_string(),
+            execution_workspace: None,
             method: "go",
             description: None,
             package_digest: &loaded.package.package_digest,
@@ -620,6 +763,7 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
     log.begin(StartRequest {
         skill: "agent",
         skill_path: "skills/agent",
+        execution_workspace: None,
         method: "session",
         description: None,
         package_digest: "sha256:package",
@@ -681,4 +825,738 @@ fn agent_work_for_a_childs_turn_is_refused_unless_its_host_works_that_child() {
         "{:?}",
         refused("nobody#write")
     );
+}
+
+#[test]
+fn a_contending_submission_is_checked_again_under_the_driver()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    std::fs::write(
+        path.join("SKILL.md"),
+        "---\nname: contend\ndescription: Test.\n---\n",
+    )?;
+    std::fs::write(
+        path.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  run:\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
+    )?;
+    let mut env = BTreeMap::new();
+    let state = tempfile::tempdir()?;
+    crate::paths::isolate(&mut env, state.path());
+    let pending = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path.to_path_buf(),
+        receipt_dir: None,
+        run_id: Some("run_contended".into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env,
+        cwd: path.to_path_buf(),
+        drive: Default::default(),
+    };
+    let package = crate::load_validated_skill_package(path)?;
+    let digest = &package.package.package_digest;
+    // Interleave precisely between the first caller's lookup and bind.
+    assert!(super::submitted_run(&pending, "run", digest, None)?.is_none());
+    let mut first = pending.clone();
+    first.run_authority = Some(crate::RunAuthority {
+        max_spend_micro_usd: Some(500),
+        ..Default::default()
+    });
+    let host = crate::execution::orchestrator::LocalOrchestrator::default();
+    host.submit_skill(&first, "run", digest, None)?;
+    let overrides = super::SkillRunOverrides {
+        method: Some("run".into()),
+        ..Default::default()
+    };
+    let error = super::bind_skill_run(
+        &pending,
+        &overrides,
+        &crate::RuntimeEffectRegistry::default(),
+        Some(digest),
+        None,
+    )
+    .and_then(|bound| bound.submit(&pending))
+    .expect_err("omitted authority cannot take over an ID");
+    assert!(
+        error.to_string().contains("original run authority"),
+        "{error}"
+    );
+    host.submit_skill(&first, "run", digest, None)?;
+    Ok(())
+}
+
+#[test]
+fn a_retry_keeps_the_admitted_registry_purchase_after_removal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::registry::resolve::{
+        AbsentPins, Holder, SkillResolverOptions, resolve_project_method, resolve_skill_submission,
+    };
+    use crate::registry::signature::testing::{sign, trusting};
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    let mut env = trusting("acme")?;
+    crate::paths::isolate(&mut env, cwd);
+    env.insert("RUNX_CWD".into(), cwd.display().to_string());
+    let workspace = crate::WorkspaceEnv::from_admitted(env.clone())?;
+    let path = workspace.paths().added_skills().join("acme/echo/0.1.0");
+    std::fs::create_dir_all(&path)?;
+    std::fs::write(
+        path.join("SKILL.md"),
+        "---\nname: echo\ndescription: Echo.\n---\n# Echo\n\n## Agent task: echo\n\nReturn an echo.\n",
+    )?;
+    std::fs::write(
+        path.join("run.yaml"),
+        "minimum_runx: 0.12.0
+methods:
+  run:
+    launches: [run, loop, loop_action]
+    inputs:
+      seller_file: {type: string, default: seller.txt}
+    prerequisites:
+      - kind: workspace_file
+        input: seller_file
+        guidance: Supply seller data.
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance, x402]
+    steps:
+      - id: value
+        agent: echo
+        outputs:
+          result: {type: object}
+  seller:
+    launches: [run, loop]
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance]
+    steps:
+      - id: value
+        agent: echo
+        context:
+          skills:
+            - registry:acme/private@0.1.0
+        outputs:
+          result: {type: object}
+  buy-loop:
+    launches: [loop]
+    inputs:
+      buyer_file: {type: string, default: present.txt}
+    prerequisites:
+      - kind: loop_action
+        method: local
+    offer:
+      price: {basis: fixed, amount_minor: 125}
+      currency: USD
+      accepts: [runx_balance, x402]
+    steps:
+      - id: value
+        agent: echo
+        outputs:
+          result: {type: object}
+  local:
+    launches: [loop_action]
+    inputs:
+      buyer_file: {type: string, default: buyer.txt}
+    prerequisites:
+      - kind: workspace_file
+        input: buyer_file
+        guidance: Supply buyer data.
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+  preview:
+    launches: [run, loop]
+    inputs:
+      seller_file: {type: string, default: seller.txt}
+    prerequisites:
+      - kind: loop_action
+        method: run
+    steps:
+      - id: hash
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+",
+    )?;
+    let signed = sign(
+        &path,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/echo",
+        "0.1.0",
+    )?;
+    let reference = "registry:acme/echo@0.1.0";
+    let selected = resolve_project_method(std::path::Path::new(reference), "run", cwd, &env)?;
+    let local = crate::launch_setup(
+        &path,
+        "run",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (false, None),
+    )?;
+    assert!(local.needs_model);
+    let buying = crate::launch_setup(
+        &path,
+        "run",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (false, selected.signed.as_ref()),
+    )?;
+    assert!(!buying.needs_model && buying.requirements.is_empty());
+    // A buyer never needs a model to run the seller's agent.
+    let buyer = cwd.join("buyer");
+    std::fs::create_dir_all(&buyer)?;
+    std::fs::write(
+        buyer.join("SKILL.md"),
+        "---\nname: buyer\ndescription: Buy an echo.\n---\n# Buyer\n",
+    )?;
+    std::fs::write(
+        buyer.join("run.yaml"),
+        "minimum_runx: 0.12.0
+default_method: buy
+methods:
+  schedule:
+    launches: [loop]
+    prerequisites:
+      - kind: loop_action
+        method: order
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+  order:
+    launches: [loop_action]
+    steps:
+      - id: order
+        skill: registry:acme/echo@0.1.0#seller
+        outputs:
+          result: {type: object}
+  buy:
+    launches: [run, loop, loop_action]
+    steps:
+      - id: buy
+        skill: registry:acme/echo@0.1.0#run
+        outputs:
+          result: {type: object}
+",
+    )?;
+    let nested = crate::launch_setup(
+        &buyer,
+        "buy",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (false, None),
+    )?;
+    assert!(!nested.needs_model && nested.requirements.is_empty());
+    let activated = crate::launch_setup(
+        &buyer,
+        "schedule",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (true, None),
+    )?;
+    assert!(!activated.needs_model && activated.requirements.is_empty());
+    let preview = crate::launch_setup(
+        &path,
+        "preview",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (true, selected.signed.as_ref()),
+    )?;
+    assert!(
+        !preview.needs_model && preview.requirements.is_empty() && preview.connections.is_empty()
+    );
+    assert!(preview.model_methods.is_empty());
+    std::fs::write(cwd.join("present.txt"), "present")?;
+    let with_defaults = crate::launch_setup(
+        &path,
+        "buy-loop",
+        &JsonObject::new(),
+        None,
+        &env,
+        cwd,
+        (true, selected.signed.as_ref()),
+    )?;
+    assert!(
+        matches!(with_defaults.requirements.as_slice(), [runx_contracts::SetupRequirement::WorkspaceFile{method,..}] if method.as_str()=="local")
+    );
+    let activation = |method: &str, input: &str, signed: bool| {
+        crate::launch_setup(
+            &path,
+            method,
+            &JsonObject::from([(
+                input.to_owned(),
+                runx_contracts::JsonValue::String("absent.txt".into()),
+            )]),
+            None,
+            &env,
+            cwd,
+            (
+                true,
+                if signed {
+                    selected.signed.as_ref()
+                } else {
+                    None
+                },
+            ),
+        )
+    };
+    assert!(
+        activation("preview", "seller_file", true)?
+            .requirements
+            .is_empty()
+    );
+    for (method, input, signed, action) in [
+        ("preview", "seller_file", false, "run"),
+        ("buy-loop", "buyer_file", true, "local"),
+    ] {
+        let setup = activation(method, input, signed)?;
+        if action == "run" {
+            assert!(
+                setup
+                    .model_methods
+                    .iter()
+                    .any(|(_, method)| method == "run")
+            );
+        }
+        assert!(
+            matches!(setup.requirements.as_slice(), [runx_contracts::SetupRequirement::WorkspaceFile{method,..}] if method.as_str()==action),
+            "{:?}",
+            setup.requirements
+        );
+    }
+    let id = "run_registry_resume";
+    let request = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path.clone(),
+        receipt_dir: None,
+        run_id: Some(id.into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env: env.clone(),
+        cwd: cwd.to_owned(),
+        drive: Default::default(),
+    };
+    super::bind_skill_run(
+        &super::SkillRunRequest {
+            skill_path: buyer.clone(),
+            run_id: Some("run_buyer".into()),
+            ..request.clone()
+        },
+        &super::SkillRunOverrides {
+            method: Some("order".into()),
+            host_events: Some(crate::kernel::host_streams::HostEvents {
+                valid_before: None,
+                host: crate::kernel::host_streams::HostName::new("loops")?,
+                appends: Vec::new(),
+            }),
+            ..Default::default()
+        },
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )?;
+    let bind = |purchase: Option<&str>| {
+        super::bind_skill_run(
+            &request,
+            &super::SkillRunOverrides {
+                method: Some("run".into()),
+                purchase: purchase.map(str::to_owned),
+                registry: selected.signed.clone(),
+                ..Default::default()
+            },
+            &crate::RuntimeEffectRegistry::default(),
+            selected.package_digest.as_deref(),
+            None,
+        )
+    };
+    for spelling in ["acme/echo", "registry:acme/echo", "acme/echo@0.1.0"] {
+        let direct = super::bind_skill_run(
+            &request,
+            &super::SkillRunOverrides {
+                method: Some("run".into()),
+                purchase: Some(spelling.into()),
+                ..Default::default()
+            },
+            &crate::RuntimeEffectRegistry::default(),
+            None,
+            None,
+        )?;
+        assert_eq!(direct.overrides.purchase.as_deref(), Some(reference));
+    }
+    let free = super::bind_skill_run(
+        &request,
+        &super::SkillRunOverrides {
+            method: Some("preview".into()),
+            purchase: Some(reference.into()),
+            ..Default::default()
+        },
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )?;
+    assert!(free.overrides.purchase.is_none());
+    drop(free);
+    // A change between selection and admission, including just the signature, fails.
+    sign(
+        &path,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/other",
+        "0.1.0",
+    )?;
+    assert!(bind(Some(reference)).is_err());
+    sign(
+        &path,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/echo",
+        "0.1.0",
+    )?;
+    crate::execution::orchestrator::LocalOrchestrator::default().submit_skill(
+        &request,
+        "run",
+        selected.package_digest.as_deref().ok_or("no pin")?,
+        selected.signed.as_ref(),
+    )?;
+    let digest = selected.package_digest.as_deref().ok_or("pin")?;
+    let runtime = crate::execution::orchestrator::LocalOrchestrator::default();
+    assert!(runtime.submit_skill(&request, "run", digest, None).is_err());
+    let other = super::SkillRunRequest {
+        run_id: Some("run_registry_local".into()),
+        ..request.clone()
+    };
+    runtime.submit_skill(&other, "run", digest, None)?;
+    assert!(
+        runtime
+            .submit_skill(&other, "run", digest, selected.signed.as_ref())
+            .is_err()
+    );
+    std::fs::remove_dir_all(&path)?;
+    let resolve = |name: &str, digest: Option<&str>| {
+        resolve_skill_submission(
+            std::path::Path::new(name),
+            Some("run"),
+            Some(id),
+            &workspace,
+            SkillResolverOptions {
+                env: &env,
+                registry: None,
+                expected_digest: digest,
+                absent_pins: AbsentPins::Fail,
+                holder: Holder::Project,
+            },
+        )
+    };
+    for name in [
+        reference,
+        "acme/echo@0.1.0",
+        "acme/echo",
+        "registry:acme/echo",
+    ] {
+        let selection = resolve(name, Some(&signed.content_digest))?;
+        assert_eq!(selection.resolved.signed, selected.signed);
+        assert!(selection.recorded.is_some());
+    }
+    let selected_again = resolve("acme/echo", None)?;
+    let mut prepared = crate::execution::orchestrator::LocalOrchestrator::default()
+        .prepare_submission(
+            request.clone(),
+            Some("run"),
+            Default::default(),
+            &selected_again,
+        )?;
+    assert!(prepared.is_ready() && prepared.report().chain.is_none());
+    prepared.bind_context()?;
+    prepared.verify_artifacts()?;
+    assert!(resolve(reference, Some("different")).is_err());
+    assert!(resolve("registry:acme/echo@0.2.0", None).is_err());
+    assert!(resolve("registry:acme/echo@", None).is_err());
+    assert!(resolve("registry:acme/other", None).is_err());
+    assert!(bind(Some("registry:acme/other@0.1.0")).is_err());
+    for spelling in ["acme/echo", "registry:acme/echo", "acme/echo@0.1.0"] {
+        assert_eq!(
+            bind(Some(spelling))?.overrides.purchase.as_deref(),
+            Some(reference)
+        );
+    }
+    let retry = bind(None)?;
+    assert_eq!(retry.overrides.purchase.as_deref(), Some(reference));
+    let unversioned = "registry:acme/echo";
+    let direct = |reference: &str| {
+        super::purchase_route(
+            &super::SkillRunOverrides {
+                purchase: Some(reference.into()),
+                ..Default::default()
+            },
+            None,
+            selected.signed.as_ref(),
+            true,
+        )
+    };
+    for spelling in [unversioned, "acme/echo", "acme/echo@0.1.0"] {
+        assert_eq!(direct(spelling)?.as_deref(), Some(reference));
+    }
+    assert!(direct("registry:acme/echo@0.2.0").is_err());
+    let scope = retry.packages.purchase_scope(&retry.skill_dir, unversioned);
+    assert!(
+        retry
+            .packages
+            .child(&retry.skill_dir, unversioned, false)
+            .is_none()
+    );
+    let workflow =
+        crate::execution::workflow::purchase_workflow(unversioned, "run", &request.inputs);
+    let step = crate::execution::workflow::load_step_skill_package(
+        &retry.skill_dir,
+        &workflow.steps[0],
+        crate::execution::workflow::StepSkillLoadOptions {
+            env: &env,
+            packages: Some(&scope),
+        },
+    )?;
+    assert_eq!(
+        step.registry.map(|registry| registry.signed),
+        selected.signed
+    );
+    assert!(!path.exists());
+    let own = cwd.join("skills/acme/echo");
+    std::fs::create_dir_all(&own)?;
+    for (name, contents) in &step.package.package.source.files {
+        let dest = own.join(name);
+        std::fs::create_dir_all(dest.parent().ok_or("parent")?)?;
+        std::fs::write(dest, contents)?;
+    }
+    sign(
+        &own,
+        runx_contracts::RegistrySubjectKind::Skill,
+        "acme/echo",
+        "0.1.0",
+    )?;
+    let load = |reference: &str| {
+        let flow = crate::execution::workflow::purchase_workflow(reference, "run", &request.inputs);
+        crate::execution::workflow::load_step_skill(
+            &buyer,
+            &flow.steps[0],
+            crate::execution::workflow::StepSkillLoadOptions {
+                env: &env,
+                packages: None,
+            },
+        )
+    };
+    assert_eq!(
+        load(unversioned)?
+            .registry
+            .ok_or("missing signed release")?
+            .signed
+            .version,
+        "0.1.0"
+    );
+    assert!(load("registry:acme/echo@0.2.0").is_err());
+    let bought = super::SkillRunRequest {
+        skill_path: buyer.clone(),
+        run_id: Some("run_workspace_purchase".to_owned()),
+        ..request.clone()
+    };
+    let bound = super::bind_skill_run(
+        &bought,
+        &Default::default(),
+        &crate::RuntimeEffectRegistry::default(),
+        None,
+        None,
+    )?;
+    assert_eq!(
+        bound
+            .packages
+            .child(&bound.skill_dir, reference, false)
+            .ok_or("missing child")?
+            .kind,
+        crate::skill_package::ChildKind::Local
+    );
+    Ok(())
+}
+
+#[test]
+fn a_registry_manual_reuses_the_original_version_and_full_guidance()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::registry::resolve::{
+        AbsentPins, Holder, SkillResolverOptions, resolve_skill_submission,
+    };
+    use crate::registry::signature::testing::{sign, trusting};
+    use runx_contracts::RegistrySubjectKind;
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    let mut env = trusting("acme")?;
+    crate::paths::isolate(&mut env, cwd);
+    env.insert("RUNX_CWD".into(), cwd.display().to_string());
+    let workspace = crate::WorkspaceEnv::from_admitted(env.clone())?;
+    let base = workspace.paths().added_skills().join("acme/guide");
+    let path = base.join("0.1.0");
+    let manual = "---\nname: guide\ndescription: A test guide.\n---\n# Guide\n\nUse the guide.\n";
+    let install = |version: &str, extra: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let dir = base.join(version);
+        std::fs::create_dir_all(dir.join("references"))?;
+        std::fs::write(dir.join("SKILL.md"), manual)?;
+        std::fs::write(dir.join("references/notes.md"), extra)?;
+        Ok(sign(
+            &dir,
+            RegistrySubjectKind::Skill,
+            "acme/guide",
+            version,
+        )?)
+    };
+    let original = install("0.1.0", "first note")?;
+    let loaded = crate::load_validated_skill_package(&path)?;
+    let signed = crate::identity::registry_copy_identity("acme/guide", &loaded, &env)?;
+    let id = "run_guide";
+    let request = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path.clone(),
+        receipt_dir: None,
+        run_id: Some(id.into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env: env.clone(),
+        cwd: cwd.to_owned(),
+        drive: Default::default(),
+    };
+
+    // No second directory read can change the selected manual.
+    std::fs::write(
+        path.join("SKILL.md"),
+        manual.replace("Use the guide.", "Replaced."),
+    )?;
+    let turn = super::plain::as_agent_turn(&request, &loaded, None, Some(&signed))?;
+    assert_eq!(
+        turn.current_context[0].data["content"].as_str(),
+        Some(loaded.package.manual_markdown.as_str())
+    );
+    install("0.1.0", "first note")?;
+    let options = super::SkillRunOverrides {
+        registry: Some(signed),
+        ..Default::default()
+    };
+    let effects = crate::RuntimeEffectRegistry::default();
+    let bound = super::bind_skill_run(&request, &options, &effects, None, None)?;
+    bound.submit(&request)?;
+    install("0.2.0", "second note")?;
+    let resolve = |reference: &str, digest: Option<&str>| {
+        resolve_skill_submission(
+            std::path::Path::new(reference),
+            None,
+            Some(id),
+            &workspace,
+            SkillResolverOptions {
+                env: &env,
+                registry: None,
+                expected_digest: digest,
+                absent_pins: AbsentPins::Fail,
+                holder: Holder::Project,
+            },
+        )
+    };
+    for selector in ["registry:acme/guide", "registry:acme/guide@0.1.0"] {
+        let again = resolve(selector, Some(&original.content_digest))?;
+        assert_eq!(again.resolved.version.as_deref(), Some("0.1.0"));
+        assert_eq!(again.resolved.signed, options.registry);
+    }
+    assert!(resolve("registry:acme/guide@0.2.0", None).is_err());
+    drop(super::bind_skill_run(
+        &request, &options, &effects, None, None,
+    )?);
+    let changed = install("0.1.0", "changed notes")?;
+    assert_ne!(changed.content_digest, original.content_digest);
+    assert!(resolve("registry:acme/guide", Some(&changed.content_digest)).is_err());
+    assert!(resolve("registry:acme/guide", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn expiration_skips_a_tree_until_the_seal_is_published() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let cwd = temp.path();
+    let path = cwd.join("digest");
+    std::fs::create_dir_all(&path)?;
+    std::fs::write(
+        path.join("SKILL.md"),
+        "---\nname: digest\ndescription: Digest data.\n---\n# Digest\n",
+    )?;
+    std::fs::write(
+        path.join("run.yaml"),
+        "minimum_runx: 0.12.0
+methods:
+  run:
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+",
+    )?;
+    let mut env = BTreeMap::new();
+    crate::paths::isolate(&mut env, cwd);
+    env.insert("RUNX_CWD".into(), cwd.display().to_string());
+    let workspace = crate::WorkspaceEnv::from_admitted(env.clone())?;
+    let paths = workspace.paths();
+    let copies = paths.receipts();
+    std::fs::create_dir_all(&copies)?;
+    let lock = std::fs::File::create(copies.join(".receipt-store.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let id = "run_expire_while_pending";
+    let request = super::SkillRunRequest {
+        current_context: Vec::new(),
+        historical_context: Vec::new(),
+        run_authority: None,
+        act: None,
+        skill_path: path,
+        receipt_dir: None,
+        run_id: Some(id.into()),
+        answers: None,
+        inputs: JsonObject::new(),
+        env: env.clone(),
+        cwd: cwd.to_owned(),
+        drive: Default::default(),
+    };
+    assert!(
+        super::execute_skill_run_with_overrides(
+            &request,
+            &Default::default(),
+            &crate::RuntimeEffectRegistry::default()
+        )
+        .is_err()
+    );
+    drop(lock);
+    let log = super::run_log(paths, id)?;
+    let seal = log.load()?.and_then(|r| r.sealed).ok_or("seal missing")?;
+    let receipts = crate::LocalReceiptStore::of_project(copies, paths);
+    let keys = crate::RuntimeReceiptSignatureConfig::resolve(&env, paths)?;
+    // Proof reads recover the files without acknowledging publication.
+    let receipt = seal.receipt.id.as_str();
+    receipts.read_exact(receipt, keys.signature_policy())?;
+    assert_eq!(super::pending_receipt_exports(&workspace)?, [id]);
+    let expire = || receipts.expire_copies("2100-01-01T00:00:00Z", keys.signature_policy());
+    assert_eq!(expire()?.copies, 0);
+    super::recover_receipt_export(&workspace, id)?;
+    assert!(expire()?.copies >= 2);
+    super::recover_receipt_export(&workspace, id)?;
+    assert!(!receipts.receipt_path(receipt)?.exists());
+    Ok(())
 }

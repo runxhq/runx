@@ -36,6 +36,32 @@ pub struct WorkspaceLocation {
     pub receipts: Option<PathBuf>,
 }
 
+impl WorkspaceLocation {
+    /// The key used when a host registers, reports on or serves this
+    /// workspace. Only the workspace itself is canonicalized. Explicit
+    /// project and receipt roots are part of the registration.
+    ///
+    /// # Errors
+    ///
+    /// Returns the filesystem error if the workspace cannot be located.
+    pub fn served(env: &BTreeMap<String, String>, cwd: &Path) -> std::io::Result<Self> {
+        let paths = RunxPaths::resolve(env, cwd);
+        let mut location = Self::from_paths(env, &paths);
+        location.workspace = location.workspace.canonicalize()?;
+        Ok(location)
+    }
+
+    fn from_paths(env: &BTreeMap<String, String>, paths: &RunxPaths) -> Self {
+        Self {
+            workspace: paths.workspace().to_owned(),
+            project: env
+                .contains_key(RUNX_PROJECT_DIR_ENV)
+                .then(|| paths.project().to_owned()),
+            receipts: paths.receipts_override().map(Path::to_path_buf),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceEnv {
     env: BTreeMap<String, String>,
@@ -113,12 +139,7 @@ impl WorkspaceEnv {
     /// directory, and the state and receipt roots it was named with.
     #[must_use]
     pub fn location(&self) -> WorkspaceLocation {
-        let named = |name: &str| self.env.contains_key(name);
-        WorkspaceLocation {
-            workspace: self.cwd.clone(),
-            project: named(RUNX_PROJECT_DIR_ENV).then(|| self.paths.project().to_path_buf()),
-            receipts: self.paths.receipts_override().map(Path::to_path_buf),
-        }
+        WorkspaceLocation::from_paths(&self.env, &self.paths)
     }
 
     pub(crate) fn load(
@@ -252,7 +273,11 @@ impl WorkspaceEnv {
         })
     }
 
-    pub(crate) fn skill_env_for_skill(&self, skill_dir: &Path) -> BTreeMap<String, String> {
+    pub(crate) fn skill_env_for_skill(
+        &self,
+        skill_dir: &Path,
+        packages: Option<&crate::skill_package::AdmittedPackages>,
+    ) -> BTreeMap<String, String> {
         let mut env = self.env.clone();
         let cwd = self.cwd.to_string_lossy().into_owned();
         env.insert(RUNX_CWD_ENV.to_owned(), cwd);
@@ -260,7 +285,7 @@ impl WorkspaceEnv {
             RUNX_PROJECT_DIR_ENV.to_owned(),
             self.paths.project().to_string_lossy().into_owned(),
         );
-        merge_inferred_tool_roots(&mut env, skill_dir);
+        merge_inferred_tool_roots(&mut env, skill_dir, packages);
         env
     }
 }
@@ -459,8 +484,12 @@ fn workspace_env_error(path: &Path, error: dotenvy::Error) -> WorkspaceEnvError 
     }
 }
 
-pub(crate) fn merge_inferred_tool_roots(env: &mut BTreeMap<String, String>, skill_dir: &Path) {
-    if let Some(joined) = inferred_tool_roots(skill_dir) {
+pub(crate) fn merge_inferred_tool_roots(
+    env: &mut BTreeMap<String, String>,
+    skill_dir: &Path,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
+) {
+    if let Some(joined) = inferred_tool_roots(skill_dir, packages) {
         let key = crate::services::tool_roots::RUNX_TOOL_ROOTS_ENV.to_owned();
         env.entry(key)
             .and_modify(|existing| *existing = merge_path_env(existing, &joined))

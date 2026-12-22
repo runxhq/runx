@@ -39,6 +39,15 @@ pub use resolve::resolve_local_skill_reference;
 pub use shipped_loop::{OWN_PACKAGE, ShippedLoop, method_commands, shipped_loop};
 
 #[derive(Clone, Debug)]
+pub(crate) enum Signature {
+    Source(Option<Arc<str>>),
+    Retained {
+        document: Option<Arc<str>>,
+        covered: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub struct LoadedSkillPackage {
     /// Canonical absolute directory selected by the caller. For an internal
     /// profile this is the profile directory; for a public package it is the
@@ -49,17 +58,133 @@ pub struct LoadedSkillPackage {
     /// The package as validated, shared by every holder of this load: a
     /// loaded package never changes, so a copy of it is never made.
     pub package: Arc<ValidatedSkillPackage>,
-    /// Exact packet schema documents admitted for packet-valued inputs. Inspection
+    /// Exact packet schema documents admitted for packet inputs and outputs. Inspection
     /// and publication reuse these bytes instead of rereading mutable files.
-    pub(crate) resolved_input_packet_schemas:
+    pub(crate) resolved_packet_schemas:
         Arc<BTreeMap<runx_contracts::PacketId, crate::packet_schemas::PacketSchemaEntry>>,
     /// For a package a kept closure gives, the signature kept with its bytes,
     /// when it carried one: its identity is verified against these bytes,
     /// never against what's on disk now (E5).
-    pub(crate) kept_signature: Option<Arc<str>>,
+    pub(crate) signature: Signature,
+    /// This directory contributes to a turn even when no package file
+    /// records its presence. Its existence must survive a move.
+    pub(crate) empty_tool_root: bool,
+    /// Did this source admit its sibling workspace tools directory?
+    /// Earlier records without this evidence keep their original discovery.
+    pub(crate) workspace_tools: Option<bool>,
+    /// Named process tools are selected once, under this method's search roots.
+    pub(crate) tool_selections: crate::tools::inspect::ToolSelections,
 }
 
 impl LoadedSkillPackage {
+    pub(crate) fn workspace_tools_dir(directory: &Path) -> Option<PathBuf> {
+        directory
+            .parent()
+            .filter(|dir| dir.file_name().is_some_and(|name| name == "skills"))
+            .and_then(Path::parent)
+            .map(|root| root.join("tools"))
+    }
+
+    pub(crate) fn workspace_manifest(path: &Path) -> Result<Option<String>, RuntimeError> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(runx_contracts::sha256_prefixed(&bytes))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(RuntimeError::io(
+                format!("reading tool manifest {}", path.display()),
+                error,
+            )),
+        }
+    }
+
+    pub(crate) fn has_tool_root(&self) -> bool {
+        self.empty_tool_root || contains_tools(&self.package_root, &self.directory, &self.package)
+    }
+
+    pub(crate) fn signature_document(&self) -> Option<&str> {
+        match &self.signature {
+            Signature::Retained { document, .. } | Signature::Source(document) => {
+                document.as_deref()
+            }
+        }
+    }
+
+    /// Only the original admission determines what its recorded closure
+    /// digest covered. The package signature is verified in either case.
+    pub(crate) fn signature_in_digest(&self) -> Option<&str> {
+        if matches!(self.signature, Signature::Retained { covered: false, .. }) {
+            return None;
+        }
+        self.signature_document()
+    }
+
+    pub(crate) fn file_at(&self, path: &Path) -> Option<&[u8]> {
+        let key = relative_path(path.strip_prefix(&self.package_root).ok()?).ok()?;
+        self.package.source.files.get(&key).map(Vec::as_slice)
+    }
+
+    /// Process steps and named process tools both execute files on disk.
+    pub(crate) fn confirm_on_disk(&self, step_id: &str) -> Result<(), RuntimeError> {
+        let directory = &self.directory;
+        let current = crate::load_validated_skill_package(directory)
+            .map(|current| current.package.package_digest.clone());
+        if current.as_deref().ok() == Some(self.package.package_digest.as_str()) {
+            return Ok(());
+        }
+        Err(RuntimeError::failed(
+            step_id.to_owned(),
+            format!(
+                "skill package {} changed since the run admitted it, and a process step runs the package's files as they are",
+                directory.display()
+            ),
+        ))
+    }
+
+    /// A local manual is below its declaring workflow. Revalidate the
+    /// corresponding subtree of the admitted source, never a replacement.
+    pub(crate) fn guidance(&self, directory: &Path) -> Result<Self, RuntimeError> {
+        let below = directory.strip_prefix(&self.package_root).map_err(|_| {
+            runx_parser::SkillPackageError::invalid(
+                directory.to_string_lossy(),
+                "context is outside its package",
+            )
+        })?;
+        if below.as_os_str().is_empty() {
+            return Ok(self.clone());
+        }
+        let relative = relative_path(below)?;
+        let directory = self.package_root.join(&relative);
+        let prefix = format!("{relative}/");
+        let mut source = SkillPackageSource::default();
+        for (path, bytes) in &self.package.source.files {
+            if let Some(name) = path.strip_prefix(&prefix) {
+                source.files.insert(name.to_owned(), bytes.clone());
+            }
+        }
+        for path in &self.package.source.symlinks {
+            if let Some(name) = path.strip_prefix(&prefix) {
+                source.symlinks.insert(name.to_owned());
+            }
+        }
+        let package = validated_package(source)?;
+        let profile_path = package
+            .manifest_at(runx_parser::PROFILE_FILE)
+            .map(|_| runx_parser::PROFILE_FILE.to_owned());
+        Ok(Self {
+            empty_tool_root: false,
+            workspace_tools: None,
+            tool_selections: BTreeMap::new(),
+            directory: directory.to_owned(),
+            package_root: directory.to_owned(),
+            profile_path,
+            package: Arc::new(package),
+            resolved_packet_schemas: Arc::default(),
+            signature: Signature::Retained {
+                document: None,
+                covered: true,
+            },
+        })
+    }
+
     #[must_use]
     pub fn manifest(&self) -> Option<&runx_parser::SkillMethodManifest> {
         self.profile_path
@@ -101,6 +226,23 @@ pub(crate) fn method_inputs(
         .collect()
 }
 
+/// A reference and whether its resolved installation must verify as the
+/// named registry package. A workspace override has project identity.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ChildKind {
+    Local,
+    Installed,
+    Guidance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Child {
+    pub(crate) reference: String,
+    pub(crate) directory: PathBuf,
+    pub(crate) kind: ChildKind,
+}
+
 /// The packages a run admitted, by canonical directory: its skill and every
 /// child skill its closure binds, as they were when the run was
 /// bound, each with who it is (D30). A run reads every package it executes
@@ -111,7 +253,13 @@ pub(crate) fn method_inputs(
 /// verifies each signature again.
 #[derive(Clone, Debug)]
 pub(crate) struct AdmittedPackages {
+    /// A loaded method has its own callable closure but inherits its
+    /// caller's tool roots. These packages can supply only tool documents.
+    inherited_tools: Option<InheritedTools>,
     packages: Arc<BTreeMap<PathBuf, Arc<LoadedSkillPackage>>>,
+    /// Dependency names resolve at admission, including references
+    /// found through configured skill roots outside the calling package.
+    children: Arc<BTreeMap<PathBuf, Vec<Child>>>,
     /// Who each package is, by its package root, as the binding set it.
     identities: Arc<BTreeMap<PathBuf, crate::identity::PackageIdentity>>,
     /// The root of each `project:<name>` the binding binds as itself, which
@@ -121,7 +269,63 @@ pub(crate) struct AdmittedPackages {
     pub(crate) may_need_launch_setup: bool,
 }
 
+/// A loaded target can inherit tool documents only via the roots
+/// supplied by its caller. These packages are never callable children.
+#[derive(Clone, Debug)]
+pub(crate) struct InheritedTools {
+    caller: Arc<AdmittedPackages>,
+    roots: Vec<PathBuf>,
+}
+
+/// Use the innermost package in both inspection and execution. At the
+/// same installation the executing revision takes precedence.
+pub(crate) fn tool_owner<'a>(
+    packages: &'a BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
+    inherited: Option<&'a InheritedTools>,
+    path: &Path,
+) -> Option<&'a LoadedSkillPackage> {
+    let parent = inherited
+        .filter(|tools| tools.roots.iter().any(|root| path.starts_with(root)))
+        .and_then(|tools| tools.caller.owner_of(path));
+    parent
+        .into_iter()
+        .chain(
+            packages
+                .values()
+                .map(Arc::as_ref)
+                .filter(|p| path.starts_with(&p.package_root)),
+        )
+        .max_by_key(|p| p.package_root.components().count())
+}
+
 impl AdmittedPackages {
+    /// The synthetic purchase step calls its own verified root. Keep that
+    /// edge local to its runtime so it never shadows declared dependencies
+    /// while inspecting the original method or its guidance.
+    pub(crate) fn purchase_scope(&self, directory: &Path, reference: &str) -> Self {
+        let mut scope = self.clone();
+        Arc::make_mut(&mut scope.children)
+            .entry(directory.to_owned())
+            .or_default()
+            .insert(
+                0,
+                Child {
+                    reference: reference.to_owned(),
+                    directory: directory.to_owned(),
+                    kind: ChildKind::Installed,
+                },
+            );
+        scope
+    }
+
+    pub(crate) fn owner_of(&self, path: &Path) -> Option<&LoadedSkillPackage> {
+        tool_owner(&self.packages, self.inherited_tools.as_ref(), path)
+    }
+
+    pub(crate) fn at(&self, directory: &Path) -> Option<&LoadedSkillPackage> {
+        self.packages.get(directory).map(Arc::as_ref)
+    }
+
     /// Who the admitted package rooted at `package_root` is.
     pub(crate) fn identity(
         &self,
@@ -139,6 +343,28 @@ impl AdmittedPackages {
     /// one it admitted.
     pub(crate) fn holds(&self, directory: &Path) -> bool {
         self.packages.contains_key(directory)
+    }
+
+    pub(crate) fn child(&self, parent: &Path, reference: &str, guidance: bool) -> Option<&Child> {
+        self.children
+            .get(parent)?
+            .iter()
+            .find(|c| c.reference == reference && (c.kind == ChildKind::Guidance) == guidance)
+    }
+
+    /// Older records can still resolve direct relative edges inside the
+    /// admitted package set without consulting the source tree.
+    pub(crate) fn local_child(&self, parent: &Path, reference: &str) -> Option<PathBuf> {
+        let mut directory = parent.to_path_buf();
+        for part in Path::new(reference).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(name) => directory.push(name),
+                std::path::Component::ParentDir if directory.pop() => {}
+                _ => return None,
+            }
+        }
+        self.holds(&directory).then_some(directory)
     }
 
     /// The admitted package at `directory`, as the run names it or as the
@@ -168,6 +394,7 @@ impl AdmittedPackages {
 /// fully bound, and every package the closure binds.
 #[derive(Clone)]
 pub(crate) struct ExecutionBinding {
+    admission: Arc<inspection::Admission>,
     pub(crate) closure_digest: Option<String>,
     pub(crate) packages: AdmittedPackages,
 }
@@ -188,6 +415,7 @@ pub(crate) fn verify_loaded_execution_binding(
             closure_digest: expected_closure_digest,
             continuation: false,
             bundled: None,
+            caller_tools: None,
         },
         None,
     )
@@ -217,7 +445,41 @@ fn verify_binding(
     let started = pins
         .bundled
         .filter(|_| pins.continuation && expected_package_digest.is_some());
-    let closure = inspect_loaded_closure_binding(loaded, method, env, kept, started)?;
+    let inherited_tools = pins.caller_tools.map(|caller| {
+        let paths = crate::RunxPaths::resolve(env, &loaded.directory);
+        InheritedTools {
+            caller: Arc::new(caller.clone()),
+            roots: crate::tools::dispatch::configured_tool_roots(env)
+                .iter()
+                .map(|root| paths.installed(&paths.named(root)))
+                .collect(),
+        }
+    });
+    let closure = inspect_loaded_closure_binding(
+        Arc::clone(&loaded),
+        method,
+        env,
+        kept,
+        started,
+        inherited_tools.as_ref(),
+    )?;
+    if let Some(name) = started
+        && !matches!(closure.identities.get(&loaded.package_root),Some(crate::identity::PackageIdentity::Bundled{name:actual}) if actual==name)
+    {
+        let paths = crate::RunxPaths::resolve(env, &loaded.package_root);
+        let why = if paths.home_fell_back() {
+            "its home is the workspace's own, where no copy is runx's"
+        } else if crate::registry::bundled_name(&loaded.package_root, &paths).as_deref()
+            != Some(name)
+        {
+            "the copy it binds isn't the home's own copy of it"
+        } else {
+            "this runx no longer bundles it"
+        };
+        return Err(SkillInspectionError::Identity(format!(
+            "the run started on {name}, and {why}, so it can't go on with the skill it started with"
+        )));
+    }
     if let Some(expected) = expected_closure_digest {
         if !closure.fully_bound {
             return Err(SkillInspectionError::ClosureNotFullyBound {
@@ -232,9 +494,12 @@ fn verify_binding(
         }
     }
     Ok(ExecutionBinding {
+        admission: Arc::new(closure.admission),
         closure_digest: closure.fully_bound.then_some(closure.digest),
         packages: AdmittedPackages {
+            inherited_tools,
             packages: Arc::new(closure.packages),
+            children: Arc::new(closure.children),
             identities: Arc::new(closure.identities),
             projects: Arc::new(closure.projects),
             may_need_launch_setup: closure.may_need_launch_setup,
@@ -249,7 +514,7 @@ pub(crate) fn sweep_held() {
     held::sweep();
 }
 
-pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, RuntimeError> {
+fn package_directory(path: &Path) -> Result<PathBuf, RuntimeError> {
     let unresolved_directory = resolve_skill_package_directory(path)?;
     // Runtime-owned package identity is absolute. Keeping caller-relative paths
     // here makes nested adapters accidentally reinterpret a valid package
@@ -263,39 +528,84 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
             source,
         )
     })?;
+    Ok(directory)
+}
+
+/// Read the package identity before binding any external packet or tool.
+fn source_package(root: &Path) -> Result<runx_parser::ValidatedSkillPackage, RuntimeError> {
+    let mut source = SkillPackageSource::default();
+    collect_package_source(root, root, &mut source)?;
+    crate::work_counts::count(crate::work_counts::Work::PackageRead);
+    Ok(validated_package(source)?)
+}
+
+/// A submission can restate the original code. Its live copy supplies
+/// identity only, never dependencies or authority for the continued run.
+pub(crate) fn check_submitted_source(path: &Path, expected: &str) -> Result<(), RuntimeError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(RuntimeError::io("checking submitted skill", error)),
+        Ok(_) => {}
+    }
+    let directory = package_directory(path)?;
+    let actual = match own_package(&directory) {
+        Some(own) => own.package.package_digest.clone(),
+        None => source_package(&resolve_owning_package_root(&directory)?)?.package_digest,
+    };
+    if actual != expected {
+        return Err(RuntimeError::failed(
+            "checking submitted skill",
+            "submitted skill does not match the run it would continue",
+        ));
+    }
+    Ok(())
+}
+
+pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, RuntimeError> {
+    let directory = package_directory(path)?;
     // runx's own skill is the binary's bytes, whatever its home copy holds.
     if let Some(own) = own_package(&directory) {
         return Ok((*own).clone());
     }
     let package_root = resolve_owning_package_root(&directory)?;
-    // Read once a process while its bytes stand: a load whose files the file
-    // system says are as they were is the load it made then.
+    // Reuse the validated package only while its source and signature stand.
+    let workspace_tools =
+        LoadedSkillPackage::workspace_tools_dir(&directory).map(|dir| dir.is_dir());
     let stamp = package_stamp(&package_root)?;
     if let Some(loaded) = stamp
         .as_ref()
         .and_then(|stamp| loads().kept(&directory, stamp))
+        .filter(|loaded| loaded.workspace_tools == workspace_tools)
     {
         return Ok(loaded);
     }
-    let mut source = SkillPackageSource::default();
-    collect_package_source(&package_root, &package_root, &mut source)?;
-    crate::work_counts::count(crate::work_counts::Work::PackageRead);
-    let mut package = validated_package(source)?;
+    let mut package = source_package(&package_root)?;
     let profile_path = selected_profile_path(&package_root, &directory)?
         .filter(|path| package.manifest_at(path).is_some());
-    let resolved_input_packet_schemas =
-        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &package_root)?;
+    let resolved_packet_schemas =
+        crate::packet_schemas::hydrate_packet_contracts(&mut package, &package_root, None)?;
+    // The signature belongs to this exact load. Both the closure key and
+    // the retained identity must observe the same envelope (or absence).
+    let signature = crate::registry::signature::read_signature(&package_root)
+        .map_err(|reason| RuntimeError::failed("reading the package signature", reason))?;
     let loaded = LoadedSkillPackage {
+        workspace_tools,
+        tool_selections: BTreeMap::new(),
+        empty_tool_root: directory.join("tools").is_dir()
+            && !contains_tools(&package_root, &directory, &package),
         directory,
         package_root,
         profile_path,
         package: Arc::new(package),
-        resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
-        kept_signature: None,
+        resolved_packet_schemas: Arc::new(resolved_packet_schemas),
+        signature: Signature::Source(signature.map(Arc::from)),
     };
     // Kept only when nothing moved while it was read: a file written between
     // the stamp and its read would otherwise stand for bytes it isn't.
     if let Some(stamp) = stamp
+        // A package stamp alone cannot vouch for an enclosing owner's bytes.
+        && crate::packet_schemas::package_packet_ids(&loaded.package).iter().all(|id|
+            loaded.resolved_packet_schemas.contains_key(id) && (id.owner().is_none()||loaded.package.packets.contains_key(id)))
         && package_stamp(&loaded.package_root)?.as_ref() == Some(&stamp)
     {
         loads().keep(&loaded.directory, stamp, &loaded);
@@ -334,6 +644,18 @@ pub(crate) fn hold_own(loaded: LoadedSkillPackage) {
         .insert(loaded.directory.clone(), Arc::new(loaded));
 }
 
+fn contains_tools(root: &Path, directory: &Path, package: &ValidatedSkillPackage) -> bool {
+    let Ok(relative) = directory.strip_prefix(root) else {
+        return false;
+    };
+    let tools = relative.join("tools");
+    package
+        .source
+        .files
+        .keys()
+        .any(|key| Path::new(key).starts_with(&tools) && Path::new(key) != tools)
+}
+
 /// The package runx carries at its home copy `directory`, from `package`,
 /// the binary's bytes validated: rooted there and resolving its packets from
 /// there, as a load of the copy does.
@@ -345,25 +667,27 @@ pub(crate) fn own_loaded(
         .manifest_at(runx_parser::PROFILE_FILE)
         .is_some()
         .then(|| runx_parser::PROFILE_FILE.to_owned());
-    let resolved_input_packet_schemas =
-        crate::packet_schemas::hydrate_packet_input_contracts(&mut package, &directory)?;
+    let resolved_packet_schemas =
+        crate::packet_schemas::hydrate_packet_contracts(&mut package, &directory, None)?;
     Ok(LoadedSkillPackage {
+        empty_tool_root: false,
+        workspace_tools: None,
+        tool_selections: BTreeMap::new(),
         package_root: directory.clone(),
         directory,
         profile_path,
         package: Arc::new(package),
-        resolved_input_packet_schemas: Arc::new(resolved_input_packet_schemas),
-        kept_signature: None,
+        resolved_packet_schemas: Arc::new(resolved_packet_schemas),
+        signature: Signature::Retained {
+            document: None,
+            covered: true,
+        },
     })
 }
 
-/// What a package's bytes are, as the file system says without their being
-/// read: each entry a load reads, by its path in the package, with its size,
-/// its inode, when it was last written and when it last changed. A file's
-/// change time is the kernel's, set by every write and every change to its
-/// metadata and never set back from user space, so a file written in place
-/// reads as changed even with its size and modification time put back. None
-/// where the platform says no change time.
+/// Directory listings track membership and metadata. Stamps for source
+/// files include their content too: two writes can fall in the same
+/// filesystem clock tick even when the kernel controls the change time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PackageStamp(Vec<(String, EntryStamp)>);
 
@@ -375,6 +699,7 @@ struct EntryStamp {
     inode: u64,
     written: (i64, i64),
     changed: (i64, i64),
+    content: Option<[u8; 32]>,
 }
 
 /// The stamp of the package rooted at `root`: the entries
@@ -428,7 +753,8 @@ pub(crate) fn file_stamp(path: &Path) -> Result<Option<PackageStamp>, RuntimeErr
             source,
         )),
         Ok(metadata) => {
-            Ok(entry_stamp(&metadata).map(|stamp| PackageStamp(vec![(String::new(), stamp)])))
+            Ok(source_stamp(path, &metadata)?
+                .map(|stamp| PackageStamp(vec![(String::new(), stamp)])))
         }
     }
 }
@@ -461,27 +787,45 @@ fn stamp_entries(
     entries: &mut Vec<(String, EntryStamp)>,
 ) -> Result<bool, RuntimeError> {
     for entry in read_dir_sorted(current)? {
-        if ignored_package_entry(&entry.name)
-            || (current == root && entry.name == crate::registry::SIGNATURE_FILE)
-        {
+        // Signature bytes are outside the package digest but part of the
+        // identity a cached binding was allowed to use.
+        if ignored_package_entry(&entry.name) {
             continue;
         }
         let metadata = fs::symlink_metadata(&entry.path).map_err(|source| {
             RuntimeError::io(format!("reading {}", entry.path.display()), source)
         })?;
         if metadata.is_dir() {
+            if entry.name == "tools" {
+                let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+                let Some(stamp) = entry_stamp(&metadata) else {
+                    return Ok(false);
+                };
+                entries.push((relative.to_string_lossy().into_owned(), stamp));
+            }
             if !stamp_entries(root, &entry.path, entries)? {
                 return Ok(false);
             }
             continue;
         }
-        let Some(stamp) = entry_stamp(&metadata) else {
+        let Some(stamp) = source_stamp(&entry.path, &metadata)? else {
             return Ok(false);
         };
         let relative = entry.path.strip_prefix(root).unwrap_or(&entry.path);
         entries.push((relative.to_string_lossy().into_owned(), stamp));
     }
     Ok(true)
+}
+
+fn source_stamp(path: &Path, metadata: &fs::Metadata) -> Result<Option<EntryStamp>, RuntimeError> {
+    use sha2::{Digest, Sha256};
+    let Some(mut stamp) = entry_stamp(metadata).filter(|_| metadata.is_file()) else {
+        return Ok(None);
+    };
+    let bytes = fs::read(path)
+        .map_err(|source| RuntimeError::io(format!("reading {}", path.display()), source))?;
+    stamp.content = Some(Sha256::digest(&bytes).into());
+    Ok(Some(stamp))
 }
 
 #[cfg(unix)]
@@ -494,6 +838,7 @@ fn entry_stamp(metadata: &fs::Metadata) -> Option<EntryStamp> {
         inode: metadata.ino(),
         written: (metadata.mtime(), metadata.mtime_nsec()),
         changed: (metadata.ctime(), metadata.ctime_nsec()),
+        content: None,
     })
 }
 
@@ -525,14 +870,17 @@ impl Loads {
             .map(|(_, loaded)| loaded.clone())
     }
 
-    /// The stamp the package this process last loaded from `directory` was
-    /// read under, when it was kept and has `package_digest`.
-    fn stamp_of(&self, directory: &Path, package_digest: &str) -> Option<PackageStamp> {
+    /// Only the actual load can attest to the stamp it was read under.
+    /// A newer load may have the same files but a different signature.
+    fn stamp_of(&self, original: &LoadedSkillPackage) -> Option<PackageStamp> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(directory)
-            .filter(|(_, loaded)| loaded.package.package_digest == package_digest)
+            .get(&original.directory)
+            .filter(|(_, loaded)| {
+                Arc::ptr_eq(&loaded.package, &original.package)
+                    && loaded.signature_document() == original.signature_document()
+            })
             .map(|(stamp, _)| stamp.clone())
     }
 
@@ -547,7 +895,7 @@ impl Loads {
 /// The stamp `loaded`'s bytes were read under, when this process read them
 /// from its directory and still keeps them.
 pub(crate) fn loaded_stamp(loaded: &LoadedSkillPackage) -> Option<PackageStamp> {
-    loads().stamp_of(&loaded.directory, &loaded.package.package_digest)
+    loads().stamp_of(loaded)
 }
 
 /// Every file of the package at `directory`'s root, as a load reads it: its

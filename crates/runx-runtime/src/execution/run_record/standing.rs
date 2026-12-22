@@ -30,6 +30,9 @@ pub struct RunStanding {
     pub waiting: Vec<WaitedRequest>,
     /// The turns it waits on that a driver other than its own works.
     pub turns: Vec<WaitedTurn>,
+    /// The recorded model for each turn ready for model work, by full request address.
+    /// Turns waiting for a call remain visible in the raw waits.
+    pub turn_models: BTreeMap<String, crate::ModelName>,
     /// The request its step is held on, while it's paused.
     pub pending_request_id: Option<String>,
     /// When the bounded retry it's held on is due, as its hold records it,
@@ -109,8 +112,8 @@ pub const fn persons(request: &ResolutionRequest, driven: bool) -> bool {
 impl RunStanding {
     /// What it waits on now, as `judged`, which [`run_judged`] read of it,
     /// says. A person's request outranks a model's turn, which outranks a
-    /// time; a run whose waits name none waits on the person, who alone can
-    /// tell it more.
+    /// time. A paused parent whose child no longer holds a request
+    /// needs a driver to collect the child's result.
     #[must_use]
     pub fn waits(&self, judged: &RunJudged) -> RunWaits {
         let driven = self.run.driven;
@@ -137,6 +140,11 @@ impl RunStanding {
                             ResolutionRequest::Retry { .. } => RunWaits::Until(
                                 self.retry_due.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
                             ),
+                            ResolutionRequest::Turn { .. }
+                                if !self.turn_models.contains_key(waited.address.as_str()) =>
+                            {
+                                continue;
+                            }
                             ResolutionRequest::Turn { .. } => RunWaits::Turn,
                             _ => RunWaits::Person,
                         }
@@ -144,10 +152,23 @@ impl RunStanding {
                     waits = Some(outranks(waits, this));
                 }
                 // A turn another driver works is a model's turn all the same.
-                if !self.turns.is_empty() {
+                if self
+                    .turns
+                    .iter()
+                    .any(|turn| self.turn_models.contains_key(turn.id.as_str()))
+                {
                     waits = Some(outranks(waits, RunWaits::Turn));
                 }
-                waits.unwrap_or(RunWaits::Person)
+                waits.unwrap_or(
+                    if self.pending_request_id.is_none()
+                        || !self.waiting.is_empty()
+                        || !self.turns.is_empty()
+                    {
+                        RunWaits::Orphaned
+                    } else {
+                        RunWaits::Person
+                    },
+                )
             }
             RunState::Sealed if judged.changes.unknown > 0 => RunWaits::Reconciling,
             RunState::Sealed => RunWaits::Ended,
@@ -187,6 +208,29 @@ pub fn run_standing(
     let paths = RunxPaths::resolve(env, cwd);
     standing_in(read, &paths, validate_run_id(run_id)?)
         .and_then(|standing| standing.ok_or_else(|| unknown(run_id)))
+}
+
+/// The last committed execution sequence in a run tree and whether the
+/// tree is at a durable wait. Each child and call has its own stream
+/// version. Only the commit sequence orders them across the tree.
+/// Inbox deliveries, standing approvals and confirmations are not progress.
+///
+/// # Errors
+/// Returns an error for an unreadable or unknown run.
+pub fn run_progress(read: &Read<'_>, run_id: &str) -> Result<(u64, bool), RunRecordError> {
+    let id = validate_run_id(run_id)?;
+    let root = standing_event(read, id)?.ok_or_else(|| unknown(id))?;
+    let mut sequence = root.sequence;
+    for head in read.tree_heads::<RunEvent>(id)? {
+        if head.key != id
+            && head.sequence > sequence
+            && let Some(event) = standing_event(read, &head.key)?
+        {
+            sequence = sequence.max(event.sequence);
+        }
+    }
+    let waiting = standing(&root.event).0 == RunState::Paused && held(read, id)?.is_some();
+    Ok((sequence, waiting))
 }
 
 /// How run `run_id` stands at the moment `read` reads, in the paths `paths`
@@ -257,6 +301,7 @@ fn standing_of(stood: &Stood, paths: &RunxPaths, run_id: &str, driven: bool) -> 
         },
         waiting: stood.waiting.clone(),
         turns: stood.turns.clone(),
+        turn_models: stood.turn_models.clone(),
         pending_request_id: stood.pending_request_id.clone(),
         retry_due: stood.retry_due,
         stopped: stood.stop.clone(),
@@ -289,6 +334,7 @@ pub(super) struct Stood {
     stop: Option<crate::Failure>,
     waiting: Vec<WaitedRequest>,
     turns: Vec<WaitedTurn>,
+    turn_models: BTreeMap<String, crate::ModelName>,
     pending_request_id: Option<String>,
     retry_due: Option<DateTime<Utc>>,
 }
@@ -340,7 +386,8 @@ fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecor
             })
         })
         .collect::<Result<Vec<_>, RunRecordError>>()?;
-    let (waiting, turns) = others_turns(store, run_id, started.driver, waiting)?;
+    let mut turn_models = BTreeMap::new();
+    let (waiting, turns) = others_turns(store, run_id, started.driver, waiting, &mut turn_models)?;
     let held = match latest.event {
         RunEvent::Suspended(_) | RunEvent::SetupChanged(_) | RunEvent::Started(_)
             if state == RunState::Paused =>
@@ -360,6 +407,7 @@ fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecor
         receipt_id,
         waiting,
         turns,
+        turn_models,
         pending_request_id,
         retry_due,
     }))
@@ -376,12 +424,10 @@ pub fn run_judged(
     read: &Read<'_>,
     standing: &RunStanding,
 ) -> Result<std::sync::Arc<RunJudged>, RunRecordError> {
-    // Whether a driver holds it is read, never held: a paused run a driver
-    // holds is being worked, and a running one needs nothing judged.
-    match standing.run.state {
-        RunState::Running => return Ok(std::sync::Arc::default()),
-        RunState::Paused if standing.run.driven => return Ok(std::sync::Arc::default()),
-        _ => {}
+    // A driver can be applying one decision while a sibling still waits.
+    // Keep the answered set available to every reader during that interval.
+    if standing.run.state == RunState::Running {
+        return Ok(std::sync::Arc::default());
     }
     let run_id = standing.run.run_id.as_str();
     read.model(

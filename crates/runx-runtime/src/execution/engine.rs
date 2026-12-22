@@ -506,6 +506,17 @@ impl RuntimeOptions {
         crate::workspace_lock::WorkspaceLock::take(paths, &self.env, mode)
     }
 
+    pub(crate) fn packets<'a>(
+        &'a self,
+        directory: &'a Path,
+    ) -> crate::packet_schemas::PacketSource<'a> {
+        use crate::packet_schemas::PacketSource;
+        match &self.packages {
+            Some(packages) => PacketSource::Bound(packages, directory),
+            None => PacketSource::Live(directory),
+        }
+    }
+
     /// The package at `directory` the run executes: the one it admitted, or
     /// for a runtime no binding made, the package as the run first read it.
     pub(crate) fn package(
@@ -530,19 +541,7 @@ impl RuntimeOptions {
         let Some(admitted) = &self.packages else {
             return Ok(());
         };
-        let admitted = admitted.get(directory)?;
-        let current = crate::load_validated_skill_package(directory)
-            .map(|current| current.package.package_digest.clone());
-        if current.as_deref().ok() == Some(admitted.package.package_digest.as_str()) {
-            return Ok(());
-        }
-        Err(RuntimeError::failed(
-            step_id.to_owned(),
-            format!(
-                "skill package {} changed since the run admitted it, and a process step runs the package's files as they are",
-                directory.display()
-            ),
-        ))
+        admitted.get(directory)?.confirm_on_disk(step_id)
     }
 
     /// The chain a step of the package at `directory` calls from: this run's,

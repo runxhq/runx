@@ -37,6 +37,7 @@ pub(crate) struct Executed {
     pub run: Option<String>,
     pub setup: Vec<runx_contracts::SetupRequirement>,
     pub setup_revision: Option<String>,
+    pub setup_loop: Option<String>,
     pub connection: Option<Value>,
     /// For a command that asks for a wake, while runx isn't on for its
     /// workspace, the host's line saying so: nothing wakes until it is.
@@ -231,6 +232,8 @@ pub(crate) fn execute(
     by: &Answerers,
     now: DateTime<Utc>,
 ) -> Result<Executed, ControlRefusal> {
+    let began = std::time::Instant::now();
+    let clock = || now + chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
     let giver = Giver::of(command, by)?;
     let loops = crate::loops::open(workspace)?;
     let loop_name = |name: &LoopNameText| {
@@ -250,6 +253,7 @@ pub(crate) fn execute(
     let mut started = None;
     let mut setup = Vec::new();
     let mut setup_revision = None;
+    let mut setup_loop = None;
     let mut connection = None;
     if let Some((name, act)) = as_a_loop(command, &giver)
         && loops
@@ -449,6 +453,7 @@ pub(crate) fn execute(
                     && let Some(plan) =
                         crate::loops::converse(&loops, workspace, &name, person, now)?
                 {
+                    setup_loop = Some(name.to_string());
                     setup_revision = Some(plan.revision);
                     setup = plan.requirements;
                 }
@@ -509,6 +514,7 @@ pub(crate) fn execute(
                         Err(runx_loops::LoopError::NeedsSetup(plan))
                             if matches!(&giver, Giver::Person(_)) =>
                         {
+                            setup_loop = Some(name.to_string());
                             setup_revision = Some(plan.revision);
                             setup = plan.requirements;
                             format!("complete setup before starting {name}")
@@ -545,14 +551,13 @@ pub(crate) fn execute(
                 &format!("run it once with `runx run {name}`"),
             )?;
             loops.run_now(&name, &giver.actor()).map_err(fail)?;
-            // The person's wake of a stopped loop runs it once: it says so,
-            // and how the loop starts again.
+            // A stopped loop cannot skip earlier events to reach a request.
             if stopped {
                 format!(
-                    "{name} wakes now, once: it stays stopped, and `runx start {name}` starts it again"
+                    "request queued for {name}. It stays stopped. If earlier work blocks this request, review the queue and use `runx start {name}` to restart it."
                 )
             } else {
-                format!("{name} wakes now")
+                format!("request queued for {name}")
             }
         }
         Command::LoopRun(RunArgs {
@@ -581,7 +586,7 @@ pub(crate) fn execute(
             // Started for its loop's host to drive, so whoever gave it never
             // waits on it: the ring below wakes that host's pass.
             let run = loops
-                .person_start(&name, method.as_str(), given, &giver.actor(), now)
+                .person_start(&name, method.as_str(), given, &giver.actor(), clock())
                 .map_err(|error| ControlRefusal {
                     field: error.field().map(str::to_owned).or_else(|| {
                         matches!(error, runx_loops::LoopError::Unknown(_))
@@ -606,7 +611,8 @@ pub(crate) fn execute(
                     field: Some("/run".to_owned()),
                 })?;
             }
-            let to = loops.messages_to(&name).map_err(fail)?;
+            let route = loops.message_route(&name).map_err(fail)?;
+            let to = route.to.clone();
             match &giver {
                 // What the person says to a loop that answers none goes to
                 // the workspace's conversation, which runx makes the first
@@ -614,6 +620,7 @@ pub(crate) fn execute(
                 Giver::Person(person) | Giver::Agent(person) => {
                     if let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
                     {
+                        setup_loop = Some(to.to_string());
                         setup_revision = Some(plan.revision);
                         setup = plan.requirements;
                     }
@@ -641,13 +648,14 @@ pub(crate) fn execute(
                     }
                 }
             }
-            match run {
-                Some(run) => {
-                    loops.message_about_run(&name, &giver.actor(), text.as_str(), run.as_str())
-                }
-                None => loops.message(&name, &giver.actor(), text.as_str()),
-            }
-            .map_err(fail)?;
+            loops
+                .message_on(
+                    &route,
+                    &giver.actor(),
+                    text.as_str(),
+                    run.as_ref().map(|run| run.as_str()),
+                )
+                .map_err(fail)?;
             format!("told {name}")
         }
         Command::LoopRetry(LoopArgs { name }) => {
@@ -662,7 +670,10 @@ pub(crate) fn execute(
         }
         Command::LoopCheck(LoopArgs { name }) => {
             let name = loop_name(name)?;
-            match loops.check_now(&name, &giver.actor(), now).map_err(fail)? {
+            match loops
+                .check_now(&name, &giver.actor(), clock())
+                .map_err(fail)?
+            {
                 Some(last) => checked(&name, &last),
                 None => format!("{name}'s goal is being checked"),
             }
@@ -690,6 +701,7 @@ pub(crate) fn execute(
                     Some(runx_loops::Proposal::Start { target, .. }) => target.as_str(),
                     _ => name.as_str(),
                 };
+                setup_loop = Some(started.to_owned());
                 format!("accepted: complete setup before starting {started}")
             } else {
                 accepted.map_err(fail)?;
@@ -758,16 +770,18 @@ pub(crate) fn execute(
                     });
                 }
             }
-            let to = loops.messages_to(&name).map_err(fail)?;
+            let route = loops.message_route(&name).map_err(fail)?;
+            let to = route.to.clone();
             if let Giver::Person(person) | Giver::Agent(person) = &giver
                 && let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
             {
+                setup_loop = Some(to.to_string());
                 setup_revision = Some(plan.revision);
                 setup = plan.requirements;
             }
             loops
-                .ask_changes(
-                    &name,
+                .ask_changes_on(
+                    &route,
                     proposal.as_str(),
                     &giver.actor(),
                     changes.as_str(),
@@ -1068,6 +1082,7 @@ pub(crate) fn execute(
         run: started,
         setup,
         setup_revision,
+        setup_loop,
         connection,
         not_on: asks_a_wake
             .then(|| crate::always_on::not_on_here(workspace))
@@ -1227,6 +1242,7 @@ fn close(workspace: &WorkspaceEnv, run: &str, by: &Answerers) -> Result<(), Stri
             package_digest: None,
             closure_digest: None,
         })
+        .inspect_err(|_| crate::always_on::ring(workspace))
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -1265,43 +1281,36 @@ fn submit_skill(
         .as_ref()
         .map(|brief| skill_brief(brief, submission, giver, now))
         .transpose()?;
-    let path = runx_runtime::registry::resolve::resolve_skill_method_path(
+    let (entry, definition) = runx_runtime::registry::resolve::resolve_project_submission(
+        workspace,
         std::path::Path::new(args.skill.as_str()),
         args.method.as_str(),
-        workspace.cwd(),
-        workspace.env(),
+        &id,
     )
     .map_err(|why| ControlRefusal {
         why,
         field: Some("/skill".to_owned()),
     })?;
-    runx_runtime::check_method_launch(
-        &path,
-        args.method.as_str(),
-        runx_contracts::views::SkillLaunch::Run,
-    )
-    .map_err(|why| ControlRefusal {
-        why,
-        field: Some("/method".to_owned()),
-    })?;
-    let inputs = runx_runtime::setup_method_inputs(
-        &path,
-        args.method.as_str(),
-        &args.inputs,
-        Some(workspace.paths()),
-    )
-    .map_err(|error| match error {
-        runx_runtime::RuntimeError::InputContract { path, message, .. } if path != "/" => {
-            ControlRefusal {
-                why: message,
-                field: Some(format!("/inputs{path}")),
-            }
-        }
-        _ => ControlRefusal {
-            why: error.to_string(),
-            field: Some("/inputs".to_owned()),
-        },
-    })?;
+    definition
+        .require_launch(runx_contracts::views::SkillLaunch::Run)
+        .map_err(|why| ControlRefusal {
+            why,
+            field: Some("/method".to_owned()),
+        })?;
+    let inputs =
+        runx_runtime::setup_declared_inputs(&definition, &args.inputs, Some(workspace.paths()))
+            .map_err(|error| match error {
+                runx_runtime::RuntimeError::InputContract { path, message, .. } if path != "/" => {
+                    ControlRefusal {
+                        why: message,
+                        field: Some(format!("/inputs{path}")),
+                    }
+                }
+                _ => ControlRefusal {
+                    why: error.to_string(),
+                    field: Some("/inputs".to_owned()),
+                },
+            })?;
     let mut authority = runx_runtime::saved_authorities::standing(workspace.paths())
         .map_err(|error| error.to_string())?;
     if let Some(limit) = args.max_spend_micro_usd {
@@ -1312,7 +1321,7 @@ fn submit_skill(
     let result = orchestrator
         .submit_skill(
             &SkillRunRequest {
-                skill_path: path,
+                skill_path: entry.runnable_path,
                 run_id: Some(id.clone()),
                 inputs: inputs.into_iter().collect(),
                 run_authority: authority,
@@ -1327,6 +1336,7 @@ fn submit_skill(
             },
             args.method.as_str(),
             args.package_digest.as_ref(),
+            entry.signed.as_ref(),
         )
         .map_err(|error| error.to_string())?;
     Ok((id, result))
@@ -1457,6 +1467,52 @@ fn position(loops: &Loops) -> Result<Position, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retransmitting_a_brief_during_setup_keeps_the_original_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let workspace = WorkspaceEnv::from_admitted(std::collections::BTreeMap::from([
+            ("RUNX_CWD".to_owned(), temp.path().display().to_string()),
+            (
+                "RUNX_HOME".to_owned(),
+                temp.path().join("home").display().to_string(),
+            ),
+        ]))?;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/google-calendar")
+            .canonicalize()?;
+        let skill = runx_runtime::load_validated_skill_package(&path)?;
+        let mut args: SkillRunArgs = serde_json::from_value(serde_json::json!({
+            "submission":"00000000-0000-4000-8000-000000000032",
+            "skill":path,"method":"events","package_digest":skill.package.package_digest,
+            "inputs":{"time_min":"2026-11-24T00:00:00Z","time_max":"2026-11-25T00:00:00Z"},
+            "brief":"Check the calendar."
+        }))?;
+        let giver = Giver::Person(Actor::person_at_terminal("test".into()));
+        let now = Utc::now();
+        let later = now + chrono::Duration::minutes(3);
+        let (id, first) = submit_skill(&workspace, &args, &giver, now).map_err(|e| e.why)?;
+        assert_eq!(first.status, runx_runtime::RunStatus::NeedsSetup);
+        let (reused, second) = submit_skill(&workspace, &args, &giver, later).map_err(|e| e.why)?;
+        assert_eq!(id, reused);
+        assert_eq!(second.status, first.status);
+        assert_eq!(second.pending_requests, first.pending_requests);
+        assert!(!runx_runtime::skill_front::restore_sealed_receipts(
+            &workspace, &id
+        )?);
+        close(&workspace, &id, &Answerers::terminal("test".into()))?;
+        assert!(runx_runtime::skill_front::restore_sealed_receipts(
+            &workspace, &id
+        )?);
+        let (closed, reply) = submit_skill(&workspace, &args, &giver, later).map_err(|e| e.why)?;
+        assert_eq!(closed, id);
+        assert_eq!(reply.status, runx_runtime::RunStatus::Accepted);
+        assert!(reply.pending_requests.is_empty());
+        args.brief = None;
+        assert!(submit_skill(&workspace, &args, &giver, later).is_err());
+        Ok(())
+    }
 
     /// A run gives only what a run may: a person's command, an answer, an
     /// accept or decline, a run closed or what was seen, is refused from a run

@@ -88,7 +88,7 @@ fn envelope(
     let output_schema = crate::packet_schemas::agent_output_contract_schema(
         &output,
         request.artifacts.as_ref(),
-        &request.skill_directory,
+        crate::packet_schemas::PacketSource::Admitted(package),
     )?;
     let agent = agent_task(request)?;
     let instructions = task_instructions(request, package)?;

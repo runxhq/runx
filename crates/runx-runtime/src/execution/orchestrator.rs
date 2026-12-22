@@ -348,10 +348,12 @@ impl LocalOrchestrator {
         request: &SkillRunRequest,
         method: Option<&str>,
         host_events: crate::kernel::host_streams::HostEvents,
+        registry: Option<&crate::registry::SignedPackage>,
     ) -> Result<RunResult, OrchestratorError> {
         let overrides = super::skill_front::SkillRunOverrides {
             method: method.map(str::to_owned),
             host_events: Some(host_events),
+            registry: registry.cloned(),
             ..Default::default()
         };
         Ok(super::skill_front::execute_bound_skill_run_with_overrides(
@@ -371,16 +373,41 @@ impl LocalOrchestrator {
         request: &SkillRunRequest,
         method: &str,
         host_events: crate::kernel::host_streams::HostEvents,
+        registry: Option<&crate::registry::SignedPackage>,
     ) -> Result<RunResult, OrchestratorError> {
         let overrides = super::skill_front::SkillRunOverrides {
             method: Some(method.to_owned()),
             host_events: Some(host_events),
+            registry: registry.cloned(),
             ..Default::default()
         };
         Ok(
             super::skill_front::bind_skill_run(request, &overrides, &self.effects, None, None)
-                .and_then(|run| run.submit())?,
+                .and_then(|run| run.submit(request))?,
         )
+    }
+
+    /// Execute an already selected registry or bound command under the
+    /// exact signature and pins the command verified.
+    pub fn run_submission(
+        &self,
+        request: &SkillRunRequest,
+        method: Option<&str>,
+        entry: &crate::registry::resolve::ResolvedSkillRef,
+        closure: Option<&str>,
+    ) -> Result<RunResult, OrchestratorError> {
+        let overrides = super::skill_front::SkillRunOverrides {
+            method: method.map(str::to_owned),
+            registry: entry.signed.clone(),
+            ..Default::default()
+        };
+        Ok(super::skill_front::execute_bound_skill_run_with_overrides(
+            request,
+            &overrides,
+            &self.effects,
+            entry.package_digest.as_deref(),
+            closure,
+        )?)
     }
 
     pub fn run_skill_with_binding(
@@ -411,13 +438,15 @@ impl LocalOrchestrator {
         request: &SkillRunRequest,
         method: &str,
         expected_package_digest: &str,
+        registry: Option<&crate::registry::SignedPackage>,
     ) -> Result<RunResult, OrchestratorError> {
         let overrides = super::skill_front::SkillRunOverrides {
             method: Some(method.to_owned()),
+            registry: registry.cloned(),
             ..Default::default()
         };
         if let Some(run) =
-            super::skill_front::submitted_run(request, method, expected_package_digest)?
+            super::skill_front::submitted_run(request, method, expected_package_digest, registry)?
         {
             return Ok(run);
         }
@@ -428,18 +457,41 @@ impl LocalOrchestrator {
             Some(expected_package_digest),
             None,
         )
-        .and_then(|run| run.submit());
+        .and_then(|run| run.submit(request));
         match result {
-            Err(error) if error.is_driven() => {
-                super::skill_front::submitted_run(request, method, expected_package_digest)?
-                    .ok_or_else(|| error.into())
-            }
+            Err(error) if error.is_driven() => super::skill_front::submitted_run(
+                request,
+                method,
+                expected_package_digest,
+                registry,
+            )?
+            .ok_or_else(|| error.into()),
             result => Ok(result?),
         }
     }
 
     /// Continue a paused run with the answers its host brings.
     pub fn resume(&self, request: &ResumeRequest) -> Result<RunResult, OrchestratorError> {
+        self.resume_attempt(request, None)
+    }
+
+    /// Continue as in [Self::resume], returning the execution sequence
+    /// observed by this attempt for a host diagnostic. The marker is
+    /// captured before another driver can advance the run after a failure.
+    pub fn resume_observing_progress(
+        &self,
+        request: &ResumeRequest,
+        progress: &mut Option<u64>,
+    ) -> Result<RunResult, OrchestratorError> {
+        *progress = None;
+        self.resume_attempt(request, Some(progress))
+    }
+
+    fn resume_attempt(
+        &self,
+        request: &ResumeRequest,
+        progress: Option<&mut Option<u64>>,
+    ) -> Result<RunResult, OrchestratorError> {
         let continuation = super::skill_front::Continuation {
             run_id: &request.run_id,
             receipt_dir: request.receipt_dir.as_deref(),
@@ -454,8 +506,8 @@ impl LocalOrchestrator {
         if request.answers.document.close.is_some() {
             return Ok(super::skill_front::close_run(continuation)?);
         }
-        match super::skill_front::bind_paused_run(continuation, &self.effects) {
-            Ok(run) => Ok(run.execute()?),
+        match super::skill_front::resume_run(continuation, &self.effects, progress) {
+            Ok(result) => Ok(result),
             // A driver lives: the answers go to the run's inbox, which it
             // applies between its actions.
             Err(error) if error.is_driven() => Ok(super::skill_front::deliver_answers(
@@ -501,6 +553,9 @@ impl LocalOrchestrator {
         Ok(TurnSession::open(run, request.by.clone())?)
     }
 
+    /// Prepare an explicit source submission. A caller-provided run id
+    /// uses the run's retained closure, including after a crash between
+    /// steps. If the caller supplies live source it must still match.
     pub fn prepare_skill(
         &self,
         request: SkillRunRequest,
@@ -512,6 +567,27 @@ impl LocalOrchestrator {
             method,
             entry,
             &self.effects,
+            None,
+            None,
+        )?)
+    }
+
+    /// Prepare a resolved command using the same projection that supplied
+    /// its input declaration. The run and workspace must still match.
+    pub fn prepare_submission(
+        &self,
+        request: SkillRunRequest,
+        method: Option<&str>,
+        entry: PreparedEntryProvenance,
+        submission: &crate::registry::resolve::SkillSubmission,
+    ) -> Result<PreparedSkillRun, OrchestratorError> {
+        Ok(prepare_skill_run_with_effects(
+            request,
+            method,
+            entry,
+            &self.effects,
+            submission.log.clone(),
+            submission.resolved.signed.clone(),
         )?)
     }
 
@@ -535,12 +611,25 @@ impl LocalOrchestrator {
             )
             .into());
         }
-        let (loaded, packages) = prepared.verify_artifacts()?;
         let overrides = super::skill_front::SkillRunOverrides {
             method: Some(prepared.selected_method().to_owned()),
             run_log: prepared.run_log().cloned(),
+            registry: prepared.registry.clone(),
             ..Default::default()
         };
+        if let Some(log) = prepared.run_log()
+            && let Some(result) = super::skill_front::replay_seal(
+                log,
+                prepared.request(),
+                Some(&overrides),
+                Some(prepared.selected_method()),
+                Some(prepared.package_digest()),
+                prepared.closure_digest(),
+            )?
+        {
+            return Ok(result);
+        }
+        let (loaded, packages) = prepared.verify_artifacts()?;
         let output = super::skill_front::execute_prepared_skill_run_with_resolved(
             super::skill_front::ResolvedSkillRun {
                 loaded: &loaded,

@@ -16,6 +16,8 @@ pub(crate) const APPROVAL_DOCUMENT_GUIDANCE: &str = r#"Explicit human decisions 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ResumePlan {
     pub run_id: String,
+    /// Attest the original workspace without continuing or answering.
+    pub confirm_workspace: Option<PathBuf>,
     /// The answers document; none when the person answers at their terminal.
     pub answers_path: Option<PathBuf>,
     pub receipt_dir: Option<PathBuf>,
@@ -37,6 +39,7 @@ pub fn parse_resume_plan(args: &[OsString]) -> Result<ResumePlan, String> {
     if args.first().and_then(|arg| arg.to_str()) != Some("resume") {
         return Err("internal error: resume dispatcher received non-resume command".to_owned());
     }
+    let mut confirm_workspace = None;
     let mut receipt_dir = None;
     let mut expected_package_digest = None;
     let mut expected_closure_digest = None;
@@ -53,6 +56,17 @@ pub fn parse_resume_plan(args: &[OsString]) -> Result<ResumePlan, String> {
             continue;
         };
         match token {
+            "--confirm-workspace" => {
+                index += 1;
+                let path = PathBuf::from(
+                    args.get(index)
+                        .ok_or("--confirm-workspace requires the canonical original directory")?,
+                );
+                if !path.is_absolute() || confirm_workspace.replace(path).is_some() {
+                    return Err("supply the absolute --confirm-workspace directory once".into());
+                }
+                index += 1;
+            }
             "--json" | "-j" => {
                 json = true;
                 index += 1;
@@ -151,7 +165,19 @@ pub fn parse_resume_plan(args: &[OsString]) -> Result<ResumePlan, String> {
         return Err("runx resume requires <run-id> [answers.json|-]".to_owned());
     }
     let answers_path = (positionals.len() == 2).then(|| PathBuf::from(positionals.remove(1)));
+    if confirm_workspace.is_some()
+        && (answers_path.is_some()
+            || expected_closure_digest.is_none()
+            || expected_package_digest.is_some()
+            || receipt_dir.is_some()
+            || drive
+            || drive_rounds.is_some()
+            || diagnostics)
+    {
+        return Err("workspace confirmation takes only the run id, --confirm-workspace, --closure-digest and optional --json".into());
+    }
     Ok(ResumePlan {
+        confirm_workspace,
         run_id: positionals
             .remove(0)
             .into_string()
@@ -172,6 +198,29 @@ pub fn run_native_resume_with_workspace(
     mut plan: ResumePlan,
     workspace: &WorkspaceEnv,
 ) -> ExitCode {
+    if let Some(original) = &plan.confirm_workspace {
+        let Some(digest) = &plan.expected_closure_digest else {
+            return write_resume_failure(
+                "workspace confirmation requires --closure-digest",
+                plan.json,
+                1,
+            );
+        };
+        if let Err(error) = runx_runtime::run_record::confirm_workspace(
+            workspace.paths(),
+            &plan.run_id,
+            original,
+            digest,
+        ) {
+            return write_resume_failure(&error.to_string(), plan.json, 1);
+        }
+        let message = if plan.json {
+            r#"{"workspace_confirmed":true}"#
+        } else {
+            "Workspace confirmed. No request was answered."
+        };
+        return crate::cli_io::write_stdout_code(message, 0);
+    }
     // The receipts go where the operator typed their directory; the answers
     // are read from there already.
     plan.receipt_dir = plan
@@ -206,7 +255,7 @@ pub fn run_native_resume_with_workspace(
         Err(error) => return write_resume_failure(&error, plan.json, 1),
     };
     let result = orchestrator.resume(&ResumeRequest {
-        run_id: plan.run_id,
+        run_id: plan.run_id.clone(),
         answers: runx_runtime::Answers {
             document: answers,
             by,
@@ -244,17 +293,42 @@ pub fn run_native_resume_with_workspace(
 /// The person's answers, typed at their terminal to each request the run
 /// waits on. Anywhere else an answers document is given.
 fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDocument, String> {
+    use runx_runtime::run_record::{RunRecordError, RunWaits, run_judged, run_standing};
     use std::io::IsTerminal;
-    let read = crate::workspace::read_now(workspace, |read| {
-        runx_runtime::run_record::read_run(read, workspace.env(), workspace.cwd(), run_id, None)
+    let (standing, judged) = crate::workspace::read_now(workspace, |read| {
+        let standing = run_standing(read, workspace.env(), workspace.cwd(), run_id)?;
+        let judged = run_judged(read, &standing)?;
+        Ok::<_, RunRecordError>((standing, judged))
     })?;
-    if !read.waiting.is_empty()
-        && read.waiting.iter().all(|waited| {
+    if let Some(stranded) = &judged.stranded {
+        return Err(stranded.why.to_string());
+    }
+    let waits = standing.waits(&judged);
+    let waiting = standing
+        .waiting
+        .iter()
+        .filter(|waited| {
+            !judged.answered.contains(waited.address.as_str())
+                && runx_runtime::run_record::persons(&waited.request, standing.run.driven)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if !waiting.is_empty()
+        && waiting.iter().all(|waited| {
             matches!(
                 waited.request,
                 runx_contracts::ResolutionRequest::Setup { .. }
             )
         })
+    {
+        return Ok(ResumeDocument::default());
+    }
+    if waiting.is_empty()
+        && !standing.run.driven
+        && matches!(
+            waits,
+            RunWaits::Orphaned | RunWaits::Answered | RunWaits::Until(_) | RunWaits::Turn
+        )
     {
         return Ok(ResumeDocument::default());
     }
@@ -264,10 +338,10 @@ fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDo
                 .to_owned(),
         );
     }
-    if read.waiting.is_empty() {
+    if waiting.is_empty() {
         return Err(format!("run {run_id} waits on nothing"));
     }
-    crate::answer::answer_at_this_terminal(&read.waiting)
+    crate::answer::answer_at_this_terminal(&waiting)
 }
 
 fn read_answers(path: &Path, workspace: &WorkspaceEnv) -> Result<ResumeDocument, String> {
@@ -343,6 +417,29 @@ mod tests {
     use std::path::Path;
 
     use super::{SkillResumeCommand, render_skill_resume_command};
+
+    #[test]
+    fn confirmation_never_combines_with_answers_or_drive() -> std::io::Result<()> {
+        let directory = std::env::current_dir()?;
+        let mut args = vec![
+            OsString::from("resume"),
+            "run_one".into(),
+            "--confirm-workspace".into(),
+            directory.into_os_string(),
+        ];
+        assert!(super::parse_resume_plan(&args).is_err());
+        args.extend([
+            OsString::from("--closure-digest"),
+            format!("sha256:{}", "a".repeat(64)).into(),
+        ]);
+        assert!(super::parse_resume_plan(&args).is_ok());
+        for flag in ["--drive", "answers.json"] {
+            let mut combined = args.clone();
+            combined.push(flag.into());
+            assert!(super::parse_resume_plan(&combined).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn resume_drive_requires_fresh_explicit_consent() -> Result<(), String> {

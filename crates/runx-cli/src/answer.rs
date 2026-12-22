@@ -58,6 +58,28 @@ pub(crate) fn answer_at_terminal(
                 )?;
                 None
             }
+            ResolutionRequest::Retry {
+                reason,
+                retry_after_seconds: 0,
+                resend,
+                ..
+            } => {
+                terminal.say(&format!("  {reason}"))?;
+                let prompt = match resend {
+                    runx_contracts::RetryResend::Safe => "  Retry this call? [y/N] ",
+                    runx_contracts::RetryResend::Unsafe => {
+                        "  Have you verified that the call had no effect and want to send it again? [y/N] "
+                    }
+                };
+                let retry = terminal.yes(prompt)?;
+                Some(BoundApproval {
+                    value: Some(JsonValue::Object(JsonObject::from([(
+                        "retry".to_owned(),
+                        JsonValue::Bool(retry),
+                    )]))),
+                    ..bound(digest)
+                })
+            }
             ResolutionRequest::Retry { reason, .. } => {
                 terminal.say(&format!("  runx tries this again itself: {reason}"))?;
                 None
@@ -455,6 +477,33 @@ mod tests {
 
     fn waited(value: serde_json::Value) -> Result<WaitedRequest, serde_json::Error> {
         serde_json::from_value(value)
+    }
+
+    #[test]
+    fn a_claimed_retry_requires_a_bound_personal_decision() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let retry = |delay| {
+            waited(
+                serde_json::json!({"address":"a","request_digest":"sha256:a","request":{"kind":"retry","id":"a","reason":"No response","retry_after_seconds":delay}}),
+            )
+        };
+        for (response, decision) in [("y\n", true), ("n\n", false)] {
+            let document =
+                answer_at_terminal(&[retry(0)?], &mut response.as_bytes(), &mut Vec::new())?;
+            let answer = &document.approvals["a"];
+            assert_eq!(answer.request_digest.as_str(), "sha256:a");
+            assert_eq!(
+                serde_json::to_value(&answer.value)?,
+                serde_json::json!({"retry":decision})
+            );
+        }
+        assert!(answer_at_terminal(&[retry(0)?], &mut &b""[..], &mut Vec::new()).is_err());
+        assert!(
+            answer_at_terminal(&[retry(12)?], &mut &b""[..], &mut Vec::new())?
+                .approvals
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[test]

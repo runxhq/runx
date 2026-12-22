@@ -22,6 +22,25 @@ use super::seal::{RuntimeReceiptProofContextProvider, RuntimeReceiptSignaturePol
 const RECEIPT_STORE_INDEX_SCHEMA: &str = "runx.receipt_index.v1";
 const INDEX_FILE_NAME: &str = "index.jsonl";
 pub(crate) const STORE_LOCK_FILE_NAME: &str = ".receipt-store.lock";
+
+#[derive(Clone, Copy)]
+pub(crate) enum Mutation {
+    Publish,
+    /// Give concurrent sealers a turn, without blocking the host indefinitely.
+    CopySeal,
+    /// Explicit retrieval can replace expired files, with a bounded wait.
+    Retrieve,
+    /// A host repair is retried on a later turn. Never tie up a slot waiting.
+    Repair,
+    /// A queued repair must still have a matching pending export.
+    Recover,
+}
+
+pub(crate) struct SealExport<'a> {
+    pub(crate) registration: &'a str,
+    pub(crate) run: &'a str,
+    pub(crate) receipt: &'a str,
+}
 const SHA256_RECEIPT_ID_PREFIX: &str = "sha256:";
 const SHA256_RECEIPT_FILE_PREFIX: &str = "sha256-";
 
@@ -118,6 +137,8 @@ impl LocalReceiptStore {
         &self,
         receipts: impl IntoIterator<Item = &'a Receipt>,
         signature_policy: RuntimeReceiptSignaturePolicy<'_>,
+        mode: Mutation,
+        export: Option<SealExport<'_>>,
     ) -> Result<(), ReceiptStoreError> {
         let mut receipts = receipts.into_iter().peekable();
         if receipts.peek().is_none() {
@@ -125,7 +146,24 @@ impl LocalReceiptStore {
         }
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
-        let _lock = self.lock_mutations()?;
+        let _lock = self.lock_mutations(mode)?;
+        // An earlier writer may have acknowledged this export, and an
+        // operator may since have expired the copies. Check under the
+        // same lock as expiration, before creating a new store mark.
+        let pending = export.as_ref().zip(self.record()?);
+        if matches!(mode, Mutation::Recover)
+            || (matches!(mode, Mutation::CopySeal) && export.is_some())
+        {
+            let Some((key, record)) = pending else {
+                return Ok(());
+            };
+            if !record
+                .export_pending(key.registration, key.run, key.receipt)
+                .map_err(|error| self.backing_error(error))?
+            {
+                return Ok(());
+            }
+        }
         self.claim_for_write()?;
         let mut written = BTreeSet::new();
         let mut index_entries = Vec::new();
@@ -145,10 +183,26 @@ impl LocalReceiptStore {
             verify_stored_receipt_proof(&file_path, receipt, signature_policy)?;
             if fs::read(&file_path).ok().as_deref() != Some(contents.as_slice()) {
                 write_atomic_cache(&self.root, &file_name, &contents)?;
+                if fs::read(&file_path).map_err(|source| ReceiptStoreError::StoreUnreadable {
+                    path: file_path.clone(),
+                    source,
+                })? != contents
+                {
+                    return Err(ReceiptStoreError::MalformedReceipt {
+                        path: file_path,
+                        message: "published receipt did not match its seal".into(),
+                    });
+                }
             }
             index_entries.push(index_entry(receipt)?);
         }
-        self.update_index_after_writes(&index_entries)
+        self.update_index_after_writes(&index_entries)?;
+        if let Some((key, record)) = pending {
+            record
+                .exported(key.registration, key.run, key.receipt)
+                .map_err(|error| self.backing_error(error))?;
+        }
+        Ok(())
     }
 
     /// Restore, from the record, every receipt file of the run tree that
@@ -169,7 +223,9 @@ impl LocalReceiptStore {
         }
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
-        let _lock = self.lock_mutations()?;
+        // A proof can visit a hundred roots and their descendants.
+        // Never spend a fresh contention timeout for each missing copy.
+        let _lock = self.lock_mutations(Mutation::Repair)?;
         self.claim_for_write()?;
         for (id, digest) in beside {
             let file_name = receipt_file_name(&id)?;
@@ -189,7 +245,7 @@ impl LocalReceiptStore {
         let file_name = receipt_file_name(&receipt.id)?;
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
-        let _lock = self.lock_mutations()?;
+        let _lock = self.lock_mutations(Mutation::Publish)?;
         self.claim_for_write()?;
         let file_path = self.root.join(&file_name);
         let contents =
@@ -229,7 +285,7 @@ impl LocalReceiptStore {
         }
         self.ensure_or_create_store_dir()?;
         self.ensure_own_store()?;
-        let _lock = self.lock_mutations()?;
+        let _lock = self.lock_mutations(Mutation::Publish)?;
         self.claim_for_write()?;
         let mut unique_by_id = BTreeMap::<String, usize>::new();
         let mut unique = Vec::<(&Receipt, String, String, PathBuf, Vec<u8>)>::new();
@@ -428,7 +484,7 @@ impl LocalReceiptStore {
                 ),
             })?;
         self.ensure_store_dir()?;
-        let _lock = self.lock_mutations()?;
+        let _lock = self.lock_mutations(Mutation::Publish)?;
         let mut expired = ExpiredReceiptCopies::default();
         for (id, path) in self.receipt_files(false)? {
             let metadata = fs::symlink_metadata(&path).map_err(|source| {
@@ -469,6 +525,12 @@ impl LocalReceiptStore {
                 continue;
             }
             verify_stored_receipt_proof(&path, &receipt, signature_policy)?;
+            if record
+                .pending_receipt_copy(&id)
+                .map_err(|error| self.backing_error(error))?
+            {
+                continue;
+            }
             fs::remove_file(&path)
                 .map_err(|source| ReceiptStoreError::ReceiptUnreadable { path, source })?;
             expired.copies += 1;
@@ -494,7 +556,7 @@ impl LocalReceiptStore {
         signature_policy: RuntimeReceiptSignaturePolicy<'_>,
     ) -> Result<ReceiptStoreIndex, ReceiptStoreError> {
         self.ensure_store_dir()?;
-        let _lock = self.lock_mutations()?;
+        let _lock = self.lock_mutations(Mutation::Publish)?;
         self.rebuild_index_with(|path, id| {
             let receipt = self.read_project_receipt(path, id)?;
             verify_stored_receipt_proof(path, &receipt, signature_policy)?;
@@ -675,7 +737,10 @@ impl LocalReceiptStore {
         self.root.join(INDEX_FILE_NAME)
     }
 
-    fn lock_mutations(&self) -> Result<ReceiptStoreMutationLock, ReceiptStoreError> {
+    fn lock_mutations(
+        &self,
+        mode: Mutation,
+    ) -> Result<ReceiptStoreMutationLock, ReceiptStoreError> {
         let path = self.root.join(STORE_LOCK_FILE_NAME);
         let file = OpenOptions::new()
             .create(true)
@@ -687,11 +752,31 @@ impl LocalReceiptStore {
                 path: path.clone(),
                 source,
             })?;
-        file.lock_exclusive()
-            .map_err(|source| ReceiptStoreError::StoreUnreadable {
-                path: path.clone(),
-                source,
-            })?;
+        match mode {
+            Mutation::Publish => file.lock_exclusive(),
+            Mutation::CopySeal | Mutation::Retrieve => {
+                use std::time::{Duration, Instant};
+                let start = Instant::now();
+                loop {
+                    match FileExt::try_lock_exclusive(&file) {
+                        Err(error)
+                            if (error.kind() == ErrorKind::WouldBlock
+                                || error.raw_os_error()
+                                    == fs2::lock_contended_error().raw_os_error())
+                                && start.elapsed() < Duration::from_secs(1) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        result => break result,
+                    }
+                }
+            }
+            Mutation::Repair | Mutation::Recover => FileExt::try_lock_exclusive(&file),
+        }
+        .map_err(|source| ReceiptStoreError::StoreUnreadable {
+            path: path.clone(),
+            source,
+        })?;
         Ok(ReceiptStoreMutationLock { file })
     }
 

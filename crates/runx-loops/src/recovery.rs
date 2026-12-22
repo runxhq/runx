@@ -7,6 +7,22 @@ use runx_runtime::run_record::RunWaits;
 
 use crate::{LoopError, Loops};
 
+impl Loops {
+    // Removal can be interrupted after Removed but before Settled. Every
+    // host pass retries until the removed check is settled, even if sealed.
+    pub(crate) fn finish_removed_check(
+        &self,
+        name: &crate::LoopName,
+        state: &mut crate::state::LoopState,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), LoopError> {
+        if state.retired_check() {
+            self.settle_check(name, state, now, &mut crate::pass::Passed::default())?;
+        }
+        Ok(())
+    }
+}
+
 /// Runs that no loop drives, ready to continue after a host restart:
 /// the person answered, or the host can drive a submitted run.
 /// A run that can't be read is reported through `unreadable`. If loop
@@ -28,17 +44,9 @@ pub fn ready_standalone_runs(
     loops.moment(|read| {
         let loop_owned = || {
             let mut owned = BTreeSet::new();
-            for name in loops.names(read)? {
+            for name in loops.recorded_names(read)? {
                 let state = loops.state(read, &name)?;
-                owned.extend(state.live.as_ref().map(|live| live.run.clone()));
-                owned.extend(state.people.values().map(|person| person.run.clone()));
-                owned.extend(
-                    state
-                        .goal
-                        .checking
-                        .as_ref()
-                        .map(|checking| checking.run.clone()),
-                );
+                owned.extend(state.open_runs().map(str::to_owned));
             }
             Ok(owned)
         };

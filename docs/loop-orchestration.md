@@ -129,10 +129,17 @@ person accepts, or from their own `loop.edit`.
   again is the same event whatever its body, and a request without that
   header is refused.
 - **A wake** is one run of the method on a batch of the inbox, claimed and
-  started in one commit, one at a time. The run is given the loop, its brief,
+  started in one commit. Ordinary loops take one batch at a time. The run
+  is given the loop, its brief,
   the time and its day, and what woke it, as two context entries,
   `runx.loop.wake` and `runx.loop.batch`. What arrived from outside is
   evidence, never anyone's instruction.
+- **In Talk**, a person can send another message while an earlier one waits
+  for approval or input. Only consecutive messages from people can pass
+  that decision. Each decision, reply and cost stays with the run that
+  asked. A later message cannot approve an earlier action. The first run
+  keeps its daily reservation. A new run can use only the unreserved
+  balance and waits for capacity if the balance is zero.
 - **A run that waits keeps its code.** Each run keeps the packages it was
   admitted with, by digest, so a skill improved while a run waits on a person
   or a time never strands it: it finishes on what it started with, and every
@@ -265,6 +272,17 @@ runx's loops meet them in code:
   `agent.output_price`) or to be served on this machine. Zero, or none, meters
   nothing, and any model set up works their turns. A call that quotes a
   charge, such as a priced connector's, still needs a limit that covers it.
+- If a conversation run needs a retry, its attempt covers just its own
+  messages. A later message cannot shorten the retry delay. A runtime
+  block leaves the messages pending for a decision. Closing or declining
+  the request ends it. If several batches need a decision,
+  `runx loop retry` and `runx loop skip` address the earliest such batch
+  first, selected when the host reads the command. A conflict that changes
+  that selection requires a fresh decision. The conversation's
+  `answered_through` stops before the first unresolved message.
+- A timer or end time changes when the loop adopts its file revision.
+  A pass that loses a concurrent write checks that revision again. An
+  external file edit takes effect when runx reads and adopts the edit.
 - A failed wake is tried again on a ladder (`policy.retry`), and failures in
   a row pause the loop for the person, three by default
   (`policy.on_failure.pause_after`).
@@ -275,6 +293,272 @@ runx's loops meet them in code:
   each feed it can't read and what the always-on runx can't do for it, with
   since when (`failing`); each clears once it works. `runx status` lists all
   the always-on runx can't do, a workspace it can't read among them.
+
+## Upgrading a running operator
+
+Stop admissions, let the current driver finish its step and snapshot the stopped
+home and project together. Before opening traffic, compare the running loops,
+waiting requests and their digests, last resolved positions and reservations
+on the same snapshot. Leave approvals unanswered.
+
+Check the original installation of each outstanding run. An earlier
+writer could store a relative path in a shared project and retain only
+the first placement of identical code. Even a single saved copy cannot
+identify the workspace that ran it. Closing an unfinished file change
+requires every open journal to name the same original workspace.
+Keep any local process
+files at their approved paths. A changed tool manifest cannot stand in for
+the one the run admitted. The run binds the selected named tool and the
+locations searched before it, including implicit workspace directories. A
+new manifest in a previously empty location cannot displace the selection.
+Keep the order of configured roots when restoring the workspace. A run that
+shares a project outside its workspace must also keep its execution workspace.
+Before rollback or continuation, restore the original workspace and skill.
+A project that moved with its workspace keeps relative names.
+
+Before continuing any earlier run without a recorded workspace, including
+a bundled skill under the operator's home, check its original deployment,
+run id and closure digest against the stopped snapshot. Read the digest
+in `run.closure_digest` from `runx history "$run" --json`.
+From the verified workspace, an operator can record that one binding.
+
+```sh
+runx resume "$run" --confirm-workspace "$(pwd -P)" --closure-digest "$closure"
+```
+
+This appends a workspace confirmation. It leaves the approval, original
+start, inputs and run position untouched. Check the waiting request digests
+again before starting the host. Never confirm a guessed location. A
+different open journal root, a second confirmation, a driver in flight
+or a different closure prevents confirmation. Reconcile a stranded provider
+action on its original runtime first. When the project's directory was
+linked, confirmation verifies the retained package and closure before
+binding relative locations under the original workspace. It leaves shared
+closures unchanged, including separately loaded packages. Reading a sealed
+result uses the retained declaration and receipts without confirming a
+workspace, resolving executable tools or driving steps. Earlier readers
+cannot read the confirmation event. Keep the stopped snapshot for recovery.
+
+For a completed local run, repeat the original path, method and `--run-id`
+to retrieve its result. A second installation can share the same saved
+code without being authorized to continue the first run. An explicit
+submission still checks code present at that path and rejects changed
+inputs or authority. Rust command clients can use `resolve_skill_submission`
+and pass its `SkillSubmission.recorded` declaration to
+`declared_inputs_from_text` after the source moves. Use
+`LocalOrchestrator::prepare_submission` with that same submission so the
+driver can reuse the run log. Repeating a registry name keeps its admitted
+version and purchase route. A supplied registry content digest still has
+to match the admitted bytes. No connector instance needs to be resolved again.
+For a manual without a profile, repeat the original manual and inputs while
+the manual is available. The recorded turn supplies the time and agent
+installation. For a signed manual the recorded guidance identifies its
+version and full content digest, including supporting files. Another
+installed version cannot change the choice. If the original registry
+identity is unavailable or the manual is gone, use the run ID to retrieve the result
+through `resume`. A repeated asynchronous submission must carry the same
+spending limit, delegations, brief and inputs as the original. A sealed
+run stays closed even when its last request was for setup.
+
+For a new loop invocation, `resolve_project_method` returns the selected
+`ResolvedSkillRef`. Use its signed name for the owner when present. Pass
+`entry.signed.as_ref()` as the final argument of `run_claimed` or
+`submit_claimed`. A control submission uses the entry returned by
+`resolve_project_submission` and passes the same argument to `submit_skill`.
+An explicit local invocation supplies `None`. A registry installation must
+match the verified name, version and signed bytes at admission.
+
+The last argument of `launch_setup` is now
+`(activating, entry.signed.as_ref())`. Pass the same selection to setup and
+execution. A purchase runs the payment step on the buyer's side. Seller
+model and tool configuration belongs to the offered method. A local
+author running the method still needs that configuration. This applies to
+nested calls as well. Signed references with and without a version identify
+the same offer when the version matches. The provider receives the admitted
+version. Recovery of a payment already in flight preserves its original
+request.
+
+Control clients use `resolve_project_submission` before
+`setup_declared_inputs` to check the original input contract and apply
+workspace defaults. A submission restating packet values requires retained
+evidence that proves those schemas belong to the admitted closure.
+New retained closures save the ordered binding data used to calculate
+the existing digest. The reader checks this against the run's original
+digest before accepting external input schemas. It needs no current
+connector or installation of a bundled child. The package digest covers
+the package's own schemas. Earlier records stay in their original format.
+If external evidence is missing or inconsistent, comparison fails. Use
+`resume` with the run ID and an empty answer document to read the receipt.
+Older readers reject the new admission field. Restore the stopped backup
+before downgrading and reconcile any work since it was taken.
+
+After a close, a host observes the loop again even if its next timer is
+in the future. A host with a failed standalone run checks its own
+registration on a wake. The runtime's `restore_sealed_receipts` returns
+false for an open run. It can finish writing the recorded receipts of a
+sealed run without loading the skill. A failed receipt write remains
+visible until the copies can be restored.
+
+Use `available_skill_method` for read-only message routing. It looks for
+a local, installed or bundled method without acquiring a package. If a loop
+file cannot be read, its diagnostic stays on that loop. Talk keeps the
+other conversations available and can still stop the reply in progress.
+
+The released host wrote unprefixed provider IDs and no workspace marker.
+The upgrade retains those IDs and checks commit order. Intermediate
+development builds that experimented with prefixed IDs and a boolean
+marker were never published. Keep their test stores isolated from
+operational projects. Restore the pre-test snapshot before upgrading
+any disposable project opened with those builds. Replaying a recreated
+loop with unsupported provider IDs holds that lifetime before another
+delivery can land. While the hold is active, the inbox also refuses manual
+runs, routed messages and proposal replies. Other loops continue and retain
+their run ownership. For an earlier unreadable removal identity, reconcile the file
+against the stopped backup and move it aside before retrying the removal.
+Wait for the removal to finish before reinstalling a verified replacement.
+
+A dynamically loaded skill inherits its caller's tool search, without
+gaining access to the caller's other methods. If two paths to one child
+would select different tools, choose one common root before starting.
+Different empty directories can lead to the same tool. The host checks
+each path again using the retained search evidence. A script uses the
+first binding of a reference. Call a later revision by its distinct
+direct tool name.
+
+Older records can contain a refusal without an inbox position or a goal marker.
+runx checks whether a goal was due and which events were pending at the refusal's
+commit. A refusal with one possible owner keeps that owner's deadline. When
+both were possible, runx holds the loop unless the record shows both
+admissions later succeeded. Review the outstanding messages, check
+and any effects in history before a person retries it. A later message cannot
+resolve that ambiguity. A new **Run Now** can retry a known wake after a repair.
+Polling or restoring an invalid file preserves the original deadline.
+Declining a done proposal leaves any other decisions and retry times in place.
+Skip is available only for a known failed batch.
+
+Removal records the decision before deleting the file. If interrupted, the
+host finishes the deletion only when the original file still matches.
+While removal is pending the original cannot receive work or provide a
+revision for an edit. The host moves the entry into a private directory and verifies it again.
+If a second save prevents restoration, reconcile both named files.
+The host checks the directory change before retiring
+the deletion, even if the file is already absent. Removal accepts regular
+files only. Recreating a file starts a new lifetime, even with the same
+contents. Where directory flushes are unavailable, the removal record
+retains the original file identity. If that entry returns after a power
+cut the host checks it again before accepting a replacement. On Windows,
+a removal needs file and volume identity. An unreadable file or missing
+identity can hold that loop while the host keeps serving other loops.
+
+Feed and webhook deliveries are bound to the activation that received
+them. A late poll cannot update a new loop's cursor or report a failure
+on its behalf. After a removal, issue a fresh webhook token for the new
+file. Older records cannot establish which file owned a token issued
+between removal and a new revision. The operator shows a reissue notice
+and the token stays disabled until replaced. A provider
+delivery ID can be reused only if its last delivery preceded the removal.
+This applies to deliveries accepted before the upgrade as well.
+
+Rust callers obtain each `Feed` with its activation from `Loops::sources`.
+Refresh the listing after a superseded poll. The poll reports neither a
+failure nor a successful read for that retired activation. Construct `Trouble`
+with `location` from `WorkspaceLocation::served(env, cwd)` in place of the workspace
+path alone. Include the reader's `feed_activation` on feed failures.
+The host reports outages even when a store cannot record them. The loop
+view prefers the stored failure if both exist. Global status reads the
+host's notices without opening another project's store. Replacing a
+registration or reader retires its notices.
+A turn's `LoadStep` carries `reserved_names` and `declared_connectors`.
+Loading a connector with an existing requirement keeps the original
+operation list. Direct calls, scripts and repeated load calls see the same
+additional operations even on older runs. The original receipts stay intact.
+
+Use the same or a newer reader once the upgraded host accepts work. Older
+readers may reject the installation evidence on a new run or miss a pending
+file deletion. They cannot replay the ownership of overlapping conversation
+runs, targeted retries or superseded checks. Before any downgrade, reconcile those runs and reservations
+with the snapshot and account for effects outside the workspace. An empty
+queue alone does not establish that an older reader can replay the record.
+
+### Rust callers
+
+Update the runtime, loop library and host together. These Rust API changes
+were approved for the recovery and retry repair.
+
+- When matching `RecordEvent::Removed`, `Resumed` or `Couldnt`, include
+  `..` if you do not consume the new fields. Historical facts without them
+  still decode. `Removed.unlink` binds deletion to the original file.
+  An absent write body represents that conditional removal. Use the loop
+  removal operation to record it. After removing a name, the publisher calls
+  `runx_runtime::durable::sync_directory` before recording completion.
+- `Resumed.batch` names the first inbox position of the retry. A wake
+  refusal carries `Couldnt.through`, and a goal refusal sets `Couldnt.check`.
+  Use the loop view for retry timing. A single `LoopState.retry_through`
+  cannot represent concurrent failures and has been removed. Count both
+  `live` and `parked` when enumerating outstanding work.
+- Check each package and method in `LaunchSetup.model_methods` with its own model
+  selection and the applicable spending limit. A required action uses the
+  loop file's explicit inputs and its own defaults. Dependencies of a
+  purchased method stay with its seller.
+- `RunStanding.turn_models` maps only turns ready for model work to their
+  recorded models. A turn blocked on calls remains in the raw waits and
+  has no entry. Never substitute the root `model` for an absent entry.
+  Callers constructing a standing supply both fields.
+- `Loops::pass_with_deadline` writes the next independent deadline even
+  when continuation errors are reported after the pass. Retry within
+  the normal interval or at that deadline, whichever comes first.
+  `Loops::pass` keeps its existing result for callers without a scheduler.
+- Hosts can use `Loops::observing_drives` to observe each continuation
+  immediately before the attempt and record its outcome independently.
+  A successful drive resolves only the diagnostic it observed before
+  starting, even when it reaches another wait or a sibling later fails.
+  A host reserves the workspace and run until it reports the outcome.
+  Return `None` from the observer when another worker has that reservation.
+  Delivery to a competing driver leaves the earlier diagnostic in place.
+- Set `Trouble.run_progress` to `None` for a feed or loop-wide error.
+  The host uses `runx_runtime::run_record::run_progress` for run errors.
+  Use `LocalOrchestrator::resume_observing_progress` to bind that marker
+  to the attempt before its driver releases the lock. The failure callback
+  receives the reason and optional sequence. A host that owns a failure
+  must schedule its retry. Unrelated errors stay in the pass result.
+  The reader gives the last execution sequence across the run tree and
+  whether the tree is waiting. A later wait can resolve an old
+  diagnostic even when the host was offline. Accepting an answer alone
+  leaves the sequence unchanged. Only `execution_sequence` in the
+  warning cache is comparable across the tree. Older entries without a
+  marker need a confirmed drive or receipt recovery to clear them.
+- A direct answer interrupted before consumption is ready for recovery
+  only for its original request and digest. A paused parent whose child
+  already sealed can collect that result without a new human decision.
+  Checking an open warning reserves no driver. Failed continuations keep
+  independent schedule and end deadlines.
+- Obtain a `Told` from `Loops::message_route`. Pass it to `message_on` or
+  `ask_changes_on` after setup. The route carries both loop lifetimes.
+  Hosts constructing `HostEvents` must set `valid_before` to the exclusive
+  monotonic admission deadline, or `None` for an untimed transaction.
+  An inbox-only delivery can use `HostStreams::append_if` with the
+  record key and version that authorized it. A conflict invalidates
+  the decision even when the destination inbox is unchanged.
+
+### When the receipt store is busy
+
+A sealed run stays closed even if the process exits before publishing its
+receipt copies. The local store adds a pending export for each new root seal
+in the same transaction. It clears that entry after verifying the copies.
+The host checks for pending exports on startup and on each recovery pass.
+A repair uses the normal queue and yields its slot if the store is busy.
+Under the receipt lock it checks whether publication is still outstanding.
+Expiration skips the whole receipt tree while a seal still needs publication.
+Delayed writers and automatic resumes cannot bring back expired copies.
+An explicit retrieval may restore them. Implicit proof reads give way to
+a concurrent writer immediately, even across a batch. Recovery never reruns
+a step or answers a request.
+
+Keep the same workspace, project and receipt directory registration across
+a restart. A one-off `--receipt-dir` is the caller's responsibility. Use
+`resume` with that directory to retrieve a sealed run. The new table is
+created when the project store opens. The upgrade leaves existing records
+and approvals alone. Use the stopped backup for a rollback.
 
 ## What Belongs Where
 

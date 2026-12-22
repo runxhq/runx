@@ -42,7 +42,15 @@ const WAL_CHECKPOINT_FRAMES: u32 = 16 * 1024;
 /// stream's heads by when they last advanced, with their commit, so a
 /// listing back to a time begins at the first commit of any head that
 /// advanced since it, and reads no head before.
+// Projection of outstanding copies for new seals only. Earlier records
+// remain readable without inventing a destination for their receipts.
 const HEAD_INDEXES: &str = "
+CREATE TABLE IF NOT EXISTS kernel_pending_exports (
+  registration TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  receipt_id TEXT NOT NULL,
+  PRIMARY KEY (registration,run_id)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kernel_open_runs ON kernel_keys (sequence, key)
  WHERE stream = 'run' AND instr(key, '/') = 0 AND event_type <> 'sealed';
 CREATE INDEX IF NOT EXISTS kernel_keys_moved ON kernel_keys (stream, updated_at, sequence);
@@ -139,8 +147,9 @@ pub(super) fn open(path: &Path) -> Result<Connection, KernelStoreError> {
     // version. SQLite builds each index atomically from the existing heads.
     let indexed: bool = connection
         .query_row(
-            "SELECT count(*) = 2 FROM sqlite_schema
-              WHERE type = 'index' AND name IN ('kernel_open_runs', 'kernel_keys_moved')",
+            "SELECT count(*) = 3 FROM sqlite_schema
+              WHERE (type = 'index' AND name IN ('kernel_open_runs', 'kernel_keys_moved'))
+                 OR (type = 'table' AND name = 'kernel_pending_exports')",
             [],
             |row| row.get(0),
         )

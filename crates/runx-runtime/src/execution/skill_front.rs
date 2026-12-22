@@ -196,12 +196,12 @@ pub(super) fn check_owners<'a>(
             continue;
         }
         match crate::execution::run_record::worked_by(store, &run)? {
-            Some((runx_contracts::RunDriver::Managed, skill, method)) => {
+            Some((runx_contracts::RunDriver::Managed, skill, method, _)) => {
                 return Err(invalid(format!(
                     "turn {address} of {skill}#{method} is runx's to work, so another host cannot work it"
                 )));
             }
-            Some((runx_contracts::RunDriver::Unassigned, skill, method)) => {
+            Some((runx_contracts::RunDriver::Unassigned, skill, method, _)) => {
                 return Err(invalid(format!(
                     "no driver works turn {address} of {skill}#{method}, so nothing can work it"
                 )));
@@ -237,10 +237,16 @@ pub(super) fn waiting_answers(
         crate::execution::run_record::inbox::delivered_after(store, run_id, after)
             .map_err(crate::execution::run_record::RunRecordError::from)?;
     let mut answers = resolution_answers::ResolutionAnswers::default();
-    for delivery in documents {
+    if documents.is_empty() {
+        return Ok((read_to, answers));
+    }
+    let order = super::run_record::inbox::decision_order(store, run_id)
+        .map_err(super::run_record::RunRecordError::from)?;
+    for (sequence, delivery) in documents {
         let mut delivered =
             resolution_answers::ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
         delivered.retain_waiting(waiting);
+        delivered.after_decisions(&order, sequence);
         if delivered.check_waiting(run_id, waiting).is_ok()
             && check_owners(store, run_id, delivered.agent_work()).is_ok()
         {
@@ -272,8 +278,8 @@ pub fn answered(
 }
 
 /// Each request run `run_id` waits on, as `store` reads it, whose answer
-/// waits in its inbox for a driver: it answers what the run waits on now,
-/// and nothing has applied it yet.
+/// waits for a driver. The inbox and direct admissions both count
+/// while their exact request is still current and unconsumed.
 pub(crate) fn answers_waiting(
     store: &impl crate::kernel::store::Source,
     run_id: &str,
@@ -282,7 +288,18 @@ pub(crate) fn answers_waiting(
     if waiting.is_empty() {
         return Ok(std::collections::BTreeSet::new());
     }
-    let (_, answers) = waiting_answers(store, run_id, 0, &waiting)?;
+    let (_, mut answers) = waiting_answers(store, run_id, 0, &waiting)?;
+    let artifacts = store
+        .store()
+        .path()
+        .with_file_name(crate::paths::ARTIFACTS_DIR);
+    answers.resolve(
+        super::run_record::admitted_decisions(store, run_id)?,
+        &waiting,
+        &artifacts,
+        store,
+        run_id,
+    )?;
     Ok(waiting
         .into_iter()
         .filter(|request| answers.get(&request.id, &request.digest).is_some())
@@ -305,6 +322,8 @@ pub(crate) struct SkillRunOverrides {
     /// The registry reference the skill was resolved through, when its method
     /// is one the registry sells: the run buys it (S10).
     pub(crate) purchase: Option<String>,
+    /// The registry identity used by the host to choose this method's owner.
+    pub(crate) registry: Option<crate::registry::SignedPackage>,
     /// The log of the run a continuation drives, opened as it found the run
     /// paused, so the binding reads the run's record once.
     pub(crate) run_log: Option<crate::execution::run_record::RunLog>,
@@ -357,9 +376,6 @@ pub(crate) struct BoundRun {
     /// The run's log, which every pass of this driver reads and writes
     /// through, so a pass reads only what the run committed since the last.
     log: std::sync::OnceLock<crate::execution::run_record::RunLog>,
-    /// How far into the run's inbox this driver has taken what was
-    /// delivered.
-    inbox: std::sync::Mutex<u64>,
     /// What works the children of an attached session's run, made once for
     /// every pass of this driver.
     children: std::sync::OnceLock<std::sync::Arc<crate::host::SessionChildren>>,
@@ -380,6 +396,36 @@ pub(crate) fn execute_bound_skill_run_with_overrides(
     expected_package_digest: Option<&str>,
     expected_closure_digest: Option<&str>,
 ) -> Result<RunResult, SkillRunError> {
+    let paths = crate::RunxPaths::resolve(&request.env, &request.cwd);
+    if let Some(id) = &request.run_id
+        && overrides.host_events.is_none()
+        && crate::execution::run_record::sealed_head(&paths, id)?
+    {
+        let log = run_log(&paths, id)?;
+        let (Some(started), true) = log.start_and_seal()? else {
+            return Err(invalid("missing recorded seal"));
+        };
+        let mut selected = overrides.clone();
+        let submitted = recorded_submission(
+            request,
+            overrides.method.as_deref(),
+            &paths,
+            &started,
+            &log,
+            true,
+            &mut selected.registry,
+        )?;
+        if let Some(result) = replay_seal(
+            &log,
+            &submitted,
+            Some(&selected),
+            overrides.method.as_deref(),
+            expected_package_digest,
+            expected_closure_digest,
+        )? {
+            return Ok(result);
+        }
+    }
     bind_skill_run(
         request,
         overrides,
@@ -407,7 +453,18 @@ pub fn method_inputs_from_text(
             .map(|(name, text)| (name.clone(), JsonValue::String(text.clone())))
             .collect());
     };
-    let method = selected_method(manifest, method)?;
+    declared_inputs_from_text(selected_method(manifest, method)?, texts)
+}
+
+/// Read command input text against a method that was already verified.
+///
+/// # Errors
+///
+/// Returns an error for unknown names and invalid values.
+pub fn declared_inputs_from_text(
+    method: &SkillMethodDefinition,
+    texts: &BTreeMap<String, String>,
+) -> Result<JsonObject, SkillRunError> {
     texts
         .iter()
         .map(|(name, text)| {
@@ -467,6 +524,7 @@ pub(crate) fn bind_skill_run(
     // the record is read once.
     if overrides.run_log.is_some() {
         let pins = crate::skill_package::kept::Pins {
+            caller_tools: None,
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: true,
@@ -474,34 +532,259 @@ pub(crate) fn bind_skill_run(
         };
         return bind_pinned(request, overrides, effects, &paths, pins);
     }
-    let recorded = match &request.run_id {
-        Some(run_id) => started_under(&paths, run_id)?,
-        None => None,
+    let log = request
+        .run_id
+        .as_deref()
+        .map(|id| run_log(&paths, id))
+        .transpose()?;
+    let (recorded, sealed) = log
+        .as_ref()
+        .map(crate::RunLog::start_and_seal)
+        .transpose()?
+        .unwrap_or_default();
+    let pins = request_pins(
+        recorded.as_deref(),
+        expected_package_digest,
+        expected_closure_digest,
+    )?;
+    if let (Some(started), Some(log)) = (recorded.as_deref(), log.as_ref()) {
+        let mut selected = overrides.clone();
+        let original = recorded_submission(
+            request,
+            overrides.method.as_deref(),
+            &paths,
+            started,
+            log,
+            sealed,
+            &mut selected.registry,
+        )?;
+        if selected.method.is_none()
+            && original.skill_path != request.skill_path
+            && started.bundled.as_deref() == Some(plain::AGENT)
+        {
+            selected.method = Some(started.method.clone());
+        }
+        return bind_pinned(&original, &selected, effects, &paths, pins);
+    }
+    bind_pinned(request, overrides, effects, &paths, pins)
+}
+
+fn check_source(
+    request: &SkillRunRequest,
+    directory: &Path,
+    started: &crate::execution::run_record::Started,
+) -> Result<(), SkillRunError> {
+    crate::skill_package::check_submitted_source(directory, &started.package_digest)?;
+    if request.skill_path != directory {
+        crate::skill_package::check_submitted_source(&request.skill_path, &started.package_digest)?;
+    }
+    Ok(())
+}
+
+/// Seals are read from their verified root alone. Interpreting a
+/// restated packet input also requires its schema to be part of the
+/// admitted closure. Control validates the whole input declaration
+/// before applying workspace defaults. Empty resumes never need it.
+pub(crate) fn submitted_package(
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+    supplied: Option<&JsonObject>,
+) -> Result<std::sync::Arc<crate::LoadedSkillPackage>, SkillRunError> {
+    let root = crate::skill_package::kept::declaration(paths, started)?;
+    let uses_packet = root
+        .manifest()
+        .and_then(|m| m.methods.get(&started.method))
+        .is_some_and(|method| {
+            method.inputs.iter().any(|(key, input)| {
+                input.packet.is_some() && supplied.is_none_or(|inputs| inputs.contains_key(key))
+            })
+        });
+    if !uses_packet || started.bundled.is_some() {
+        return Ok(root);
+    }
+    Ok(crate::skill_package::kept::input_declaration(
+        paths, started, &root,
+    )?)
+}
+
+/// Match a submitted package, including the manual whose turn was
+/// admitted under the bundled agent. Never execute a manual on this path.
+pub(super) fn recorded_submission(
+    request: &SkillRunRequest,
+    method: Option<&str>,
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+    log: &crate::execution::run_record::RunLog,
+    sealed: bool,
+    registry: &mut Option<crate::registry::SignedPackage>,
+) -> Result<SkillRunRequest, SkillRunError> {
+    match continuation_directory(paths, &request.skill_path, started, sealed) {
+        Ok(directory) => {
+            // An answer continues the retained installation. Only an
+            // explicit submission or seal lookup restates the source.
+            if sealed || request.answers.is_none() {
+                check_source(request, &directory, started)?;
+            }
+            if let Some(expected) = registry.as_ref() {
+                let loaded = crate::skill_package::kept::declaration(paths, started)?;
+                crate::identity::check_registry(&loaded, Some(expected), &request.env)
+                    .map_err(invalid)?;
+            }
+            Ok(SkillRunRequest {
+                skill_path: directory,
+                ..request.clone()
+            })
+        }
+        Err(_)
+            if started.bundled.as_deref() == Some(plain::AGENT)
+                && started.method == plain::METHOD =>
+        {
+            let record = log
+                .load()?
+                .ok_or_else(|| invalid("missing recorded turn"))?;
+            check_requested_authority(request, started)?;
+            plain::recorded_turn(
+                request,
+                method,
+                paths,
+                started,
+                &record,
+                registry.take().as_ref(),
+            )
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Select by the recorded directory. A document or link used on an
+/// explicit submission can name that directory but cannot redirect it.
+pub(crate) fn continuation_directory(
+    paths: &crate::RunxPaths,
+    supplied: &Path,
+    started: &crate::execution::run_record::Started,
+    sealed: bool,
+) -> Result<std::path::PathBuf, SkillRunError> {
+    let recorded = recorded_directory(paths, started, sealed)?;
+    if !same_installation(paths, &recorded, started, sealed)? {
+        return Err(invalid(
+            "submitted path does not name the recorded skill directory",
+        ));
+    }
+    let same = |path: &Path| paths.named(path) == paths.named(&recorded);
+    if same(supplied)
+        || supplied == paths.installed(&started.skill_path)
+        || (!supplied.is_dir()
+            && matches!(
+                supplied.file_name().and_then(|name| name.to_str()),
+                Some("SKILL.md" | runx_parser::PROFILE_FILE)
+            )
+            && supplied.parent().is_some_and(same))
+    {
+        return Ok(recorded);
+    }
+    let resolved = crate::skill_package::resolve_skill_package_directory(supplied)
+        .ok()
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    if resolved.as_deref().is_some_and(same) {
+        return Ok(recorded);
+    }
+    Err(invalid("submitted path does not name the recorded skill"))
+}
+
+/// Earlier writers could record a profile or manual. Ask the retained
+/// package which directory that spelling selected. A replacement symlink
+/// is never evidence of what the run admitted.
+fn recorded_directory(
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+    sealed: bool,
+) -> Result<std::path::PathBuf, SkillRunError> {
+    let recorded = paths.installed(&started.skill_path);
+    if matches!(
+        recorded.file_name().and_then(|base| base.to_str()),
+        Some("SKILL.md" | runx_parser::PROFILE_FILE)
+    ) {
+        if sealed {
+            let declaration = crate::skill_package::kept::declaration(paths, started)?;
+            // A previous writer could also keep only a different
+            // installation of identical code. A basename alone cannot
+            // turn the recorded directory into a document in its parent.
+            if recorded.parent() == Some(declaration.directory.as_path()) {
+                return Ok(declaration.directory.clone());
+            }
+            return Ok(recorded);
+        }
+        if let Some(bound) = crate::skill_package::kept::kept(
+            paths.project(),
+            started_pins(started),
+            Some(&recorded),
+        )
+        .map_err(bind_error)?
+        {
+            return Ok(bound.loaded.directory.clone());
+        }
+        if started.bundled.is_some()
+            && let Some(parent) = recorded.parent()
+        {
+            return Ok(parent.to_path_buf());
+        }
+    }
+    Ok(recorded)
+}
+
+/// A historical closure can represent several runs in separate
+/// workspaces even when only its first installation was retained.
+pub(super) fn same_installation(
+    paths: &crate::RunxPaths,
+    directory: &Path,
+    started: &crate::execution::run_record::Started,
+    sealed: bool,
+) -> Result<bool, SkillRunError> {
+    let directory = paths.installed(&paths.named(directory));
+    let same_directory = || -> Result<bool, SkillRunError> {
+        Ok(paths.installed(&started.skill_path) == directory
+            || recorded_directory(paths, started, sealed)? == directory)
     };
-    let pins = match &recorded {
-        Some((package_digest, closure_digest, bundled)) => {
-            if expected_package_digest.is_some_and(|pinned| pinned != package_digest)
-                || expected_closure_digest.is_some_and(|pinned| pinned != closure_digest)
+    let Some(original) = &started.execution_workspace else {
+        if sealed {
+            return same_directory();
+        }
+        return Err(invalid(
+            "this earlier run records no execution workspace. Verify the original directory and closure before using runx resume --confirm-workspace",
+        ));
+    };
+    let same_workspace = if original.is_absolute() {
+        paths.workspace().canonicalize().ok().as_ref() == Some(original)
+    } else {
+        *original == paths.execution_workspace()
+    };
+    Ok(same_workspace && same_directory()?)
+}
+
+pub(super) fn request_pins<'a>(
+    recorded: Option<&'a crate::execution::run_record::Started>,
+    expected_package_digest: Option<&'a str>,
+    expected_closure_digest: Option<&'a str>,
+) -> Result<crate::skill_package::kept::Pins<'a>, SkillRunError> {
+    Ok(match recorded {
+        Some(started) => {
+            if expected_package_digest.is_some_and(|pinned| pinned != started.package_digest)
+                || expected_closure_digest.is_some_and(|pinned| pinned != started.closure_digest)
             {
                 return Err(invalid(
                     "a continuation's pinned digests must be the ones its run started under",
                 ));
             }
-            crate::skill_package::kept::Pins {
-                package_digest: Some(package_digest),
-                closure_digest: Some(closure_digest),
-                continuation: true,
-                bundled: bundled.as_deref(),
-            }
+            started_pins(started)
         }
         None => crate::skill_package::kept::Pins {
+            caller_tools: None,
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: false,
             bundled: None,
         },
-    };
-    bind_pinned(request, overrides, effects, &paths, pins)
+    })
 }
 
 /// Bind the request's skill against `pins`, its kept closure when they're
@@ -536,15 +819,23 @@ fn bind_pinned(
             Err(error) => return Err(bind_error(error)),
         };
     let loaded = std::sync::Arc::clone(&bound.loaded);
+    crate::identity::check_registry(&loaded, overrides.registry.as_ref(), &request.env)
+        .map_err(invalid)?;
     let skill_dir = loaded.directory.clone();
     // A plain skill runs as runx's agent's turn, its manual as guidance.
     let Some(manifest) = loaded.manifest().cloned() else {
-        let request = plain::as_agent_turn(request, &loaded, overrides.method.as_deref())?;
+        let request = plain::as_agent_turn(
+            request,
+            &loaded,
+            overrides.method.as_deref(),
+            overrides.registry.as_ref(),
+        )?;
         let overrides = SkillRunOverrides {
             method: Some(plain::METHOD.to_owned()),
             host_events: overrides.host_events.clone(),
             javascript: overrides.javascript.clone(),
             purchase: overrides.purchase.clone(),
+            registry: None,
             run_log: overrides.run_log.clone(),
             bundled: overrides.bundled.clone(),
         };
@@ -573,25 +864,6 @@ fn bind_pinned(
         }
         Err(error) => return Err(bind_error(error)),
     };
-    if let Some(name) = &started_on
-        && binding
-            .packages
-            .identity(&loaded.package_root)
-            .is_some_and(crate::identity::PackageIdentity::is_project)
-    {
-        return Err(cant(
-            name,
-            if paths.home_fell_back() {
-                "its home is the workspace's own, where no copy is runx's"
-            } else if crate::registry::bundled_name(&loaded.package_root, paths).as_deref()
-                != Some(name)
-            {
-                "the copy it binds isn't the home's own copy of it"
-            } else {
-                "this runx no longer bundles it"
-            },
-        ));
-    }
     bind_resolved(
         ResolvedSkillRun {
             loaded: &loaded,
@@ -609,12 +881,73 @@ fn bind_pinned(
     )
 }
 
+fn check_requested_authority(
+    request: &SkillRunRequest,
+    started: &crate::execution::run_record::Started,
+) -> Result<(), SkillRunError> {
+    if request.run_authority
+        != started
+            .run_authority
+            .clone()
+            .map(crate::kernel::admission::requested_authority)
+    {
+        return Err(invalid(
+            "run identity cannot replace its original run authority",
+        ));
+    }
+    Ok(())
+}
+
+/// A submission can find the ID occupied on the first read or only
+/// after acquiring its driver. Compare the caller's actual terms and
+/// inputs in both cases, before accepting a retry.
+fn check_submission(
+    request: &SkillRunRequest,
+    record: &crate::execution::run_record::RunRecord,
+    definition: &SkillMethodDefinition,
+) -> Result<(), SkillRunError> {
+    let crate::execution::run_record::Origin::Run(started) = &record.origin else {
+        return Err(invalid("a submission must name a root run"));
+    };
+    check_requested_authority(request, started)?;
+    // A retransmitted brief is stamped again on arrival. Check the
+    // entire entry except that timestamp and retain the original.
+    let mut current = request.current_context.clone();
+    for (entry, prior) in current.iter_mut().zip(&record.context.current) {
+        if entry.r#type.as_str() == "runx.skill.brief"
+            && entry.origin.producer.skill.as_str() == "runx/control"
+            && entry.origin.producer.method.as_str() == "skill_run"
+        {
+            entry.origin.created_at.clone_from(&prior.origin.created_at);
+        }
+    }
+    if started.act != request.act
+        || current != record.context.current
+        || request.historical_context != record.context.historical
+    {
+        return Err(invalid(
+            "this submission already named a different act or context",
+        ));
+    }
+    let inputs = crate::input_contract::materialize_complete_method_inputs(
+        &definition.inputs,
+        &definition.input_constraints,
+        &request.inputs,
+    )
+    .map_err(|error| error.into_runtime_error())?;
+    if inputs != record.inputs {
+        return Err(invalid("this submission already named different inputs"));
+    }
+    Ok(())
+}
+
 /// A retransmitted submission acknowledges the existing run, even while
 /// its driver holds it. A changed request cannot take over the same id.
 pub(crate) fn submitted_run(
     request: &SkillRunRequest,
     method: &str,
     package_digest: &str,
+    registry: Option<&crate::registry::SignedPackage>,
 ) -> Result<Option<RunResult>, SkillRunError> {
     use crate::execution::run_record::{Origin, RunLog, validate_run_id};
     let Some(run_id) = request.run_id.as_deref() else {
@@ -627,7 +960,7 @@ pub(crate) fn submitted_run(
     let Some(record) = log.load()? else {
         return Ok(None);
     };
-    let Origin::Run(started) = record.origin else {
+    let Origin::Run(started) = &record.origin else {
         return Err(invalid("a submission must name a root run"));
     };
     if started.method != method || started.package_digest != package_digest {
@@ -635,32 +968,53 @@ pub(crate) fn submitted_run(
             "this submission already named a different skill or method",
         ));
     }
-    let loaded = crate::load_validated_skill_package(&request.skill_path)?;
+    let directory = continuation_directory(
+        &paths,
+        &request.skill_path,
+        started,
+        record.sealed.is_some(),
+    )?;
+    check_source(request, &directory, started)?;
+    let loaded = submitted_package(&paths, started, None)?;
     let manifest = loaded
         .manifest()
         .ok_or_else(|| invalid("skill has no methods"))?;
     let definition = selected_method(manifest, Some(method))?;
-    let inputs = crate::input_contract::materialize_complete_method_inputs(
-        &definition.inputs,
-        &definition.input_constraints,
-        &request.inputs,
-    )
-    .map_err(|error| error.into_runtime_error())?;
-    if inputs != record.inputs {
-        return Err(invalid("this submission already named different inputs"));
-    }
+    let signed = if registry.is_some() {
+        crate::identity::signed_skill(&loaded, &request.env, &paths).map_err(invalid)?
+    } else {
+        None
+    };
+    purchase_route(
+        &SkillRunOverrides {
+            registry: registry.cloned(),
+            ..Default::default()
+        },
+        Some(started),
+        signed.as_ref(),
+        definition.offer.is_some(),
+    )?;
+    check_submission(request, &record, definition)?;
     // A setup wait is rechecked under the driver, even on a submission retry.
-    Ok(record.setup.is_none().then(|| RunResult::accepted(run_id)))
+    Ok((record.sealed.is_some() || record.setup.is_none()).then(|| RunResult::accepted(run_id)))
 }
 
 /// The package and closure digests run `run_id`'s record says it started
 /// under, when it has started. A run started again by its id goes on only as
 /// a resume would: one an earlier runx started is refused before anything is
 /// bound, rolled back or sealed.
-fn started_under(
+pub(crate) fn started_under(
     paths: &crate::paths::RunxPaths,
     run_id: &str,
-) -> Result<Option<(String, String, Option<String>)>, SkillRunError> {
+) -> Result<(Option<Box<crate::execution::run_record::Started>>, bool), SkillRunError> {
+    let log = run_log(paths, run_id)?;
+    Ok(log.start_and_seal()?)
+}
+
+pub(crate) fn run_log(
+    paths: &crate::RunxPaths,
+    run_id: &str,
+) -> Result<crate::execution::run_record::RunLog, SkillRunError> {
     let store = crate::kernel::store::KernelStore::for_project(paths)
         .map_err(crate::execution::run_record::RunRecordError::from)?;
     let log = crate::execution::run_record::RunLog::open(
@@ -668,13 +1022,57 @@ fn started_under(
         crate::execution::run_record::validate_run_id(run_id)?,
     )?;
     refuse_stranded(&log)?;
-    Ok(log.started()?.map(|started| {
-        (
-            started.package_digest,
-            started.closure_digest,
-            started.bundled,
-        )
-    }))
+    Ok(log)
+}
+
+fn started_pins(
+    started: &crate::execution::run_record::Started,
+) -> crate::skill_package::kept::Pins<'_> {
+    crate::skill_package::kept::Pins {
+        caller_tools: None,
+        package_digest: Some(&started.package_digest),
+        closure_digest: Some(&started.closure_digest),
+        continuation: true,
+        bundled: started.bundled.as_deref(),
+    }
+}
+
+/// The method whose output declarations apply to a run, even after a
+/// workspace edit. Verify its package and closure just as a continuation does.
+///
+/// # Errors
+///
+/// Returns why the run or its admitted method could not be read or verified.
+pub fn admitted_method(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    run_id: &str,
+) -> Result<runx_parser::SkillMethodDefinition, SkillRunError> {
+    let paths = crate::RunxPaths::resolve(env, cwd);
+    let (started, sealed) = started_under(&paths, run_id)?;
+    let started = started.ok_or_else(|| invalid("the run hasn't started"))?;
+    let loaded = if sealed {
+        crate::skill_package::kept::declaration(&paths, &started)?
+    } else {
+        let pins = started_pins(&started);
+        let directory = continuation_directory(
+            &paths,
+            &paths.installed(&started.skill_path),
+            &started,
+            false,
+        )?;
+        let bound = crate::skill_package::kept::package(&directory, paths.project(), pins)
+            .map_err(bind_error)?;
+        bound
+            .bind(&started.method, env, &paths, pins)
+            .map_err(bind_error)?;
+        bound.loaded
+    };
+    loaded
+        .manifest()
+        .and_then(|manifest| manifest.methods.get(&started.method))
+        .cloned()
+        .ok_or_else(|| invalid("the run has no declared method"))
 }
 
 /// What continues a paused run: the run, where its receipts go, and what
@@ -691,6 +1089,165 @@ pub(crate) struct Continuation<'a> {
     pub(crate) closure_digest: Option<&'a str>,
 }
 
+fn receipt_steps(
+    record: &super::run_record::RunRecord,
+    log: &super::run_record::RunLog,
+) -> Result<Vec<super::engine::StepRun>, SkillRunError> {
+    use super::run_record::Replayed;
+    let mut steps = record
+        .facts
+        .iter()
+        .filter_map(|fact| match fact {
+            Replayed::Step(run) => Some(run.as_ref().clone()),
+            Replayed::Skipped(_) => None,
+        })
+        .collect::<Vec<_>>();
+    // The run seals now, so the receipts its steps hold by digest are read.
+    for step in &mut steps {
+        step.read_recorded_nested(log.store())
+            .map_err(crate::execution::run_record::RunRecordError::from)?;
+    }
+    Ok(steps)
+}
+
+/// Restore a sealed standalone run's receipt copies from its record.
+/// Returns false while the run is open. No step, answer or package is
+/// needed to finish a write that failed after the seal committed.
+///
+/// # Errors
+/// Reports unreadable records, missing nested receipts or a failed write.
+pub fn restore_sealed_receipts(
+    workspace: &WorkspaceEnv,
+    run_id: &str,
+) -> Result<bool, SkillRunError> {
+    restore_receipts(workspace, run_id, crate::receipts::store::Mutation::Repair)
+}
+
+/// Finish a host export only while the exact seal is still pending.
+/// Returns false for open runs. Completed exports need no further work.
+///
+/// # Errors
+/// Returns why the run could not be checked or its export completed.
+pub fn recover_receipt_export(
+    workspace: &WorkspaceEnv,
+    run_id: &str,
+) -> Result<bool, SkillRunError> {
+    restore_receipts(workspace, run_id, crate::receipts::store::Mutation::Recover)
+}
+
+fn restore_receipts(
+    workspace: &WorkspaceEnv,
+    run_id: &str,
+    mode: crate::receipts::store::Mutation,
+) -> Result<bool, SkillRunError> {
+    use super::run_record::{Origin, RunLog, RunRecordError, validate_run_id};
+    use crate::kernel::store::Source as _;
+    let id = validate_run_id(run_id)?;
+    if !super::run_record::sealed_head(workspace.paths(), id)? {
+        return Ok(false);
+    }
+    let store = crate::kernel::store::KernelStore::for_project(workspace.paths())
+        .map_err(RunRecordError::from)?;
+    let log = RunLog::open(store, id)?.reading();
+    let record = log.load()?.ok_or_else(|| invalid("missing sealed run"))?;
+    if !matches!(record.origin, Origin::Run(_)) {
+        return Err(invalid("a child run has no standalone receipt copies"));
+    }
+    let sealed = record
+        .sealed
+        .as_ref()
+        .ok_or_else(|| invalid("missing run seal"))?;
+    let registration = export_registration(workspace.env(), workspace.cwd(), None)?;
+    if matches!(mode, crate::receipts::store::Mutation::Recover)
+        && let Some(key) = &registration
+        && !log
+            .store()
+            .export_pending(key, id, sealed.receipt.id.as_str())
+            .map_err(RunRecordError::from)?
+    {
+        return Ok(true);
+    }
+    let steps = receipt_steps(&record, &log)?;
+    let receipts =
+        ReceiptServices::resolve(workspace).map_err(|error| invalid(error.to_string()))?;
+    write_recorded_receipts(
+        &receipts,
+        &workspace.receipt_path(None),
+        registration.as_deref(),
+        &steps,
+        &sealed.receipt,
+        &log,
+        mode,
+    )?;
+    Ok(true)
+}
+
+/// A registration is a lookup key only. Never use a database value as a
+/// filesystem destination. A one-off explicit copy belongs to its caller.
+fn export_registration(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    directory: Option<&Path>,
+) -> Result<Option<String>, SkillRunError> {
+    if directory.is_some() {
+        return Ok(None);
+    }
+    let location =
+        crate::WorkspaceLocation::served(env, cwd).map_err(|e| invalid(e.to_string()))?;
+    let bytes =
+        runx_contracts::to_canonical_bytes(&location).map_err(|e| invalid(e.to_string()))?;
+    Ok(Some(runx_contracts::sha256_prefixed(&bytes)))
+}
+
+/// Root runs whose copies have yet to be published to this registration.
+///
+/// # Errors
+/// Returns why the project or its registered location could not be read.
+pub fn pending_receipt_exports(workspace: &WorkspaceEnv) -> Result<Vec<String>, SkillRunError> {
+    use crate::kernel::store::Source;
+    let Some(key) = export_registration(workspace.env(), workspace.cwd(), None)? else {
+        return Ok(Vec::new());
+    };
+    if !workspace
+        .paths()
+        .project()
+        .join(crate::kernel::store::KERNEL_STORE_FILE)
+        .is_file()
+    {
+        return Ok(Vec::new());
+    }
+    crate::kernel::store::KernelStore::for_project(workspace.paths())
+        .and_then(|store| store.pending_exports(&key))
+        .map_err(crate::RunRecordError::from)
+        .map_err(Into::into)
+}
+
+fn write_recorded_receipts(
+    receipts: &ReceiptServices,
+    path: &crate::receipts::paths::ResolvedReceiptPath,
+    registration: Option<&str>,
+    steps: &[super::engine::StepRun],
+    receipt: &runx_contracts::Receipt,
+    log: &crate::RunLog,
+    mode: crate::receipts::store::Mutation,
+) -> Result<(), SkillRunError> {
+    receipts.write_sealed_receipts(
+        steps
+            .iter()
+            .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
+            .chain([receipt]),
+        path,
+        log.store(),
+        mode,
+        registration.map(|registration| crate::receipts::store::SealExport {
+            registration,
+            run: log.run_id(),
+            receipt: receipt.id.as_str(),
+        }),
+    )?;
+    Ok(())
+}
+
 /// Seal run `run_id` with its host's close, from its record alone: any run
 /// that is not sealed, whether it waits at an act or stopped between steps.
 /// Nothing is bound first, so a package or closure that changed
@@ -698,7 +1255,7 @@ pub(crate) struct Continuation<'a> {
 /// unconfirmed stays unconfirmed. The close holds the run's driver lock, so
 /// a live driver refuses it.
 pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, SkillRunError> {
-    use crate::execution::run_record::{Origin, Replayed, RunLog, validate_run_id};
+    use crate::execution::run_record::{Origin, RunLog, validate_run_id};
 
     let Some(answers) = continuation.answers else {
         return Err(invalid("a close names its outcome"));
@@ -755,26 +1312,35 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     }
     // A closed run leaves no change half-applied: once it's known to be
     // this open run's to close, never before.
-    crate::filesystem::recover(log.store(), run_id, workspace.paths().workspace(), || {
-        crate::workspace_lock::WorkspaceLock::take(
-            workspace.paths(),
-            workspace.env(),
-            crate::workspace_lock::LockMode::Alone,
-        )
-    })?;
-    let mut steps = record
-        .facts
-        .iter()
-        .filter_map(|fact| match fact {
-            Replayed::Step(run) => Some(run.as_ref().clone()),
-            Replayed::Skipped(_) => None,
-        })
-        .collect::<Vec<_>>();
-    // The run seals now, so the receipts its steps hold by digest are read.
-    for step in &mut steps {
-        step.read_recorded_nested(log.store())
-            .map_err(crate::execution::run_record::RunRecordError::from)?;
-    }
+    crate::filesystem::recover(
+        log.store(),
+        run_id,
+        workspace.paths().workspace(),
+        started.can_relocate(),
+        || {
+            // This callback runs only for an outstanding filesystem bundle.
+            // Closing a run without one needs no package or source tree.
+            let paths = workspace.paths();
+            // For an unmarked run, only the journal itself establishes
+            // where to close its changes. Never use a closure placement.
+            let matches = started.execution_workspace.is_none()
+                || same_installation(paths, &paths.installed(&started.skill_path), started, false)
+                    .map_err(|error| RuntimeError::ContinuationRejected {
+                        reason: error.to_string(),
+                    })?;
+            if !matches {
+                return Err(RuntimeError::ContinuationRejected {
+                    reason: "the run belongs to another workspace or skill directory".into(),
+                });
+            }
+            crate::workspace_lock::WorkspaceLock::take(
+                workspace.paths(),
+                workspace.env(),
+                crate::workspace_lock::LockMode::Alone,
+            )
+        },
+    )?;
+    let steps = receipt_steps(&record, &log)?;
     let receipt = crate::receipts::workflow_receipt_with_ending(
         RunScope {
             run_id,
@@ -793,31 +1359,18 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     // A close is the channel's person's when it carries one, as an approval
     // would be, and its agent's otherwise.
     let closed_by = answers.by.person.as_ref().unwrap_or(&answers.by.agent);
-    log.record_closed(&receipt, &result, closed_by)?;
-    let request = SkillRunRequest {
-        current_context: Vec::new(),
-        historical_context: Vec::new(),
-        run_authority: None,
-        act: None,
-        skill_path: workspace.paths().in_workspace(&started.skill_path),
-        receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
-        run_id: Some(run_id.to_owned()),
-        answers: None,
-        inputs: JsonObject::new(),
-        env: continuation.env.clone(),
-        cwd: continuation.cwd.to_path_buf(),
-        drive: continuation.drive,
-    };
-    receipts
-        .write_sealed_receipts(
-            steps
-                .iter()
-                .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
-                .chain([&receipt]),
-            &workspace.receipt_path(request.receipt_dir.as_deref()),
-            log.store(),
-        )
-        .map_err(SkillRunError::from)?;
+    let registration =
+        export_registration(workspace.env(), workspace.cwd(), continuation.receipt_dir)?;
+    log.record_closed(&receipt, &result, closed_by, registration.clone())?;
+    write_recorded_receipts(
+        &receipts,
+        &workspace.receipt_path(continuation.receipt_dir),
+        registration.as_deref(),
+        &steps,
+        &receipt,
+        &log,
+        crate::receipts::store::Mutation::CopySeal,
+    )?;
     Ok(sealed_output(
         &started.skill,
         &started.method,
@@ -829,28 +1382,84 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
     ))
 }
 
+/// A sealed run is a receipt lookup. Never try to admit its method again.
+pub(crate) fn resume_run(
+    continuation: Continuation<'_>,
+    effects: &RuntimeEffectRegistry,
+    mut progress: Option<&mut Option<u64>>,
+) -> Result<RunResult, SkillRunError> {
+    let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
+    let log = run_log(&paths, continuation.run_id)?;
+    if let Some(marker) = progress.as_deref_mut() {
+        *marker = log.execution_sequence();
+    }
+    let recover = continuation
+        .answers
+        .is_some_and(|answers| answers.document == runx_contracts::ResumeDocument::default());
+    let (started, sealed) = log
+        .continuation_start(recover)?
+        .ok_or_else(|| invalid(format!("run {} is not paused", continuation.run_id)))?;
+    if sealed {
+        let request = SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            // Only resume is constructed from the record. Every caller
+            // explicitly submitting a package must state its own terms.
+            run_authority: started
+                .run_authority
+                .clone()
+                .map(crate::kernel::admission::requested_authority),
+            act: None,
+            skill_path: paths.installed(&started.skill_path),
+            receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
+            run_id: Some(continuation.run_id.to_owned()),
+            answers: continuation.answers.cloned(),
+            inputs: JsonObject::new(),
+            env: continuation.env.clone(),
+            cwd: continuation.cwd.to_path_buf(),
+            drive: continuation.drive,
+        };
+        return replay_seal(
+            &log,
+            &request,
+            None,
+            Some(&started.method),
+            continuation.package_digest,
+            continuation.closure_digest,
+        )?
+        .ok_or_else(|| invalid("missing recorded seal"));
+    }
+    let bound = bind_open_run(continuation, effects, log.clone(), *started)?;
+    let result = bound.execute();
+    if let Some(marker) = progress {
+        *marker = log.execution_sequence().or(*marker);
+    }
+    result
+}
+
 /// Bind a paused run again: its skill, method and digests come from its
 /// record, never from the caller.
 pub(crate) fn bind_paused_run(
     continuation: Continuation<'_>,
     effects: &RuntimeEffectRegistry,
 ) -> Result<BoundRun, SkillRunError> {
-    let run_id = continuation.run_id;
-    // The run's log is opened once, and the binding drives the run through it.
-    let store = crate::kernel::store::KernelStore::for_project(&crate::paths::RunxPaths::resolve(
-        continuation.env,
-        continuation.cwd,
-    ))
-    .map_err(crate::execution::run_record::RunRecordError::from)?;
-    let log = crate::execution::run_record::RunLog::open(
-        store,
-        crate::execution::run_record::validate_run_id(run_id)?,
-    )?;
-    refuse_stranded(&log)?;
-    let paused = match log.paused()? {
-        Some(paused) => paused,
-        None => return bind_sealed_run(continuation, log, effects),
+    let paths = crate::RunxPaths::resolve(continuation.env, continuation.cwd);
+    let log = run_log(&paths, continuation.run_id)?;
+    let Some((paused, false)) = log.continuation_start(false)? else {
+        return Err(invalid(format!(
+            "run {} is not paused",
+            continuation.run_id
+        )));
     };
+    bind_open_run(continuation, effects, log, *paused)
+}
+
+fn bind_open_run(
+    continuation: Continuation<'_>,
+    effects: &RuntimeEffectRegistry,
+    log: crate::execution::run_record::RunLog,
+    paused: crate::execution::run_record::Started,
+) -> Result<BoundRun, SkillRunError> {
     check_pins(
         &continuation,
         &paused.package_digest,
@@ -863,9 +1472,9 @@ pub(crate) fn bind_paused_run(
             run_authority: None,
             act: None,
             skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
-                .in_workspace(&paused.skill_path),
+                .installed(&paused.skill_path),
             receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
-            run_id: Some(paused.run_id),
+            run_id: Some(continuation.run_id.to_owned()),
             answers: continuation.answers.cloned(),
             inputs: JsonObject::new(),
             env: continuation.env.clone(),
@@ -907,74 +1516,130 @@ fn check_pins(
     Ok(())
 }
 
-/// Bind a resume of a run that isn't paused. A sealed run's resume that
-/// brings nothing new, no answer or only answers it took already, returns
-/// what it sealed, as starting it again by its id does; one that brings
-/// anything else is refused, since nothing waits for it. A run that is
-/// neither is not paused.
-fn bind_sealed_run(
-    continuation: Continuation<'_>,
-    log: crate::execution::run_record::RunLog,
-    effects: &RuntimeEffectRegistry,
-) -> Result<BoundRun, SkillRunError> {
-    let run_id = continuation.run_id;
-    let Some(sealed) = log.sealed_start()? else {
-        return Err(invalid(format!("run {run_id} is not paused")));
+/// Use only the retained declaration to decode the recorded steps. A
+/// completed run neither grants executable authority nor resolves tools.
+pub(crate) fn replay_seal(
+    log: &crate::execution::run_record::RunLog,
+    request: &SkillRunRequest,
+    submission: Option<&SkillRunOverrides>,
+    method: Option<&str>,
+    package_digest: Option<&str>,
+    closure_digest: Option<&str>,
+) -> Result<Option<RunResult>, SkillRunError> {
+    use crate::execution::run_record::Origin;
+    let Some(record) = log.load()?.filter(|record| record.sealed.is_some()) else {
+        return Ok(None);
     };
-    // A host attaching to a run, with nothing to answer, finds it paused or
-    // not at all.
-    let Some(answers) = continuation.answers else {
-        return Err(invalid(format!("run {run_id} is not paused")));
+    let Origin::Run(started) = &record.origin else {
+        return Err(invalid("a child run continues only through its parent"));
     };
-    let mut brought = resolution_answers::ResolutionAnswers::from_document(
-        answers.document.clone(),
-        &answers.by,
-    )?;
-    if brought.names_unwaited(&[]) {
-        brought.pass_over_applied(&[], &log.applied()?);
+    request_pins(Some(started), package_digest, closure_digest)?;
+    if let Some(answers) = &request.answers {
+        let mut brought = resolution_answers::ResolutionAnswers::from_document(
+            answers.document.clone(),
+            &answers.by,
+        )?;
+        if brought.names_unwaited(&[]) {
+            brought.pass_over_applied(&[], &log.applied()?);
+        }
+        if !brought.is_empty() {
+            return Err(invalid(format!(
+                "run {} sealed, so nothing it waits on takes these answers",
+                log.run_id()
+            )));
+        }
     }
-    if !brought.is_empty() {
-        return Err(invalid(format!(
-            "run {run_id} sealed, so nothing it waits on takes these answers"
-        )));
+    let workspace =
+        WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
+    let paths = workspace.paths();
+    let directory = continuation_directory(paths, &request.skill_path, started, true)?;
+    let loaded = submitted_package(paths, started, Some(&request.inputs))?;
+    let manifest = loaded
+        .manifest()
+        .ok_or_else(|| invalid("missing recorded method declaration"))?;
+    let method = selected_method(manifest, method.or(Some(&started.method)))?;
+    // Resume reads the original seal. An explicit submission, including a
+    // prepared one, must also agree on local execution versus a purchase.
+    if let Some(selection) = submission
+        && (started.purchase.is_some()
+            || selection.purchase.is_some()
+            || (method.offer.is_some() && selection.registry.is_some()))
+    {
+        let signed =
+            crate::identity::signed_skill(&loaded, &request.env, paths).map_err(invalid)?;
+        purchase_route(
+            selection,
+            Some(started),
+            signed.as_ref(),
+            method.offer.is_some(),
+        )?;
     }
-    check_pins(
-        &continuation,
-        &sealed.package_digest,
-        &sealed.closure_digest,
+    let mut original = request.clone();
+    restore_inputs(&mut original, record.inputs.clone(), method)?;
+    check_requested_authority(request, started)?;
+    original.run_authority.clone_from(&started.run_authority);
+    let context = crate::execution::run_record::CallerContext {
+        current: request.current_context.clone(),
+        historical: request.historical_context.clone(),
+        rules: Vec::new(),
+        goal: None,
+    };
+    workflow::continuation_identity(
+        &record,
+        &original,
+        &context,
+        method,
+        (paths, &directory),
+        &started.package_digest,
+        &started.closure_digest,
     )?;
-    bind_skill_run(
-        &SkillRunRequest {
-            current_context: Vec::new(),
-            historical_context: Vec::new(),
-            run_authority: None,
-            act: None,
-            skill_path: crate::paths::RunxPaths::resolve(continuation.env, continuation.cwd)
-                .in_workspace(&sealed.skill_path),
-            receipt_dir: continuation.receipt_dir.map(Path::to_path_buf),
-            run_id: Some(run_id.to_owned()),
-            answers: None,
-            inputs: JsonObject::new(),
-            env: continuation.env.clone(),
-            cwd: continuation.cwd.to_path_buf(),
-            drive: continuation.drive,
-        },
-        &SkillRunOverrides {
-            method: Some(sealed.method),
-            purchase: sealed.purchase,
-            run_log: Some(log),
-            ..SkillRunOverrides::default()
-        },
-        effects,
-        Some(&sealed.package_digest),
-        Some(&sealed.closure_digest),
-    )
+    let receipts =
+        ReceiptServices::resolve(&workspace).map_err(|error| invalid(error.to_string()))?;
+    workflow::restore_sealed_run(request, &workspace, &receipts, method, log, record).map(Some)
 }
 
 pub(crate) fn execute_prepared_skill_run_with_resolved(
     resolved: ResolvedSkillRun<'_>,
 ) -> Result<RunResult, SkillRunError> {
     bind_resolved(resolved, true)?.execute()
+}
+
+/// Verify both spellings against the same admitted identity. The provider
+/// sees that exact version even when the original selector omitted it.
+/// An in-flight attempt still uses the request stored by the ledger.
+fn purchase_route(
+    overrides: &SkillRunOverrides,
+    started: Option<&crate::execution::run_record::Started>,
+    signed: Option<&crate::registry::SignedPackage>,
+    offered: bool,
+) -> Result<Option<String>, SkillRunError> {
+    let selected = overrides.purchase.is_some() || overrides.registry.is_some();
+    let requested = offered && selected;
+    if started.is_some_and(|run| run.purchase.is_some() != requested) {
+        return Err(invalid("a repeated submission cannot change its purchase"));
+    }
+    if !selected {
+        return Ok(None);
+    }
+    let signed =
+        signed.ok_or_else(|| invalid("a registry call requires an admitted signed package"))?;
+    if let Some(expected) = &overrides.registry
+        && signed != expected
+    {
+        return Err(invalid(
+            "a purchase requires the verified registry selection",
+        ));
+    }
+    for reference in [
+        overrides.purchase.as_deref(),
+        started.and_then(|run| run.purchase.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        signed.check_selector(reference).map_err(invalid)?;
+    }
+    Ok(requested.then(|| signed.purchase_reference()))
 }
 
 fn bind_resolved(
@@ -993,6 +1658,14 @@ fn bind_resolved(
         package_digest,
         closure_digest,
     } = resolved;
+    if let Some(expected) = &overrides.registry
+        && !matches!(packages.identity(&loaded.package_root),Some(crate::identity::PackageIdentity::Signed(signed)) if signed==expected)
+    {
+        return Err(invalid(
+            "the admitted package differs from the verified registry selection",
+        ));
+    }
+    let submitted = request;
     let (mut request, workspace, receipts, run_log) = prepare_skill_execution(
         request,
         manifest,
@@ -1008,8 +1681,55 @@ fn bind_resolved(
         None => crate::execution::run_record::mint_run_id(&manifest.skill)?,
     };
     let driver = crate::execution::run_record::DriverLock::acquire(workspace.paths(), &run_id)?;
+    // The first lookup is advisory. A different driver can have
+    // admitted or sealed this ID while the caller was binding its code.
+    // Resume supplies its log and keeps the recorded authority. Explicit
+    // executions, including prepared ones, must supply matching terms.
+    let mut admitted = overrides.clone();
+    let signed = match packages.identity(&loaded.package_root) {
+        Some(crate::identity::PackageIdentity::Signed(signed)) => Some(signed),
+        _ => None,
+    };
+    admitted.purchase = purchase_route(overrides, None, signed, method.offer.is_some())?;
+    let existing = run_log
+        .as_ref()
+        .map(|log| {
+            log.with_record(|record| {
+                let crate::execution::run_record::Origin::Run(started) = &record.origin else {
+                    return Err(invalid("a child run continues only through its parent"));
+                };
+                let sealed = record.sealed.is_some();
+                admitted.purchase =
+                    purchase_route(overrides, Some(started), signed, method.offer.is_some())?;
+                if trusted_prepared || overrides.run_log.is_none() {
+                    check_requested_authority(submitted, started)?;
+                    let installation = continuation_directory(
+                        workspace.paths(),
+                        &submitted.skill_path,
+                        started,
+                        sealed,
+                    )?;
+                    // An answer addresses the existing wait. It does
+                    // not submit the package at that path a second time.
+                    if submitted.answers.is_none() {
+                        check_source(submitted, &installation, started)?;
+                    }
+                    // A supplied null can materialize to an empty map. Compare
+                    // the caller's submission again, even in that case.
+                    check_inputs(&submitted.inputs, &record.inputs, method)?;
+                    request.inputs.clone_from(&record.inputs);
+                    request.run_authority.clone_from(&started.run_authority);
+                }
+                Ok(sealed)
+            })
+        })
+        .transpose()?
+        .flatten()
+        .transpose()?;
+    let sealed = existing == Some(true);
     request.run_id = Some(run_id);
-    let can_need_setup = overrides.purchase.is_none() && packages.may_need_launch_setup;
+    let buying = method.offer.is_some() && admitted.purchase.is_some();
+    let can_need_setup = !buying && packages.may_need_launch_setup;
     let prior_setup = if can_need_setup && let Some(log) = &run_log {
         log.with_record(|record| {
             let waiting = record.setup.is_some();
@@ -1050,8 +1770,8 @@ fn bind_resolved(
     };
     // A delegation names its connector, and the run holds the instance it
     // resolves to here, at the root's admission.
-    if setup.requirements.is_empty()
-        && prior_setup.as_ref().is_none_or(|(waiting, _)| !waiting)
+    if existing.is_none()
+        && setup.requirements.is_empty()
         && let Some(authority) = request.run_authority.take()
     {
         request.run_authority = Some(
@@ -1068,10 +1788,11 @@ fn bind_resolved(
     // refuses the run before it starts.
     let (max_concurrency, max_receipts) = crate::execution::engine::host_policy(workspace.env())
         .map_err(|error| invalid(error.to_string()))?;
-    let skill_env = workspace.skill_env_for_skill(skill_dir);
-    if !trusted_prepared {
+    let skill_env = workspace.skill_env_for_skill(skill_dir, Some(&packages));
+    if !sealed && !buying && !trusted_prepared {
         super::operator_context::load_skill_operator_context_chain_from_package(
             loaded,
+            Some(&packages),
             Some(&method.name),
             SkillOperatorContextOptions::new(
                 workspace.env().clone(),
@@ -1081,7 +1802,7 @@ fn bind_resolved(
         )
         .map_err(|blocked| blocked.error)?;
     }
-    if setup.requirements.is_empty() {
+    if !sealed && !buying && setup.requirements.is_empty() {
         crate::execution_environment::resolve_environment(
             &method.environment(),
             &skill_env,
@@ -1093,7 +1814,7 @@ fn bind_resolved(
         setup: setup.requirements,
         connections: setup.connections,
         request,
-        overrides: overrides.clone(),
+        overrides: admitted,
         skill_dir: skill_dir.to_path_buf(),
         packages,
         effects: effects.clone(),
@@ -1106,7 +1827,6 @@ fn bind_resolved(
         max_concurrency,
         max_receipts,
         log: run_log.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
-        inbox: std::sync::Mutex::new(0),
         children: std::sync::OnceLock::new(),
     })
 }
@@ -1167,7 +1887,8 @@ fn prepare_skill_execution(
         WorkspaceEnv::new(request.env.clone(), request.cwd.clone()).map_err(RuntimeError::from)?;
     let receipts = ReceiptServices::resolve(&raw_workspace)
         .map_err(|error| SkillRunError::Invalid(error.to_string()))?;
-    let run_log = restore_continuation_inputs(&mut request, &raw_workspace, run_log)?;
+    let run_log = continuation_log(&request, &raw_workspace, run_log)?;
+    restore_continuation_inputs(&mut request, run_log.as_ref(), method)?;
     crate::input_contract::apply_defaults(&method.inputs, &mut request.inputs);
     let materialized = if request.answers.is_some() {
         crate::input_contract::materialize_present_method_inputs(&method.inputs, &request.inputs)
@@ -1221,8 +1942,8 @@ fn prepare_skill_execution(
 /// Answers continue only a recorded run. The run's log, `run_log` when the
 /// caller holds it and otherwise opened here, is returned for the run to be
 /// bound through, so continuing a run reads its record once.
-pub(crate) fn restore_continuation_inputs(
-    request: &mut SkillRunRequest,
+pub(crate) fn continuation_log(
+    request: &SkillRunRequest,
     workspace: &WorkspaceEnv,
     run_log: Option<crate::execution::run_record::RunLog>,
 ) -> Result<Option<crate::execution::run_record::RunLog>, SkillRunError> {
@@ -1242,26 +1963,63 @@ pub(crate) fn restore_continuation_inputs(
             crate::execution::run_record::validate_run_id(run_id)?,
         )?,
     };
-    let inputs = log.with_record(|record| record.inputs.clone())?;
-    // A run not yet recorded starts through the same log.
-    let Some(inputs) = inputs else {
-        return if answered {
-            Err(invalid(format!("run {run_id} has no record to continue")))
-        } else {
-            Ok(Some(log))
-        };
-    };
-    if request
-        .inputs
-        .iter()
-        .any(|(name, value)| inputs.get(name) != Some(value))
-    {
-        return Err(invalid(
-            "workflow run identity cannot replace its original inputs",
-        ));
+    // An explicit submission checks its current source. Refuse an act
+    // owned by an earlier implementation before comparing its closure.
+    // Use the same log throughout preparation and execution.
+    refuse_stranded(&log)?;
+    if answered && log.with_record(|_| ())?.is_none() {
+        return Err(invalid(format!("run {run_id} has no record to continue")));
     }
-    request.inputs = inputs;
     Ok(Some(log))
+}
+
+pub(crate) fn restore_continuation_inputs(
+    request: &mut SkillRunRequest,
+    log: Option<&crate::execution::run_record::RunLog>,
+    method: &SkillMethodDefinition,
+) -> Result<(), SkillRunError> {
+    if let Some(log) = log
+        && let Some(inputs) = log.with_record(|record| record.inputs.clone())?
+    {
+        restore_inputs(request, inputs, method)?;
+    }
+    Ok(())
+}
+
+fn restore_inputs(
+    request: &mut SkillRunRequest,
+    inputs: JsonObject,
+    method: &SkillMethodDefinition,
+) -> Result<(), SkillRunError> {
+    check_inputs(&request.inputs, &inputs, method)?;
+    request.inputs = inputs;
+    Ok(())
+}
+
+fn check_inputs(
+    submitted: &JsonObject,
+    inputs: &JsonObject,
+    method: &SkillMethodDefinition,
+) -> Result<(), SkillRunError> {
+    if !submitted.is_empty() {
+        let supplied = crate::input_contract::materialize_complete_method_inputs(
+            &method.inputs,
+            &method.input_constraints,
+            submitted,
+        )
+        .map_err(|error| {
+            invalid(format!(
+                "workflow run identity cannot replace its original inputs: {}",
+                error.into_runtime_error()
+            ))
+        })?;
+        if &supplied != inputs {
+            return Err(invalid(
+                "workflow run identity cannot replace its original inputs",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A run that waits: the requests it waits on, each with its id.

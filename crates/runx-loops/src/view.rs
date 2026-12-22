@@ -25,20 +25,49 @@ use serde::{Deserialize, Serialize};
 /// view of what they touch shows them, so none is in its log alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trouble {
-    pub workspace: PathBuf,
+    pub location: runx_runtime::WorkspaceLocation,
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub loop_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed: Option<String>,
+    /// The reader that encountered this failure, when reported by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_activation: Option<String>,
     /// A run the host can't take on, after a person answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// Tree-wide commit sequence. Earlier root-only versions are
+    /// incomparable and remain unmarked until a confirmed repair.
+    #[serde(
+        rename = "execution_sequence",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub run_progress: Option<u64>,
     /// A path the host can't hear change, so what it holds is shown only as
     /// something else moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unheard: Option<PathBuf>,
     pub why: String,
     pub since: String,
+}
+
+impl Trouble {
+    /// Whether a feed failure is still owned by this loop revision and is
+    /// missing from its durable record. The caller matches location and loop.
+    #[must_use]
+    pub fn current_feed(&self, state: &LoopState) -> bool {
+        let (Some(feed), Some(activation)) = (&self.feed, &self.feed_activation) else {
+            return false;
+        };
+        !state.feeds_failing.contains_key(feed)
+            && state.sources().is_ok_and(|sources| {
+                sources
+                    .feeds
+                    .iter()
+                    .any(|reader| &reader.activation == activation && reader.to_string() == *feed)
+            })
+    }
 }
 
 /// The always-on runx as a view of a workspace reads it: whether it's on,
@@ -86,6 +115,7 @@ pub fn loops_view(
                 host,
                 now,
             )?
+            .0
         }
     };
     Ok(LoopsView {
@@ -111,15 +141,18 @@ pub(crate) fn summaries(
     for name in loops.names(read)? {
         let state = loops.state(read, &name)?;
         let (file, invalid) = runs(loops, &name, &state)?;
-        summaries.push(summary(
-            loops,
-            read,
-            &name,
-            &state,
-            (file.as_ref(), invalid.as_deref()),
-            host,
-            now,
-        )?);
+        summaries.push(
+            summary(
+                loops,
+                read,
+                &name,
+                &state,
+                (file.as_ref(), invalid.as_deref()),
+                host,
+                now,
+            )?
+            .0,
+        );
     }
     Ok((at, summaries))
 }
@@ -173,9 +206,13 @@ pub fn loop_view(
         return Err(LoopError::Unknown(name.to_string()));
     }
     let (file, invalid) = runs(loops, name, &state)?;
-    let written = match loops.read_written_file(name) {
+    let written = match if state.removing() {
+        Ok(None)
+    } else {
+        loops.read_written_file(name)
+    } {
         Ok(written) => written,
-        Err(LoopError::Invalid(_)) => None,
+        Err(LoopError::Invalid(_) | LoopError::Io { .. }) => None,
         Err(error) => return Err(error),
     };
     let setup = written
@@ -192,19 +229,20 @@ pub fn loop_view(
                     requirements: requirements.clone(),
                 })
         });
+    let (summary, destination) = summary(
+        loops,
+        read,
+        name,
+        &state,
+        (file.as_ref(), invalid.as_deref()),
+        host,
+        now,
+    )?;
     Ok(LoopView {
         schema: LoopViewSchema::V1,
         workspace: workspace.into(),
         at,
-        summary: summary(
-            loops,
-            read,
-            name,
-            &state,
-            (file.as_ref(), invalid.as_deref()),
-            host,
-            now,
-        )?,
+        summary,
         file: file
             .as_ref()
             .map(|file| file_view(file, &state))
@@ -214,14 +252,10 @@ pub fn loop_view(
             written_view(file)
         }),
         setup,
-        answered_through: state.position,
+        answered_through: state.answered_through(),
         pending_revision: state.pending.clone(),
         notices: state.notices.iter().map(notice).collect(),
-        messages_to: {
-            // Where a message goes is read from the skill's profile, which no
-            // commit moves: the view is read again as runx turns.
-            loops.messages_to(name)?.as_str().into()
-        },
+        messages_to: destination.as_str().into(),
         wakes: latest_wakes(loops, read, workspace, name, &state, now)?,
     })
 }
@@ -241,6 +275,7 @@ pub(crate) fn runs(
     match loops.file(name, state) {
         Ok(file) => Ok((file, None)),
         Err(LoopError::Invalid(why)) => Ok((None, Some(why))),
+        Err(error @ LoopError::Io { .. }) => Ok((None, Some(error.to_string()))),
         Err(error) => Err(error),
     }
 }
@@ -255,23 +290,27 @@ fn summary(
     (runs, invalid): (Option<&LoopFile>, Option<&str>),
     host: &Host,
     now: DateTime<Utc>,
-) -> Result<LoopSummary, LoopError> {
+) -> Result<(LoopSummary, LoopName), LoopError> {
     let (state_name, why) = state_name(state, invalid);
-    let live = match &state.live {
-        Some(live) => {
-            let (waits_on, until) = waits_on(loops, read, &live.run)?;
-            Some(LiveRun {
-                run: live.run.clone().into(),
-                since: live.at.clone(),
-                waits_on,
-                until,
-            })
-        }
-        None => None,
+    let live = if let Some(live) = &state.live
+        && let Some(wait) = loops.visible_wait(read, &live.run)?
+    {
+        let (waits_on, until) = waits_on_of(wait);
+        Some(LiveRun {
+            run: live.run.clone().into(),
+            since: live.at.clone(),
+            waits_on,
+            until,
+        })
+    } else {
+        None
     };
     let mut open = Vec::new();
     for person in state.people.values() {
-        let (waits_on, until) = waits_on(loops, read, &person.run)?;
+        let Some(wait) = loops.visible_wait(read, &person.run)? else {
+            continue;
+        };
+        let (waits_on, until) = waits_on_of(wait);
         open.push(OpenRun {
             run: person.run.clone().into(),
             method: person.method.clone().into(),
@@ -279,12 +318,17 @@ fn summary(
             until,
         });
     }
-    let waiting = live
+    let mut waiting = live
         .iter()
         .map(|live| live.waits_on)
         .chain(open.iter().map(|open| open.waits_on))
         .filter(|waits_on| *waits_on == WaitsOn::Person)
         .count();
+    for wake in state.parked.values() {
+        if loops.visible_wait(read, &wake.run)? == Some(RunWaits::Person) {
+            waiting += 1;
+        }
+    }
     let startable = runs.is_some() && !state.invalid_file && name.path(loops.cwd()).exists();
     let (calls, brief, wakes_on) = match runs.map(said) {
         Some(ActsOn {
@@ -294,54 +338,92 @@ fn summary(
         }) => (Some(calls), brief, wakes_on),
         None => (None, None, Vec::new()),
     };
-    Ok(LoopSummary {
-        name: name.as_str().into(),
-        calls,
-        brief,
-        wakes_on,
-        state: state_name,
-        why,
-        live,
-        last: state
-            .last()
-            .map(|last| {
-                Ok::<_, LoopError>(LastRun {
-                    run: last.run.clone().into(),
-                    line: run_line(loops, read, name, &last.run)?,
-                    at: last.at.clone(),
-                    ending: last.ending.clone(),
-                })
+    let mut failing = failing(loops, read, name, state, &host.troubles)?;
+    let (destination, message) = match loops.messages_to(name).and_then(|to| {
+        let allowed = if &to == name {
+            state.delivery_hold.is_none()
+        } else {
+            loops.state(read, &to)?.delivery_hold.is_none()
+        };
+        Ok((to, allowed))
+    }) {
+        Ok(route) => route,
+        Err(error) => {
+            failing.push(Failing {
+                what: FailingWhat::Host,
+                feed: None,
+                since: state.started_at.clone().unwrap_or_else(|| stamp(now)),
+                why: format!("Cannot determine where to send messages for {name}: {error}"),
+            });
+            (name.clone(), false)
+        }
+    };
+    let proposals = state
+        .proposals
+        .values()
+        .map(|pending| {
+            let (outdated, error) = loops.proposal_status(read, name, state, pending)?;
+            if let Some(error) = error {
+                failing.push(Failing {
+                    what: FailingWhat::Host,
+                    feed: None,
+                    since: pending.at.clone(),
+                    why: format!("Cannot check proposal {}: {error}", pending.id),
+                });
+            }
+            Ok(LoopProposal {
+                id: pending.id.clone().into(),
+                run: pending.run.clone().into(),
+                at: pending.at.clone(),
+                wakes_on: proposed_wakes(&pending.proposal),
+                acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
+                proposal: pending.proposal.clone(),
+                outdated,
             })
-            .transpose()?,
-        runs: run_counts(state),
-        next_wake: loops
-            .next(read, name, state, now)?
-            .inspect(|next| read.observe_deadline((*next).into()))
-            .map(stamp),
-        retry_at: state.retry_at.map(stamp),
-        failing: failing(name, state, &host.troubles),
-        notice: state.notices.last().map(notice),
-        proposals: state
-            .proposals
-            .values()
-            .map(|pending| {
-                Ok(LoopProposal {
-                    id: pending.id.clone().into(),
-                    run: pending.run.clone().into(),
-                    at: pending.at.clone(),
-                    wakes_on: proposed_wakes(&pending.proposal),
-                    acts_on: acts_on(loops, read, &pending.proposal, &pending.revision)?,
-                    proposal: pending.proposal.clone(),
-                    outdated: loops.outdated(state, pending)?,
+        })
+        .collect::<Result<_, LoopError>>()?;
+    Ok((
+        LoopSummary {
+            name: name.as_str().into(),
+            calls,
+            brief,
+            wakes_on,
+            state: state_name,
+            why,
+            live,
+            last: state
+                .last()
+                .map(|last| {
+                    Ok::<_, LoopError>(LastRun {
+                        run: last.run.clone().into(),
+                        line: run_line(loops, read, name, &last.run)?,
+                        at: last.at.clone(),
+                        ending: last.ending.clone(),
+                    })
                 })
-            })
-            .collect::<Result<_, LoopError>>()?,
-        open,
-        waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
-        can: can(state, startable, loops.conversation() == Some(name)),
-        goal: runs.and_then(|file| goal(state, file)),
-        ends: runs.map(ends).transpose()?.flatten(),
-    })
+                .transpose()?,
+            runs: run_counts(state),
+            next_wake: loops
+                .next(read, name, state, now)?
+                .inspect(|next| read.observe_deadline((*next).into()))
+                .map(stamp),
+            retry_at: loops.retry_at(read, name, state, now)?.map(stamp),
+            failing,
+            notice: state.notices.last().map(notice),
+            proposals,
+            open,
+            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+            can: can(
+                state,
+                startable,
+                loops.conversation() == Some(name),
+                message,
+            ),
+            goal: runs.and_then(|file| goal(state, file, now)),
+            ends: runs.map(ends).transpose()?.flatten(),
+        },
+        destination,
+    ))
 }
 
 /// When the loop's job is over, as its file writes it and the instant that
@@ -360,7 +442,7 @@ fn ends(file: &LoopFile) -> Result<Option<LoopEnds>, LoopError> {
 /// The loop's goal, when its file has one: its words, and how its last
 /// check came out, since when. A check of a goal edited since says nothing
 /// of this one, which is then unchecked.
-fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
+fn goal(state: &LoopState, file: &LoopFile, now: DateTime<Utc>) -> Option<LoopGoal> {
     let goal = file.goal.as_ref()?;
     let current = state.goal.of.as_deref() == Some(goal.digest().as_str());
     let last = state.goal.last.as_ref().filter(|_| current);
@@ -374,6 +456,7 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
             .as_ref()
             .map(|method| format!("{}#{method}", file.calls.skill)),
         standing: match last.map(|last| last.decided) {
+            _ if state.goal.admission.is_some() => GoalStanding::CouldntCheck,
             None => GoalStanding::Unchecked,
             Some(Some(VerdictAnswer::Met)) => GoalStanding::Met,
             Some(Some(VerdictAnswer::NotMet)) => GoalStanding::NotMet,
@@ -394,11 +477,14 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
                     .collect()
             })
             .unwrap_or_default(),
-        why: last.and_then(|last| last.couldnt.clone()),
-        checking: state
+        why: state
             .goal
-            .checking
+            .admission
             .as_ref()
+            .map(|delay| delay.why.clone())
+            .or_else(|| last.and_then(|last| last.couldnt.clone())),
+        checking: state
+            .current_check()
             .map(|checking| checking.run.clone().into()),
         missed: state
             .goal
@@ -409,11 +495,40 @@ fn goal(state: &LoopState, file: &LoopFile) -> Option<LoopGoal> {
                 from: missed.from.clone(),
                 until: missed.until.clone(),
             }),
-        next_check: (state.status == Status::Running)
+        next_check: (state.status == Status::Running && state.active_token().is_some())
             .then(|| Loops::check_due(state, file))
             .flatten()
+            .filter(|due| {
+                file.end()
+                    .is_ok_and(|end| end.is_none_or(|end| (*due).max(now) < end))
+            })
             .map(stamp),
     })
+}
+
+/// The same order drives the summary reason and Today's failure details.
+/// The wake's retry and the evaluator's next check are independent clocks.
+pub(crate) enum Failure<'a> {
+    Setup,
+    Admission(&'a crate::state::WakeDelay),
+    Wake,
+    Check(&'a crate::state::CheckDelay),
+}
+
+pub(crate) fn failure(state: &LoopState) -> Option<Failure<'_>> {
+    if state
+        .active
+        .as_ref()
+        .is_some_and(|r| state.setup.contains_key(r))
+    {
+        Some(Failure::Setup)
+    } else if let Some(delay) = state.admission() {
+        Some(Failure::Admission(delay))
+    } else if state.couldnt.is_some() || state.failures > 0 {
+        Some(Failure::Wake)
+    } else {
+        state.goal.admission.as_ref().map(Failure::Check)
+    }
 }
 
 /// How the loop runs, and why when it isn't simply running or new. A
@@ -429,21 +544,16 @@ pub(crate) fn state_name(
         _ if invalid.is_some() => (LoopStateName::NotReady, invalid.map(str::to_owned)),
         _ if state.invalid_file => (LoopStateName::NotReady, state.couldnt.clone()),
         Status::New => (LoopStateName::New, None),
-        Status::Running
-            if state
-                .active
-                .as_ref()
-                .is_some_and(|revision| state.setup.contains_key(revision)) =>
-        {
-            (LoopStateName::CouldntRun, Some("Setup required".to_owned()))
-        }
-        Status::Running if state.couldnt.is_some() => {
-            (LoopStateName::CouldntRun, state.couldnt.clone())
-        }
-        Status::Running if state.failures > 0 => {
-            (LoopStateName::Failing, state.failed.as_ref().map(failed))
-        }
-        Status::Running => (LoopStateName::Running, None),
+        Status::Running => match failure(state) {
+            Some(Failure::Setup) => (LoopStateName::CouldntRun, Some("Setup required".to_owned())),
+            Some(Failure::Admission(_)) => (LoopStateName::CouldntRun, state.couldnt.clone()),
+            Some(Failure::Wake) if state.couldnt.is_some() => {
+                (LoopStateName::CouldntRun, state.couldnt.clone())
+            }
+            Some(Failure::Wake) => (LoopStateName::Failing, state.failed.as_ref().map(failed)),
+            Some(Failure::Check(delay)) => (LoopStateName::CouldntRun, Some(delay.why.clone())),
+            None => (LoopStateName::Running, None),
+        },
     }
 }
 
@@ -494,15 +604,6 @@ fn failed(ending: &Ending) -> String {
     }
 }
 
-/// What run `run` waits on, and until when when it's a time.
-pub(crate) fn waits_on(
-    loops: &Loops,
-    read: &Read<'_>,
-    run: &str,
-) -> Result<(WaitsOn, Option<String>), LoopError> {
-    Ok(waits_on_of(loops.waiting(read, run)?))
-}
-
 /// What a run that waits on `waits` waits on, as a view says it, and until
 /// when when it's a time.
 pub(crate) fn waits_on_of(waits: RunWaits) -> (WaitsOn, Option<String>) {
@@ -521,7 +622,13 @@ pub(crate) fn waits_on_of(waits: RunWaits) -> (WaitsOn, Option<String>) {
 
 /// Each feed the loop can't read, and what the always-on runx can't do for
 /// it: a feed the loop's record holds failing is shown once.
-fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Failing> {
+fn failing(
+    loops: &Loops,
+    read: &Read<'_>,
+    name: &LoopName,
+    state: &LoopState,
+    troubles: &[Trouble],
+) -> Result<Vec<Failing>, LoopError> {
     let mut failing = state
         .feeds_failing
         .iter()
@@ -532,31 +639,62 @@ fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Fail
             why: failing.why.clone(),
         })
         .collect::<Vec<_>>();
-    for trouble in troubles
-        .iter()
-        .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))
+    if let Some(since) = &state.delivery_hold {
+        failing.push(Failing{what:FailingWhat::Host,feed:None,since:since.clone(),
+            why:format!("Loop {name} has incompatible delivery identities. Reconcile its inbox against a stopped snapshot.")});
+    }
+    if !state.unbound_tokens.is_empty()
+        && !state.removed
+        && let Some(Ok(file)) = state.active_file()
     {
-        match &trouble.feed {
-            Some(feed) if state.feeds_failing.contains_key(feed) => {}
-            feed => failing.push(Failing {
-                what: if feed.is_some() {
-                    FailingWhat::Feed
-                } else {
-                    FailingWhat::Host
-                },
-                feed: feed.clone(),
-                since: trouble.since.clone(),
-                why: trouble.why.clone(),
-            }),
+        for trigger in &file.on {
+            if let crate::file::Trigger::Webhook { name: hook, .. } = trigger
+                && let Some(since) = state.unbound_tokens.get(hook)
+            {
+                failing.push(Failing{what:FailingWhat::Host,feed:None,since:since.clone(),
+                    why:format!("Webhook {hook} has no verified token for this file. Issue a new one with runx loop token {name} {hook}.")});
+            }
         }
     }
-    failing
+    let location = runx_runtime::WorkspaceLocation::served(&loops.env, loops.cwd()).ok();
+    for trouble in troubles {
+        if location.as_ref() != Some(&trouble.location) {
+            continue;
+        }
+        if trouble.loop_name.as_deref() != Some(name.as_str()) {
+            let Some(run) = trouble.run.as_deref() else {
+                continue;
+            };
+            // Removal preserves outstanding runs. Only historical ownership
+            // ends when a replacement takes over the name.
+            if !state.open_runs().any(|open| open == run)
+                && !loops.admitted_in_lifetime(read, name, state.last_removal, run)?
+            {
+                continue;
+            }
+        }
+        let what = if trouble.feed.is_some() {
+            if !trouble.current_feed(state) {
+                continue;
+            }
+            FailingWhat::Feed
+        } else {
+            FailingWhat::Host
+        };
+        failing.push(Failing {
+            what,
+            feed: trouble.feed.clone(),
+            since: trouble.since.clone(),
+            why: trouble.why.clone(),
+        });
+    }
+    Ok(failing)
 }
 
 /// What a person may do with the loop at `state`, as its acts allow:
 /// `startable` when its file, as written, validates. The conversation is
 /// told things and nothing else: runx starts it each time.
-fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction> {
+fn can(state: &LoopState, startable: bool, conversation: bool, message: bool) -> Vec<LoopAction> {
     let mut can = Vec::new();
     if !conversation {
         if startable && (state.status != Status::Running || state.pending.is_some()) {
@@ -565,14 +703,18 @@ fn can(state: &LoopState, startable: bool, conversation: bool) -> Vec<LoopAction
         if matches!(state.status, Status::Running | Status::Paused { .. }) {
             can.push(LoopAction::Stop);
         }
-        can.push(LoopAction::RunNow);
-    }
-    can.push(LoopAction::Message);
-    if matches!(state.status, Status::Paused { .. }) {
-        can.push(LoopAction::Retry);
-        if state.live.is_none() {
-            can.push(LoopAction::Skip);
+        if state.delivery_hold.is_none() {
+            can.push(LoopAction::RunNow);
         }
+    }
+    if message {
+        can.push(LoopAction::Message);
+    }
+    if state.can_retry() {
+        can.push(LoopAction::Retry);
+    }
+    if state.can_skip() {
+        can.push(LoopAction::Skip);
     }
     can
 }
@@ -729,10 +871,30 @@ pub(crate) fn acts_on(
     let Ok(name) = LoopName::new(target) else {
         return Ok(None);
     };
-    let bytes = match loops.state(read, &name)?.revisions.get(revision) {
-        Some((bytes, _)) => bytes.as_bytes().to_vec(),
+    let state = loops.state(read, &name)?;
+    // A proposal keeps the target token. The archive keeps the actual
+    // bytes by digest, including after another removal of the same name.
+    let archived = |epoch| {
+        state.revisions.iter().find_map(|(digest, (bytes, _))| {
+            (crate::LoopState::token_at(epoch, digest) == revision).then_some(bytes)
+        })
+    };
+    let mut saved = state.revisions.get(revision).map(|(bytes, _)| bytes);
+    if saved.is_none() && state.last_removal != 0 {
+        saved = archived(state.last_removal);
+        if saved.is_none() {
+            loops.each_fact_after(read, &name, 0, |placed, event| {
+                if saved.is_none() && matches!(event, crate::records::RecordEvent::Removed { .. }) {
+                    saved = archived(placed.version);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    let bytes = match saved {
+        Some(bytes) => bytes.as_bytes().to_vec(),
         None => match std::fs::read(name.path(loops.cwd())) {
-            Ok(bytes) if crate::file::digest(&bytes) == revision => bytes,
+            Ok(bytes) if state.revision_token(&crate::file::digest(&bytes)) == revision => bytes,
             _ => return Ok(None),
         },
     };

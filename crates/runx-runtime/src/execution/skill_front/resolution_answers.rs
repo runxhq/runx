@@ -17,6 +17,9 @@ use crate::execution::run_record::{Answer, PendingRequest};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ResolutionAnswers {
     entries: BTreeMap<String, Entry>,
+    /// An explicit correction superseding conflicting inbox evidence
+    /// must itself be recorded, even when it repeats an earlier value.
+    corrected: std::collections::BTreeSet<String>,
     /// The person's new standing approvals, when this host brings them,
     /// and the person who gave them.
     standing: Option<(Vec<StandingApproval>, Actor)>,
@@ -173,7 +176,11 @@ impl ResolutionAnswers {
             Some(approvals) => Some((approvals, person()?)),
             None => None,
         };
-        Ok(Self { entries, standing })
+        Ok(Self {
+            entries,
+            standing,
+            ..Self::default()
+        })
     }
 
     /// Keep only the entries that answer a request the run waits on now, by
@@ -213,9 +220,35 @@ impl ResolutionAnswers {
         });
     }
 
+    pub(super) fn after_decisions(
+        &mut self,
+        order: &crate::execution::run_record::inbox::DecisionOrder,
+        sequence: u64,
+    ) {
+        self.entries.retain(|address, entry| {
+            order
+                .requests
+                .get(&(address.clone(), entry.digest.clone()))
+                .is_none_or(|value| *value < sequence)
+        });
+        if sequence <= order.standing {
+            self.standing = None;
+        }
+    }
+
     /// Take `other`'s entries and its standing approvals: a later delivery's
     /// entry for an address replaces an earlier one's.
     pub(super) fn absorb(&mut self, other: Self) {
+        for (id, entry) in &other.entries {
+            if self
+                .entries
+                .get(id)
+                .is_some_and(|old| old.digest == entry.digest && old.value != entry.value)
+            {
+                self.corrected.insert(id.clone());
+            }
+        }
+        self.corrected.extend(other.corrected);
         self.entries.extend(other.entries);
         if other.standing.is_some() {
             self.standing = other.standing;
@@ -259,6 +292,39 @@ impl ResolutionAnswers {
         self.standing
             .as_ref()
             .map(|(approvals, by)| (approvals.as_slice(), by))
+    }
+
+    /// An explicit answer always takes precedence over a standing rule.
+    /// Readiness and admission expand the same rules against the same gates.
+    pub(super) fn resolve(
+        &mut self,
+        recorded: Vec<Answer>,
+        waiting: &[PendingRequest],
+        artifacts: &std::path::Path,
+        store: &impl crate::kernel::store::Source,
+        run_id: &str,
+    ) -> Result<(), SkillRunError> {
+        self.join_recorded(recorded);
+        let rule = match &self.standing {
+            Some(current) => Some(current.clone()),
+            None => crate::execution::run_record::interrupted_standing(store, run_id)?,
+        };
+        if let Some((approvals, by)) = rule {
+            for request in waiting {
+                if self.get(&request.id, &request.digest).is_some() {
+                    continue;
+                }
+                let value: ResolutionRequest = serde_json::to_value(&request.value)
+                    .and_then(serde_json::from_value)
+                    .map_err(|source| {
+                        crate::RuntimeError::json("reading a waited request", source)
+                    })?;
+                if crate::execution::engine::floor::covers(&value, &approvals, artifacts)? {
+                    self.grant(&request.id, &request.digest, &by);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Approve the request at `address` for `by`, as a standing approval
@@ -345,7 +411,8 @@ impl ResolutionAnswers {
         for answer in recorded {
             match self.entries.get_mut(&answer.request_id) {
                 Some(entry)
-                    if entry.digest == answer.request_digest
+                    if !self.corrected.contains(&answer.request_id)
+                        && entry.digest == answer.request_digest
                         && entry.value == answer.value
                         && entry.decided() == answer.by.is_person() =>
                 {

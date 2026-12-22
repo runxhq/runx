@@ -107,6 +107,38 @@ fn resume_stored(corpus: &Path, specimens: &[Stored]) -> TestResult {
     Ok(())
 }
 
+/// The released writer stored a relative placement under the lexical
+/// workspace. Exercise its actual record through a separate project root.
+#[cfg(unix)]
+#[test]
+fn a_linked_project_keeps_its_confirmed_workspace_after_the_source_moves() -> TestResult {
+    let stored = &STORED[0];
+    let root = temp_root("runx-corpus-linked");
+    copy_dir(&corpus().join(stored.name), &root)?;
+    private_home(&root.join("home"))?;
+    let home = root.join("state");
+    fs::create_dir(&home)?;
+    let project = home.join("project");
+    fs::rename(root.join(".runx"), &project)?;
+    std::os::unix::fs::symlink(project.canonicalize()?, root.join(".runx"))?;
+    fs::rename(root.join("skills"), root.join("archived"))?;
+    let records = project.join("kept/closures");
+    let retained = fs::read_dir(&records)?
+        .next()
+        .ok_or("missing retained gate")??
+        .path();
+    let original = fs::read(&retained)?;
+    let ended = finish(stored, &root)?;
+    assert_eq!(
+        fs::read(&retained)?,
+        original,
+        "a second run may require the original reader"
+    );
+    (stored.ended)(&root, &ended)?;
+    store_verifies(&root)?;
+    receipts_verify(&root, &run_id(stored))
+}
+
 #[test]
 fn receipt_retention_preserves_verification_and_replay() -> TestResult {
     let stored = &STORED[0];
@@ -434,10 +466,70 @@ fn started_again(root: &Path, run: &str, skill: &str) -> TestResult<Value> {
 /// The most times a stored run waits.
 const MOST_WAITS: usize = 6;
 
+fn confirm_restored_workspace(root: &Path, run: &str) -> TestResult {
+    // These complete workspaces are restored by the test itself. The
+    // original writer did not distinguish a shared project from a local
+    // one. Confirm only the restored run. Its pending work must not move.
+    let history = || -> TestResult<Value> {
+        let output = runx(root).args(["history", run, "--json"]).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let before = history()?;
+    let digest = before["run"]["closure_digest"]
+        .as_str()
+        .ok_or("missing original closure")?;
+    let facts = || -> TestResult<Vec<(u64, Value)>> {
+        Ok(acts::events(root)?
+            .into_iter()
+            .filter(|e| e.stream == "run" && e.key == run)
+            .map(|e| (e.version, e.data))
+            .collect())
+    };
+    let original = facts()?;
+    let bound = original
+        .first()
+        .ok_or("missing start")?
+        .1
+        .get("execution_workspace")
+        .is_some();
+    let stranded = runx_runtime::run_record::stranded(&Default::default(), root, run)?.is_some();
+    let confirm = || {
+        runx(root)
+            .args(["resume", run, "--confirm-workspace"])
+            .arg(root.canonicalize()?)
+            .args(["--closure-digest", digest, "--json"])
+            .output()
+    };
+    if bound || stranded {
+        let refused = confirm()?;
+        assert!(!refused.status.success());
+        assert_eq!(facts()?, original);
+    } else {
+        let result = confirm()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let confirmed = facts()?;
+        assert_eq!(confirmed.len(), original.len() + 1);
+        assert!(!confirm()?.status.success());
+        assert_eq!(facts()?, confirmed);
+    }
+    assert_eq!(history()?["waiting"], before["waiting"]);
+    Ok(())
+}
+
 /// Drive the stored run in `root` to its end, answering every wait as the
 /// person would: approving each approval and reporting each turn.
 fn finish(stored: &Stored, root: &Path) -> TestResult<Value> {
     let run = run_id(stored);
+    confirm_restored_workspace(root, &run)?;
     let mut last = (stored.first)(root, &run)?;
     for _ in 0..MOST_WAITS {
         if last["status"] == "sealed" {

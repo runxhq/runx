@@ -48,7 +48,17 @@ impl BoundRun {
 
     /// Commit the admitted run without carrying out its steps. The host
     /// drives the same recorded run after acknowledging the submission.
-    pub(crate) fn submit(&self) -> Result<RunResult, SkillRunError> {
+    pub(crate) fn submit(
+        mut self,
+        submitted: &SkillRunRequest,
+    ) -> Result<RunResult, SkillRunError> {
+        // Binding owns the driver lock now. A concurrent admission may
+        // have won since the caller's first read. Use the original inputs,
+        // never the restored values, to verify that it was the same request.
+        if let Some(record) = self.log()?.load()? {
+            super::check_submission(submitted, &record, &self.method)?;
+            self.request.current_context = record.context.current;
+        }
         self.run(true)
     }
 
@@ -65,7 +75,8 @@ impl BoundRun {
         {
             host.work.root = self.request.drive.is_inline().then(|| {
                 std::sync::Arc::new(crate::adapters::drive::Drive::new(
-                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.workspace
+                        .skill_env_for_skill(&self.skill_dir, Some(&self.packages)),
                     self.skill_dir.clone(),
                     self.request
                         .drive
@@ -98,22 +109,6 @@ impl BoundRun {
         // A pass that executes a call apart from its session's driver writes
         // nothing of the run's own, and reads the run as it finds it.
         let log = if host.executes() { log.reading() } else { log };
-        // A change a crash left half-applied is rolled back before the run
-        // goes further.
-        if !host.submits && host.recovers() {
-            crate::filesystem::recover(
-                log.store(),
-                log.run_id(),
-                self.workspace.paths().workspace(),
-                || {
-                    crate::workspace_lock::WorkspaceLock::take(
-                        self.workspace.paths(),
-                        self.workspace.env(),
-                        crate::workspace_lock::LockMode::Alone,
-                    )
-                },
-            )?;
-        }
         let existing = log.load()?;
         let prior_setup = existing
             .as_ref()
@@ -124,8 +119,10 @@ impl BoundRun {
         host.check_owners(&log)?;
         // What the run's inbox delivered while it was driven reaches it here,
         // under the driver, before the host's own answers.
+        let mut through = None;
         if !host.executes() {
-            let mut answers = self.delivered(&log, &waiting)?;
+            let (read_to, mut answers) = self.delivered(&log, &waiting)?;
+            through = Some(read_to);
             answers.absorb(std::mem::take(&mut host.answers));
             host.answers = answers;
         }
@@ -173,11 +170,33 @@ impl BoundRun {
                         request,
                         &request_context,
                         &self.method,
+                        (self.workspace.paths(), &self.skill_dir),
                         &self.package_digest,
                         closure_digest,
                     )?;
                     host.check_driver(log.run_id(), started.driver)?;
+                    // A change a crash left half-applied is rolled back before the run
+                    // goes further.
+                    if record.sealed.is_none() && !host.submits && host.recovers() {
+                        crate::filesystem::recover(
+                            log.store(),
+                            log.run_id(),
+                            self.workspace.paths().workspace(),
+                            started.can_relocate(),
+                            || {
+                                crate::workspace_lock::WorkspaceLock::take(
+                                    self.workspace.paths(),
+                                    self.workspace.env(),
+                                    crate::workspace_lock::LockMode::Alone,
+                                )
+                            },
+                        )?;
+                    }
+
                     host.work.working.driver = started.driver;
+                    if started.driver == RunDriver::Managed && !host.work.drives_root() {
+                        host.work.model_source = Some(std::sync::Arc::new(self.workspace.clone()));
+                    }
                     host.work.working.model = started.model.clone();
                     if started.is_session() {
                         host.work.session = Some(self.session_children());
@@ -237,7 +256,14 @@ impl BoundRun {
             return Ok(RunResult::accepted(log.run_id()));
         }
         if let Some(record) = existing.as_ref().filter(|record| record.sealed.is_some()) {
-            return self.restore_sealed_run(&log, record.clone());
+            return restore_sealed_run(
+                &self.request,
+                &self.workspace,
+                &self.receipts,
+                &self.method,
+                &log,
+                record.clone(),
+            );
         }
         if !self.setup.is_empty() {
             let result = RunResult::needs_setup(
@@ -256,7 +282,8 @@ impl BoundRun {
                 log.begin_submission(
                     StartRequest {
                         skill: &self.manifest.skill,
-                        skill_path: &self.workspace.paths().named(&request.skill_path),
+                        skill_path: &self.workspace.paths().installation(&self.skill_dir),
+                        execution_workspace: Some(self.workspace.paths().execution_workspace()),
                         method: &self.method.name,
                         description: self.method.description.as_deref(),
                         package_digest: &self.package_digest,
@@ -345,11 +372,16 @@ impl BoundRun {
         )?;
         // The run starts as its own method needs: its scripts' declared
         // operations admitted, then its worker started if it runs JavaScript.
-        let workflow = self.workflow(
+        let workflow = run_workflow(
+            &self.method,
+            self.purchase(),
             &workflow_inputs,
             run_act.as_ref(),
             log.run_id(),
-            runtime.options().run_authority.as_ref(),
+            crate::execution::workflow::RunPlace {
+                workspace: Some(self.workspace.paths()),
+                authority: runtime.options().run_authority.as_ref(),
+            },
         )?;
         let start = crate::implementation::start(&runtime, &self.skill_dir, &workflow, false)?;
         match started {
@@ -390,7 +422,8 @@ impl BoundRun {
             None => log.begin_submission(
                 StartRequest {
                     skill: &self.manifest.skill,
-                    skill_path: &self.workspace.paths().named(&request.skill_path),
+                    skill_path: &self.workspace.paths().installation(&self.skill_dir),
+                    execution_workspace: Some(self.workspace.paths().execution_workspace()),
                     method: &self.method.name,
                     description: self.method.description.as_deref(),
                     package_digest: &self.package_digest,
@@ -437,32 +470,20 @@ impl BoundRun {
         // Decisions recorded earlier that no step has used yet are used now.
         // The person's new standing approvals replace the run's set for every
         // later step, and approve each open local effect they cover.
-        if let Some((approvals, by)) = host
-            .answers
-            .standing()
-            .map(|(approvals, by)| (approvals.to_vec(), by.clone()))
-            && existing.is_some()
-        {
-            log.record_standing(&approvals, &by)?;
-            let artifacts = self.workspace.paths().artifacts();
-            for request in &waiting {
-                let request_value: ResolutionRequest = serde_json::to_value(&request.value)
-                    .and_then(serde_json::from_value)
-                    .map_err(|source| RuntimeError::json("reading a waited request", source))?;
-                if crate::execution::engine::floor::covers(&request_value, &approvals, &artifacts)?
-                {
-                    host.answers.grant(&request.id, &request.digest, &by);
-                }
+        if let Some(read_to) = through {
+            if existing.is_some() {
+                host.answers.resolve(
+                    log.admitted()?,
+                    &waiting,
+                    &self.workspace.paths().artifacts(),
+                    log.store(),
+                    log.run_id(),
+                )?;
+                log.admit(read_to, host.answers.standing(), &host.answers.brought())?;
             }
-        }
-        if existing.is_some() {
+            log.took_inbox(read_to);
+        } else if existing.is_some() {
             host.answers.join_recorded(log.admitted()?);
-            for answer in host.answers.brought() {
-                match answer.request_id.split_once('#') {
-                    Some((path, _)) => log.child(path)?.record_answer(&answer)?,
-                    None => log.record_answer(&answer)?,
-                }
-            }
         }
         if let Some(suspension) = suspension {
             match &suspension.hold {
@@ -563,37 +584,7 @@ impl BoundRun {
     /// sells and it was reached through the registry, so the kernel buys it
     /// rather than run it here (S10).
     fn purchase(&self) -> Option<&str> {
-        let reference = self.overrides.purchase.as_deref()?;
-        self.method.offer.is_some().then_some(reference)
-    }
-
-    /// The workflow the run drives: the method's own, or for a purchase one step
-    /// that calls the method through the registry, which the kernel buys as
-    /// it buys any call.
-    fn workflow(
-        &self,
-        inputs: &JsonObject,
-        act: Option<&CallAct>,
-        run_id: &str,
-        authority: Option<&RunAuthority>,
-    ) -> Result<Workflow, RuntimeError> {
-        match self.purchase() {
-            Some(reference) => Ok(crate::execution::workflow::purchase_workflow(
-                reference,
-                &self.method.name,
-                inputs,
-            )),
-            None => bind_run_inputs(
-                self.method.workflow.clone(),
-                inputs,
-                act,
-                run_id,
-                crate::execution::workflow::RunPlace {
-                    workspace: Some(self.workspace.paths()),
-                    authority,
-                },
-            ),
-        }
+        self.overrides.purchase.as_deref()
     }
 
     /// The run's runtime for one pass: the skill's environment, what the run
@@ -608,7 +599,9 @@ impl BoundRun {
         host: &RunHost,
         javascript: crate::adapters::javascript::JavaScriptAdapter,
     ) -> Result<Runtime<ExecutableAdapter>, RuntimeError> {
-        let mut env = self.workspace.skill_env_for_skill(&self.skill_dir);
+        let mut env = self
+            .workspace
+            .skill_env_for_skill(&self.skill_dir, Some(&self.packages));
         PreparedContext::apply(prepared, &mut env)?;
         env.insert(RUNX_RUN_ID_ENV.to_owned(), log.run_id().to_owned());
         env.insert(
@@ -630,7 +623,10 @@ impl BoundRun {
             effects: self.effects.clone(),
             run: log.clone(),
             call_stops: host.stops.clone().unwrap_or_default(),
-            packages: Some(self.packages.clone()),
+            packages: Some(match self.purchase() {
+                Some(reference) => self.packages.purchase_scope(&self.skill_dir, reference),
+                None => self.packages.clone(),
+            }),
             chain: Vec::new(),
             reads: crate::execution::engine::RunReads::default(),
             rules: context.rules,
@@ -670,15 +666,9 @@ impl BoundRun {
         &self,
         log: &RunLog,
         waiting: &[PendingRequest],
-    ) -> Result<ResolutionAnswers, SkillRunError> {
-        let mut through = self
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (read_to, answers) =
-            super::waiting_answers(log.store(), log.run_id(), *through, waiting)?;
-        *through = read_to;
-        Ok(answers)
+    ) -> Result<(u64, ResolutionAnswers), SkillRunError> {
+        let through = log.inbox_through();
+        super::waiting_answers(log.store(), log.run_id(), through, waiting)
     }
 
     /// What works an attached session's children: the drivers the person
@@ -694,7 +684,8 @@ impl BoundRun {
                 env: self.workspace.env().clone(),
                 #[cfg(feature = "agent")]
                 drive: std::sync::Arc::new(crate::adapters::drive::Drive::for_session_children(
-                    self.workspace.skill_env_for_skill(&self.skill_dir),
+                    self.workspace
+                        .skill_env_for_skill(&self.skill_dir, Some(&self.packages)),
                     self.skill_dir.clone(),
                     crate::agent_config::configured_rounds(&self.request.env, &self.request.cwd),
                 )),
@@ -755,64 +746,110 @@ impl BoundRun {
             &waiting,
         ))
     }
+}
 
-    /// A sealed run returns what it sealed, from its record alone.
-    fn restore_sealed_run(
-        &self,
-        log: &RunLog,
-        record: RunRecord,
-    ) -> Result<RunResult, SkillRunError> {
-        let sealed = record
-            .sealed
-            .clone()
-            .ok_or_else(|| invalid("the run has no seal"))?;
-        let authority = match &record.origin {
-            crate::execution::run_record::Origin::Run(started) => started.run_authority.clone(),
-            _ => None,
-        };
-        let workflow = self.workflow(
-            &record.inputs,
-            record.act.as_ref(),
-            log.run_id(),
-            authority.as_ref(),
-        )?;
-        let run = sealed_workflow_run(workflow, record, log.store())?;
-        write_workflow_receipts(
-            &self.request,
-            &self.workspace,
-            &self.receipts,
-            &run,
-            log.store(),
-        )?;
-        let result = match sealed.terminal_result {
-            Some(result) => result,
-            None => workflow_run_result(&run)?,
-        };
-        let output = workflow_run_skill_output(&result, &run)?;
-        Ok(sealed_output(
-            &self.manifest.skill,
-            &self.method.name,
-            log.run_id(),
-            &output,
-            &result,
-            SkillOutputDiagnostics {
-                context: Some(workflow_run_context(&run)),
-                trace: Some(workflow_run_trace(&run)),
-                refusal: run.refusal.clone(),
-            },
-            &run.receipt,
-        ))
+/// Bind run inputs only when driving work.
+fn run_workflow(
+    method: &SkillMethodDefinition,
+    purchase: Option<&str>,
+    inputs: &JsonObject,
+    act: Option<&CallAct>,
+    run_id: &str,
+    place: crate::execution::workflow::RunPlace<'_>,
+) -> Result<Workflow, RuntimeError> {
+    match purchase {
+        Some(reference) => {
+            crate::kernel::purchase::PaidMethod::reached(
+                reference,
+                None,
+                &method.name,
+                method.offer.as_ref(),
+            )
+            .ok_or_else(|| {
+                RuntimeError::effect_state(
+                    "binding the purchase",
+                    "the purchase must reach a registry offer",
+                )
+            })?;
+            Ok(crate::execution::workflow::purchase_workflow(
+                reference,
+                &method.name,
+                inputs,
+            ))
+        }
+        None => bind_run_inputs(method.workflow.clone(), inputs, act, run_id, place),
     }
+}
+
+/// Rebuild only the output projection, with no execution binding, driver,
+/// journal recovery or step dispatch.
+pub(super) fn restore_sealed_run(
+    request: &SkillRunRequest,
+    workspace: &WorkspaceEnv,
+    receipts: &ReceiptServices,
+    method: &SkillMethodDefinition,
+    log: &RunLog,
+    record: RunRecord,
+) -> Result<RunResult, SkillRunError> {
+    let sealed = record
+        .sealed
+        .clone()
+        .ok_or_else(|| invalid("the run has no seal"))?;
+    let Origin::Run(started) = &record.origin else {
+        return Err(invalid("a child run has no standalone result"));
+    };
+    let skill = started.skill.clone();
+    // The execution index needs the declared steps. Every evaluated
+    // value comes from the record, including the original workspace id.
+    let workflow = match started.purchase.as_deref() {
+        Some(reference) => {
+            crate::execution::workflow::purchase_workflow(reference, &method.name, &record.inputs)
+        }
+        None => method.workflow.clone(),
+    };
+    let run = sealed_workflow_run(workflow, record, log.store())?;
+    // An automatic resume can race a close. It may finish a pending
+    // publication but it cannot recreate copies a person retired.
+    let automatic = request.receipt_dir.is_none()
+        && request.answers.as_ref().is_some_and(|answers| {
+            answers.by == runx_contracts::Answerers::runx()
+                && answers.document == runx_contracts::ResumeDocument::default()
+        });
+    let mode = if automatic {
+        crate::receipts::store::Mutation::Recover
+    } else {
+        crate::receipts::store::Mutation::Retrieve
+    };
+    write_workflow_receipts(request, workspace, receipts, &run, log, mode)?;
+    let result = match sealed.terminal_result {
+        Some(result) => result,
+        None => workflow_run_result(&run)?,
+    };
+    let output = workflow_run_skill_output(&result, &run)?;
+    Ok(sealed_output(
+        &skill,
+        &method.name,
+        log.run_id(),
+        &output,
+        &result,
+        SkillOutputDiagnostics {
+            context: Some(workflow_run_context(&run)),
+            trace: Some(workflow_run_trace(&run)),
+            refusal: run.refusal.clone(),
+        },
+        &run.receipt,
+    ))
 }
 
 /// A continuation must present the identity its run was started with. A
 /// request that leaves inputs or context empty continues with the recorded
 /// ones.
-fn continuation_identity<'a>(
+pub(super) fn continuation_identity<'a>(
     record: &'a RunRecord,
     request: &SkillRunRequest,
     request_context: &CallerContext,
     method: &SkillMethodDefinition,
+    installation: (&crate::RunxPaths, &std::path::Path),
     package_digest: &str,
     closure_digest: &str,
 ) -> Result<&'a crate::execution::run_record::Started, SkillRunError> {
@@ -824,6 +861,14 @@ fn continuation_identity<'a>(
             "run identity cannot replace its original {field}: a continuation runs under the identity the run started with"
         ))
     };
+    if !super::same_installation(
+        installation.0,
+        installation.1,
+        started,
+        record.sealed.is_some(),
+    )? {
+        return Err(refuse("skill directory"));
+    }
     if started.method != method.name {
         return Err(refuse("method"));
     }
@@ -882,6 +927,11 @@ impl Driven<'_> {
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_ref(),
+            super::export_registration(
+                &bound.request.env,
+                &bound.request.cwd,
+                bound.request.receipt_dir.as_deref(),
+            )?,
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_seal", self.log.run_id());
@@ -890,7 +940,8 @@ impl Driven<'_> {
             &bound.workspace,
             &bound.receipts,
             &run,
-            self.log.store(),
+            self.log,
+            crate::receipts::store::Mutation::CopySeal,
         )?;
         #[cfg(feature = "crash-points")]
         crate::crash::at("after_receipts", self.log.run_id());
@@ -927,13 +978,19 @@ impl Driven<'_> {
             run.stop.as_ref(),
             run.refusal.as_ref(),
             run.declined.as_ref(),
+            super::export_registration(
+                &bound.request.env,
+                &bound.request.cwd,
+                bound.request.receipt_dir.as_deref(),
+            )?,
         )?;
         write_workflow_receipts(
             &bound.request,
             &bound.workspace,
             &bound.receipts,
             &run,
-            self.log.store(),
+            self.log,
+            crate::receipts::store::Mutation::CopySeal,
         )?;
         let output = workflow_run_skill_output(&result, &run)?;
         Ok(sealed_output(
@@ -1536,20 +1593,19 @@ fn write_workflow_receipts(
     workspace: &WorkspaceEnv,
     receipts: &ReceiptServices,
     run: &WorkflowRun,
-    record: &std::sync::Arc<KernelStore>,
+    record: &RunLog,
+    mode: crate::receipts::store::Mutation,
 ) -> Result<(), SkillRunError> {
-    let sealed = run
-        .steps
-        .iter()
-        .flat_map(|step| step.nested_receipts.iter().chain([&step.receipt]))
-        .chain([&run.receipt]);
-    receipts
-        .write_sealed_receipts(
-            sealed,
-            &workspace.receipt_path(request.receipt_dir.as_deref()),
-            record,
-        )
-        .map_err(Into::into)
+    super::write_recorded_receipts(
+        receipts,
+        &workspace.receipt_path(request.receipt_dir.as_deref()),
+        super::export_registration(&request.env, &request.cwd, request.receipt_dir.as_deref())?
+            .as_deref(),
+        &run.steps,
+        &run.receipt,
+        record,
+        mode,
+    )
 }
 
 #[cfg(test)]
@@ -1716,6 +1772,7 @@ methods:
             log.begin(StartRequest {
                 skill: "drive-workflow-failure",
                 skill_path: "skill",
+                execution_workspace: None,
                 method: "default",
                 description: None,
                 package_digest: "sha256:package",
@@ -1810,6 +1867,7 @@ methods:
                 run.stop.as_ref(),
                 run.refusal.as_ref(),
                 run.declined.as_ref(),
+                None,
             )?;
             let runs = crate::execution::run_record::test_reads::list_runs(
                 &env,
@@ -1837,7 +1895,14 @@ methods:
             };
             let workspace = WorkspaceEnv::new(Default::default(), temp.path().to_path_buf())?;
             let receipts = ReceiptServices::from_signature_config(signature.clone());
-            write_workflow_receipts(&request, &workspace, &receipts, &run, log.store())?;
+            write_workflow_receipts(
+                &request,
+                &workspace,
+                &receipts,
+                &run,
+                &log,
+                crate::receipts::store::Mutation::Repair,
+            )?;
             let store = LocalReceiptStore::new(&receipt_dir);
             let listing = list_receipts(
                 &store,

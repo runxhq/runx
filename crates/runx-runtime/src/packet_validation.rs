@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use runx_contracts::{JsonObject, JsonValue, PacketId};
 use runx_parser::OutputArtifacts;
@@ -13,20 +12,18 @@ use crate::packet_schemas::PacketSchemas;
 pub(crate) fn verify_declared_packets(
     held: &JsonObject,
     artifacts: Option<&OutputArtifacts>,
-    skill_directory: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
 ) -> Result<BTreeMap<String, PacketCheck>, RuntimeError> {
     let bindings = packet_bindings(held, artifacts)?;
     if bindings.is_empty() {
         return Ok(BTreeMap::new());
     }
 
-    let package_root = crate::skill_package::find_owning_package_root(skill_directory)
-        .unwrap_or_else(|| skill_directory.to_path_buf());
-    let schemas = PacketSchemas::for_package(
-        &package_root,
-        bindings.iter().map(|binding| &binding.packet),
-    )
-    .map_err(|error| RuntimeError::failed("runx", format!("its packet schemas failed: {error}")))?;
+    let schemas = packets_at
+        .schemas(bindings.iter().map(|binding| &binding.packet))
+        .map_err(|error| {
+            RuntimeError::failed("runx", format!("its packet schemas failed: {error}"))
+        })?;
     let mut checks = BTreeMap::new();
     for binding in bindings {
         let (output, check) = verify_packet_binding(binding, &schemas)?;
@@ -254,14 +251,21 @@ mod tests {
             }
         });
         let value = entries(entry.clone())?;
-        verify_declared_packets(&held(&value, &artifacts), Some(&artifacts), skill.path())?;
+        verify_declared_packets(
+            &held(&value, &artifacts),
+            Some(&artifacts),
+            crate::packet_schemas::PacketSource::Live(skill.path()),
+        )?;
         let mut unlabelled = entry;
         unlabelled["labels"] = serde_json::json!({"purpose": "confirmed_memory"});
         let value = entries(unlabelled)?;
-        let refused =
-            verify_declared_packets(&held(&value, &artifacts), Some(&artifacts), skill.path())
-                .err()
-                .ok_or("an entry without its labels was admitted")?;
+        let refused = verify_declared_packets(
+            &held(&value, &artifacts),
+            Some(&artifacts),
+            crate::packet_schemas::PacketSource::Live(skill.path()),
+        )
+        .err()
+        .ok_or("an entry without its labels was admitted")?;
         assert!(
             refused.to_string().contains("output violates schema"),
             "{refused}"
@@ -281,7 +285,7 @@ mod tests {
         let evidence = verify_declared_packets(
             &held(&value, &artifacts()),
             Some(&artifacts()),
-            skill.path(),
+            crate::packet_schemas::PacketSource::Live(skill.path()),
         )?;
 
         let plan = evidence.get("plan").ok_or("plan evidence is missing")?;
@@ -303,7 +307,7 @@ mod tests {
             verify_declared_packets(
                 &held(&value, &artifacts()),
                 Some(&artifacts()),
-                skill.path(),
+                crate::packet_schemas::PacketSource::Live(skill.path()),
             )
             .is_err()
         );
@@ -324,7 +328,7 @@ mod tests {
             verify_declared_packets(
                 &held(&value, &wrapped_artifacts()),
                 Some(&wrapped_artifacts()),
-                skill.path(),
+                crate::packet_schemas::PacketSource::Live(skill.path()),
             )
             .is_err()
         );
@@ -343,7 +347,7 @@ mod tests {
             verify_declared_packets(
                 &held(&value, &artifacts()),
                 Some(&artifacts()),
-                skill.path(),
+                crate::packet_schemas::PacketSource::Live(skill.path()),
             )
             .is_err()
         );

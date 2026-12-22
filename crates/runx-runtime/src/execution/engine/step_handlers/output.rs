@@ -2,8 +2,6 @@
 //! declared run-outputs / artifact-emits into the typed step projection that
 //! downstream workflow state machines and receipt sealers consume.
 
-use std::path::Path;
-
 use runx_contracts::JsonObject;
 use runx_parser::{OutputArtifacts, WorkflowStep};
 
@@ -30,7 +28,7 @@ pub(super) fn build_step_output_projection(
     output: &InvocationOutput,
     extra_outputs: Option<&JsonObject>,
     extra_artifacts: Option<&OutputArtifacts>,
-    packets_at: &Path,
+    packets_at: crate::packet_schemas::PacketSource<'_>,
     evaluating: &Evaluating<'_>,
 ) -> Result<StepOutputProjection, RuntimeError> {
     // A failed invocation produced diagnostics, not its declared success
@@ -113,7 +111,7 @@ mod tests {
             &output,
             None,
             None,
-            std::path::Path::new("."),
+            crate::packet_schemas::PacketSource::Live(std::path::Path::new(".")),
             &Evaluating::Child,
         )?;
 
@@ -136,7 +134,7 @@ mod tests {
             &output,
             None,
             None,
-            std::path::Path::new("."),
+            crate::packet_schemas::PacketSource::Live(std::path::Path::new(".")),
             &Evaluating::Child,
         ) {
             Err(error) => error,
@@ -181,7 +179,7 @@ methods:
             &output,
             None,
             None,
-            std::path::Path::new("."),
+            crate::packet_schemas::PacketSource::Live(std::path::Path::new(".")),
             &Evaluating::Child,
         )?;
 

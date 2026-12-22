@@ -24,6 +24,7 @@ fn invoke(
     let local_artifacts = crate::services::LocalArtifactService::default();
     dispatch_tool(
         ToolDispatchRequest {
+            owner: None,
             tool: Cow::Borrowed(tool),
             inputs: Cow::Owned(inputs),
             resolved_inputs: Cow::Owned(JsonObject::new()),

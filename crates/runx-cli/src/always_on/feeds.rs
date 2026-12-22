@@ -48,12 +48,22 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                 loops = Some(opened);
                 polled
             });
+            if stopped() {
+                break;
+            }
             match read {
+                Ok(polled) if polled.superseded => {
+                    // The listing replaces this activation, even when
+                    // both the loop and feed names are unchanged.
+                    troubled(&bell, location, Some(name), Some((feed, Some(&stop))), None);
+                    failing = None;
+                    pause(&bell, FEED_PACE, stopped_in);
+                }
                 Ok(polled) => {
                     if failing.take().is_some() {
                         log(&format!("{name} reads feed {feed} again"));
-                        troubled(&bell, &location.workspace, Some(name), Some(feed), None);
                     }
+                    troubled(&bell, location, Some(name), Some((feed, Some(&stop))), None);
                     if polled.taken > 0 {
                         log(&format!("{name}: {} new from feed {feed}", polled.taken));
                         let (state, signal) = &*bell;
@@ -77,9 +87,9 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                             log(&format!("{name} couldn't read feed {feed}: {why}"));
                             troubled(
                                 &bell,
-                                &location.workspace,
+                                location,
                                 Some(name),
-                                Some(feed),
+                                Some((feed, Some(&stop))),
                                 Some(why.clone()),
                             );
                             FEED_RETRY.0

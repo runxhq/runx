@@ -9,15 +9,16 @@ use super::{ToolDispatchRequest, configured_tool_roots, failure, tool_error, wor
 use crate::RuntimeError;
 use crate::adapter::{InvocationOutput, SkillAdapter, SkillInvocation};
 use crate::effects::RuntimeEffectRegistry;
-use crate::tools::{ToolError, ToolInspectOptions, resolve_local_tool};
+use crate::tools::{ToolError, ToolInspectOptions};
 
 pub(super) fn inspect_tool(
     tool: &str,
     env: &BTreeMap<String, String>,
     skill_directory: &Path,
     effects: &RuntimeEffectRegistry,
+    owner: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<ToolInspectResult, RuntimeError> {
-    crate::tools::inspect_tool_with_effects(
+    crate::tools::inspect::inspect_bound_tool(
         &ToolInspectOptions {
             root: workspace_root(env, skill_directory),
             tool: tool.to_owned(),
@@ -27,6 +28,7 @@ pub(super) fn inspect_tool(
             allow_explicit_manifest_path: false,
         },
         effects,
+        owner,
     )
     .map(|report| report.tool)
     .map_err(|error| tool_error(tool, error))
@@ -36,7 +38,10 @@ pub(super) fn resolve_result(
     request: &ToolDispatchRequest<'_>,
     tool: &str,
 ) -> Result<super::ToolResultContract, RuntimeError> {
-    match resolve_local_tool(&inspect_options(request, tool)) {
+    match crate::tools::inspect::resolve_tool_document(
+        &inspect_options(request, tool),
+        request.owner,
+    ) {
         Ok(resolution) => Ok(super::ToolResultContract {
             outputs: resolution.tool.outputs,
             artifacts: resolution.tool.artifacts,
@@ -50,7 +55,10 @@ pub(super) fn invoke(
     request: &ToolDispatchRequest<'_>,
     started: Instant,
 ) -> Result<Option<InvocationOutput>, RuntimeError> {
-    let resolution = match resolve_local_tool(&inspect_options(request, request.tool.as_ref())) {
+    let resolution = match crate::tools::inspect::resolve_tool_document(
+        &inspect_options(request, request.tool.as_ref()),
+        request.owner,
+    ) {
         Ok(resolution) => resolution,
         Err(error) if lookup_miss(&error) => return Ok(None),
         Err(error) => return Err(tool_error(request.skill_name, error)),
@@ -82,9 +90,16 @@ fn run(
     request: &ToolDispatchRequest<'_>,
     started: Instant,
 ) -> Result<InvocationOutput, RuntimeError> {
+    if let Some(owner) = request
+        .owner
+        .and_then(|p| p.owner_of(&resolution.manifest_path))
+    {
+        owner.confirm_on_disk(request.skill_name)?;
+    }
     crate::execution::prepared_skill::verify_prepared_artifact_at_use(
         request.env,
         &resolution.manifest_path,
+        None,
     )?;
 
     let artifacts = resolution.tool.artifacts.clone();

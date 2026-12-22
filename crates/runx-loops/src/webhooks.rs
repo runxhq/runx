@@ -37,7 +37,9 @@ const DELIVERY_MOST: usize = 200;
 /// Whether loop `state` takes requests on its webhook `webhook` now: it runs
 /// or waits paused, and its revision names it.
 fn takes(state: &LoopState, webhook: &str) -> Result<bool, LoopError> {
-    if !matches!(state.status, Status::Running | Status::Paused { .. }) {
+    if state.active_token().is_none()
+        || !matches!(state.status, Status::Running | Status::Paused { .. })
+    {
         return Ok(false);
     }
     Ok(state
@@ -56,10 +58,19 @@ impl Loops {
         webhook: Option<&str>,
         token_digest: &str,
     ) -> Result<String, LoopError> {
+        let _change = self.lock_file_change(name)?;
+        let original = self.file_state(name)?.last_removal;
         self.decide_now(name, |state| {
-        let file = self
-            .file(name, state)?
-            .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
+        if state.last_removal!=original{return Err(LoopError::Moved(name.to_string()));}
+        let mut facts=Vec::new();
+        let file=if state.removed {
+            if state.removing(){return Err(LoopError::Moved(name.to_string()));}
+            let written=self.written(name)?.ok_or_else(||LoopError::Unknown(name.to_string()))?;
+            facts.push(RecordEvent::Revision{digest:digest(written.bytes.as_bytes()),bytes:written.bytes,at:stamp(crate::now())});
+            written.file?
+        } else {
+            self.file(name,state)?.ok_or_else(||LoopError::Unknown(name.to_string()))?
+        };
         let named = webhooks(&file);
         let webhook = match (webhook, named.as_slice()) {
             (Some(webhook), _) if named.contains(&webhook) => webhook.to_owned(),
@@ -82,7 +93,8 @@ impl Loops {
             digest: token_digest.to_owned(),
             at: stamp(crate::now()),
         };
-        Ok(Decision::commit(vec![token], webhook))
+        facts.push(token);
+        Ok(Decision::commit(facts, webhook))
         })
         .map(|(_, webhook)| webhook)
     }
@@ -143,7 +155,16 @@ impl Loops {
             name: webhook.to_owned(),
             payload,
         };
-        Ok(self.put(name, &event)? == Committed::Done)
+        let activation = state.active_token();
+        Ok(self.put_if(name, &event, |current| {
+            if current.active_token() != activation
+                || !takes(current, webhook)?
+                || current.tokens.get(webhook).map(String::as_str) != Some(token_digest)
+            {
+                return Err(LoopError::Moved(name.to_string()));
+            }
+            Ok(())
+        })? == Committed::Done)
     }
 }
 

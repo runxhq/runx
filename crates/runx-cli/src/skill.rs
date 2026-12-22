@@ -25,7 +25,7 @@ use output::{ResumeHint, run_result_exit_code, write_skill_output};
 pub use parser::{CallerContext, parse_skill_plan, parse_skill_plan_with_workspace};
 use runx_runtime::registry::resolve::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
-    resolve_skill_method_details,
+    resolve_skill_method_details, resolve_skill_submission,
 };
 
 #[derive(Debug, PartialEq)]
@@ -120,7 +120,9 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
     }
     // Each path the operator typed names what it names from where they
     // typed it: the package, its inputs and its receipts.
-    if let Some(invoked) = workspace.invoked_path(&plan.skill_path) {
+    if !runx_runtime::registry::is_bundled_reference(&plan.skill_path.to_string_lossy())
+        && let Some(invoked) = workspace.invoked_path(&plan.skill_path)
+    {
         plan.skill_path = invoked;
     }
     plan.input_document = plan
@@ -134,10 +136,13 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
     let cwd = workspace.cwd().to_path_buf();
     let env = workspace.env().clone();
     let artifacts = workspace.paths().artifacts();
-    let mut resolved = match resolve_skill_method_details(
+    let mut submission = match resolve_skill_submission(
         &plan.skill_path,
         plan.method.as_deref(),
-        &cwd,
+        plan.run_id
+            .as_deref()
+            .filter(|_| plan.action == SkillAction::Run),
+        workspace,
         SkillResolverOptions {
             env: &env,
             registry: plan.registry.as_deref(),
@@ -161,9 +166,11 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
             return write_skill_failure(&error.to_string(), plan.json, "skill_error", 1, None);
         }
     };
+    let resolved = &mut submission.resolved;
     if let Some(expected_package_digest) = &plan.expected_package_digest {
         resolved.package_digest = Some(expected_package_digest.clone());
     }
+    let resolved = &submission.resolved;
     let skill_path = resolved.runnable_path.clone();
     let inputs = match plan.input_document.as_ref() {
         Some(source) => match read_input_document(source, &env, &cwd) {
@@ -174,11 +181,17 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                     plan.json,
                     "input_error",
                     1,
-                    entry_provenance(&resolved),
+                    entry_provenance(resolved),
                 );
             }
         },
-        None => match plan.inputs.typed(&skill_path, plan.method.as_deref()) {
+        None => match submission.recorded.as_ref().map_or_else(
+            || plan.inputs.typed(&skill_path, plan.method.as_deref()),
+            |definition| {
+                runx_runtime::skill_front::declared_inputs_from_text(definition, &plan.inputs.texts)
+                    .map_err(|error| error.to_string())
+            },
+        ) {
             Ok(inputs) => inputs,
             Err(error) => {
                 return write_skill_failure(
@@ -186,7 +199,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                     plan.json,
                     "input_error",
                     1,
-                    entry_provenance(&resolved),
+                    entry_provenance(resolved),
                 );
             }
         },
@@ -196,21 +209,11 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
             &skill_path,
             &plan,
             (plan.input_document.is_some() || !plan.inputs.is_empty()).then_some(&inputs),
-            entry_provenance(&resolved),
+            entry_provenance(resolved),
             &env,
             &cwd,
         );
     }
-    // A method the registry sells is bought, not run here (S10): the run is
-    // one step that calls it through the reference it was resolved by.
-    let purchase = match (
-        &resolved.paid_listing,
-        &resolved.skill_id,
-        &resolved.version,
-    ) {
-        (Some(_), Some(skill_id), Some(version)) => Some(format!("registry:{skill_id}@{version}")),
-        _ => None,
-    };
     let ends = if plan.run_id.is_some() {
         crate::runtime::end_with_host()
     } else {
@@ -222,7 +225,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
             plan.json,
             "skill_error",
             1,
-            entry_provenance(&resolved),
+            entry_provenance(resolved),
         );
     }
     let resume = ResumeHint {
@@ -259,26 +262,25 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                 plan.json,
                 "skill_error",
                 1,
-                entry_provenance(&resolved),
+                entry_provenance(resolved),
             );
         }
     };
     let bound_execution =
         plan.expected_package_digest.is_some() && plan.expected_closure_digest.is_some();
-    let result = if let Some(purchase) = &purchase {
-        orchestrator.buy_skill(&request, purchase, plan.method.as_deref())
-    } else if bound_execution {
-        orchestrator.run_skill_with_binding(
+    let result = if resolved.paid_listing.is_some() || bound_execution {
+        orchestrator.run_submission(
             &request,
             plan.method.as_deref(),
-            plan.expected_package_digest.as_deref(),
+            resolved,
             plan.expected_closure_digest.as_deref(),
         )
     } else {
-        let mut prepared = match orchestrator.prepare_skill(
+        let mut prepared = match orchestrator.prepare_submission(
             request,
             plan.method.as_deref(),
-            prepared_entry_provenance(&resolved, plan.expected_closure_digest.as_deref()),
+            prepared_entry_provenance(resolved, plan.expected_closure_digest.as_deref()),
+            &submission,
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -287,7 +289,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                     plan.json,
                     "skill_error",
                     1,
-                    entry_provenance(&resolved),
+                    entry_provenance(resolved),
                 );
             }
         };
@@ -299,7 +301,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                 plan.json,
                 "skill_error",
                 1,
-                entry_provenance(&resolved),
+                entry_provenance(resolved),
             );
         }
         if prepared.report().status == PreparedSkillRunStatus::Blocked {
@@ -325,7 +327,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                 plan.json,
                 "operator_context_blocked",
                 1,
-                entry_provenance(&resolved),
+                entry_provenance(resolved),
                 detail,
                 None,
             );
@@ -336,14 +338,14 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
                 plan.json,
                 "operator_context_admission_error",
                 1,
-                entry_provenance(&resolved),
+                entry_provenance(resolved),
             );
         }
         orchestrator.run_prepared_skill(&prepared)
     };
     match result {
         Ok(mut result) => {
-            attach_entry_provenance(&mut result.output, &resolved);
+            attach_entry_provenance(&mut result.output, resolved);
             write_run_result(
                 &result,
                 RunOutput {
@@ -360,7 +362,7 @@ pub fn run_native_skill_with_workspace(mut plan: SkillPlan, workspace: &Workspac
             plan.json,
             "skill_error",
             1,
-            entry_provenance(&resolved),
+            entry_provenance(resolved),
         ),
     }
 }

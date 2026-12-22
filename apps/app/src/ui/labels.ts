@@ -60,12 +60,10 @@ export const STATE: Record<string, string> = { new: "New", not_ready: "Not ready
 export const WOKEN: Record<string, string> = { clock: "its clock", proposed: "a wake it proposed", feed: "its feed", gap: "a gap in its feed", webhook: "its webhook", message: "your message", manual: "you", person: "you" };
 /** Who woke a run, in a loop's history's narrow column. */
 export const WHO: Record<string, string> = { clock: "clock", proposed: "planned", feed: "feed", gap: "gap", webhook: "webhook", message: "message", manual: "you ran", person: "you ran" };
-/** Why a message no run has taken yet waits, by what the conversation's live run waits on: the next run takes it when
-    that one ends. */
-export const BEHIND: Record<NonNullable<LoopSummary["live"]>["waits_on"], string> = {
+/** Active work that can hold the next message. */
+export const BEHIND: Record<Exclude<NonNullable<LoopSummary["live"]>["waits_on"], "person">, string> = {
   nothing: "until the current reply finishes.",
   turn: "until the current reply finishes.",
-  person: "while the previous request waits for your response.",
   time: "until the previous request resumes.",
   reconciliation: "while runx checks the previous action.",
   orphaned: "while runx resumes the interrupted request.",

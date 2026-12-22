@@ -397,8 +397,20 @@ pub fn check_method_inputs(
     inputs: &JsonObject,
 ) -> Result<(), String> {
     let definition = read_method(skill_path, method)?;
-    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, inputs)
-        .map(|_| ())
+    materialize_method_inputs(&definition, inputs.clone()).map(|_| ())
+}
+
+/// Apply the admitted method's defaults and validate its complete inputs.
+///
+/// # Errors
+///
+/// Returns the contract failure if these inputs cannot start this method.
+pub fn materialize_method_inputs(
+    definition: &runx_parser::SkillMethodDefinition,
+    mut inputs: JsonObject,
+) -> Result<JsonObject, String> {
+    apply_defaults(&definition.inputs, &mut inputs);
+    materialize_complete_method_inputs(&definition.inputs, &definition.input_constraints, &inputs)
         .map_err(|error| error.into_runtime_error().to_string())
 }
 
@@ -414,6 +426,19 @@ pub fn setup_method_inputs(
 ) -> Result<JsonObject, crate::RuntimeError> {
     let error = |why| crate::RuntimeError::failed("setup inputs".to_owned(), why);
     let definition = read_method(skill_path, method).map_err(error)?;
+    setup_declared_inputs(&definition, inputs, workspace)
+}
+
+/// Apply workspace defaults and validate inputs using a verified declaration.
+///
+/// # Errors
+/// Returns the invalid input or workspace settings that prevent setup.
+pub fn setup_declared_inputs(
+    definition: &runx_parser::SkillMethodDefinition,
+    inputs: &JsonObject,
+    workspace: Option<&crate::paths::RunxPaths>,
+) -> Result<JsonObject, crate::RuntimeError> {
+    let error = |why| crate::RuntimeError::failed("setup inputs".to_owned(), why);
     let mut inputs = inputs.clone();
     if let Some(paths) = workspace {
         let schema = definition.input_schema();
@@ -497,7 +522,7 @@ pub fn method_is_read_only(skill_path: &std::path::Path, method: &str) -> Result
     Ok(read_method(skill_path, method)?.workflow.effects == Some(runx_contracts::Effects::None))
 }
 
-fn read_method(
+pub(crate) fn read_method(
     skill_path: &std::path::Path,
     method: &str,
 ) -> Result<runx_parser::SkillMethodDefinition, String> {

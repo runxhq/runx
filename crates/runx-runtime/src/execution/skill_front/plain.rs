@@ -37,6 +37,80 @@ pub(crate) fn as_agent_turn(
     request: &SkillRunRequest,
     loaded: &crate::LoadedSkillPackage,
     method: Option<&str>,
+    registry: Option<&crate::registry::SignedPackage>,
+) -> Result<SkillRunRequest, SkillRunError> {
+    agent_turn(
+        request,
+        loaded,
+        method,
+        registry,
+        &crate::time::now_iso8601(),
+        || agent_directory(&request.env, &request.cwd),
+    )
+}
+
+/// A manual is admitted as the bundled agent. On a repeat submission,
+/// reconstruct that exact turn using its recorded time and installation.
+/// No part of the submitted context chooses the agent or grants authority.
+pub(super) fn recorded_turn(
+    request: &SkillRunRequest,
+    method: Option<&str>,
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+    record: &crate::execution::run_record::RunRecord,
+    registry: Option<&crate::registry::SignedPackage>,
+) -> Result<SkillRunRequest, SkillRunError> {
+    if started.bundled.as_deref() != Some(AGENT) || started.method != METHOD {
+        return Err(invalid("submitted path does not name the recorded skill"));
+    }
+    let guidance = record
+        .context
+        .current
+        .first()
+        .ok_or_else(|| invalid("this run has no recorded manual"))?;
+    let loaded = crate::load_validated_skill_package(&request.skill_path)?;
+    crate::identity::check_registry(&loaded, registry, &request.env).map_err(invalid)?;
+    if loaded.manifest().is_some() {
+        return Err(invalid("this submission does not name a manual"));
+    }
+    let turn = agent_turn(
+        request,
+        &loaded,
+        method,
+        registry,
+        guidance.origin.created_at.as_str(),
+        || super::recorded_directory(paths, started, record.sealed.is_some()),
+    )?;
+    let agent = crate::skill_package::kept::declaration(paths, started)?;
+    let definition = agent
+        .manifest()
+        .and_then(|m| m.methods.get(METHOD))
+        .ok_or_else(|| invalid("missing recorded agent method"))?;
+    let inputs = crate::input_contract::materialize_complete_method_inputs(
+        &definition.inputs,
+        &definition.input_constraints,
+        &turn.inputs,
+    )
+    .map_err(|error| error.into_runtime_error())?;
+    if inputs != record.inputs
+        || turn.current_context != record.context.current
+        || turn.historical_context != record.context.historical
+        || turn.act != started.act
+    {
+        return Err(invalid(
+            "the submitted manual, inputs or context differ from the recorded turn",
+        ));
+    }
+    Ok(turn)
+}
+
+fn agent_turn(
+    request: &SkillRunRequest,
+    loaded: &crate::LoadedSkillPackage,
+    method: Option<&str>,
+    registry: Option<&crate::registry::SignedPackage>,
+    now: &str,
+    directory: impl FnOnce() -> Result<PathBuf, SkillRunError>,
 ) -> Result<SkillRunRequest, SkillRunError> {
     let name = loaded.package.skill.name.as_str();
     if let Some(method) = method {
@@ -44,12 +118,8 @@ pub(crate) fn as_agent_turn(
             "skill {name} is a manual with no run.yaml methods, so it has no method {method}: run it without one, and runx's agent works it with its manual as guidance"
         )));
     }
-    let now = crate::time::now_iso8601();
-    let guidance = crate::execution::skill_context::plain_skill_guidance(
-        &loaded.directory,
-        &request.env,
-        &now,
-    )?;
+    let guidance =
+        crate::execution::skill_context::plain_skill_guidance(loaded, registry, &request.env, now)?;
     let mut inputs = JsonObject::new();
     let mut given = JsonObject::new();
     for (input, value) in &request.inputs {
@@ -61,7 +131,7 @@ pub(crate) fn as_agent_turn(
     }
     let mut current_context = vec![guidance];
     if !given.is_empty() {
-        current_context.push(given_entry(name, given, &now)?);
+        current_context.push(given_entry(name, given, now)?);
     }
     current_context.extend(request.current_context.iter().cloned());
     let act = match &request.act {
@@ -71,7 +141,7 @@ pub(crate) fn as_agent_turn(
     Ok(SkillRunRequest {
         current_context,
         act: Some(act),
-        skill_path: agent_directory(&request.env, &request.cwd)?,
+        skill_path: directory()?,
         inputs,
         ..request.clone()
     })

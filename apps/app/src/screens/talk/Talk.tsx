@@ -13,9 +13,9 @@ import { laneOf, monthAt, useMonth } from "../../ui/schedule.js";
 import { LoopTile } from "../../ui/tiles.js";
 import { uri, type LoopView, type RunView } from "../../runx/views.js";
 import { SetupConnections } from "../../forms/SetupConnections.js";
-import { Composer } from "./Composer.js";
+import { Composer, StopReply } from "./Composer.js";
 import { useFollow } from "./follow.js";
-import { Thread } from "./Thread.js";
+import { answeringRun, Thread } from "./Thread.js";
 
 export function Talk() {
   const { ui, now, moves } = useApp(), { loopsDocs, loops, settings, served, unread, wsName } = useCore(), month = useMonth(), commands = useEntries();
@@ -32,8 +32,9 @@ export function Talk() {
   const run = ui.talk.run.value ?? undefined;
   const { data: ran } = useView<RunView>(run ? uri.run(workspace, run) : null);
   const about = here.find((loop) => loop.name === (ui.talk.about.value ?? ran?.wake?.loop))?.name;
-  const entries: Entry[] = [...here.map((loop): Entry => ({ label: `@${loop.name}`, tool: `about ${loop.name}`, hint: "say it about this loop", go: () => { ui.talk.about.value = loop.name; } })), ...commands];
-  const answering = [...messages].reverse().find((message) => message.answer?.as === "answering")?.answer?.run;
+  const destination = about ? doc?.loops.find((loop) => loop.name === about) : doc?.conversation;
+  const entries: Entry[] = [...here.filter((loop) => loop.can.includes("message")).map((loop): Entry => ({ label: `@${loop.name}`, tool: `about ${loop.name}`, hint: "say it about this loop", go: () => { ui.talk.about.value = loop.name; } })), ...commands];
+  const answering = answeringRun(messages, doc?.conversation.live?.run);
   const sending = ui.talk.sending.value?.workspace === workspace ? ui.talk.sending.value : null;
   // A subscription can deliver the saved message before the command's reads finish.
   // Keep showing updates to existing turns, then reveal new turns as the sending row goes away.
@@ -53,7 +54,7 @@ export function Talk() {
           pick={(id) => { ui.talk.workspace.value = id; ui.talk.about.value = null; ui.talk.run.value = null; }} />
       </div> : null}
       {follow.below && drawn ? <button type="button" class={`t-latest${replied > seen.current ? " new" : ""}`} onClick={follow.toEnd}><Icon name="up" />{replied > seen.current ? "New reply" : "Latest"}</button> : null}
-      {conversation ? <>
+      {conversation && destination?.can.includes("message") ? <>
         <Composer key={workspace} workspace={workspace} loop={about ?? conversation} run={run} placeholder={TALK} entries={entries} answering={answering} focus
           over={about || run ? <>
             {run ? <button type="button" class="t-about" title={`Say it without run ${run}`} onClick={() => { ui.talk.run.value = null; }}><Icon name="run" />{ran ? `${ran.run.skill}#${ran.run.method}` : run}<Icon name="cross" /></button> : null}
@@ -68,7 +69,7 @@ export function Talk() {
             if (text !== null) follow.toEnd();
           }} />
         <p class="c-hint"><span><kbd>↵</kbd>send</span><span><kbd>⇧↵</kbd>new line</span><span><kbd>@</kbd>a loop</span><span><kbd>esc</kbd>back</span></p>
-      </> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
+      </> : conversation ? <p class="t-none">This conversation cannot receive new messages. {answering ? <StopReply workspace={workspace} answering={answering} /> : null} {about ? <button type="button" onClick={() => { ui.talk.about.value = null; ui.talk.run.value = null; }}>Return to runx</button> : null}</p> : <p class="t-none">{`runx${settings ? ` ${settings.runx.version}` : ""} serves no conversation yet.`}</p>}
     </footer>
   </section>;
 }

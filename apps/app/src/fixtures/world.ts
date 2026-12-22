@@ -167,7 +167,7 @@ const WEEK = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const holds = (q: RawRequest) => q.kind !== "proposal" && q.kind !== "pairing";
 /** runx's why for a run an earlier runx started. */
-const STRANDED = "an earlier runx started it while an act of its was under way, and runx doesn't know how that act ended, so it goes on only under the runx that started it: close it, and its loop wakes again";
+const STRANDED = "a run with an act in flight resumes only under the implementation that started it. The previous runtime stopped while an act of its was under way. Check the outcome before closing this run.";
 
 /** Why an answer to questions is refused, as runx's check_answer says it: `{<id>: {option?, text?}}`, each an option
     of its question or, where it takes them, words of the person's own, and every required one answered. */
@@ -383,7 +383,7 @@ export class World {
       it ended with no reply. */
   private told(m: Raw["messages"][number]): LoopMessage {
     const run = this.runs.find((x) => x.loop === CONVERSATION && x.wake === m.at);
-    return { id: `m${m.at}`, at: this.iso(m.at), by: PERSON, text: m.text, ...(m.loop === CONVERSATION ? {} : { about: m.loop }), ...(run ? { answer: this.answerOf(run, m.reply) } : {}) };
+    return { id: `m${m.at}`, at: this.iso(m.at), by: m.who === "you" ? PERSON : { kind: "run", id: m.who }, text: m.text, ...(m.loop === CONVERSATION ? {} : { about: m.loop }), ...(run ? { answer: this.answerOf(run, m.reply) } : {}) };
   }
   private answerOf(run: Run, reply: string | undefined): MessageAnswer {
     const of = { loop: CONVERSATION, run: run.id };
@@ -1147,7 +1147,7 @@ export class World {
       case "loop_run_now": {
         this.runs.push({ id: "r" + hex(prng(loop!.name + this.runs.length)), loop: loop!.name, calls: loop!.calls, wake: this.now, due: null, at: this.now, end: null, secs: 0,
           on: { trigger: "time", source: "you" }, by: "person", outcome: "running", requests: [], rounds: 1, usage: { inp: 0, out: 0, cached: 0 } });
-        said = `${loop!.name} wakes now`;
+        said = `request queued for ${loop!.name}`;
         break;
       }
       case "loop_stop": loop!.state = "stopped"; said = `stopped ${loop!.name}`; break;

@@ -719,3 +719,29 @@ fn an_added_version_of_a_runtime_capability_is_its_own_revision() {
         ConnectorOrigin::RuntimeCapability
     ));
 }
+
+#[test]
+fn a_missing_workflow_cannot_inherit_external_connectors() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    let skill = work.join("skills/answer");
+    std::fs::create_dir_all(&skill).unwrap();
+    let paths = project(&work, &root.path().join("project"));
+    install(
+        &paths.added_connectors(),
+        "github",
+        "sha-000000000001",
+        "Installed.",
+    );
+    let fresh = ConnectorScope::in_project(&skill, &paths).unwrap();
+    assert!(fresh.connector("github").is_ok());
+    let store = fresh.connector("store").unwrap();
+    std::fs::rename(&skill, work.join("moved")).unwrap();
+    assert!(ConnectorScope::in_project(&skill, &paths).is_err());
+    let resumed = ConnectorScope::for_workflow(&skill, &paths, None).unwrap();
+    assert!(resumed.connector("github").is_err());
+    assert_eq!(
+        resumed.connector("store").unwrap().connector_digest,
+        store.connector_digest
+    );
+}

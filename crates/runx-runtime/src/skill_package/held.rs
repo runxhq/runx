@@ -17,11 +17,9 @@ use super::{ExecutionBinding, LoadedSkillPackage, PackageStamp, kept::Pins};
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Read {
     /// A package's files, and the signature beside them.
-    Package {
-        root: PathBuf,
-        files: PackageStamp,
-        signature: PackageStamp,
-    },
+    Package { root: PathBuf, files: PackageStamp },
+    /// Directory presence matters even for an empty tool root.
+    ToolRoot { dir: PathBuf, present: bool },
     /// What a directory lists, to a depth.
     Listing {
         dir: PathBuf,
@@ -42,18 +40,10 @@ pub(super) enum Read {
 impl Read {
     pub(super) fn stands(&self) -> bool {
         match self {
-            Self::Package {
-                root,
-                files,
-                signature,
-            } => {
+            Self::Package { root, files } => {
                 super::package_stamp(root).ok().flatten().as_ref() == Some(files)
-                    && super::file_stamp(&root.join(crate::registry::SIGNATURE_FILE))
-                        .ok()
-                        .flatten()
-                        .as_ref()
-                        == Some(signature)
             }
+            Self::ToolRoot { dir, present } => dir.is_dir() == *present,
             Self::Listing { dir, depth, stamp } => {
                 super::listing_stamp(dir, *depth).ok().flatten().as_ref() == Some(stamp)
             }
@@ -121,7 +111,12 @@ pub(super) fn binding(
     pins: Pins<'_>,
 ) -> Option<ExecutionBinding> {
     let (root_digest, binding, read) = HELD.get(&key(root, method, env, project, pins))?;
-    (root_digest == root.package.package_digest && read.iter().all(Read::stands)).then_some(binding)
+    let held = binding.packages.at(&root.directory)?;
+    (root_digest == root.package.package_digest
+        && held.workspace_tools == root.workspace_tools
+        && held.signature_document() == root.signature_document()
+        && read.iter().all(Read::stands))
+    .then_some(binding)
 }
 
 /// The directories any binding in `env`'s project reads beside its packages:
@@ -214,13 +209,33 @@ pub(super) fn packages_read<'a>(
             if super::package_stamp(&package.package_root).ok()?.as_ref() != Some(&files) {
                 return None;
             }
-            let signature =
-                super::file_stamp(&package.package_root.join(crate::registry::SIGNATURE_FILE))
-                    .ok()??;
+            if let Some(present) = package.workspace_tools {
+                let dir = super::LoadedSkillPackage::workspace_tools_dir(&package.directory)?;
+                if dir.is_dir() != present {
+                    return None;
+                }
+                once(Read::ToolRoot { dir, present });
+            }
+            if !package.tool_selections.is_empty() {
+                let paths = crate::RunxPaths::resolve(env, &package.directory);
+                for selection in package.tool_selections.values() {
+                    for (key, digest) in selection.files() {
+                        let path = paths.installed(key.to_str()?);
+                        let stamp = super::file_stamp(&path).ok()??;
+                        if super::LoadedSkillPackage::workspace_manifest(&path)
+                            .ok()?
+                            .as_deref()
+                            != digest
+                        {
+                            return None;
+                        }
+                        once(Read::File { path, stamp });
+                    }
+                }
+            }
             once(Read::Package {
                 root: package.package_root.clone(),
                 files,
-                signature,
             });
         }
         // The plugin its connector scope reads, searched for as the closure

@@ -316,7 +316,7 @@ fn agent_invocation_preserves_inline_and_packet_constraints()
                 &turn,
                 &value,
                 request.artifacts.as_ref(),
-                skill.path(),
+                crate::packet_schemas::PacketSource::Live(skill.path()),
             )
             .is_ok();
             assert_eq!(offered, valid, "offered wrapped={wrapped}: {value:?}");

@@ -20,7 +20,7 @@ use super::port::serve_port;
 use super::recovery::{recover_runs, recover_sessions};
 use super::sim::{Sim, take_sim_feeds};
 use super::status::{LINK, status_line};
-use super::troubles::{TROUBLES, unheard};
+use super::troubles::unheard;
 use super::{
     Bell, Key, LOG, Ringer, Serving, dir, listen, log, off, pause, workspaces, write_atomic,
 };
@@ -230,6 +230,7 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(dir.join("lock"))
         .map_err(|error| format!("opening its lock: {error}"))?;
@@ -237,6 +238,10 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     if super::service_lock_held(&lock)? {
         return Ok(status_line(workspace) + "\n");
     }
+    // The transition lock serializes starters. With no existing owner,
+    // wait for any brief status reads before taking the lifetime lock.
+    fs2::FileExt::lock_exclusive(&lock)
+        .map_err(|error| format!("taking the service lock: {error}"))?;
     super::check_predecessor(&dir)?;
     // runx says it's on once its port serves, token and all: what a runx
     // that ended without going off left says nothing until then.
@@ -266,8 +271,6 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
         workspace.env().clone(),
         workspace.cwd().to_path_buf(),
     ));
-    // A host starting knows of no trouble until it meets one.
-    let _ = std::fs::remove_file(dir.join(TROUBLES));
     let simulating = sim;
     let mut sim = sim.then(|| Sim::start(&dir)).transpose()?;
     let provider_clock = if simulating {
@@ -275,14 +278,13 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
     } else {
         None
     };
-    let bell = Arc::new((
-        Mutex::new(Bell {
-            home: dir.clone(),
-            max_active,
-            ..Bell::default()
-        }),
-        Condvar::new(),
-    ));
+    let mut state = Bell {
+        home: dir.clone(),
+        max_active,
+        ..Bell::default()
+    };
+    super::troubles::restore(&mut state);
+    let bell = Arc::new((Mutex::new(state), Condvar::new()));
     // What another process commits, a person edits and a driver's end are
     // heard from the OS: what every served workspace's views read that
     // nothing in this process tells of.
@@ -429,6 +431,11 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
                 .to_std()
                 .is_ok_and(|since| since >= MOST_WAIT)
         }) {
+            // Initial startup already selected standalone submissions.
+            // Retry transient discovery failures on the same bounded sweep.
+            if sessions_at.is_some() {
+                recover_runs(workspace, &bell);
+            }
             recover_sessions(workspace, &bell);
             sessions_at = Some(now);
         }
@@ -551,7 +558,15 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             readers.retain(|reading, stop: &mut Arc<AtomicBool>| {
                 let keep = feeding.contains(reading);
                 if !keep {
-                    stop.store(true, Ordering::Relaxed);
+                    stop.store(true, Ordering::Release);
+                    let ((location, name), feed) = reading;
+                    super::troubles::troubled(
+                        &bell,
+                        location,
+                        Some(name),
+                        Some((feed, None)),
+                        None,
+                    );
                 }
                 keep
             });
@@ -877,9 +892,11 @@ impl Served {
         self.in_pass = false;
         let again = now + chrono::Duration::from_std(MOST_WAIT).unwrap_or(chrono::Duration::MAX);
         let next = match end {
+            PassEnd::Retry(Some(next)) => next.min(again),
+            PassEnd::Retry(None) => again,
             PassEnd::Next(Some(next)) => next,
             PassEnd::Next(None) if simulating => DateTime::<Utc>::MAX_UTC,
-            PassEnd::Next(None) | PassEnd::Failed => again,
+            PassEnd::Next(None) => again,
         };
         self.next = self.next.min(next);
     }
@@ -940,6 +957,22 @@ fn heard_from_os(
 #[cfg(test)]
 mod tests {
     use super::away_between;
+
+    #[test]
+    fn a_continuation_retry_keeps_an_earlier_independent_deadline() {
+        let now = chrono::Utc::now();
+        let sooner = now + chrono::Duration::seconds(1);
+        let mut served = super::Served {
+            in_pass: false,
+            next: now,
+        };
+        served.started();
+        served.ended(super::PassEnd::Retry(Some(sooner)), now, false);
+        assert_eq!(served.next, sooner);
+        served.started();
+        served.ended(super::PassEnd::Retry(None), now, true);
+        assert!(served.next > now && served.next <= now + chrono::Duration::seconds(60));
+    }
 
     #[test]
     fn it_wasnt_running_once_its_last_note_is_older_than_any_turn_of_its_loop() {

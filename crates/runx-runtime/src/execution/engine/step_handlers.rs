@@ -26,7 +26,7 @@ use runx_parser::{AskGate, AskReason, OutputArtifacts, StepKind, ToolTarget, Wor
 use self::host_resolution::resolve_step_approval;
 pub(super) use self::load::resolve_loaded;
 use self::verdict::Evaluating;
-use super::super::skill_context::load_context_skills;
+use super::super::skill_context::load_context_skills_for;
 use super::super::workflow::{
     LoadedStepSkill, StepSkillLoadOptions, bind_run_inputs, load_step_skill,
 };
@@ -403,7 +403,7 @@ where
         }
         return run_purchase_step(paid, StepHandlerCtx { inputs, ..request });
     }
-    let env = child_env(&request.runtime.options, &skill);
+    let env = child_env(&request.runtime.options, &skill)?;
     crate::execution_environment::resolve_environment(&skill.environment, &env, &skill.directory)?;
     run_nested_workflow_skill_step(StepHandlerCtx { inputs, ..request }, skill, env)
 }
@@ -417,7 +417,11 @@ pub(super) fn paid_method(
     step.skill().and_then(|target| {
         crate::kernel::purchase::PaidMethod::reached(
             &target.skill,
-            skill.version.as_deref(),
+            skill
+                .registry
+                .as_ref()
+                .map(|r| r.signed.version.as_str())
+                .or(skill.version.as_deref()),
             &skill.method.name,
             skill.offer.as_ref(),
         )
@@ -430,10 +434,17 @@ pub(super) fn paid_method(
 pub(crate) fn child_env(
     options: &crate::execution::engine::RuntimeOptions,
     skill: &LoadedStepSkill,
-) -> BTreeMap<String, String> {
+) -> Result<BTreeMap<String, String>, RuntimeError> {
     let mut env = options.env.clone();
-    merge_inferred_tool_roots(&mut env, &skill.directory);
-    env
+    if let Some(admitted) = skill.admitted.as_ref() {
+        crate::execution::prepared_skill::PreparedContext::for_loaded_packages(&mut env, admitted)?;
+    }
+    merge_inferred_tool_roots(
+        &mut env,
+        &skill.directory,
+        skill.admitted.as_ref().or(options.packages.as_ref()),
+    );
+    Ok(env)
 }
 
 /// A call that reaches a method the registry sells: the kernel buys it
@@ -621,7 +632,7 @@ where
         &output,
         None,
         None,
-        request.workflow_dir,
+        request.runtime.options.packets(request.workflow_dir),
         &Evaluating::Child,
     )?;
     adopt_nested_workflow_result(
@@ -648,7 +659,7 @@ where
         output.observations.contract = crate::output_contract::artifact_contract_checks(
             &projection.outputs,
             request.step.artifacts.as_ref(),
-            request.workflow_dir,
+            request.runtime.options.packets(request.workflow_dir),
         )?;
     }
     let refusal = run.refusal.clone();
@@ -787,6 +798,21 @@ pub(crate) fn child_chain_at(
     let signed = skill.registry.as_ref().map(|registry| &registry.signed);
     let refused =
         |reason: String| crate::execution::engine::identity_refused(&skill.directory, &reason);
+    // An explicit load carries its own verified package identity. A
+    // directory can be loaded again after its owner or bytes changed.
+    if let Some(admitted) = &skill.admitted {
+        let identity = admitted
+            .identity(&package.package_root)
+            .ok_or_else(|| refused("loaded package has no admitted identity".into()))?;
+        let link = crate::identity::ChainLink::of(identity, &package).map_err(refused)?;
+        let inherits = chain
+            .last()
+            .is_none_or(|parent| parent.package == link.package);
+        if chain.last() != Some(&link) {
+            chain.push(link);
+        }
+        return Ok((chain, inherits));
+    }
     let Some(parent) = chain.last() else {
         // A step no package runs reaches a package that binds by itself.
         let identity = match signed {
@@ -798,7 +824,7 @@ pub(crate) fn child_chain_at(
             true,
         ));
     };
-    if package.package_root == parent.root {
+    if package.package_root == parent.root && package.package.package_digest == parent.digest {
         return Ok((chain, true));
     }
     let link = parent
@@ -982,6 +1008,7 @@ where
                 run.stop.as_ref(),
                 run.refusal.as_ref(),
                 run.declined.as_ref(),
+                None,
             )?;
             Ok(run)
         }
@@ -1007,6 +1034,7 @@ where
                 stopped.run.stop.as_ref(),
                 stopped.run.refusal.as_ref(),
                 stopped.run.declined.as_ref(),
+                None,
             )?;
             Ok(stopped.run)
         }
@@ -1096,7 +1124,7 @@ where
         &output,
         raw_output.as_ref(),
         extra_artifacts,
-        &skill_directory,
+        runtime.options.packets(&skill_directory),
         &evaluating,
     )?;
     let effect_claim = contract_output_claim(&provisional_projection);
@@ -1115,7 +1143,7 @@ where
         &output,
         raw_output.as_ref(),
         extra_artifacts,
-        &skill_directory,
+        runtime.options.packets(&skill_directory),
         &evaluating,
     )?;
     let ephemeral_contract =
@@ -1126,7 +1154,7 @@ where
             &output.value,
             raw_output.as_ref(),
             step.artifacts.as_ref().or(extra_artifacts),
-            &skill_directory,
+            runtime.options.packets(&skill_directory),
         )?;
     }
     Ok(RegularSkillStepOutput {
@@ -1445,7 +1473,7 @@ fn seal_turn_step<A>(
             &answer,
             extra_outputs,
             extra_artifacts,
-            workflow_dir,
+            runtime.options.packets(workflow_dir),
             &Evaluating::Step(&|| verdict::evaluator(runtime, workflow_dir, step)),
         )?
     };
@@ -1517,6 +1545,7 @@ pub(crate) struct TurnAsk<'a> {
     pub admitted_at: &'a str,
     /// The package its run admitted, whose manual instructs the act.
     pub package: &'a crate::LoadedSkillPackage,
+    pub packages: Option<&'a crate::skill_package::AdmittedPackages>,
     /// The act its run was stated, which carries why the run exists.
     pub act: Option<&'a CallAct>,
     /// Where the request is addressed in its run.
@@ -1548,6 +1577,7 @@ pub(crate) fn ask_turn(
         goal,
         admitted_at,
         package,
+        packages,
         act,
         address,
         inputs,
@@ -1575,12 +1605,14 @@ pub(crate) fn ask_turn(
         artifacts: step.artifacts.clone(),
         inputs,
         resolved_inputs: JsonObject::new(),
-        current_context: load_context_skills(
+        current_context: load_context_skills_for(
             &step.id,
             workflow_dir,
             &step.context_skills,
             env,
             admitted_at,
+            Some(package),
+            packages,
         )?,
         provenance,
         skill_directory: workflow_dir.to_path_buf(),
@@ -1738,7 +1770,7 @@ where
     let package = runtime.options.package(workflow_dir)?;
     // The act carries why its run exists.
     let act = runtime.options.run.act()?;
-    let (request, context) = ask_turn(TurnAsk {
+    let (mut request, context) = ask_turn(TurnAsk {
         step,
         workflow_dir,
         run_authority: runtime.options.run_authority.as_ref(),
@@ -1749,6 +1781,7 @@ where
         goal: runtime.options.goal.as_ref(),
         admitted_at: &admitted_at,
         package: &package,
+        packages: runtime.options.packages.as_ref(),
         act: act.as_ref(),
         address: request_id.clone(),
         inputs,
@@ -1757,6 +1790,24 @@ where
         given: &given,
         reads_local_only: host.reads_local_only(),
     })?;
+    if let Some(held) = runtime
+        .options
+        .run
+        .with_record(|record| {
+            let suspension = record.suspension.as_ref()?;
+            match &suspension.hold {
+                crate::execution::run_record::Hold::Request(held)
+                    if suspension.step_id == step.id && held.id == request_id =>
+                {
+                    Some(held.clone())
+                }
+                _ => None,
+            }
+        })?
+        .flatten()
+    {
+        super::steps::restore_turn_location(&held, &mut request)?;
+    }
     host.report(ExecutionEvent::ResolutionRequested {
         message: format!("agent step '{}' requested resolution", step.id),
         data: Some(resolution_event_data(step, &request)?),
@@ -1796,7 +1847,7 @@ where
         &request,
         &mut response.payload,
         step.artifacts.as_ref(),
-        workflow_dir,
+        runtime.options.packets(workflow_dir),
     )?;
     crate::agent_contract::in_written_order(&request, &mut response.payload);
     // A turn ends only once each of its calls has settled.
@@ -1818,7 +1869,7 @@ where
                 &request,
                 &response.payload,
                 step.artifacts.as_ref(),
-                workflow_dir,
+                runtime.options.packets(workflow_dir),
             )
             .map_err(|error| match error {
                 RuntimeError::Failed(failure) => RuntimeError::ContinuationRejected {
@@ -1894,13 +1945,8 @@ where
         given,
     );
     // A named tool resolves before it runs.
-    let inspected = crate::tools::dispatch::inspect_tool(
-        tool,
-        &runtime.options.env,
-        workflow_dir,
-        &runtime.options.effects,
-    )
-    .map_err(|error| error.at_workflow_step(&step.id))?;
+    let inspected = crate::tools::dispatch::inspect_tool(tool, &runtime.options, workflow_dir)
+        .map_err(|error| error.at_workflow_step(&step.id))?;
     // A core tool that reads the workspace shares its lock, and one that
     // changes it holds it alone, a file change for its digest check and its
     // write. A tool runx runs as a process holds it alone for as long as it
@@ -1917,6 +1963,7 @@ where
         |lock| lock.environment(&runtime.options.env),
     );
     let tool_request = crate::tools::dispatch::ToolDispatchRequest {
+        owner: runtime.options.packages.as_ref(),
         input_paths: &runtime.options.input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Owned(inputs),
@@ -1990,6 +2037,7 @@ pub(crate) fn read_now(
         .as_ref()
         .map_or_else(|| env.clone(), |lock| lock.environment(env));
     let tool_request = crate::tools::dispatch::ToolDispatchRequest {
+        owner: options.packages.as_ref(),
         input_paths,
         tool: Cow::Borrowed(tool),
         inputs: Cow::Borrowed(&step.inputs),
@@ -2032,7 +2080,7 @@ pub(crate) fn read_now(
         &output,
         tool_result.outputs.as_ref(),
         tool_result.artifacts.as_ref(),
-        workflow_dir,
+        options.packets(workflow_dir),
         &Evaluating::Step(&no_verdict),
     )
     .map(|projection| projection.outputs)
@@ -2080,8 +2128,14 @@ where
     } = seal;
     let evaluator = || verdict::evaluator(runtime, workflow_dir, step);
     let evaluating = Evaluating::Step(&evaluator);
-    let provisional_projection =
-        build_step_output_projection(step, &output, outputs, artifacts, workflow_dir, &evaluating)?;
+    let provisional_projection = build_step_output_projection(
+        step,
+        &output,
+        outputs,
+        artifacts,
+        runtime.options.packets(workflow_dir),
+        &evaluating,
+    )?;
     let provisional_claim = contract_output_claim(&provisional_projection);
     prepare_effect_output_before_gate(
         step,
@@ -2090,8 +2144,14 @@ where
         &mut output,
         &runtime.options.effects,
     )?;
-    let projection =
-        build_step_output_projection(step, &output, outputs, artifacts, workflow_dir, &evaluating)?;
+    let projection = build_step_output_projection(
+        step,
+        &output,
+        outputs,
+        artifacts,
+        runtime.options.packets(workflow_dir),
+        &evaluating,
+    )?;
     if output.succeeded() {
         // The packets the step declares, or else its tool's own, are checked
         // against the artifacts it holds, as any step's are.
@@ -2099,7 +2159,7 @@ where
             crate::packet_validation::verify_declared_packets(
                 &projection.outputs,
                 step.artifacts.as_ref().or(artifacts),
-                workflow_dir,
+                runtime.options.packets(workflow_dir),
             )?;
     }
     let ephemeral_contract = build_ephemeral_step_output(step, &output, None, artifacts);
@@ -2208,6 +2268,7 @@ where
         let output = crate::tools::dispatch::dispatch_connector_tool(
             manifest,
             &crate::tools::dispatch::ToolDispatchRequest {
+                owner: None,
                 input_paths: &crate::services::InputPaths::default(),
                 tool: Cow::Borrowed(tool),
                 inputs: Cow::Owned(inputs),

@@ -43,6 +43,8 @@ pub(crate) struct LoadedStepSkill {
 /// and the digests of the files it signs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoadedStepSkillRegistryProvenance {
+    /// Installation is independent of the signature used for payment.
+    pub(crate) installed: bool,
     pub(crate) reference: String,
     pub(crate) signed: crate::registry::SignedPackage,
     /// The manual's digest.
@@ -103,6 +105,7 @@ impl<'a> StepSkillLoadOptions<'a> {
     }
 
     /// How admission loads child skills: from disk, as they are.
+    #[cfg(test)]
     pub(crate) fn from_disk(env: &'a BTreeMap<String, String>) -> Self {
         Self {
             env,
@@ -750,8 +753,8 @@ pub(crate) fn step_skill(
         loaded.directory.join(runx_parser::PROFILE_FILE),
         manual_path,
     ] {
-        if path.exists() {
-            super::prepared_skill::verify_prepared_artifact_at_use(env, &path)?;
+        if let Some(source) = package.file_at(&path) {
+            super::prepared_skill::verify_prepared_artifact_at_use(env, &path, Some(source))?;
         }
     }
     Ok(loaded)
@@ -852,9 +855,23 @@ pub(crate) fn load_step_skill_package(
         Some(admitted) => admitted.get(&resolved.directory)?,
         None => Arc::new(crate::load_validated_skill_package(&resolved.directory)?),
     };
-    let registry = match resolved.registry_ref {
+    // A buyer can resolve a registry call to a workspace copy. The
+    // signed release still authorizes the purchase, wherever it lives.
+    let installed = resolved.registry_ref.is_some();
+    let mut registry_ref = resolved.registry_ref;
+    if registry_ref.is_none()
+        && let Some(target) = step.skill()
+        && runx_parser::registry_ref(&target.skill).is_some()
+        && let Some(manifest) = package.manifest()
+        && select_step_method(manifest, target.method.as_deref())?
+            .offer
+            .is_some()
+    {
+        registry_ref = Some(target.skill.clone());
+    }
+    let registry = match registry_ref {
         Some(reference) => Some(
-            registry_provenance(reference, &package, options)
+            registry_provenance(reference, &package, options, installed)
                 .map_err(|reason| RuntimeError::step_failed(step.id.clone(), reason))?,
         ),
         None => None,
@@ -869,6 +886,7 @@ fn registry_provenance(
     reference: String,
     package: &crate::LoadedSkillPackage,
     options: StepSkillLoadOptions<'_>,
+    installed: bool,
 ) -> Result<LoadedStepSkillRegistryProvenance, String> {
     let admitted = options
         .packages
@@ -877,7 +895,9 @@ fn registry_provenance(
         Some(crate::identity::PackageIdentity::Signed(signed)) => signed.clone(),
         _ => crate::identity::registry_copy_identity(&reference, package, options.env)?,
     };
+    signed.check_selector(&reference)?;
     Ok(LoadedStepSkillRegistryProvenance {
+        installed,
         reference,
         signed,
         digest: package.package.manual_digest.clone(),
@@ -961,6 +981,16 @@ fn resolve_step_skill_directory(
                 registry_ref: None,
             });
         }
+        if let Some(child) = options
+            .packages
+            .and_then(|packages| packages.child(workflow_dir, skill, false))
+        {
+            return Ok(ResolvedStepSkillDirectory {
+                directory: child.directory.clone(),
+                registry_ref: (child.kind == crate::skill_package::ChildKind::Installed)
+                    .then(|| skill.to_owned()),
+            });
+        }
         if runx_parser::registry_ref(skill).is_some() {
             let paths = crate::RunxPaths::resolve(options.env, workflow_dir);
             // The user's own copy takes precedence over what runx added,
@@ -987,6 +1017,15 @@ fn resolve_step_skill_directory(
                     "nested skill '{skill}' is not installed in this project; `runx skill` fetches it before the run"
                 ),
             ));
+        }
+        if let Some(directory) = options
+            .packages
+            .and_then(|packages| packages.local_child(workflow_dir, skill))
+        {
+            return Ok(ResolvedStepSkillDirectory {
+                directory,
+                registry_ref: None,
+            });
         }
         if let Some(directory) =
             crate::registry::package_bundle::resolve_bundled_skill(workflow_dir, skill)

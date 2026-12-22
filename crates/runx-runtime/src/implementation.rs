@@ -184,6 +184,9 @@ pub(crate) fn continuing(started: &RunImplementation) -> Option<String> {
     refusal(started, &current)
 }
 
+pub(crate) const IN_FLIGHT: &str =
+    "a run with an act in flight resumes only under the implementation that started it";
+
 /// How the implementation a run started under differs from `current`, when
 /// it does: a run with an act in flight resumes only under the one that
 /// started it.
@@ -194,7 +197,7 @@ pub(crate) fn refusal(started: &RunImplementation, current: &RunImplementation) 
     };
     (started != current).then(|| {
         format!(
-            "the run was started by {} and this runx is {}; a run with an act in flight resumes only under the implementation that started it",
+            "the run was started by {} and this runx is {}; {IN_FLIGHT}",
             describe(started),
             describe(current)
         )

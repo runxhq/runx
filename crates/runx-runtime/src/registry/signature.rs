@@ -37,6 +37,26 @@ pub struct SignedPackage {
 }
 
 impl SignedPackage {
+    /// A call to a seller always names the precise verified release,
+    /// independently of the spelling supplied at submission.
+    pub(crate) fn purchase_reference(&self) -> String {
+        format!("registry:{}@{}", self.name, self.version)
+    }
+
+    pub(crate) fn check_selector(&self, reference: &str) -> Result<(), String> {
+        let selected = super::parse_registry_ref(reference);
+        if reference.ends_with('@')
+            || selected.skill_id != self.name
+            || selected
+                .version
+                .as_deref()
+                .is_some_and(|v| v != self.version)
+        {
+            return Err("the purchase differs from the admitted package".into());
+        }
+        Ok(())
+    }
+
     /// Its publisher: a skill's first segment, and a connector's when its
     /// name has two.
     #[must_use]
@@ -88,6 +108,19 @@ pub fn verify_package_signature(
     kind: RegistrySubjectKind,
     keys: &[RegistryKey],
 ) -> Result<Option<SignedPackage>, String> {
+    let Some(document) = read_signature(package_root)? else {
+        return Ok(None);
+    };
+    let path = package_root.join(SIGNATURE_FILE);
+    let refused = |reason: String| format!("{} is refused: {reason}", path.display());
+    verify_signed(&document, kind, keys, || {
+        directory_content_digest(package_root)
+    })
+    .map(Some)
+    .map_err(refused)
+}
+
+pub(crate) fn read_signature(package_root: &Path) -> Result<Option<String>, String> {
     let path = package_root.join(SIGNATURE_FILE);
     let refused = |reason: String| format!("{} is refused: {reason}", path.display());
     let metadata = match fs::symlink_metadata(&path) {
@@ -99,11 +132,7 @@ pub fn verify_package_signature(
         return Err(refused("it is not a regular file".to_owned()));
     }
     let document = fs::read_to_string(&path).map_err(|error| refused(error.to_string()))?;
-    verify_signed(&document, kind, keys, || {
-        directory_content_digest(package_root)
-    })
-    .map(Some)
-    .map_err(refused)
+    Ok(Some(document))
 }
 
 /// The signature `document` verified over `files`, a package's own bytes by
@@ -120,23 +149,28 @@ pub(crate) fn verify_package_signature_files(
     kind: RegistrySubjectKind,
     keys: &[RegistryKey],
 ) -> Result<SignedPackage, String> {
-    verify_signed(document, kind, keys, || {
-        let mut signed = Vec::new();
-        for (path, bytes) in files {
-            if UNSIGNED_FILES.contains(&path.rsplit('/').next().unwrap_or(path)) {
-                continue;
-            }
-            let content = String::from_utf8(bytes.clone())
-                .map_err(|_| format!("{path} is not UTF-8 text, and nothing signed is"))?;
-            signed.push((path.clone(), content));
+    verify_signed(document, kind, keys, || files_content_digest(files))
+}
+
+/// The same registry digest for installed and retained files.
+pub(crate) fn files_content_digest(
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<String, String> {
+    let mut signed = Vec::new();
+    for (path, bytes) in files {
+        if UNSIGNED_FILES.contains(&path.rsplit('/').next().unwrap_or(path)) {
+            continue;
         }
-        registry_content_digest(
-            signed
-                .iter()
-                .map(|(path, content)| RegistryContentFile { path, content }),
-        )
-        .map_err(|error| error.to_string())
-    })
+        let content = String::from_utf8(bytes.clone())
+            .map_err(|_| format!("{path} is not UTF-8 text, and nothing signed is"))?;
+        signed.push((path.clone(), content));
+    }
+    registry_content_digest(
+        signed
+            .iter()
+            .map(|(path, content)| RegistryContentFile { path, content }),
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// A signed manifest, `document`, verified: signed by a key in `keys` whose

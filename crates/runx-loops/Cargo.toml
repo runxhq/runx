@@ -32,3 +32,6 @@ runx-contracts.workspace = true
 # afresh, which only a test build reads.
 runx-runtime = { workspace = true, features = ["probe-fixtures"] }
 tempfile = "3.23.0"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"

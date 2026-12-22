@@ -77,6 +77,7 @@ impl Tools for SetupTools<'_> {
         let output = crate::tools::dispatch::dispatch_connector_tool(
             manifest,
             &crate::tools::dispatch::ToolDispatchRequest {
+                owner: None,
                 tool: Cow::Borrowed(tool),
                 inputs: Cow::Owned(inputs),
                 resolved_inputs: Cow::Owned(JsonObject::new()),

@@ -295,27 +295,10 @@ pub(crate) fn applied_changes(
     Ok(changes)
 }
 
-/// Roll back every bundle the run `run_id` or any run below it began and
-/// never ended, holding the workspace alone while it does (`lock` takes it,
-/// and only when a bundle is open), then record it rolled back. A file is
-/// restored to what it held only while it holds what the bundle wrote: one
-/// that still holds what it held before needs nothing, and one that holds
-/// anything else was changed since by something else, so it's left as it
-/// is and the record names it. The directories the bundle made go when
-/// they're empty.
-///
-/// A bundle is written under the workspace whose store journals it, so it
-/// rolls back under `workspace`, where that workspace is now, never where it
-/// was when the bundle began: a workspace moved or restored elsewhere rolls
-/// back its own files, and the place it was is never touched.
-pub(crate) fn recover(
-    store: &Arc<KernelStore>,
-    run_id: &str,
-    workspace: &Path,
-    lock: impl FnOnce() -> Result<WorkspaceLock, RuntimeError>,
-) -> Result<(), RuntimeError> {
-    let mut lock = Some(lock);
-    let mut _alone = None;
+type PendingBundles = Vec<(String, BTreeMap<u64, Box<Begun>>)>;
+
+fn pending_bundles(store: &Arc<KernelStore>, run_id: &str) -> Result<PendingBundles, RuntimeError> {
+    let mut pending = Vec::new();
     for head in store
         .tree_heads::<BundleEvent>(run_id)
         .map_err(journal_error)?
@@ -334,22 +317,70 @@ pub(crate) fn recover(
                 }
             }
         }
-        if open.is_empty() {
-            continue;
+        if !open.is_empty() {
+            pending.push((head.key, open));
         }
-        if let Some(take) = lock.take() {
-            _alone = Some(take()?);
-        }
+    }
+    Ok(pending)
+}
+
+fn original_root(pending: &PendingBundles, root: &Path) -> bool {
+    pending
+        .iter()
+        .flat_map(|(_, open)| open.values())
+        .all(|begun| Path::new(&begun.root) == root)
+}
+
+/// An explicit confirmation cannot contradict an outstanding journal.
+pub(crate) fn check_original_root(
+    store: &Arc<KernelStore>,
+    run_id: &str,
+    root: &Path,
+) -> Result<bool, RuntimeError> {
+    Ok(original_root(&pending_bundles(store, run_id)?, root))
+}
+
+/// Roll back every bundle the run `run_id` or any run below it began and
+/// never ended, holding the workspace alone while it does (`lock` takes it,
+/// and only when a bundle is open), then record it rolled back. A file is
+/// restored to what it held only while it holds what the bundle wrote: one
+/// that still holds what it held before needs nothing, and one that holds
+/// anything else was changed since by something else, so it's left as it
+/// is and the record names it. The directories the bundle made go when
+/// they're empty.
+///
+/// A bundle is written under the workspace whose store journals it, so it
+/// rolls back under `workspace`, where that workspace is now, never where it
+/// was when the bundle began: a workspace moved or restored elsewhere rolls
+/// back its own files, and the place it was is never touched.
+pub(crate) fn recover(
+    store: &Arc<KernelStore>,
+    run_id: &str,
+    workspace: &Path,
+    can_relocate: bool,
+    lock: impl FnOnce() -> Result<WorkspaceLock, RuntimeError>,
+) -> Result<(), RuntimeError> {
+    let pending = pending_bundles(store, run_id)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let _alone = lock()?;
+    let root = workspace.canonicalize().map_err(|source| {
+        RuntimeError::io(
+            format!("resolving {} to roll back its changes", workspace.display()),
+            source,
+        )
+    })?;
+    // Check every outstanding journal before touching even the first
+    // file. A home installation can be shared by multiple workspaces.
+    if !can_relocate && !original_root(&pending, &root) {
+        return Err(RuntimeError::ContinuationRejected{reason:"the original execution workspace cannot be established for an unfinished change; reconcile its journal in the original workspace".into()});
+    }
+    for (key, open) in pending {
         let journal = Journal {
             store: Arc::clone(store),
-            key: head.key.clone(),
+            key,
         };
-        let root = workspace.canonicalize().map_err(|source| {
-            RuntimeError::io(
-                format!("resolving {} to roll back its changes", workspace.display()),
-                source,
-            )
-        })?;
         for (bundle, begun) in open {
             let mut left = Vec::new();
             for file in begun.files.iter().rev() {

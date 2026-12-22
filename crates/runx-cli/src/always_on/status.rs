@@ -12,7 +12,7 @@ use super::{dir, kept_port, login_unit, read_serving, running, serves, workspace
 /// The always-on runx as a view of `workspace` reads it: whether it's on,
 /// in its own words, and what it can't do for the workspace.
 pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
-    let here = workspace.location().workspace;
+    let here = super::served_location(workspace).ok();
     let troubles = troubles(workspace);
     runx_loops::Host {
         status: runx_contracts::views::HostStatus {
@@ -21,7 +21,7 @@ pub(crate) fn host(workspace: &WorkspaceEnv) -> runx_loops::Host {
         },
         troubles: troubles
             .into_iter()
-            .filter(|trouble| trouble.workspace == here)
+            .filter(|trouble| Some(&trouble.location) == here.as_ref())
             .collect(),
     }
 }
@@ -64,7 +64,7 @@ fn on_here(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> (bool, String) {
         Ok(listed) => {
             let cant_serve = |location: &WorkspaceLocation| {
                 troubles.iter().any(|trouble| {
-                    trouble.workspace == location.workspace
+                    trouble.location == *location
                         && trouble.loop_name.is_none()
                         && trouble.feed.is_none()
                         && trouble.run.is_none()
@@ -118,35 +118,66 @@ pub(super) fn status_line(workspace: &WorkspaceEnv) -> String {
 /// `runx status`: the line, with each feed failure a loop's record holds
 /// beside what the host reports, so one stays said while the host is off.
 pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
-    super::service_status(&dir(workspace))?;
     let mut issues = troubles(workspace);
-    if workspace.paths().project().is_dir() {
-        let loops = crate::loops::open(workspace)?;
-        let root = workspace.paths().workspace();
-        for name in loops.names_now().map_err(|error| error.to_string())? {
-            let state = loops.state_now(&name).map_err(|error| error.to_string())?;
-            for (feed, failure) in state.feeds_failing {
-                let recorded = Trouble {
-                    workspace: root.to_path_buf(),
-                    loop_name: Some(name.to_string()),
-                    feed: Some(feed),
-                    run: None,
-                    unheard: None,
-                    why: failure.why,
-                    since: failure.since,
-                };
-                match issues.iter_mut().find(|issue| {
-                    issue.workspace == recorded.workspace
-                        && issue.loop_name == recorded.loop_name
-                        && issue.feed == recorded.feed
-                }) {
-                    Some(held) => *held = recorded,
-                    None => issues.push(recorded),
-                }
+    let result =
+        super::service_status(&dir(workspace)).and_then(|_| local_feeds(workspace, &mut issues));
+    let status = status_with(workspace, &issues);
+    match result {
+        Ok(()) => Ok(status + "\n"),
+        Err(why) => Err(format!("{status}\n  {why}")),
+    }
+}
+
+/// Enrich only the requesting project. A failed read cannot clear a
+/// host notice, even if a different loop's record was available.
+fn local_feeds(workspace: &WorkspaceEnv, issues: &mut Vec<Trouble>) -> Result<(), String> {
+    if !workspace.paths().project().is_dir() {
+        return Ok(());
+    }
+    let here = super::served_location(workspace)?;
+    let loops = crate::loops::open(workspace)?;
+    let names = loops.names_now().map_err(|error| error.to_string())?;
+    issues.retain(|issue| {
+        issue.location != here
+            || issue.feed.is_none()
+            || names
+                .iter()
+                .any(|name| issue.loop_name.as_deref() == Some(name.as_str()))
+    });
+    let mut errors = Vec::new();
+    for name in names {
+        let state = match loops.state_now(&name) {
+            Ok(state) => state,
+            Err(error) => {
+                errors.push(error.to_string());
+                continue;
             }
+        };
+        issues.retain(|issue| {
+            issue.location != here
+                || issue.feed.is_none()
+                || issue.loop_name.as_deref() != Some(name.as_str())
+                || issue.current_feed(&state)
+        });
+        for (feed, failure) in state.feeds_failing {
+            issues.push(Trouble {
+                location: here.clone(),
+                feed_activation: None,
+                loop_name: Some(name.to_string()),
+                feed: Some(feed),
+                run_progress: None,
+                run: None,
+                unheard: None,
+                why: failure.why,
+                since: failure.since,
+            });
         }
     }
-    Ok(status_with(workspace, &issues) + "\n")
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n  "))
+    }
 }
 
 fn status_with(workspace: &WorkspaceEnv, troubles: &[Trouble]) -> String {
@@ -328,7 +359,24 @@ mod tests {
         ));
         loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;
 
+        // Status discards an old host's cache without opening any other
+        // project. Its registration may by now point at a different store.
+        let cache = dir.join(super::super::troubles::TROUBLES);
+        let mut entries: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&cache)?)?;
+        for location in [&served, &unserved, &moved_env] {
+            entries.push(serde_json::json!({
+                "workspace":location.location().workspace, "loop":"prior", "feed":"mail/inbox",
+                "feed_activation":"retired","why":"obsolete outage","since":"2026-11-17T00:00:00Z"
+            }));
+        }
+        std::fs::write(cache, serde_json::to_vec(&entries)?)?;
+        let foreign = unserved.paths().project().join("kernel-v2.sqlite");
+        assert!(!foreign.exists());
+        assert!(!super::status(&served)?.contains("obsolete outage"));
         let (here, there) = (super::host(&served), super::host(&unserved));
+        assert!(!here.status.status.contains("obsolete outage"));
+        assert!(!there.status.status.contains("obsolete outage"));
+        assert!(!foreign.exists());
         assert!(here.status.on, "{}", here.status.status);
         assert!(!there.status.on, "{}", there.status.status);
         let first = |line: &str| line.lines().next().unwrap_or_default().to_owned();
@@ -354,6 +402,53 @@ mod tests {
         );
         assert_eq!(here.status.status.matches("is gone").count(), 1);
         assert!(!moved.exists(), "nothing is made where it was");
+        // The feed reader fails before the store opens. This other
+        // workspace sees the outage, but never recreates the missing one.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = runx_loops::LoopName::new("mail")?;
+        let feed = runx_loops::Feed {
+            activation: "first".into(),
+            connector: "test/mail".into(),
+            feed: "inbox".into(),
+        };
+        super::super::feeds::read_feed(
+            ((moved_env.location(), name.clone()), feed.clone()),
+            Arc::clone(&bell),
+            Arc::clone(&stop),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !super::troubles(&served)
+            .iter()
+            .any(|issue| issue.feed.is_some())
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let status = super::status(&served)?;
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        bell.1.notify_all();
+        assert_eq!(
+            status.matches("can't read feed test/mail/inbox").count(),
+            1,
+            "{status}"
+        );
+        assert!(!moved.exists());
+        std::fs::create_dir_all(unserved.paths().project().join("kernel-v2.sqlite"))?;
+        let unavailable = super::status(&unserved)
+            .err()
+            .ok_or("a directory cannot be opened as a store")?;
+        assert!(
+            unavailable.contains("can't read feed test/mail/inbox"),
+            "{unavailable}"
+        );
+        super::super::troubles::troubled(
+            &bell,
+            &moved_env.location(),
+            Some(&name),
+            Some((&feed, None)),
+            None,
+        );
+        assert!(!super::status(&served)?.contains("can't read feed test/mail/inbox"));
         // Forgotten, it's off the list, and the next pass lets its trouble go.
         assert!(super::super::forget_gone(&served, &moved)?);
         loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;

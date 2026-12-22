@@ -103,9 +103,14 @@ where
         reason,
     };
     let bound = match &load.target {
-        LoadTarget::Skill { skill, method } => {
-            bind_skill(skill, method.as_deref(), &paths, env, Calling::Call)
-        }
+        LoadTarget::Skill { skill, method } => bind_skill(
+            skill,
+            method.as_deref(),
+            &paths,
+            env,
+            Calling::Call,
+            runtime.options.packages.as_ref(),
+        ),
         LoadTarget::Connector { name } => {
             bind_connector(name, &paths, &runtime.options, step.effects)
         }
@@ -148,6 +153,12 @@ where
             }
         }
     }
+    // Persist the actual direct names in the load result. Status and
+    // replay use those same names even after another revision is loaded.
+    super::super::turn::additional_tools(&mut bound.tools, |name| {
+        load.declared_connectors.iter().any(|id| id == name)
+    });
+    super::super::turn::distinct_names(&mut bound.tools, &load.reserved_names);
     let output = TurnLoad {
         package: bound.package,
         manual: bound.manual,
@@ -242,6 +253,7 @@ fn bind_skill(
     paths: &RunxPaths,
     env: &BTreeMap<String, String>,
     calling: Calling,
+    caller_tools: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<Bound, String> {
     let resolved = resolve_loaded(reference, method, paths, env)?;
     let directory = canonical(&resolved.runnable_path)?;
@@ -306,7 +318,16 @@ fn bind_skill(
         }
         _ => {
             let name = directory_name(&directory, paths)?;
-            (name.clone(), name)
+            // The display name is workspace-relative. Preserve an explicit
+            // project reference if the name alone would select a bundle.
+            let call = if crate::registry::is_bundled_reference(&name)
+                || runx_parser::registry_ref(&name).is_some()
+            {
+                format!("./{name}")
+            } else {
+                name.clone()
+            };
+            (name, call)
         }
     };
     let skill: NonEmptyString = skill.into();
@@ -332,7 +353,10 @@ fn bind_skill(
                 method,
                 env,
                 paths,
-                crate::skill_package::kept::Pins::default(),
+                crate::skill_package::kept::Pins {
+                    caller_tools,
+                    ..Default::default()
+                },
             )
             .map_err(|error| format!("{reference}#{method}: {error}"))?;
         if identity.is_none() {
@@ -483,7 +507,7 @@ pub fn state_trust(
         );
     }
     let paths = RunxPaths::resolve(env, cwd);
-    let first = bind_skill(reference, method, &paths, env, Calling::Trust)?;
+    let first = bind_skill(reference, method, &paths, env, Calling::Trust, None)?;
     // A load of a skill of several methods without one binds none, so the
     // person trusts each method's closure.
     let bound = if first.closures.is_empty() {
@@ -497,6 +521,7 @@ pub fn state_trust(
                     &paths,
                     env,
                     Calling::Trust,
+                    None,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?

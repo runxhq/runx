@@ -275,6 +275,53 @@ fn native_agent_task_skill_run_infers_bundled_tool_roots() -> Result<(), Box<dyn
 }
 
 #[test]
+fn a_turn_keeps_the_tool_roots_it_waited_on_when_the_source_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempdir()?;
+    let skill = write_agent_task_skill(temp.path())?;
+    let tools = skill.join("tools");
+    let host = LocalOrchestrator::default();
+    for (id, empty) in [("without_tools", false), ("empty_tools", true)] {
+        if empty {
+            fs::create_dir(&tools)?;
+        }
+        let request = with_test_signing_env(SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: None,
+            skill_path: skill.clone(),
+            receipt_dir: Some(temp.path().join("receipts")),
+            run_id: Some(id.into()),
+            answers: None,
+            inputs: JsonObject::new(),
+            env: BTreeMap::new(),
+            cwd: temp.path().to_path_buf(),
+            drive: Default::default(),
+        });
+        let first = host.run_skill_with_binding(&request, None, None, None)?;
+        assert_eq!(first.status, runx_runtime::RunStatus::NeedsAgent);
+        let output = serde_json::to_value(&first.output)?;
+        let roots =
+            &output["requests"][0]["invocation"]["envelope"]["execution_location"]["tool_roots"];
+        assert_eq!(roots.is_array(), empty);
+        let away = temp.path().join("away");
+        fs::rename(&skill, &away)?;
+        let recovered=host.resume(&ResumeRequest{
+            run_id:id.into(),
+            answers:runx_runtime::Answers{
+                document:crate::support::bind_resume(&request.env,&request.cwd,id,serde_json::json!({"answers":{"intake":{"intake_report":{"summary":"Checked."},"ending":"declined"}}}))?,
+                by:runx_contracts::Answerers::terminal("person".into())
+            },
+            receipt_dir:request.receipt_dir,env:request.env,cwd:request.cwd,drive:Default::default(),package_digest:None,closure_digest:None
+        })?;
+        assert_eq!(recovered.status, runx_runtime::RunStatus::Sealed);
+        fs::rename(away, &skill)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn native_skill_run_resumes_and_seals_receipt() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempdir()?;
     let skill_dir = write_agent_task_skill(temp.path())?;
@@ -2584,6 +2631,32 @@ fn a_run_reads_the_id_its_workspace_was_minted_in_the_runx_home()
         .ok_or_else(|| format!("no workspace id: {first:?}"))?
         .to_owned();
     assert!(minted.starts_with("ws_"), "{minted}");
+    // A seal retains the original answer without registering the
+    // workspace under another home or binding a new workspace input.
+    let other = temp.path().join("other");
+    let mut replay = env.clone();
+    replay.insert("RUNX_HOME".into(), other.display().to_string());
+    crate::support::insert_test_signing_env(&mut replay);
+    let run_id = first
+        .as_object()
+        .and_then(|o| o.get("run_id"))
+        .and_then(JsonValue::as_str)
+        .ok_or("no sealed run")?;
+    let result = LocalOrchestrator::default().resume(&ResumeRequest {
+        run_id: run_id.into(),
+        answers: runx_runtime::Answers {
+            document: Default::default(),
+            by: runx_contracts::Answerers::terminal("person".into()),
+        },
+        receipt_dir: Some(workspace.join("receipts")),
+        env: replay,
+        cwd: workspace.clone(),
+        drive: DrivePolicy::HostDriven,
+        package_digest: None,
+        closure_digest: None,
+    })?;
+    assert_eq!(echoed_workspace(&result.output), echoed_workspace(&first));
+    assert!(!other.join("workspaces.json").exists());
     // A later run there reads the same id, which only the home holds.
     let second = run_workspace_echo(&workspace, &workspace, env)?;
     assert_eq!(
@@ -5942,6 +6015,41 @@ fn a_resume_of_a_sealed_run_returns_its_seal_and_refuses_new_answers()
     );
     let receipt = serde_json::to_value(&sealed.output)?["receipt_id"].clone();
 
+    // The record can be sealed before the host's receipt copies reach
+    // storage. A closed run cannot retire that error until they do.
+    let copies = temp.path().join("blocked-receipts");
+    let env = BTreeMap::from([
+        ("RUNX_CWD".into(), temp.path().display().to_string()),
+        ("RUNX_RECEIPT_DIR".into(), copies.display().to_string()),
+    ]);
+    fs::write(&copies, "blocked")?;
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(env)?;
+    assert!(runx_runtime::skill_front::restore_sealed_receipts(&workspace, run_id).is_err());
+    fs::remove_file(&copies)?;
+    assert!(runx_runtime::skill_front::restore_sealed_receipts(
+        &workspace, run_id
+    )?);
+    assert!(copies.is_dir());
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(copies.join(".receipt-store.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let held = std::thread::spawn(move || {
+        std::thread::park_timeout(std::time::Duration::from_secs(5));
+        drop(lock);
+    });
+    let result = runx_runtime::skill_front::restore_sealed_receipts(&workspace, run_id);
+    held.thread().unpark();
+    held.join().map_err(|_| "lock holder failed")?;
+    assert!(
+        result.is_err(),
+        "a contested store must yield its dispatch slot"
+    );
+    assert!(runx_runtime::skill_front::restore_sealed_receipts(
+        &workspace, run_id
+    )?);
+
     for (brought, approvals) in [
         ("nothing", Vec::new()),
         (
@@ -6152,8 +6260,130 @@ fn a_waiting_run_finishes_after_its_workspace_moves() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+#[test]
+fn resubmission_cannot_change_or_drop_a_runs_spending_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let host = LocalOrchestrator::default();
+    let mut request = with_test_signing_env(gate.request("run_submit_limit", None));
+    let loaded = runx_runtime::load_validated_skill_package(&gate.parent)?;
+    let digest = &loaded.package.package_digest;
+    request.run_authority = Some(runx_runtime::RunAuthority {
+        max_spend_micro_usd: Some(500),
+        ..Default::default()
+    });
+    host.submit_skill(&request, "default", digest, None)?;
+    host.submit_skill(&request, "default", digest, None)?;
+    let mut changed = request.clone();
+    changed
+        .run_authority
+        .as_mut()
+        .ok_or("missing authority")?
+        .max_spend_micro_usd = Some(501);
+    assert!(
+        host.submit_skill(&changed, "default", digest, None)
+            .is_err()
+    );
+    changed.run_authority = None;
+    assert!(
+        host.submit_skill(&changed, "default", digest, None)
+            .is_err()
+    );
+    host.submit_skill(&request, "default", digest, None)?;
+    Ok(())
+}
+
+#[test]
+fn preparation_continues_the_recorded_run_after_its_sources_move()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let id = "run_prepared_moved";
+    let host = LocalOrchestrator::default();
+    let mut start = host.prepare_skill(
+        with_test_signing_env(gate.request(id, None)),
+        None,
+        Default::default(),
+    )?;
+    start.bind_context()?;
+    assert_eq!(
+        host.run_prepared_skill(&start)?.status,
+        runx_runtime::RunStatus::NeedsAgent
+    );
+    let answer = gate.approved(id)?;
+    fs::rename(
+        gate.temp.path().join("skills"),
+        gate.temp.path().join("aside"),
+    )?;
+    let mut again = host.prepare_skill(
+        with_test_signing_env(gate.request(id, Some(answer))),
+        None,
+        Default::default(),
+    )?;
+    again.bind_context()?;
+    let finished = host.run_prepared_skill(&again)?;
+    assert_eq!(finished.status, runx_runtime::RunStatus::Sealed);
+    assert_eq!(said(&finished)?, "first");
+    Ok(())
+}
+
+#[test]
+fn a_prepared_retry_reads_a_replaced_sibling_from_its_admission()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let id = "run_prepared_replaced";
+    let host = LocalOrchestrator::default();
+    let mut start = host.prepare_skill(
+        with_test_signing_env(gate.request(id, None)),
+        None,
+        Default::default(),
+    )?;
+    start.bind_context()?;
+    assert_eq!(
+        host.run_prepared_skill(&start)?.status,
+        runx_runtime::RunStatus::NeedsAgent
+    );
+    let answer = gate.approved(id)?;
+    fs::write(gate.child.join("run.yaml"), "invalid replacement")?;
+    let mut again = host.prepare_skill(
+        with_test_signing_env(gate.request(id, Some(answer))),
+        None,
+        Default::default(),
+    )?;
+    again.bind_context()?;
+    let finished = host.run_prepared_skill(&again)?;
+    assert_eq!(finished.status, runx_runtime::RunStatus::Sealed);
+    assert_eq!(said(&finished)?, "first");
+    Ok(())
+}
+
+#[test]
+fn an_identical_second_install_cannot_redirect_a_run() -> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let id = "run_admitted_at_document";
+    let second = gate.parent.with_file_name("second");
+    fs::create_dir(&second)?;
+    for file in ["SKILL.md", "run.yaml"] {
+        fs::copy(gate.parent.join(file), second.join(file))?;
+    }
+    let mut first = gate.request(id, None);
+    first.skill_path = gate.parent.join("run.yaml");
+    assert_eq!(
+        run_skill(first)?.status,
+        runx_runtime::RunStatus::NeedsAgent
+    );
+    let mut next = gate.request("run_second", None);
+    next.skill_path = second.clone();
+    assert_eq!(run_skill(next)?.status, runx_runtime::RunStatus::NeedsAgent);
+    let mut wrong = gate.request(id, Some(gate.approved(id)?));
+    wrong.skill_path = second;
+    assert!(run_skill(wrong).is_err());
+    fs::rename(&gate.parent, gate.temp.path().join("away"))?;
+    assert_eq!(said(&gate.resume(id)?)?, "first");
+    Ok(())
+}
+
 /// A kept file that no longer matches its digest is never run: the
-/// continuation is refused, and says how to bind from disk instead.
+/// continuation is refused and explains which original evidence to restore.
 #[test]
 fn a_kept_file_that_changed_is_never_run() -> Result<(), Box<dyn std::error::Error>> {
     let gate = Gate::new()?;
@@ -6173,6 +6403,135 @@ fn a_kept_file_that_changed_is_never_run() -> Result<(), Box<dyn std::error::Err
         .ok_or("a tampered file ran")?;
     let reason = refused.to_string();
     assert!(reason.contains("doesn't match its digest"), "{reason}");
-    assert!(reason.contains("to bind from disk"), "{reason}");
+    assert!(reason.contains("restore the original"), "{reason}");
+    // The matching source is still present. Losing the retained record
+    // cannot convert recovery into a fresh admission from disk.
+    fs::remove_dir_all(gate.kept().join("closures"))?;
+    let missing = gate
+        .resume("run_kept_tampered")
+        .err()
+        .ok_or("the lost record was replaced")?;
+    assert!(
+        missing.to_string().contains("missing retained closure"),
+        "{missing}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sealed_submissions_use_the_admitted_packet_for_explicit_null()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gate = Gate::new()?;
+    let owner = gate.temp.path().join("skills/acme/acme");
+    let support = gate.temp.path().join("skills/acme/support");
+    fs::create_dir_all(owner.join("packets"))?;
+    fs::create_dir_all(&support)?;
+    fs::write(
+        owner.join("SKILL.md"),
+        "---\nname: acme\ndescription: Test.\n---\n",
+    )?;
+    let packet = runx_contracts::PacketId::new("acme/acme.plan.v1").ok_or("packet")?;
+    fs::write(
+        owner.join("packets/plan.v1.schema.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "$id":packet.schema_url(),"x-runx-packet-id":"acme/acme.plan.v1","type":"object"
+        }))?,
+    )?;
+    fs::write(
+        support.join("SKILL.md"),
+        "---\nname: support\ndescription: Test.\n---\n",
+    )?;
+    fs::write(
+        support.join("run.yaml"),
+        "minimum_runx: 0.12.0\nmethods:\n  check:\n    inputs:\n      label: {type: string, optional: true}\n      plan: {packet: acme/acme.plan.v1, optional: true}\n    steps:\n      - id: value\n        tool: data.digest\n        inputs: {value: hello}\n",
+    )?;
+    let host = LocalOrchestrator::default();
+    let mut request = with_test_signing_env(gate.request("run_null_packet", None));
+    request.skill_path = support.clone();
+    request
+        .inputs
+        .insert("plan".into(), runx_contracts::JsonValue::Null);
+    let package = runx_runtime::load_validated_skill_package(&support)?;
+    let digest = &package.package.package_digest;
+    let result = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
+    assert!(result.succeeded(), "{result:?}");
+    let mut full = request.clone();
+    full.run_id = Some("run_packet_race".into());
+    let mut prepared = host.prepare_skill(full.clone(), Some("check"), Default::default())?;
+    prepared.bind_context()?;
+    full.inputs.insert(
+        "plan".into(),
+        runx_contracts::JsonValue::Object(JsonObject::new()),
+    );
+    assert!(
+        host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?
+            .succeeded()
+    );
+    let rejected = host
+        .run_prepared_skill(&prepared)
+        .err()
+        .ok_or("a null submission cannot adopt a competing packet")?;
+    assert!(
+        rejected.to_string().contains("original inputs"),
+        "{rejected}"
+    );
+    full.run_id = Some("run_supplied_packet".into());
+    full.inputs.insert(
+        "label".into(),
+        runx_contracts::JsonValue::String("example".into()),
+    );
+    full.inputs.insert(
+        "plan".into(),
+        runx_contracts::JsonValue::Object(JsonObject::new()),
+    );
+    let completed = host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?;
+    assert!(completed.succeeded());
+    fs::rename(&owner, gate.temp.path().join("aside"))?;
+    let mut local = request.env.clone();
+    local.insert("RUNX_CWD".into(), request.cwd.display().to_string());
+    let workspace = runx_runtime::WorkspaceEnv::from_admitted(local)?;
+    let (_, definition) = runx_runtime::registry::resolve::resolve_project_submission(
+        &workspace,
+        &support,
+        "check",
+        "run_null_packet",
+    )?;
+    assert_eq!(
+        definition.inputs["plan"]
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.get("type"))
+            .and_then(runx_contracts::JsonValue::as_str),
+        Some("object")
+    );
+    assert_eq!(
+        host.run_skill_with_binding(&full, Some("check"), Some(digest), None)?
+            .receipt_ids,
+        completed.receipt_ids
+    );
+    full.inputs.shift_remove("plan");
+    assert!(
+        host.run_skill_with_binding(&full, Some("check"), Some(digest), None)
+            .is_err()
+    );
+    assert!(host.submit_skill(&full, "check", digest, None).is_err());
+    assert!(
+        host.prepare_skill(full, Some("check"), Default::default())
+            .is_err()
+    );
+    let again = host.run_skill_with_binding(&request, Some("check"), Some(digest), None)?;
+    assert_eq!(result.receipt_ids, again.receipt_ids);
+    host.submit_skill(&request, "check", digest, None)?;
+    request.skill_path = support.join("run.yaml");
+    fs::remove_file(&request.skill_path)?;
+    assert!(host.submit_skill(&request, "check", digest, None).is_err());
+    assert!(
+        host.run_skill_with_binding(&request, Some("check"), Some(digest), None)
+            .is_err()
+    );
+    assert!(
+        host.prepare_skill(request, Some("check"), Default::default())
+            .is_err()
+    );
     Ok(())
 }

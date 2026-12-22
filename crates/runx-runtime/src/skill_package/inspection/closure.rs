@@ -8,7 +8,7 @@ use std::sync::Arc;
 use runx_contracts::connector::{ConnectorName, Digest};
 use runx_contracts::{EnvironmentRequirements, JsonObject, JsonValue, sha256_prefixed};
 use runx_parser::{StepKind, ToolTarget, WorkflowStep};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::LoadedSkillPackage;
 use super::SkillInspectionError;
@@ -18,6 +18,7 @@ use crate::registry::SignedPackage;
 
 #[derive(Default)]
 struct ClosureAccumulator {
+    children: BTreeMap<PathBuf, Vec<crate::skill_package::Child>>,
     components: BTreeSet<String>,
     skill_edges: BTreeSet<String>,
     direct_external_skill_edges: BTreeSet<DirectExternalSkillEdge>,
@@ -119,7 +120,7 @@ pub(crate) struct LocalClosure {
 }
 
 #[derive(Serialize)]
-struct Closure {
+struct Closure<'a> {
     digest: String,
     runx_version: String,
     fully_bound: bool,
@@ -128,8 +129,8 @@ struct Closure {
     skill_edges: Vec<String>,
     direct_external_skill_edges: Vec<DirectExternalSkillEdge>,
     unresolved_skill_edges: Vec<String>,
-    package_bindings: Vec<ExecutionPackageBinding>,
-    connector_bindings: Vec<ExecutionConnectorBinding>,
+    package_bindings: Vec<PackageView<'a>>,
+    connector_bindings: &'a [ExecutionConnectorBinding],
     turns: u64,
     declared_artifact: bool,
     profiles: Vec<String>,
@@ -137,36 +138,110 @@ struct Closure {
     environment: EnvironmentRequirements,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// The public inspection describes source locations. The durable
+/// admission below carries only the fields in the closure digest.
+#[derive(Serialize)]
+struct PackageView<'a> {
+    skill: &'a str,
+    method: &'a str,
+    package_digest: &'a str,
+    source_kind: ExecutionPackageSourceKind,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    input_packet_schemas: &'a Vec<PacketSchemaBinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    external_output_schemas: &'a Vec<PacketSchemaBinding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    guidance: &'a BTreeMap<String, String>,
+    source_path: &'a str,
+    source_files: &'a [String],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExecutionPackageBinding {
     skill: String,
     method: String,
     package_digest: String,
+    signature: Option<String>,
+    empty_tool_root: bool,
+    workspace_tools: Option<bool>,
+    tool_selection_digest: Option<String>,
+    guidance_signatures: BTreeMap<String, String>,
+    #[serde(skip)]
     source_kind: ExecutionPackageSourceKind,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    input_packet_schemas: Vec<InputPacketSchemaBinding>,
+    input_packet_schemas: Vec<PacketSchemaBinding>,
+    external_output_schemas: Vec<PacketSchemaBinding>,
+    guidance: BTreeMap<String, String>,
+    #[serde(skip)]
     source_path: String,
+    #[serde(skip)]
     source_files: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExecutionConnectorBinding {
     connector: ConnectorName,
     manifest_digest: Digest,
     connector_digest: Digest,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ExecutionPackageSourceKind {
+    #[default]
     SourceRoot,
     Registry,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-struct InputPacketSchemaBinding {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PacketSchemaBinding {
     packet: runx_contracts::PacketId,
     schema_digest: String,
+}
+
+/// Admission keeps the ordered inputs to the existing closure digest.
+/// Verify against the start, never a digest asserted by the kept file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Admission {
+    packages: Vec<ExecutionPackageBinding>,
+    connectors: Vec<ExecutionConnectorBinding>,
+}
+
+impl Admission {
+    pub(crate) fn proves(&self, expected: &str, root: &LoadedSkillPackage, method: &str) -> bool {
+        if closure_digest(&self.packages, &self.connectors, &[]) != expected {
+            return false;
+        }
+        let Some(definition) = root.manifest().and_then(|m| m.methods.get(method)) else {
+            return false;
+        };
+        let mut matched = false;
+        for binding in &self.packages {
+            if binding.skill != root.package.skill.name
+                || binding.method != method
+                || binding.package_digest != root.package.package_digest
+            {
+                continue;
+            }
+            matched = true;
+            for id in crate::packet_schemas::declared_input_packet_ids(&definition.inputs) {
+                let Some(entry) = root.resolved_packet_schemas.get(&id) else {
+                    return false;
+                };
+                if !binding
+                    .input_packet_schemas
+                    .iter()
+                    .any(|bound| bound.packet == id && bound.schema_digest == entry.schema.digest)
+                {
+                    return false;
+                }
+            }
+        }
+        matched
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -192,6 +267,9 @@ impl EdgeDepth {
 pub(crate) enum UnheldRegistryRefs {
     /// Record it as an unresolved edge, so a host can supply it and inspect again.
     Report,
+    /// Discover the dependencies of a buyer's run. The signed target
+    /// belongs to the buyer's resolution, its implementation to the seller.
+    Buyer,
     /// Fail: binding and packaging need every reference present.
     Reject,
 }
@@ -223,9 +301,11 @@ pub(super) fn inspect_closures(
 pub(super) type AdmittedClosure = (
     JsonValue,
     BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
+    BTreeMap<PathBuf, Vec<crate::skill_package::Child>>,
     BTreeMap<PathBuf, PackageIdentity>,
     BTreeMap<String, PathBuf>,
     bool,
+    Admission,
 );
 
 pub(super) fn inspect_method_closure(
@@ -234,13 +314,74 @@ pub(super) fn inspect_method_closure(
     env: &BTreeMap<String, String>,
     kept: Option<&crate::skill_package::AdmittedPackages>,
     started: Option<&str>,
+    caller: Option<&crate::skill_package::InheritedTools>,
 ) -> Result<AdmittedClosure, SkillInspectionError> {
     let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Reject)?;
     inspector.identify = true;
     inspector.kept = kept;
+    inspector.caller_tools = caller;
     inspector.started = started;
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
-    let packages = std::mem::take(&mut closure.packages);
+    let mut packages = std::mem::take(&mut closure.packages);
+    // Freeze signed and unsigned packages alike before this binding can
+    // escape inspection. Verify the exact envelope the run will keep.
+    for loaded in packages.values_mut() {
+        if matches!(
+            loaded.signature,
+            crate::skill_package::Signature::Retained { .. }
+        ) {
+            continue;
+        }
+        let Some(bound) = closure.identities.get(&loaded.package_root) else {
+            continue;
+        };
+        if matches!(bound.identity, PackageIdentity::Bundled { .. }) {
+            continue;
+        }
+        let document = loaded.signature_document().map(Arc::from);
+        let loaded = Arc::make_mut(loaded);
+        loaded.signature = crate::skill_package::Signature::Retained {
+            document,
+            covered: true,
+        };
+        if bound.own {
+            let signed = crate::identity::signed_skill(
+                loaded,
+                env,
+                &crate::RunxPaths::resolve(env, &loaded.package_root),
+            )
+            .map_err(SkillInspectionError::Identity)?;
+            let expected = match &bound.identity {
+                PackageIdentity::Signed(value) => Some(value),
+                _ => None,
+            };
+            if signed.as_ref() != expected {
+                return Err(SkillInspectionError::Identity(
+                    "the skill signature changed during admission".into(),
+                ));
+            }
+        }
+    }
+    let mut children = std::mem::take(&mut closure.children);
+    for ((parent, reference), (child, signed)) in inspector.reached {
+        if packages.contains_key(&parent)
+            && packages.contains_key(&child.directory)
+            && !crate::registry::is_bundled_reference(&reference)
+        {
+            children
+                .entry(parent)
+                .or_default()
+                .push(crate::skill_package::Child {
+                    reference,
+                    directory: child.directory.clone(),
+                    kind: if signed.is_some() {
+                        crate::skill_package::ChildKind::Installed
+                    } else {
+                        crate::skill_package::ChildKind::Local
+                    },
+                });
+        }
+    }
     let identities = std::mem::take(&mut closure.identities)
         .into_iter()
         .map(|(root, bound)| (root, bound.identity))
@@ -249,12 +390,15 @@ pub(super) fn inspect_method_closure(
     let may_need_launch_setup = closure.has_prerequisites
         || !closure.environment_required.is_empty()
         || !closure.connector_bindings.is_empty();
+    let (view, admission) = serialize_closure(closure)?;
     Ok((
-        serialize_closure(closure)?,
+        view,
         packages,
+        children,
         identities,
         projects,
         may_need_launch_setup,
+        admission,
     ))
 }
 
@@ -442,8 +586,11 @@ pub(super) fn unheld_registry_refs(
                 return Ok(BTreeSet::new());
             };
             let method_name = method.name.clone();
-            let mut inspector =
-                ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Report)?;
+            let policy = match scope {
+                RegistryReferenceScope::Run(_) => UnheldRegistryRefs::Buyer,
+                _ => UnheldRegistryRefs::Report,
+            };
+            let mut inspector = ClosureInspector::new(loaded, Some(env), policy)?;
             vec![inspector.inspect_root_method_accumulator(&method_name)?]
         }
     };
@@ -555,6 +702,7 @@ pub(crate) struct ClosureInspector<'a> {
     /// The packages a kept closure gives, which its child skills are read
     /// from instead of disk, so a continuation binds what its run admitted.
     kept: Option<&'a crate::skill_package::AdmittedPackages>,
+    caller_tools: Option<&'a crate::skill_package::InheritedTools>,
     /// The `runx/<name>` a run that goes on started as, whose root's bytes
     /// its binding checked against the digest the run started on: its root
     /// goes on as it (`identity::started_skill_identity`).
@@ -601,6 +749,13 @@ impl<'a> ClosureInspector<'a> {
             return Ok(Arc::clone(scope));
         }
         let scope = match self.env {
+            Some(env) if self.kept.is_some() => {
+                crate::kernel::connectors::ConnectorScope::for_workflow(
+                    package_root,
+                    &crate::paths::RunxPaths::resolve(env, package_root),
+                    self.plugin_indexes.as_deref_mut(),
+                )
+            }
             Some(env) => crate::kernel::connectors::ConnectorScope::in_project_with_indexes(
                 package_root,
                 &crate::paths::RunxPaths::resolve(env, package_root),
@@ -620,8 +775,8 @@ impl<'a> ClosureInspector<'a> {
         env: Option<&'a BTreeMap<String, String>>,
         unheld_registry_refs: UnheldRegistryRefs,
     ) -> Result<Self, SkillInspectionError> {
-        let root_directory = canonical_directory(&root.directory, "inspected skill")?;
-        let package_root = canonical_directory(&root.package_root, "inspected package")?;
+        let root_directory = loaded_directory(&root.directory, "inspected skill")?;
+        let package_root = loaded_directory(&root.package_root, "inspected package")?;
         Ok(Self {
             root,
             root_directory,
@@ -633,6 +788,7 @@ impl<'a> ClosureInspector<'a> {
             resolved_skills: None,
             identify: false,
             kept: None,
+            caller_tools: None,
             started: None,
             bundled_apart: false,
             reached: BTreeMap::new(),
@@ -745,7 +901,7 @@ impl<'a> ClosureInspector<'a> {
         &mut self,
         method_name: &str,
     ) -> Result<JsonValue, SkillInspectionError> {
-        serialize_closure(self.inspect_root_method_accumulator(method_name)?)
+        serialize_closure(self.inspect_root_method_accumulator(method_name)?).map(|(view, _)| view)
     }
 
     fn inspect_root_method_accumulator(
@@ -758,6 +914,11 @@ impl<'a> ClosureInspector<'a> {
         let mut walk = ExecutionWalkState {
             closure: &mut closure,
             visited: &mut visited,
+            bindings: Vec::new(),
+            tool_roots: self
+                .env
+                .map(crate::tools::dispatch::configured_tool_roots)
+                .unwrap_or_default(),
         };
         let profile_path = self
             .root
@@ -777,6 +938,7 @@ impl<'a> ClosureInspector<'a> {
             },
             &mut walk,
         )?;
+        self.bind_tools(walk)?;
         // A method's result is a declared artifact when a step its
         // `result_from` names declares a packet or `result_as`, whatever kind
         // of step it is: the packets its inspection lists.
@@ -801,6 +963,11 @@ impl<'a> ClosureInspector<'a> {
         let mut walk = ExecutionWalkState {
             closure: &mut closure,
             visited: &mut visited,
+            bindings: Vec::new(),
+            tool_roots: self
+                .env
+                .map(crate::tools::dispatch::configured_tool_roots)
+                .unwrap_or_default(),
         };
         let methods = loaded
             .manifest()
@@ -820,6 +987,7 @@ impl<'a> ClosureInspector<'a> {
                 &mut walk,
             )?;
         }
+        self.bind_tools(walk)?;
         // A fixture package's closure declares an artifact when any method's
         // result does.
         closure.declared_artifact = loaded.manifest().is_some_and(|manifest| {
@@ -829,6 +997,74 @@ impl<'a> ClosureInspector<'a> {
                 .any(|method| !method.result_artifacts().is_empty())
         });
         Ok(closure)
+    }
+
+    /// Only the completed walk knows every package that may supply a
+    /// tool. Resolve each method with its own ordered roots, including
+    /// repeated visits to the same child through different parents.
+    fn bind_tools(&self, walk: ExecutionWalkState<'_>) -> Result<(), SkillInspectionError> {
+        let empty = BTreeMap::new();
+        let paths = crate::RunxPaths::resolve(self.env.unwrap_or(&empty), &self.root_directory);
+        let mut combined: BTreeMap<PathBuf, crate::tools::inspect::ToolSelections> =
+            BTreeMap::new();
+        for (directory, roots, mut binding) in walk.bindings {
+            let loaded =
+                walk.closure.packages.get(&directory).ok_or_else(|| {
+                    SkillInspectionError::Identity("missing admitted package".into())
+                })?;
+            let method = loaded
+                .manifest()
+                .and_then(|manifest| manifest.methods.get(&binding.method))
+                .ok_or_else(|| SkillInspectionError::SubSkillNamedMethodMissing {
+                    path: directory.clone(),
+                    method: binding.method.clone(),
+                })?;
+            let selections = crate::tools::inspect::admit_tools(
+                &method.workflow,
+                loaded,
+                &paths,
+                &roots,
+                &walk.closure.packages,
+                self.kept.is_some(),
+                self.caller_tools,
+            )?;
+            if !selections.is_empty() {
+                binding.tool_selection_digest = Some(
+                    runx_contracts::canonical_json::canonical_digest(&selections).map_err(
+                        |error| {
+                            SkillInspectionError::Identity(format!("binding named tools: {error}"))
+                        },
+                    )?,
+                );
+            }
+            let recorded = combined.entry(directory).or_default();
+            for (name, selection) in selections {
+                if let Some(prior) = recorded.get_mut(&name) {
+                    if !prior.combine(&selection) {
+                        return Err(SkillInspectionError::Identity(format!(
+                            "different callers select different manifests for {name} in {}; choose a single tool root before starting",
+                            binding.method
+                        )));
+                    }
+                } else {
+                    recorded.insert(name, selection);
+                }
+            }
+            walk.closure.package_bindings.insert(binding);
+        }
+        for (directory, selections) in combined {
+            if let Some(package) = walk.closure.packages.get_mut(&directory) {
+                if self.kept.is_some() && package.tool_selections != selections {
+                    return Err(SkillInspectionError::Identity(
+                        "retained tool search evidence does not match this closure".into(),
+                    ));
+                }
+                if package.tool_selections != selections {
+                    Arc::make_mut(package).tool_selections = selections;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn walk_method(
@@ -845,12 +1081,26 @@ impl<'a> ClosureInspector<'a> {
             materialize_local,
             reach,
         } = target;
-        let package_root = canonical_directory(&loaded.package_root, "bound skill package")?;
+        let package_root = loaded_directory(&loaded.package_root, "bound skill package")?;
+        let method = loaded
+            .manifest()
+            .and_then(|manifest| manifest.methods.get(&method_name))
+            .ok_or_else(|| SkillInspectionError::SubSkillNamedMethodMissing {
+                path: loaded.directory.clone(),
+                method: method_name.clone(),
+            })?;
+        // Keep the purchased package and its signed offer in the
+        // buyer's closure. Only the seller binds the method's execution.
+        let purchased = matches!(reach, Reach::Registry(_))
+            && method.offer.is_some()
+            && (self.identify || self.unheld_registry_refs == UnheldRegistryRefs::Buyer);
         self.record_identity(&loaded, &package_root, reach, walk)?;
         if !walk.visited.insert((
             skill_directory.clone(),
             method_name.clone(),
             materialize_local,
+            purchased,
+            walk.tool_roots.clone(),
         )) {
             return Ok(());
         }
@@ -861,12 +1111,13 @@ impl<'a> ClosureInspector<'a> {
         walk.closure
             .methods
             .insert((skill_directory.clone(), method_name.clone()));
-        let scope = self.connector_scope(&package_root)?;
         for (key, requirement) in loaded
             .manifest()
+            .filter(|_| !purchased)
             .into_iter()
             .flat_map(|manifest| &manifest.connectors)
         {
+            let scope = self.connector_scope(&package_root)?;
             let references = requirement.references(key);
             let mut missed = None;
             let mut bound = 0;
@@ -914,15 +1165,8 @@ impl<'a> ClosureInspector<'a> {
                 return Err(SkillInspectionError::ConnectorBinding(error.to_string()));
             }
         }
-        let method = loaded
-            .manifest()
-            .and_then(|manifest| manifest.methods.get(&method_name))
-            .ok_or_else(|| SkillInspectionError::SubSkillNamedMethodMissing {
-                path: loaded.directory.clone(),
-                method: method_name.clone(),
-            })?;
-        walk.closure.has_prerequisites |= !method.prerequisites.is_empty();
-        if method.workflow.effects == Some(runx_contracts::Effects::Ask) {
+        walk.closure.has_prerequisites |= !purchased && !method.prerequisites.is_empty();
+        if !purchased && method.workflow.effects == Some(runx_contracts::Effects::Ask) {
             walk.closure.asks = true;
         }
         let mut input_packet_ids = crate::packet_schemas::declared_input_packet_ids(&method.inputs);
@@ -931,37 +1175,175 @@ impl<'a> ClosureInspector<'a> {
                 &package_tool.tool.inputs,
             ));
         }
+        // A document outside the package and its enclosing root is
+        // not covered by either source digest. Pin that output as well.
+        let mut outputs = crate::packet_schemas::declared_method_packet_ids(method);
+        for tool in loaded.package.tools.values() {
+            outputs.extend(crate::packet_schemas::declared_tool_packet_ids(&tool.tool));
+        }
+        let external_output_schemas = outputs
+            .difference(&input_packet_ids)
+            .filter_map(|id| {
+                id.owner()?;
+                let entry = loaded.resolved_packet_schemas.get(id)?;
+                if loaded.package.packets.contains_key(id)
+                    || entry
+                        .path
+                        .strip_prefix(&self.root.package_root)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .and_then(|path| {
+                            self.root
+                                .package
+                                .file_text(&path.replace(std::path::MAIN_SEPARATOR, "/"))
+                        })
+                        == Some(entry.source.as_str())
+                {
+                    return None;
+                }
+                Some(PacketSchemaBinding {
+                    packet: id.clone(),
+                    schema_digest: entry.schema.digest.clone(),
+                })
+            })
+            .collect();
         let input_packet_schemas = input_packet_ids
             .into_iter()
             .map(|packet| {
-                let schema = loaded
-                    .resolved_input_packet_schemas
-                    .get(&packet)
-                    .ok_or_else(|| SkillInspectionError::ClosureInvalid {
+                let schema = loaded.resolved_packet_schemas.get(&packet).ok_or_else(|| {
+                    SkillInspectionError::ClosureInvalid {
                         method: method_name.clone(),
                         problem: "omitted an admitted input packet schema",
-                    })?;
-                Ok(InputPacketSchemaBinding {
+                    }
+                })?;
+                Ok(PacketSchemaBinding {
                     packet,
                     schema_digest: schema.schema.digest.clone(),
                 })
             })
             .collect::<Result<Vec<_>, SkillInspectionError>>()?;
-        walk.closure
-            .package_bindings
-            .insert(ExecutionPackageBinding {
-                skill: loaded.package.skill.name.clone(),
-                method: method_name.clone(),
-                package_digest: loaded.package.package_digest.clone(),
-                source_kind: if materialize_local {
-                    ExecutionPackageSourceKind::SourceRoot
-                } else {
-                    ExecutionPackageSourceKind::Registry
-                },
-                input_packet_schemas,
-                source_path: package_root.to_string_lossy().into_owned(),
-                source_files: loaded.package.source.files.keys().cloned().collect(),
-            });
+        let mut guidance = BTreeMap::new();
+        let mut guidance_signatures = BTreeMap::new();
+        if let Some(env) = self.env.filter(|_| !purchased) {
+            for step in &method.workflow.steps {
+                for reference in step
+                    .context_skills
+                    .iter()
+                    .filter(|r| runx_parser::registry_ref(r).is_some())
+                {
+                    if guidance.contains_key(reference) {
+                        continue;
+                    }
+                    if self.unheld_registry_refs != UnheldRegistryRefs::Reject
+                        && !crate::execution::skill_context::registry_holds_context_skill(
+                            reference, env,
+                        )?
+                    {
+                        continue;
+                    }
+                    let nested = crate::execution::skill_context::registry_guidance(
+                        &step.id,
+                        &skill_directory,
+                        reference,
+                        env,
+                        self.kept.filter(|kept| kept.holds(&skill_directory)),
+                    )?;
+                    let signed = crate::identity::registry_copy_identity(reference, &nested, env)
+                        .map_err(SkillInspectionError::Identity)?;
+                    self.record_identity(
+                        &nested,
+                        &nested.package_root,
+                        Reach::Registry(Some(signed)),
+                        walk,
+                    )?;
+                    let children = walk
+                        .closure
+                        .children
+                        .entry(skill_directory.clone())
+                        .or_default();
+                    if !children.iter().any(|edge| {
+                        edge.reference == *reference
+                            && edge.kind == crate::skill_package::ChildKind::Guidance
+                    }) {
+                        children.push(crate::skill_package::Child {
+                            reference: reference.clone(),
+                            directory: nested.directory.clone(),
+                            kind: crate::skill_package::ChildKind::Guidance,
+                        });
+                    }
+                    if let Some(document) = nested.signature_in_digest() {
+                        guidance_signatures
+                            .insert(reference.clone(), sha256_prefixed(document.as_bytes()));
+                    }
+                    guidance.insert(reference.clone(), nested.package.package_digest.clone());
+                    walk.closure
+                        .packages
+                        .entry(nested.directory.clone())
+                        .or_insert(nested);
+                }
+            }
+        }
+        let root = loaded.directory == self.root_directory;
+        let bundled = match walk.closure.identities.get(&loaded.package_root) {
+            Some(bound) => matches!(bound.identity, PackageIdentity::Bundled { .. }),
+            None if root && let Some(env) = self.env => {
+                let paths = crate::RunxPaths::resolve(env, &loaded.package_root);
+                crate::registry::bundled_identity(
+                    &loaded.package_root,
+                    &loaded.package.package_digest,
+                    &paths,
+                )
+                .map_err(SkillInspectionError::Identity)?
+                .is_some()
+            }
+            None => false,
+        };
+        let binding = ExecutionPackageBinding {
+            empty_tool_root: loaded.empty_tool_root,
+            workspace_tools: loaded.workspace_tools,
+            tool_selection_digest: None,
+            // Legacy project records omitted all signing evidence. An
+            // unsigned admission must never recreate a lost legacy key.
+            // Bundled starts keep their distinct home-copy contract.
+            signature: loaded
+                .signature_in_digest()
+                .map(|doc| sha256_prefixed(doc.as_bytes()))
+                .or_else(|| {
+                    (root
+                        && !bundled
+                        && !matches!(
+                            loaded.signature,
+                            crate::skill_package::Signature::Retained { covered: false, .. }
+                        ))
+                    .then(|| "unsigned".to_owned())
+                }),
+            guidance_signatures,
+            guidance,
+            skill: loaded.package.skill.name.clone(),
+            method: method_name.clone(),
+            package_digest: loaded.package.package_digest.clone(),
+            source_kind: if materialize_local {
+                ExecutionPackageSourceKind::SourceRoot
+            } else {
+                ExecutionPackageSourceKind::Registry
+            },
+            input_packet_schemas,
+            external_output_schemas,
+            source_path: package_root.to_string_lossy().into_owned(),
+            source_files: loaded.package.source.files.keys().cloned().collect(),
+        };
+        if purchased {
+            walk.closure.package_bindings.insert(binding);
+            return Ok(());
+        }
+        let inherited = walk.tool_roots.len();
+        for root in crate::services::package_tool_roots(&loaded) {
+            if !walk.tool_roots.contains(&root) {
+                walk.tool_roots.push(root);
+            }
+        }
+        walk.bindings
+            .push((skill_directory.clone(), walk.tool_roots.clone(), binding));
         if materialize_local {
             let packet_ids = walk.closure.local_packages.entry(package_root).or_default();
             packet_ids.extend(crate::packet_schemas::declared_method_packet_ids(method));
@@ -985,6 +1367,7 @@ impl<'a> ClosureInspector<'a> {
             &method.workflow,
             walk,
         )?;
+        walk.tool_roots.truncate(inherited);
         Ok(())
     }
 
@@ -996,7 +1379,7 @@ impl<'a> ClosureInspector<'a> {
         walk: &mut ExecutionWalkState<'_>,
     ) -> Result<(), SkillInspectionError> {
         if context.materialize_local {
-            let package_root = canonical_directory(&loaded.package_root, "bound workflow package")?;
+            let package_root = loaded_directory(&loaded.package_root, "bound workflow package")?;
             let packet_ids = walk.closure.local_packages.entry(package_root).or_default();
             for step in &workflow.steps {
                 packet_ids.extend(crate::packet_schemas::declared_artifact_packet_ids(
@@ -1017,7 +1400,7 @@ impl<'a> ClosureInspector<'a> {
             walk.closure
                 .registry_refs
                 .extend(context_registry_refs.cloned());
-            if self.unheld_registry_refs == UnheldRegistryRefs::Report
+            if self.unheld_registry_refs != UnheldRegistryRefs::Reject
                 && let Some(env) = self.env
             {
                 for reference in &step.context_skills {
@@ -1132,13 +1515,13 @@ impl<'a> ClosureInspector<'a> {
                     && let Some(nested) = nested.as_ref()
                 {
                     let source_package_root =
-                        canonical_directory(&loaded.package_root, "bound workflow package")?;
+                        loaded_directory(&loaded.package_root, "bound workflow package")?;
                     let target_package_root =
-                        canonical_directory(&nested.loaded.package_root, "referenced sub-skill")?;
+                        loaded_directory(&nested.loaded.package_root, "referenced sub-skill")?;
                     if source_package_root != target_package_root {
                         walk.closure.local_skill_edges.insert(LocalSkillEdge {
                             source_package_root,
-                            workflow_directory: canonical_directory(
+                            workflow_directory: loaded_directory(
                                 context.directory,
                                 "bound workflow directory",
                             )?,
@@ -1161,18 +1544,14 @@ impl<'a> ClosureInspector<'a> {
                     );
                 }
                 if let Some(nested) = nested {
-                    let carrier =
-                        canonical_directory(&loaded.package_root, "bound workflow package")?;
+                    let carrier = loaded_directory(&loaded.package_root, "bound workflow package")?;
                     let reach = if runx_parser::registry_ref(reference).is_some() {
                         Reach::Registry(nested.signed)
                     } else if crate::registry::is_bundled_reference(reference) {
                         Reach::Bundled(reference.to_owned())
                     } else if crate::identity::carries(
                         &carrier,
-                        &canonical_directory(
-                            &nested.loaded.package_root,
-                            "bound workflow package",
-                        )?,
+                        &loaded_directory(&nested.loaded.package_root, "bound workflow package")?,
                     ) {
                         Reach::Incorporated(carrier)
                     } else {
@@ -1236,7 +1615,7 @@ impl<'a> ClosureInspector<'a> {
         let (nested, signed) = if let Some(reached) = self.reached.get(&reached) {
             reached.clone()
         } else {
-            if self.unheld_registry_refs == UnheldRegistryRefs::Report
+            if self.unheld_registry_refs != UnheldRegistryRefs::Reject
                 && runx_parser::registry_ref(reference).is_some()
                 && !crate::execution::workflow::registry_holds_step_skill(reference, env)?
             {
@@ -1263,12 +1642,17 @@ impl<'a> ClosureInspector<'a> {
             )?;
             let found = (
                 loaded_step.package,
-                loaded_step.registry.map(|registry| registry.signed),
+                // A signed workspace copy keeps its existing Local edge.
+                // Its own identity is checked by the local package binding.
+                loaded_step
+                    .registry
+                    .filter(|registry| registry.installed)
+                    .map(|registry| registry.signed),
             );
             self.reached.insert(reached, found.clone());
             found
         };
-        let canonical_directory = canonical_directory(&nested.directory, "referenced sub-skill")?;
+        let canonical_directory = loaded_directory(&nested.directory, "referenced sub-skill")?;
         let manifest =
             nested
                 .manifest()
@@ -1327,9 +1711,13 @@ struct WorkflowWalkContext<'a> {
     materialize_local: bool,
 }
 
+type MethodVisit = (PathBuf, String, bool, bool, Vec<PathBuf>);
+
 struct ExecutionWalkState<'a> {
     closure: &'a mut ClosureAccumulator,
-    visited: &'a mut BTreeSet<(PathBuf, String, bool)>,
+    visited: &'a mut BTreeSet<MethodVisit>,
+    tool_roots: Vec<PathBuf>,
+    bindings: Vec<(PathBuf, Vec<PathBuf>, ExecutionPackageBinding)>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -1431,6 +1819,27 @@ fn step_reference(step: &WorkflowStep) -> &str {
     step.skill().map_or("", |target| target.skill.as_str())
 }
 
+// The loader has already resolved the package directory. A continuation
+// holds that directory and its bytes together. Looking through the live
+// filesystem here would bind the walk to a move or a replacement symlink.
+fn loaded_directory(path: &Path, label: &'static str) -> Result<PathBuf, SkillInspectionError> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(SkillInspectionError::Canonicalize {
+            label,
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "expected a resolved package directory",
+            ),
+        });
+    }
+    Ok(path.to_path_buf())
+}
+
 fn canonical_directory(path: &Path, label: &'static str) -> Result<PathBuf, SkillInspectionError> {
     path.canonicalize()
         .map_err(|source| SkillInspectionError::Canonicalize {
@@ -1440,7 +1849,9 @@ fn canonical_directory(path: &Path, label: &'static str) -> Result<PathBuf, Skil
         })
 }
 
-fn serialize_closure(closure: ClosureAccumulator) -> Result<JsonValue, SkillInspectionError> {
+fn serialize_closure(
+    closure: ClosureAccumulator,
+) -> Result<(JsonValue, Admission), SkillInspectionError> {
     let environment = EnvironmentRequirements {
         required: closure.environment_required.iter().cloned().collect(),
         optional: closure
@@ -1469,8 +1880,21 @@ fn serialize_closure(closure: ClosureAccumulator) -> Result<JsonValue, SkillInsp
         skill_edges: closure.skill_edges.into_iter().collect(),
         direct_external_skill_edges: closure.direct_external_skill_edges.into_iter().collect(),
         unresolved_skill_edges,
-        package_bindings,
-        connector_bindings,
+        package_bindings: package_bindings
+            .iter()
+            .map(|p| PackageView {
+                skill: &p.skill,
+                method: &p.method,
+                package_digest: &p.package_digest,
+                source_kind: p.source_kind,
+                input_packet_schemas: &p.input_packet_schemas,
+                external_output_schemas: &p.external_output_schemas,
+                guidance: &p.guidance,
+                source_path: &p.source_path,
+                source_files: &p.source_files,
+            })
+            .collect(),
+        connector_bindings: &connector_bindings,
         turns: u64::try_from(closure.turns).unwrap_or(u64::MAX),
         declared_artifact: closure.declared_artifact,
         profiles: closure.profiles.into_iter().collect(),
@@ -1480,10 +1904,18 @@ fn serialize_closure(closure: ClosureAccumulator) -> Result<JsonValue, SkillInsp
         context: "serializing closure",
         source,
     })?;
-    serde_json::from_slice(&serialized).map_err(|source| SkillInspectionError::Json {
-        context: "projecting closure",
-        source,
-    })
+    let view =
+        serde_json::from_slice(&serialized).map_err(|source| SkillInspectionError::Json {
+            context: "projecting closure",
+            source,
+        })?;
+    Ok((
+        view,
+        Admission {
+            packages: package_bindings,
+            connectors: connector_bindings,
+        },
+    ))
 }
 
 /// The digest of what a closure binds: each package and method, each
@@ -1501,6 +1933,44 @@ fn closure_digest(
         append_digest_field(&mut canonical, binding.skill.as_bytes());
         append_digest_field(&mut canonical, binding.method.as_bytes());
         append_digest_field(&mut canonical, binding.package_digest.as_bytes());
+        // Project source and a registry installation may carry identical
+        // code but distinct publishers, permissions and stream ownership.
+        if let Some(present) = binding.workspace_tools {
+            append_digest_field(
+                &mut canonical,
+                if present {
+                    b"workspace tools"
+                } else {
+                    b"no workspace tools"
+                },
+            );
+        }
+        if let Some(digest) = &binding.tool_selection_digest {
+            append_digest_field(&mut canonical, b"selected tools");
+            append_digest_field(&mut canonical, digest.as_bytes());
+        }
+        if binding.empty_tool_root {
+            append_digest_field(&mut canonical, b"empty tools directory");
+        }
+        if let Some(signature) = &binding.signature {
+            append_digest_field(&mut canonical, b"signature");
+            append_digest_field(&mut canonical, signature.as_bytes());
+        }
+        for (reference, digest) in &binding.guidance_signatures {
+            append_digest_field(&mut canonical, b"signed guidance");
+            append_digest_field(&mut canonical, reference.as_bytes());
+            append_digest_field(&mut canonical, digest.as_bytes());
+        }
+        for (reference, digest) in &binding.guidance {
+            append_digest_field(&mut canonical, b"guidance");
+            append_digest_field(&mut canonical, reference.as_bytes());
+            append_digest_field(&mut canonical, digest.as_bytes());
+        }
+        for packet in &binding.external_output_schemas {
+            append_digest_field(&mut canonical, b"output");
+            append_digest_field(&mut canonical, packet.packet.as_str().as_bytes());
+            append_digest_field(&mut canonical, packet.schema_digest.as_bytes());
+        }
         for packet in &binding.input_packet_schemas {
             append_digest_field(&mut canonical, packet.packet.as_str().as_bytes());
             append_digest_field(&mut canonical, packet.schema_digest.as_bytes());
@@ -1611,8 +2081,15 @@ mod tests {
             skill: "notes".to_owned(),
             method: "jot".to_owned(),
             package_digest: package.as_str().to_owned(),
+            signature: None,
+            empty_tool_root: false,
+            workspace_tools: None,
+            tool_selection_digest: None,
+            guidance_signatures: BTreeMap::new(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),
+            external_output_schemas: Vec::new(),
+            guidance: BTreeMap::new(),
             source_path: "skills/notes".to_owned(),
             source_files: vec!["SKILL.md".to_owned(), "run.yaml".to_owned()],
         }];
@@ -1636,7 +2113,8 @@ mod tests {
             .and_then(|manifest| manifest.default_method())
             .map(|method| method.name.clone())
             .ok_or("a default method")?;
-        let (closure, ..) = inspect_method_closure(loaded, &method, &BTreeMap::new(), None, None)?;
+        let (closure, ..) =
+            inspect_method_closure(loaded, &method, &BTreeMap::new(), None, None, None)?;
         Ok(closure
             .as_object()
             .and_then(|closure| closure.get("summary"))

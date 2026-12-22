@@ -393,7 +393,7 @@ impl PackageTestEnvironment {
         skill_dir: &Path,
         receipt_dir: Option<&Path>,
     ) -> Result<Self, SkillRunError> {
-        crate::services::merge_inferred_tool_roots(&mut env, skill_dir);
+        crate::services::merge_inferred_tool_roots(&mut env, skill_dir, None);
         // A case resolves skills as the operator's workspace does: their own
         // copy of a registry skill, at skills/<publisher>/<name>/, answers its
         // ref in a case as it does in a run. The case reads them, and writes

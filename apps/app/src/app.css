@@ -926,6 +926,8 @@ a.tr .tday::after { content: ""; position: absolute; top: 2px; bottom: 2px; left
   .t-run .trail li.bad em { grid-column: 2 / -1; grid-row: 3; }
 }
 /* Words still on their way to runx. */
+.t-sender .who { font: 400 12px var(--mono); color: var(--sec); overflow-wrap: anywhere; max-width: 100%; }
+.t-sender p { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
 .t-turn.sending .t-you p { color: var(--sec); box-shadow: 0 0 0 1px var(--hair); }
 /* What the conversation still needs set up, asked at the thread's end, in the reply's column. */
 .t-asks { justify-items: start; }

@@ -24,6 +24,8 @@ use crate::{LoopError, LoopName, Loops};
 /// inbox.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
+    /// Store sequence of the last removal, shared with inbox messages.
+    pub(crate) last_removal: u64,
     record_at: u64,
     inbox_at: u64,
     /// Each run the loop started, in the order it started.
@@ -70,6 +72,7 @@ pub(crate) struct Message {
 /// A run a wake or a person started, as the record has it so far.
 #[derive(Clone, Debug)]
 pub(crate) struct Woke {
+    pub(crate) sequence: u64,
     pub(crate) run: String,
     pub(crate) started: String,
     /// The inbox events it took, `from` to `through`; none for a person's
@@ -84,12 +87,25 @@ pub(crate) struct Woke {
 /// A proposal a run made.
 #[derive(Clone, Debug)]
 pub(crate) struct Proposed {
+    // The wake can leave the bounded run list before its reply.
+    pub(crate) origin: u64,
+    pub(crate) through: u64,
     pub(crate) at: String,
     pub(crate) run: String,
     pub(crate) id: String,
     /// The revision of the loop's file the run read.
     pub(crate) revision: String,
     pub(crate) proposal: Proposal,
+}
+
+impl Proposed {
+    pub(crate) fn exchange_since(&self, removal: u64) -> bool {
+        (removal == 0 || self.origin > removal)
+            && !matches!(
+                self.proposal,
+                Proposal::Wake { .. } | Proposal::Notice { .. }
+            )
+    }
 }
 
 /// A person's answer to a proposal.
@@ -156,12 +172,20 @@ impl History {
             }
         };
         if self.runs.len() > kept {
-            // An open run is never let go; one that ended is let go by
-            // when it ended, the latest a view of it needs.
-            let mut over = self.runs.len() - kept;
+            // Only completed runs count against the limit. An older open
+            // run must not evict a newer decision before it settles.
+            let mut over = self
+                .runs
+                .iter()
+                .filter(|woke| woke.ended.is_some())
+                .count()
+                .saturating_sub(kept);
             self.runs.retain(|woke| match &woke.ended {
                 Some((ended, _)) if over > 0 => {
                     over -= 1;
+                    if woke.sequence > self.last_removal {
+                        let_go.exchanges += self.decided.get(&woke.run).map_or(0, Vec::len);
+                    }
                     until(ended, &mut let_go);
                     false
                 }
@@ -175,9 +199,7 @@ impl History {
             self.told.retain(|run, _| held.contains(run.as_str()));
             // A run let go takes what the person decided in it along: what
             // the history holds of it is its whole.
-            let before = self.decided.values().map(Vec::len).sum::<usize>();
             self.decided.retain(|run, _| held.contains(run.as_str()));
-            let_go.exchanges += before - self.decided.values().map(Vec::len).sum::<usize>();
         }
         if self.couldnt.len() > kept {
             for (at, _) in self.couldnt.drain(..self.couldnt.len() - kept) {
@@ -185,22 +207,42 @@ impl History {
             }
         }
         if self.proposed.len() > kept {
-            for proposed in self.proposed.drain(..self.proposed.len() - kept) {
-                if matches!(proposed.proposal, Proposal::Reply { .. }) {
-                    let_go.exchanges += 1;
+            // Historical views need recent facts, while a late retired
+            // reply must not displace an exchange of the current loop.
+            let recent = self.proposed.len() - kept;
+            let since = self.last_removal;
+            let earliest = self
+                .proposed
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, p)| p.exchange_since(since))
+                .take(kept)
+                .last()
+                .map_or(recent, |(index, _)| index);
+            let mut index = 0;
+            self.proposed.retain(|p| {
+                let exchange = p.exchange_since(since);
+                let retain = index >= recent || (index >= earliest && exchange);
+                index += 1;
+                if !retain {
+                    let_go.exchanges += usize::from(exchange);
+                    until(&p.at, &mut let_go);
                 }
-                until(&proposed.at, &mut let_go);
-            }
+                retain
+            });
         }
         if self.answered.len() > kept {
             for answered in self.answered.drain(..self.answered.len() - kept) {
-                let_go.exchanges += 1;
+                let_go.exchanges +=
+                    usize::from(self.last_removal == 0 || answered.sequence > self.last_removal);
                 until(&answered.at, &mut let_go);
             }
         }
         if self.messages.len() > kept {
             for message in self.messages.drain(..self.messages.len() - kept) {
-                let_go.exchanges += 1;
+                let_go.exchanges +=
+                    usize::from(self.last_removal == 0 || message.sequence > self.last_removal);
                 until(&message.at, &mut let_go);
             }
         }
@@ -208,23 +250,66 @@ impl History {
     }
 }
 
-/// Who asked for the loop's next wake by retrying its failed batch, as its
-/// record says it in order: a retry is a `Resumed` alone, and the next
-/// `Woke` is the run it asked for. A skip's `Resumed` follows its `Skipped`
-/// and retries nothing.
+/// Only an explicit retry of this range names the actor of its next wake.
+/// A proposal answer, general resume and paired skip authorize no retry.
 #[derive(Clone, Debug, Default)]
 struct Retried {
-    by: Option<Actor>,
-    skipped: bool,
+    batches: BTreeMap<u64, Actor>,
+    paired: Option<u64>,
+    // Older serial records carried no batch on Resumed.
+    serial: Option<(String, u64)>,
+    failed: Option<u64>,
+    paused: Option<u64>,
 }
 
 impl Retried {
-    fn see(&mut self, event: &RecordEvent) {
+    fn take(&mut self, from: u64) -> Option<Actor> {
+        self.batches.remove(&from)
+    }
+
+    fn see(&mut self, version: u64, event: &RecordEvent) {
+        let paired = self.paired == Some(version);
         match event {
-            RecordEvent::Skipped { .. } => self.skipped = true,
-            RecordEvent::Resumed { by, .. } => {
-                self.by = (!self.skipped).then(|| by.clone());
-                self.skipped = false;
+            RecordEvent::Woke { from, run, .. } => {
+                self.serial = Some((run.clone(), *from));
+                self.failed = None;
+                self.paused = None;
+            }
+            RecordEvent::Settled {
+                run,
+                ending,
+                through,
+                ..
+            } => {
+                if let Some((_, from)) = self.serial.take_if(|(id, _)| id == run) {
+                    self.failed = (through.is_none() && !ending.moves()).then_some(from);
+                }
+            }
+            RecordEvent::Paused { asks, .. } => {
+                self.paused = self.failed.take().filter(|_| asks.is_none());
+            }
+            RecordEvent::Skipped { by, .. } if !by.is_person() && self.paused.is_some() => {}
+            RecordEvent::Skipped { .. } => {
+                self.failed = None;
+                self.paused = None;
+                self.paired = Some(version);
+            }
+            RecordEvent::Answered { .. } => self.paired = Some(version),
+            RecordEvent::Started { .. } | RecordEvent::Stopped { .. } => {
+                self.paused = None;
+                self.failed = None;
+            }
+            RecordEvent::Resumed { by, .. } if !by.is_person() && self.paused.is_some() => {}
+            RecordEvent::Resumed { by, batch, .. } => {
+                let from = batch.or(self.paused.take());
+                self.failed = None;
+                if let Some(from) = from {
+                    if paired {
+                        self.batches.remove(&from);
+                    } else if from > 0 {
+                        self.batches.insert(from, by.clone());
+                    }
+                }
             }
             _ => {}
         }
@@ -313,8 +398,15 @@ fn fold(
     })?;
     loops.each_fact_after(at, name, history.record_at, |placed, event| {
         history.record_at = history.record_at.max(placed.version);
-        history.retried.see(&event);
+        history.retried.see(placed.version, &event);
         match event {
+            RecordEvent::Removed { .. } => {
+                history.last_removal = placed.sequence;
+                if let Some(omitted) = &mut history.let_go {
+                    omitted.exchanges = 0;
+                }
+                history.retried = Retried::default();
+            }
             RecordEvent::Proposed {
                 run,
                 revision,
@@ -335,7 +427,14 @@ fn fold(
                     }
                     _ => {}
                 }
+                let wake = history.run(&run);
+                let origin = wake.map_or(0, |wake| wake.sequence);
+                let through = wake
+                    .and_then(|wake| wake.batch)
+                    .map_or(u64::MAX, |(_, through)| through);
                 history.proposed.push(Proposed {
+                    origin,
+                    through,
                     at: when,
                     run,
                     id,
@@ -350,12 +449,13 @@ fn fold(
                 at: when,
                 ..
             } => {
-                let retried_by = history.retried.by.take();
+                let retried_by = history.retried.take(from);
                 // A run started before what's kept may still be open there:
                 // it's held until its end says otherwise.
                 {
                     let (woken_by, late) = woken_by(loops, at, name, from, through, retried_by)?;
                     history.runs.push(Woke {
+                        sequence: placed.sequence,
                         run,
                         started: when,
                         batch: Some((from, through)),
@@ -374,6 +474,7 @@ fn fold(
                 ..
             } => {
                 history.runs.push(Woke {
+                    sequence: placed.sequence,
                     run,
                     started: when,
                     batch: None,
@@ -507,6 +608,7 @@ mod tests {
 
     fn woke(run: &str, started: &str, ended: Option<&str>) -> Woke {
         Woke {
+            sequence: 1,
             run: run.to_owned(),
             started: started.to_owned(),
             batch: None,
@@ -563,7 +665,7 @@ mod tests {
             .iter()
             .map(|woke| woke.run.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(runs, ["run_open", "run_c"], "the open run stays");
+        assert_eq!(runs, ["run_open", "run_b", "run_c"], "the open run stays");
         assert_eq!(history.answered.len(), 2);
         let let_go = history
             .let_go
@@ -578,26 +680,109 @@ mod tests {
         assert!(history.holds_since(&at(9)));
     }
 
+    #[test]
+    fn reverse_settlement_retains_the_same_completed_history_on_reopen() {
+        let mut history = History {
+            runs: vec![woke("older", "01", None), woke("later", "02", Some("03"))],
+            ..History::default()
+        };
+        history.keep(1);
+        assert_eq!(history.runs.len(), 2);
+        history.runs[0] = woke("older", "01", Some("04"));
+        history.keep(1);
+        assert_eq!(history.runs.len(), 1);
+        assert_eq!(history.runs[0].run, "later");
+    }
+
     /// A retry names who gave it for the next wake alone; a skip's resume
     /// retries nothing.
     #[test]
     fn a_retry_names_its_giver_for_the_next_wake_and_a_skip_names_none() {
-        let kam = Actor::run("run_runx-agent_turn");
+        let kam = Actor::person_at_terminal("kam".into());
         let at = "2026-11-22T10:00:00Z".to_owned();
         let resumed = RecordEvent::Resumed {
+            batch: None,
             by: kam.clone(),
             at: at.clone(),
         };
         let mut retried = Retried::default();
-        retried.see(&resumed);
-        assert_eq!(retried.by.take(), Some(kam.clone()));
-        assert_eq!(retried.by.take(), None, "the wake after it isn't the retry");
-        retried.see(&RecordEvent::Skipped {
-            through: 3,
-            by: kam,
-            at,
-        });
-        retried.see(&resumed);
-        assert_eq!(retried.by, None);
+        retried.see(1, &resumed);
+        assert_eq!(retried.take(1), None);
+        assert_eq!(retried.take(1), None, "the wake after it isn't the retry");
+        let failure = [
+            RecordEvent::Woke {
+                run: "old".into(),
+                from: 4,
+                through: 6,
+                revision: String::new(),
+                reserved_micro_usd: 0,
+                day: String::new(),
+                at: at.clone(),
+            },
+            RecordEvent::Settled {
+                run: "old".into(),
+                ending: Ending::Failed {
+                    outcome: "failed".into(),
+                    why: None,
+                },
+                through: None,
+                changed: false,
+                spent_micro_usd: 0,
+                retry_at: None,
+                at: at.clone(),
+            },
+            RecordEvent::Paused {
+                run: None,
+                asks: None,
+                why: "failed".into(),
+                at: at.clone(),
+            },
+        ];
+        for event in &failure {
+            retried.see(1, event);
+        }
+        retried.see(1, &resumed);
+        assert_eq!(retried.take(3), None);
+        assert_eq!(retried.take(4), Some(kam.clone()));
+        assert_eq!(retried.take(4), None);
+        for event in &failure {
+            retried.see(1, event);
+        }
+        retried.see(
+            1,
+            &RecordEvent::Skipped {
+                through: 3,
+                by: kam,
+                at,
+            },
+        );
+        retried.see(1, &resumed);
+        assert_eq!(retried.take(1), None);
+        assert_eq!(retried.take(4), None);
+        let a = Actor::person_at_terminal("a".into());
+        let b = Actor::person_at_terminal("b".into());
+        let retry = |from, by| RecordEvent::Resumed {
+            by,
+            batch: Some(from),
+            at: String::new(),
+        };
+        retried.see(
+            1,
+            &RecordEvent::Answered {
+                id: "unrelated".into(),
+                accepted: false,
+                by: a.clone(),
+                words: None,
+                changes: false,
+                writes: None,
+                at: String::new(),
+            },
+        );
+        retried.see(2, &retry(1, a.clone()));
+        retried.see(2, &retry(2, b.clone()));
+        assert_eq!(retried.take(3), None);
+        assert_eq!(retried.take(2), Some(b));
+        assert_eq!(retried.take(1), Some(a));
+        assert_eq!(retried.take(1), None);
     }
 }

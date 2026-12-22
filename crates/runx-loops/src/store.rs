@@ -40,6 +40,9 @@ pub(crate) enum Decision<T> {
     Commit {
         record: Vec<RecordEvent>,
         inbox: Option<Box<(LoopName, InboxEvent)>>,
+        // A proposal to act on another loop is answered in the same
+        // transaction that records that action.
+        acceptance: Option<Box<(LoopName, RecordEvent)>>,
         answer: T,
     },
     /// A run's start that committed the act's facts with it landed them, and
@@ -51,11 +54,25 @@ pub(crate) enum Decision<T> {
 }
 
 impl<T> Decision<T> {
+    pub(crate) fn action(
+        record: Vec<RecordEvent>,
+        answer: T,
+        acceptance: Option<(&LoopName, &RecordEvent)>,
+    ) -> Self {
+        Self::Commit {
+            record,
+            inbox: None,
+            answer,
+            acceptance: acceptance.map(|(from, event)| Box::new((from.clone(), event.clone()))),
+        }
+    }
+
     /// Commit nothing, and answer `answer`.
     pub(crate) const fn answer(answer: T) -> Self {
         Self::Commit {
             record: Vec::new(),
             inbox: None,
+            acceptance: None,
             answer,
         }
     }
@@ -65,6 +82,7 @@ impl<T> Decision<T> {
         Self::Commit {
             record,
             inbox: None,
+            acceptance: None,
             answer,
         }
     }
@@ -102,6 +120,38 @@ fn from_store(value: &runx_contracts::JsonValue) -> Result<Value, LoopError> {
 }
 
 impl Loops {
+    /// A settled run's warning can outlive the recent history in the
+    /// summary. Remember only its match and the version searched, advancing
+    /// the projection on new facts within this lifetime.
+    pub(crate) fn admitted_in_lifetime(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+        removal: u64,
+        run: &str,
+    ) -> Result<bool, LoopError> {
+        let host = self.streams.kind();
+        let found = read.model(
+            "loops.admitted",
+            (&[host.as_str()], name.as_str()),
+            &format!("{host}/{name}/{removal}/{run}"),
+            |read, position: &mut (u64, bool)| {
+                if !position.1 {
+                    self.each_fact_after(read,name,position.0.max(removal),|placed,event|{
+                        position.0=placed.version;
+                        if let RecordEvent::Woke{run:id,..}|RecordEvent::Ran{run:id,..}=event
+                            && id==run {
+                            position.1=true;
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok::<_, LoopError>(())
+            },
+        )?;
+        Ok(found.1)
+    }
+
     /// Loop `name`'s state at the moment `read` reads, folded from its whole
     /// record: kept as a model of it where the store keeps models, and
     /// folded on from the version it stood at as the loop's streams move,
@@ -116,18 +166,129 @@ impl Loops {
         name: &LoopName,
     ) -> Result<std::sync::Arc<LoopState>, LoopError> {
         let host = self.streams.kind();
-        read.model(
+        let mut state = read.model(
             "loops.state",
             (&[host.as_str()], name.as_str()),
             &format!("{host}/{}", name.as_str()),
             |read, state: &mut LoopState| {
                 let from = state.version;
-                self.each_fact_after(read, name, from, |placed, event| {
+                self.each_fact_after(read, name, from, |placed, mut event| {
+                    if let RecordEvent::Couldnt {
+                        file: false,
+                        through,
+                        check,
+                        at,
+                        ..
+                    } = &mut event
+                        && through.is_none()
+                        && !*check
+                    {
+                        (*check, *through) =
+                            self.refusal_origin(read, name, state, placed.sequence, at)?;
+                    }
+                    if matches!(event, RecordEvent::Removed { .. }) {
+                        // Order by the store transaction, not the two streams'
+                        // unrelated versions or wall clocks. An old request
+                        // cannot be served by a new loop with this name.
+                        self.each_inbox_after(read, name, state.position, |item, _| {
+                            if item.sequence <= placed.sequence {
+                                state.position = item.version;
+                            }
+                        })?;
+                    }
                     state.apply(placed.version, &event);
                     Ok(())
-                })
+                })?;
+                // The inbox can move without a new record fact. Retain the
+                // ownership record even when this lifetime needs attention.
+                if state.last_removal != 0 {
+                    self.each_inbox_after(read, name, state.checked_deliveries, |item, event| {
+                        state.checked_deliveries = item.version;
+                        if event.provider_delivery()
+                            && event
+                                .identity()
+                                .split_once('/')
+                                .is_none_or(|(kind, _)| kind != event.kind())
+                        {
+                            state
+                                .delivery_hold
+                                .get_or_insert_with(|| item.at.to_owned());
+                        }
+                    })?;
+                }
+                Ok::<_, LoopError>(())
             },
-        )
+        )?;
+        // A power cut can undo an unlink even after Written. Reconcile
+        // outside the durable fold. An inaccessible entry holds only this
+        // name, so the host retries it and reports any error on that loop.
+        if state.removed
+            && !state.removing()
+            && let Some(token) = &state.removed_entry
+            && crate::edits::removal_pending(&name.path(self.cwd()), token).unwrap_or(true)
+        {
+            let original = token.clone();
+            std::sync::Arc::make_mut(&mut state).pending_unlink(original);
+        }
+        // This hold is a projection, never a cached fact. New evidence
+        // must see the underlying status, just as a cold replay would.
+        if state.unassigned() && state.status == crate::Status::Running {
+            std::sync::Arc::make_mut(&mut state).status = crate::Status::Paused {
+                why: "A previous refusal could belong to a wake or a goal check. Review both before retrying.".into(),
+                asks: None,
+            };
+        }
+        Ok(state)
+    }
+
+    /// Reconcile an unscoped refusal at the record boundary. Only the
+    /// inbox and check eligibility *at that commit* count. Neither the
+    /// reason text nor a later message is evidence of what failed.
+    fn refusal_origin(
+        &self,
+        read: &Read<'_>,
+        name: &LoopName,
+        state: &LoopState,
+        sequence: u64,
+        at: &str,
+    ) -> Result<(bool, Option<u64>), LoopError> {
+        let file = state.active_file().transpose()?;
+        let due = file.as_ref().and_then(|file| {
+            // Untyped records were written when retry cadence started at
+            // launch, even when the evaluator took longer than its delay.
+            if file.goal.is_some() && state.goal.checking.is_none() && state.goal.couldnts > 0 {
+                state
+                    .goal
+                    .last_started
+                    .as_deref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|started| started.to_utc() + file.policy.retry_after(state.goal.couldnts))
+            } else {
+                Self::check_due(state, file)
+            }
+        });
+        let checking = state.status == crate::Status::Running
+            && (state.goal.admission.is_some()
+                || due
+                    .zip(chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_some_and(|(due, at)| due <= at));
+        let pending = if state.live.is_none() {
+            let inbox = Keys::of(name).inbox;
+            let limit = file.as_ref().map_or(1, |file| file.policy.batch);
+            self.streams
+                .read_after(read, &inbox, state.position, limit as usize)?
+                .iter()
+                .rev()
+                .find(|event| event.sequence < sequence)
+                .map(|event| event.version)
+        } else {
+            None
+        };
+        Ok(match (checking, pending) {
+            (true, None) => (true, None),
+            (false, through) => (false, through),
+            (true, Some(_)) => (false, None),
+        })
     }
 
     /// Loop `name`'s state as the store holds it now: what a writer acts on,
@@ -331,15 +492,27 @@ impl Loops {
                 Decision::Commit {
                     record,
                     inbox,
+                    acceptance,
                     answer,
                 } => {
-                    let landed = match self.land(name, state, &record, inbox.as_deref())? {
+                    let landed = match self.land(
+                        name,
+                        state,
+                        &record,
+                        inbox.as_deref(),
+                        acceptance.as_deref(),
+                    )? {
                         Landed::Done(version) => Some((version, Committed::Done)),
                         Landed::Duplicate(version) => Some((version, Committed::Duplicate)),
                         Landed::Overtaken => None,
                     };
                     if let Some((version, committed)) = landed {
-                        if let Some(version) = version {
+                        if record
+                            .iter()
+                            .any(|event| matches!(event, RecordEvent::Removed { .. }))
+                        {
+                            *state = self.state_now(name)?;
+                        } else if let Some(version) = version {
                             for fact in &record {
                                 state.apply(version, fact);
                             }
@@ -380,6 +553,7 @@ impl Loops {
     /// # Errors
     ///
     /// Returns why the record couldn't be read or written.
+    #[cfg(test)]
     pub(crate) fn note(
         &self,
         name: &LoopName,
@@ -389,17 +563,24 @@ impl Loops {
             .map(|(state, ())| state)
     }
 
-    /// Put `event` in loop `name`'s inbox, once for its identity. It decides
-    /// nothing from the loop's record, which isn't read for it: it's
-    /// appended after the inbox's version, read again when another writer
-    /// added to it first.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the inbox couldn't be written.
+    /// Put an event once, under the caller's file lock.
     pub(crate) fn put(&self, name: &LoopName, event: &InboxEvent) -> Result<Committed, LoopError> {
-        self.decide(name, &mut LoopState::default(), |_| {
+        self.put_if(name, event, |_| Ok(()))
+    }
+
+    /// Check a source again on any conflicting record commit. A feed's
+    /// network read never holds a file lock or an open transaction.
+    pub(crate) fn put_if(
+        &self,
+        name: &LoopName,
+        event: &InboxEvent,
+        check: impl Fn(&LoopState) -> Result<(), LoopError>,
+    ) -> Result<Committed, LoopError> {
+        let mut state = self.state_now(name)?;
+        self.decide(name, &mut state, |state| {
+            check(state)?;
             Ok(Decision::Commit {
+                acceptance: None,
                 record: Vec::new(),
                 inbox: Some(Box::new((name.clone(), event.clone()))),
                 answer: (),
@@ -446,38 +627,103 @@ impl Loops {
         Ok((claim, after))
     }
 
+    // Provider IDs are stable even across upgrades. Reuse the same
+    // stream only if its last delivery predates this loop's removal.
+    // Both the record and this exact seen version are guarded at commit.
+    fn seen_before_removal(
+        &self,
+        keys: &Keys,
+        seen: &str,
+        removal: u64,
+    ) -> Result<Option<u64>, LoopError> {
+        self.moment(|read| {
+            let version = self.streams.version(read, seen)?;
+            if version == 0 {
+                return Ok(None);
+            }
+            let latest = self.streams.read_after(read, seen, version - 1, 1)?;
+            let boundary = self
+                .streams
+                .read_after(read, &keys.record, removal - 1, 1)?;
+            Ok(latest
+                .first()
+                .zip(boundary.first())
+                .filter(|(delivery, removed)| delivery.sequence < removed.sequence)
+                .map(|_| version))
+        })
+    }
+
     /// Commit `record` after the version `state` read, and `inbox` after the
     /// version of the inbox of the loop it names, which may be another, once
     /// for its identity: both land, or neither does, but an event whose
     /// identity is there already leaves the record's facts to land alone.
-    /// An inbox another writer added to first is read again when nothing
-    /// goes on the record; a record that moved is overtaken.
+    /// A competing append to the inbox or record requires a new decision.
     fn land(
         &self,
         name: &LoopName,
         state: &LoopState,
         record: &[RecordEvent],
         mut inbox: Option<&(LoopName, InboxEvent)>,
+        acceptance: Option<&(LoopName, RecordEvent)>,
     ) -> Result<Landed, LoopError> {
         let inbox_keys = inbox.map(|(to, _)| Keys::of(to));
+        // A routed answer appends to the source record and depends on the
+        // destination record. The inbox version below guards the other
+        // half of the destination's eligibility in the same transaction.
+        let routed = match inbox {
+            Some((to, _)) if to != name => Some(self.state_now(to)?),
+            _ => None,
+        };
+        let destination = routed.as_ref().unwrap_or(state);
+        if let Some((to, _)) = inbox
+            && destination.delivery_hold.is_some()
+        {
+            return Err(LoopError::Refused(format!(
+                "loop {to} has incompatible delivery identities. Reconcile its inbox against a stopped snapshot."
+            )));
+        }
         let mut duplicate = false;
         // A try that loses saw another writer add first: try until this lands.
         loop {
             let mut appends = Self::record_append(name, state, record)?
                 .into_iter()
                 .collect::<Vec<_>>();
+            if let Some((from, event)) = acceptance {
+                let source = self.state_now(from)?;
+                if from == name
+                    || !matches!(event,RecordEvent::Answered{id,accepted:true,..} if source.proposals.contains_key(id))
+                {
+                    return Err(LoopError::Moved(from.to_string()));
+                }
+                appends.extend(Self::record_append(
+                    from,
+                    &source,
+                    std::slice::from_ref(event),
+                )?);
+            }
             if let (Some((_, event)), Some(keys)) = (inbox, &inbox_keys) {
                 let (event_type, data) = split(event)
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;
+                let version = if destination.last_removal != 0 {
+                    destination.checked_deliveries
+                } else {
+                    self.streams.version(self.streams.store(), &keys.inbox)?
+                };
                 appends.push(HostAppend {
                     key: keys.inbox.clone(),
-                    expected: Some(self.streams.version(self.streams.store(), &keys.inbox)?),
+                    expected: Some(version),
                     event_type,
                     data: to_store(data)?,
                 });
+                let key = keys.seen(event.identity());
+                let expected = if event.provider_delivery() && destination.last_removal != 0 {
+                    self.seen_before_removal(keys, &key, destination.last_removal)?
+                } else {
+                    None
+                };
                 appends.push(HostAppend {
-                    key: keys.seen(event.identity()),
-                    expected: None,
+                    key,
+                    expected,
                     event_type: "seen".to_owned(),
                     data: to_store(serde_json::json!({ "identity": event.identity() }))?,
                 });
@@ -492,7 +738,16 @@ impl Loops {
             if appends.is_empty() {
                 return Ok(landed(None));
             }
-            match self.streams.append(appends) {
+            // An inbox-only delivery relies on a record it leaves
+            // unchanged. Guard that read in the same store transaction.
+            let keys = Keys::of(name);
+            let guard = match (&routed, &inbox_keys) {
+                (Some(dest), Some(to)) => Some((to.record.as_str(), dest.version)),
+                _ => record
+                    .is_empty()
+                    .then_some((keys.record.as_str(), state.version)),
+            };
+            match self.streams.append_if(appends, guard) {
                 // The record's facts are its first append, when it has any.
                 Ok(versions) => {
                     return Ok(landed(
@@ -504,9 +759,6 @@ impl Loops {
                     duplicate = true;
                     inbox = None;
                 }
-                Err(HostStreamError::Conflict { key, .. })
-                    if inbox_keys.as_ref().is_some_and(|keys| key == keys.inbox)
-                        && record.is_empty() => {}
                 Err(HostStreamError::Conflict { .. }) => return Ok(Landed::Overtaken),
                 Err(error) => return Err(error.into()),
             }

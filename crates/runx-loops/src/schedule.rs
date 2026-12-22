@@ -139,17 +139,22 @@ pub(crate) fn lane(
         let (open, waiting_since) = match &woke.ended {
             Some(_) => (None, None),
             None => {
-                let standing = loops.standing(read, &woke.run)?;
+                let Some(standing) = loops.recorded_standing(read, &woke.run)? else {
+                    continue;
+                };
+                let (waits, judged) = loops.waits(read, &standing)?;
                 let since = glance
                     .waiting_since(
                         standing
                             .waiting
                             .iter()
-                            .filter(|waited| loops.persons(&waited.request, &standing))
+                            .filter(|waited| {
+                                loops.unanswered_for_person(waited, &standing, &judged)
+                            })
                             .map(|waited| waited.address.as_str()),
                     )
                     .cloned();
-                (Some(waits_on_of(loops.waits(read, &standing)?.0).0), since)
+                (Some(waits_on_of(waits).0), since)
             }
         };
         wakes.push(ScheduledWake {
@@ -181,7 +186,7 @@ pub(crate) fn lane(
         });
     }
     answers.sort_by(|left, right| left.at.cmp(&right.at));
-    let running = state.status == Status::Running;
+    let running = state.status == Status::Running && state.active_token().is_some();
     let (after, until, first) = match coming {
         Coming::Nothing => (range.until, range.until, false),
         Coming::InRange => (range.from, range.until, false),

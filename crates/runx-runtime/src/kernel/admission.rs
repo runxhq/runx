@@ -2734,6 +2734,15 @@ pub(crate) fn resolved_authority(
     Ok(authority)
 }
 
+/// The host can name a delegation, but only admission can add its
+/// instance. Compare a repeated submission before resolving anything.
+pub(crate) fn requested_authority(mut authority: RunAuthority) -> RunAuthority {
+    for delegation in &mut authority.delegations {
+        delegation.resource_ref = None;
+    }
+    authority
+}
+
 fn resolve(authority: &mut RunAuthority, context: Context<'_>) -> Result<(), String> {
     let stated = authority.clone();
     for delegation in &mut authority.delegations {

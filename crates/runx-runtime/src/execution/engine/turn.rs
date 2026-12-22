@@ -617,39 +617,56 @@ where
         // package changed since (E5); a load from before closures were kept
         // reads it from where it lies, and is refused if it changed.
         let pins = crate::skill_package::kept::Pins {
+            caller_tools: options.packages.as_ref(),
             package_digest: Some(bound.package_digest.as_str()),
             closure_digest: Some(bound.closure_digest.as_str()),
             continuation: true,
-            bundled: None,
+            bundled: crate::registry::is_bundled_reference(&target.skill).then(|| {
+                target
+                    .skill
+                    .split_once('@')
+                    .map_or(target.skill.as_str(), |(name, _)| name)
+            }),
         };
-        let kept = match crate::skill_package::kept::kept(paths.project(), pins)
-            .map_err(|error| changed(error.to_string()))?
-        {
-            Some(kept) => kept,
-            None => {
-                let directory = super::step_handlers::resolve_loaded(
-                    &target.skill,
-                    Some(method),
-                    &paths,
-                    &options.env,
-                )
-                .map_err(changed)?
-                .runnable_path;
-                crate::skill_package::kept::package(&directory, paths.project(), pins)
-                    .map_err(|error| changed(error.to_string()))?
-            }
-        };
+        let location = runx_parser::registry_ref(&target.skill)
+            .is_none()
+            .then(|| paths.installed(&target.skill));
+        let kept =
+            match crate::skill_package::kept::kept(paths.project(), pins, location.as_deref())
+                .map_err(|error| changed(error.to_string()))?
+            {
+                Some(kept) => kept,
+                None => {
+                    let directory = super::step_handlers::resolve_loaded(
+                        &target.skill,
+                        Some(method),
+                        &paths,
+                        &options.env,
+                    )
+                    .map_err(changed)?
+                    .runnable_path;
+                    crate::skill_package::kept::package(&directory, paths.project(), pins)
+                        .map_err(|error| changed(error.to_string()))?
+                }
+            };
         let package = std::sync::Arc::clone(&kept.loaded);
         let binding = kept
             .bind(method, &options.env, &paths, pins)
             .map_err(|error| changed(error.to_string()))?;
+        // step_skill verifies the profile and manual before child_env is
+        // built. Both checks belong to this independently admitted package.
+        let mut env = options.env.clone();
+        crate::execution::prepared_skill::PreparedContext::for_loaded_packages(
+            &mut env,
+            &binding.packages,
+        )?;
         let mut skill = step_skill(
             step,
             LoadedStepSkillPackage {
                 package,
                 registry: None,
             },
-            &options.env,
+            &env,
         )?;
         skill.admitted = Some(binding.packages);
         Ok(skill)
@@ -668,7 +685,7 @@ pub(super) struct CallLedger<'a, A> {
     turn: Option<PendingRequest>,
     /// The loads the turn had bound when its script call was made, which its
     /// script reaches as the turn does; a turn reads its own from its record.
-    loaded: Option<Vec<TurnLoad>>,
+    loaded: Option<Vec<OfferedLoad>>,
     /// What the run records of the step, read when first needed.
     record: OnceCell<StepRecord>,
     /// The place the step's next call event takes, once known.
@@ -833,7 +850,14 @@ fn asked_where_taken(maker: Maker, before: Option<&CallOutcome>) -> bool {
 pub(super) struct TurnScript {
     pub(super) source: String,
     pub(super) turn: PendingRequest,
-    pub(super) loads: Vec<TurnLoad>,
+    loads: Vec<OfferedLoad>,
+}
+
+#[derive(Clone)]
+struct OfferedLoad {
+    index: u32,
+    local: bool,
+    load: TurnLoad,
 }
 
 /// An input given by reference to a packet the project holds: the artifact
@@ -1787,7 +1811,19 @@ where
             self.scope.workflow_dir,
         );
         let workspace = std::fs::canonicalize(paths.workspace()).ok()?;
-        let directory = std::fs::canonicalize(self.scope.workflow_dir.join(package)).ok()?;
+        let directory = self
+            .scope
+            .runtime
+            .options
+            .packages
+            .as_ref()
+            .and_then(|packages| {
+                packages
+                    .child(self.scope.workflow_dir, package, false)
+                    .map(|edge| edge.directory.clone())
+                    .or_else(|| packages.local_child(self.scope.workflow_dir, package))
+            })
+            .or_else(|| std::fs::canonicalize(self.scope.workflow_dir.join(package)).ok())?;
         let relative = directory.strip_prefix(&workspace).ok()?.to_string_lossy();
         (!relative.is_empty()).then(|| relative.into_owned())
     }
@@ -1816,15 +1852,48 @@ where
     /// workspace root.
     pub(super) fn scripted_name(&self, target: &CallTarget) -> Option<String> {
         match target {
-            CallTarget::Skill { skill, method, .. } if names_a_place(skill.as_str()) => {
+            CallTarget::Skill {
+                skill,
+                method,
+                bound: None,
+            } if names_a_place(skill.as_str()) => {
                 let name = self.workspace_name(skill.as_str())?;
                 Some(match method {
                     Some(method) if !name.contains('#') => format!("{name}#{method}"),
                     _ => name,
                 })
             }
+            CallTarget::Skill { bound: Some(_), .. } => {
+                let name = script_name(target)?;
+                if self.scope.allowance.named_skills().any(|listed| {
+                    let reference = listed.as_str();
+                    reference == name
+                        || (names_a_place(reference)
+                            && self.workspace_name(reference).as_deref() == Some(name.as_str()))
+                }) {
+                    // An explicit local reference may collide with a
+                    // declared bundle. Only its explicit spelling is local.
+                    return Some(format!("./{name}"));
+                }
+                Some(name)
+            }
             target => script_name(target),
         }
+    }
+
+    /// Each spelling identifies its first offer for the life of a
+    /// script. Further revisions remain callable by their direct names.
+    fn script_offers<'t>(
+        &self,
+        tools: impl Iterator<Item = &'t TurnTool>,
+    ) -> Vec<(String, &'t TurnTool)> {
+        let mut named = std::collections::BTreeSet::new();
+        tools
+            .filter_map(|tool| {
+                let name = self.scripted_name(&tool.target)?;
+                named.insert(name.clone()).then_some((name, tool))
+            })
+            .collect()
     }
 
     /// The call a script names by `target`, as the turn offers it: a skill's
@@ -1839,13 +1908,12 @@ where
         else {
             return Ok(target);
         };
-        for load in self.loads()? {
-            for tool in load.tools {
-                if matches!(tool.target, CallTarget::Skill { bound: Some(_), .. })
-                    && script_name(&tool.target).as_deref() == Some(skill.as_str())
-                {
-                    return Ok(tool.target);
-                }
+        let loads = self.loads()?;
+        for (name, tool) in self.script_offers(loads.iter().flat_map(|load| load.tools.iter())) {
+            if matches!(tool.target, CallTarget::Skill { bound: Some(_), .. })
+                && name == skill.as_str()
+            {
+                return Ok(tool.target.clone());
             }
         }
         Ok(target)
@@ -1855,8 +1923,13 @@ where
         // A turn's script means the same wherever it's kept, so it names a
         // skill as any package in the workspace would: by its name, or by its
         // directory from the workspace root.
-        if let (Maker::Script, Some(_), CallTarget::Skill { skill, .. }) =
-            (self.maker, &self.turn, target)
+        if let (
+            Maker::Script,
+            Some(_),
+            CallTarget::Skill {
+                skill, bound: None, ..
+            },
+        ) = (self.maker, &self.turn, target)
             && names_a_place(skill.as_str())
         {
             return Ok(Some(match self.workspace_name(skill.as_str()) {
@@ -2252,7 +2325,7 @@ where
                 &call.step,
                 &skill.method.workflow,
             ),
-            env: super::step_handlers::child_env(options, skill),
+            env: super::step_handlers::child_env(options, skill)?,
             chain,
             inherited: crate::execution::workflow::inherited_step_provenance(
                 &skill.method.workflow,
@@ -2998,7 +3071,20 @@ where
             // An agent that calls is a caller: it is given each packet's
             // data, never the envelope the record keeps it in.
             CallOutcome::Completed(run) if run.outcome.succeeded() => TurnCallOutcome::Completed {
-                output: if self.maker == Maker::Agent {
+                output: if self.maker == Maker::Agent && made.target == CallTarget::Load {
+                    let mut values = run.values();
+                    let named = self
+                        .named_loads(&self.fixed_tools()?, Some((made.index, run)))?
+                        .pop()
+                        .ok_or_else(|| {
+                            RuntimeError::effect_state("reporting a load", "no recorded load")
+                        })?;
+                    let tools = JsonValue::from_serialize(&named.load.tools).map_err(|error| {
+                        RuntimeError::effect_state("reporting a load", error.to_string())
+                    })?;
+                    values.insert("tools".to_owned(), tools);
+                    values
+                } else if self.maker == Maker::Agent {
                     run.values()
                 } else {
                     // Scripts consume settlements from the recorded outcome.
@@ -3131,7 +3217,7 @@ where
                 crate::execution::run_record::root_run_id(run.run_id()),
                 id.as_str(),
             );
-            if let Some((driver, skill, method)) =
+            if let Some((driver, skill, method, _)) =
                 crate::execution::run_record::worked_by(run.store(), &owner)?
                 && Some(driver) != viewer
             {
@@ -3294,8 +3380,20 @@ where
                 if bound.is_some() {
                     self.refuse_undeclared(target, &inputs)?;
                 }
-                // A script's name for a skill runs as the allowance names it.
-                let listed = self.listed_as(skill.as_str());
+                // A recorded load keeps the original offered target in the
+                // ledger and held turn. Earlier loads displayed project
+                // paths without ./, even for a reserved bundle name.
+                let local = bound.is_some()
+                    && crate::registry::is_bundled_reference(skill.as_str())
+                    && self.local_load(target).map_err(|error| error.to_string())?;
+                // Only an unbound script call uses a name from the allowance.
+                let listed = if local {
+                    Some(format!("./{skill}"))
+                } else if bound.is_some() {
+                    None
+                } else {
+                    self.listed_as(skill.as_str())
+                };
                 let skill = listed.as_deref().unwrap_or(skill.as_str());
                 let target = match method {
                     Some(method) => SkillTarget {
@@ -3355,6 +3453,13 @@ where
                 })
             }
             CallTarget::Load => StepKind::Load(LoadStep {
+                declared_connectors: self.scope.connectors.keys().cloned().collect(),
+                reserved_names: self
+                    .direct_tools(None)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|tool| tool.name.as_str().to_owned())
+                    .collect(),
                 target: load_target(input)?,
                 rules: self.scope.allowance.rules().copied().collect(),
                 held: self.held().map_err(|error| error.to_string())?,
@@ -3596,9 +3701,8 @@ where
         match target {
             CallTarget::Tool { tool } => crate::tools::dispatch::inspect_tool(
                 tool.as_str(),
-                &options.env,
+                options,
                 self.scope.workflow_dir,
-                &options.effects,
             )
             .map(|inspected| ("tool", inspected.inputs))
             .map_err(|error| format!("tool {tool} could not be resolved: {error}")),
@@ -3720,14 +3824,15 @@ where
         let describing =
             |message: String| RuntimeError::effect_state("describing an operation", message);
         let declared = self
-            .declared(allowed.requirement.as_str())?
+            .scope
+            .connectors
+            .get(allowed.requirement.as_str())
             .ok_or_else(|| {
                 describing(format!(
                     "requirement {} is not declared",
                     allowed.requirement
                 ))
             })?;
-        let declared = &declared;
         let connectors = declared
             .references(allowed.requirement.as_str())
             .into_iter()
@@ -3794,14 +3899,24 @@ where
         let package = match &loaded.registry {
             Some(registry) => registry.signed.name.clone(),
             None => {
-                let directory = std::fs::canonicalize(&loaded.directory).map_err(|error| {
-                    describing(format!("{}: {error}", loaded.directory.display()))
-                })?;
+                // The admitted directory is already resolved, even if
+                // its source tree has since been replaced or moved.
+                let directory = &loaded.directory;
                 let paths = crate::paths::RunxPaths::resolve(
                     &self.scope.runtime.options.env,
                     self.scope.workflow_dir,
                 );
-                unregistered_package_name(&directory, &paths, &reference).map_err(describing)?
+                let admitted =
+                    loaded
+                        .admitted
+                        .as_ref()
+                        .or(self.scope.runtime.options.packages.as_ref());
+                let identity = admitted.and_then(|packages| {
+                    let package = packages.at(directory)?;
+                    packages.identity(&package.package_root)
+                });
+                unregistered_package_name(directory, &paths, &reference, identity)
+                    .map_err(describing)?
             }
         };
         let method = crate::execution::workflow::turn_skill_target(skill.as_str()).method;
@@ -3813,33 +3928,159 @@ where
         )
     }
 
-    /// The loads this turn completed, in order.
-    fn loads(&self) -> Result<Vec<TurnLoad>, RuntimeError> {
-        match &self.loaded {
-            Some(loaded) => Ok(loaded.clone()),
-            None => self.loads_before(u32::MAX),
+    // The fixed allowance, including controls, reserves its names before
+    // any load. It cannot depend on what a later load happened to add.
+    fn fixed_tools(&self) -> Result<Vec<TurnTool>, RuntimeError> {
+        let allowance = &self.scope.allowance;
+        let mut tools = Vec::new();
+        for tool in &allowance.tools {
+            tools.push(self.named_tool(tool)?);
         }
+        if !allowance.operations.is_empty() {
+            let connectors = self.connector_scope()?;
+            for allowed in &allowance.operations {
+                if let Some(tool) = self.operation_tool(&connectors, allowed)? {
+                    tools.push(tool);
+                }
+            }
+        }
+        for skill in allowance.named_skills() {
+            tools.push(self.skill_tool(CallTarget::Skill {
+                skill: skill.clone(),
+                method: None,
+                bound: None,
+            })?);
+        }
+        if allowance.rules().next().is_some() {
+            tools.push(offered(
+                "load",
+                "Load a skill or connector the turn's load rules admit: {skill, method?}, or {connector} by name. A skill's load answers with its manual (how to use it) and its methods, each with its purpose and inputs; it binds the method named, or the skill's only method, and with no method named a skill of several binds none, so read the manual and load again naming one. Each method or operation a load binds is a tool of this turn from then on. Binding a package below the rule's trust tier, or a project package that reaches a connector this turn does not, waits on the person's trust."
+                    .to_owned(),
+                load_schema()?,
+                CallTarget::Load,
+                false,
+            ));
+        }
+        if allowance.asks {
+            tools.push(offered(
+                "ask_human",
+                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows, with your reason for asking them when you give one. The call stays pending until they answer."
+                    .to_owned(),
+                ask_schema()?,
+                CallTarget::Ask,
+                false,
+            ));
+        }
+        distinct_names(&mut tools, &[]);
+        Ok(tools)
     }
 
-    /// The loads this turn completed before call `index`, in order.
-    fn loads_before(&self, index: u32) -> Result<Vec<TurnLoad>, RuntimeError> {
-        self.loads_where(|call| call < index)
+    /// Allocate in call order before restricting visibility. A filtered
+    /// offer cannot reassign a name held by an earlier, invisible call.
+    /// A newly settled load may not yet appear in this ledger snapshot.
+    fn named_loads(
+        &self,
+        fixed: &[TurnTool],
+        settling: Option<(u32, &StepRun)>,
+    ) -> Result<Vec<OfferedLoad>, RuntimeError> {
+        let mut loads = self.completed_loads(|i| settling.is_none_or(|(at, _)| i < at))?;
+        if let Some((index, run)) = settling {
+            loads.push(OfferedLoad {
+                index,
+                local: false,
+                load: self.effective_load(run)?,
+            });
+        }
+        let names = fixed
+            .iter()
+            .map(|tool| tool.name.as_str().to_owned())
+            .collect::<Vec<_>>();
+        distinct_names(
+            loads.iter_mut().flat_map(|entry| &mut entry.load.tools),
+            &names,
+        );
+        Ok(loads)
+    }
+
+    fn direct_tools(
+        &self,
+        visible: Option<&dyn Fn(u32) -> bool>,
+    ) -> Result<Vec<TurnTool>, RuntimeError> {
+        let mut tools = self.fixed_tools()?;
+        for entry in self.named_loads(&tools, None)? {
+            if visible.is_none_or(|show| show(entry.index)) {
+                tools.extend(entry.load.tools);
+            }
+        }
+        Ok(tools)
+    }
+
+    fn loads(&self) -> Result<Vec<TurnLoad>, RuntimeError> {
+        self.loads_where(|_| true)
+    }
+
+    fn loads_before(&self, index: u32) -> Result<Vec<OfferedLoad>, RuntimeError> {
+        self.completed_loads(|call| call < index)
     }
 
     fn loads_where(&self, visible: impl Fn(u32) -> bool) -> Result<Vec<TurnLoad>, RuntimeError> {
+        Ok(self
+            .completed_loads(visible)?
+            .into_iter()
+            .map(|entry| entry.load)
+            .collect())
+    }
+
+    /// A script inherits the original reference just as it inherits the
+    /// bound package. Signed local loads need not have project bindings.
+    fn local_load(&self, target: &CallTarget) -> Result<bool, RuntimeError> {
+        Ok(self
+            .completed_loads(|_| true)?
+            .iter()
+            .any(|entry| entry.local && entry.load.tools.iter().any(|tool| &tool.target == target)))
+    }
+
+    // Older receipts include every descriptor, even for a requirement
+    // already governed by the turn. A repeated call, direct dispatch and
+    // script admission must see exactly the same additional operations.
+    fn effective_load(&self, run: &StepRun) -> Result<TurnLoad, RuntimeError> {
+        let mut load = JsonValue::Object(run.contract.clone())
+            .deserialize_into::<TurnLoad>()
+            .map_err(|error| RuntimeError::effect_state("reading a load", error.to_string()))?;
+        additional_tools(&mut load.tools, |name| {
+            self.scope.connectors.contains_key(name)
+        });
+        Ok(load)
+    }
+
+    fn completed_loads(
+        &self,
+        visible: impl Fn(u32) -> bool,
+    ) -> Result<Vec<OfferedLoad>, RuntimeError> {
+        if let Some(loaded) = &self.loaded {
+            return Ok(loaded.clone());
+        }
         self.recorded()?
             .iter()
             .filter(|call| call.target == CallTarget::Load && visible(call.index))
             .filter_map(|call| match &call.outcome {
-                CallOutcome::Completed(run) if run.outcome.succeeded() => Some(run),
+                CallOutcome::Completed(run) if run.outcome.succeeded() => Some((call, run)),
                 _ => None,
             })
-            .map(|run| {
-                JsonValue::Object(run.contract.clone())
-                    .deserialize_into::<TurnLoad>()
-                    .map_err(|error| {
-                        RuntimeError::effect_state("reading a load", error.to_string())
-                    })
+            .map(|(call, run)| {
+                let local = call
+                    .input
+                    .get("skill")
+                    .and_then(JsonValue::as_str)
+                    .is_some_and(|reference| {
+                        runx_parser::registry_ref(reference).is_none()
+                            && !crate::registry::is_bundled_reference(reference)
+                    });
+                self.effective_load(run).map(|load| OfferedLoad {
+                    index: call.index,
+                    local,
+                    load,
+                })
             })
             .collect()
     }
@@ -3986,12 +4227,13 @@ where
 
     /// The connectors the turn's skill may use, within its project.
     fn connector_scope(&self) -> Result<crate::kernel::connectors::ConnectorScope, RuntimeError> {
-        crate::kernel::connectors::ConnectorScope::in_project(
+        crate::kernel::connectors::ConnectorScope::for_workflow(
             self.scope.workflow_dir,
             &crate::paths::RunxPaths::resolve(
                 &self.scope.runtime.options.env,
                 self.scope.workflow_dir,
             ),
+            None,
         )
         .map_err(|error| {
             RuntimeError::effect_state("reading the skill's connectors", error.to_string())
@@ -4003,9 +4245,8 @@ where
     fn named_tool(&self, tool: &NonEmptyString) -> Result<TurnTool, RuntimeError> {
         let inspected = crate::tools::dispatch::inspect_tool(
             tool.as_str(),
-            &self.scope.runtime.options.env,
+            &self.scope.runtime.options,
             self.scope.workflow_dir,
-            &self.scope.runtime.options.effects,
         )?;
         Ok(offered(
             tool.as_str(),
@@ -4024,9 +4265,8 @@ where
     fn resolve_tool(&self, tool: &str, inputs: &JsonObject) -> Result<(), String> {
         let inspected = crate::tools::dispatch::inspect_tool(
             tool,
-            &self.scope.runtime.options.env,
+            &self.scope.runtime.options,
             self.scope.workflow_dir,
-            &self.scope.runtime.options.effects,
         )
         .map_err(|error| format!("tool {tool} could not be resolved: {error}"))?;
         crate::input_contract::reject_unknown_inputs(&inspected.inputs, inputs, "tool")
@@ -4250,70 +4490,14 @@ where
         &self,
         visible: Option<&dyn Fn(u32) -> bool>,
     ) -> Result<Vec<TurnTool>, RuntimeError> {
-        let allowance = &self.ledger.scope.allowance;
-        let mut tools = Vec::new();
-        for tool in &allowance.tools {
-            tools.push(self.ledger.named_tool(tool)?);
-        }
-        if !allowance.operations.is_empty() {
-            let connectors = self.ledger.connector_scope()?;
-            for allowed in &allowance.operations {
-                if let Some(tool) = self.ledger.operation_tool(&connectors, allowed)? {
-                    tools.push(tool);
-                }
-            }
-        }
-        for skill in allowance.named_skills() {
-            tools.push(self.ledger.skill_tool(CallTarget::Skill {
-                skill: skill.clone(),
-                method: None,
-                bound: None,
-            })?);
-        }
-        if allowance.rules().next().is_some() {
-            tools.push(offered(
-                "load",
-                "Load a skill or connector the turn's load rules admit: {skill, method?}, or {connector} by name. A skill's load answers with its manual (how to use it) and its methods, each with its purpose and inputs; it binds the method named, or the skill's only method, and with no method named a skill of several binds none, so read the manual and load again naming one. Each method or operation a load binds is a tool of this turn from then on. Binding a package below the rule's trust tier, or a project package that reaches a connector this turn does not, waits on the person's trust."
-                    .to_owned(),
-                load_schema()?,
-                CallTarget::Load,
-                false,
-            ));
-        }
-        // What a load added, as it described it when it bound it: a package
-        // that changed since is refused at its call, never re-read here.
-        let loads = match visible {
-            Some(visible) => self.ledger.loads_where(visible)?,
-            None => self.ledger.loads()?,
-        };
-        for load in loads {
-            tools.extend(load.tools.into_iter().filter(|tool| {
-                !matches!(&tool.target, CallTarget::Operation { requirement, operation }
-                if allowance.operations.iter().any(|allowed| {
-                    &allowed.requirement == requirement && &allowed.operation == operation
-                }))
-            }));
-        }
-        if allowance.asks {
-            tools.push(offered(
-                "ask_human",
-                "Ask the human: a yes or no on your reason, or one to three questions, each with up to eight options (the recommended first) and free text where it allows, with your reason for asking them when you give one. The call stays pending until they answer."
-                    .to_owned(),
-                ask_schema()?,
-                CallTarget::Ask,
-                false,
-            ));
-        }
-        distinct_names(&mut tools);
+        let mut tools = self.ledger.direct_tools(visible)?;
         // A script makes the calls listed so far, by their real names.
         if self.ledger.offers_script()? {
-            let scriptable = tools
-                .iter()
-                .filter_map(|tool| {
-                    self.ledger
-                        .scripted_name(&tool.target)
-                        .map(|name| (name, tool.name.as_str()))
-                })
+            let scriptable = self
+                .ledger
+                .script_offers(tools.iter())
+                .into_iter()
+                .map(|(name, tool)| (name, tool.name.as_str()))
                 .collect::<Vec<_>>();
             tools.push(script_tool(&scriptable)?);
         }
@@ -4879,9 +5063,10 @@ fn unregistered_package_name(
     directory: &Path,
     paths: &crate::paths::RunxPaths,
     reference: &str,
+    identity: Option<&crate::identity::PackageIdentity>,
 ) -> Result<String, String> {
-    if let Some(bundled) = crate::registry::bundled_name(directory, paths) {
-        return Ok(bundled);
+    if let Some(crate::identity::PackageIdentity::Bundled { name }) = identity {
+        return Ok(name.clone());
     }
     let workspace = std::fs::canonicalize(paths.workspace()).ok();
     match workspace.and_then(|workspace| {
@@ -4940,6 +5125,15 @@ fn load_schema() -> Result<JsonObject, RuntimeError> {
 /// mean another package wherever the script is kept.
 pub(crate) fn script_name(target: &CallTarget) -> Option<String> {
     match target {
+        // A loaded local target is already workspace-relative. Its ./
+        // prefix also disambiguates colliding offers in scripted_name.
+        CallTarget::Skill {
+            skill,
+            method: Some(method),
+            bound: Some(_),
+        } if skill.as_str().starts_with("./") => {
+            Some(format!("{}#{method}", skill.as_str().strip_prefix("./")?))
+        }
         CallTarget::Skill { skill, .. } if names_a_place(skill.as_str()) => None,
         CallTarget::Tool { tool } => Some(tool.as_str().to_owned()),
         CallTarget::Operation {
@@ -5014,16 +5208,26 @@ fn offered(
     }
 }
 
+/// A call on an existing requirement is checked against that original
+/// declaration. Loading a connector cannot extend or shadow its calls.
+pub(super) fn additional_tools(tools: &mut Vec<TurnTool>, declared: impl Fn(&str) -> bool) {
+    tools.retain(|tool|!matches!(&tool.target,CallTarget::Operation{requirement,..} if declared(requirement.as_str())));
+}
+
 /// Give each tool a distinct name, clear of the host's controls: a repeat
 /// takes the first free `_<n>` suffix, shortening the name to keep it within
 /// the grammar.
-fn distinct_names(tools: &mut [TurnTool]) {
+pub(super) fn distinct_names<'a>(
+    tools: impl IntoIterator<Item = &'a mut TurnTool>,
+    reserved: &[String],
+) {
     let mut seen = std::collections::BTreeSet::from([
         TURN_STATUS_TOOL.to_owned(),
         TURN_READ_TOOL.to_owned(),
         TURN_COMPLETE_TOOL.to_owned(),
         TURN_FORWARD_TOOL.to_owned(),
     ]);
+    seen.extend(reserved.iter().cloned());
     for tool in tools {
         let base = tool.name.as_str().to_owned();
         let mut suffix = 1;
@@ -5167,6 +5371,24 @@ mod tests {
     }
 
     #[test]
+    fn a_bound_local_method_has_the_same_script_name_across_upgrades() {
+        for reference in ["./runx/local-example", "runx/local-example"] {
+            let target = CallTarget::Skill {
+                skill: reference.into(),
+                method: Some("work".into()),
+                bound: Some(runx_contracts::BoundClosure {
+                    package_digest: "sha256:source".into(),
+                    closure_digest: "sha256:tree".into(),
+                }),
+            };
+            assert_eq!(
+                super::script_name(&target).as_deref(),
+                Some("runx/local-example#work")
+            );
+        }
+    }
+
+    #[test]
     fn only_an_agents_own_unclaimed_call_takes_changes_and_only_where_its_wait_did()
     -> Result<(), String> {
         let write = CallTarget::Tool {
@@ -5235,7 +5457,10 @@ mod tests {
             std::fs::create_dir_all(directory)?;
         }
         let tool = |directory: &Path, reference: &str, method: &str| {
-            unregistered_package_name(directory, &paths, reference)
+            let bundle = (directory == kept).then(|| crate::identity::PackageIdentity::Bundled {
+                name: "runx/memory".to_owned(),
+            });
+            unregistered_package_name(directory, &paths, reference, bundle.as_ref())
                 .map(|package| mcp_name(&package_tool_name(&package, Some(method))))
         };
         assert_eq!(
@@ -5257,7 +5482,7 @@ mod tests {
             tool("a_b"),
             tool("turn.status"),
         ];
-        distinct_names(&mut tools);
+        distinct_names(&mut tools, &[]);
         let names = tools
             .iter()
             .map(|tool| tool.name.as_str())

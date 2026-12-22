@@ -40,6 +40,7 @@ fn start_waiting(log: &RunLog, inputs: &JsonObject, setup: Option<&JsonValue>) {
         StartRequest {
             skill: "triage",
             skill_path: "skills/triage",
+            execution_workspace: None,
             method: "default",
             description: None,
             package_digest: "sha256:package",
@@ -175,6 +176,37 @@ fn approval(id: &str) -> ResolutionRequest {
 }
 
 #[test]
+fn a_standing_decision_interrupted_before_its_grant_recovers_only_that_wait() {
+    let (_root, store) = store();
+    let id = "run_interrupted";
+    let log = RunLog::open(Arc::clone(&store), id).unwrap();
+    start(&log, &JsonObject::new());
+    let mut request = approval("send.approval");
+    if let ResolutionRequest::Approval { gate, .. } = &mut request {
+        gate.gate_type = Some(crate::kernel::admission::WRITE_GATE.into());
+        gate.summary = Some(
+            serde_json::from_value(serde_json::json!({"provider":"test","operation":"send"}))
+                .unwrap(),
+        );
+    }
+    log.record_request("send", 1, &request, false).unwrap();
+    let by = runx_contracts::Actor::person_at_terminal("person".into());
+    let rule: Vec<StandingApproval> =
+        serde_json::from_value(serde_json::json!([{"operations":{"names":["test/send"]}}]))
+            .unwrap();
+    let pending = || crate::execution::skill_front::answers_waiting(&store, id).unwrap();
+    assert!(pending().is_empty());
+    // A legacy Standing commit with no individual grant.
+    log.admit(0, Some((&rule, &by)), &[]).unwrap();
+    assert!(pending().contains("send.approval"));
+    log.admit(0, Some((&[], &by)), &[]).unwrap();
+    assert!(pending().is_empty());
+    log.admit(0, Some((&rule, &by)), &[]).unwrap();
+    log.record_request("send", 2, &request, false).unwrap();
+    assert!(pending().is_empty());
+}
+
+#[test]
 fn a_run_replays_its_steps_suspension_and_answers() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_triage_1").unwrap();
@@ -264,6 +296,7 @@ fn a_second_driver_of_the_same_run_is_refused() {
             .begin(StartRequest {
                 skill: "triage",
                 skill_path: "skills/triage",
+                execution_workspace: None,
                 method: "default",
                 description: None,
                 package_digest: "sha256:package",
@@ -373,7 +406,8 @@ fn a_sealed_run_holds_its_receipt_and_waits_on_nothing() {
         signature().signature_policy(),
     )
     .unwrap();
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
 
     let record = log.load().unwrap().unwrap();
     let sealed = record.sealed.expect("sealed");
@@ -415,7 +449,7 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver: Some(driver),
-                model: crate::ModelName::Default,
+                model: crate::ModelName::Named("writer".into()),
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
@@ -438,6 +472,15 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
         }]
     );
     let hosts = read("run_opaque_2", RunDriver::Attached);
+    for id in ["run_opaque_1", "run_opaque_2"] {
+        let standing = store
+            .read(|read| super::run_standing(read, &env, root.path(), id))
+            .unwrap();
+        assert_eq!(
+            standing.turn_models.get("drafts#write"),
+            Some(&crate::ModelName::Named("writer".into()))
+        );
+    }
     assert!(hosts.turns.is_empty());
     assert_eq!(
         hosts
@@ -565,6 +608,14 @@ fn a_child_run_holds_the_request_its_parent_step_waits_on() {
         .unwrap();
 
     assert_eq!(waiting_ids(&store, "run_triage_4"), ["review.approval"]);
+    let before = parent.execution_sequence().unwrap();
+    child
+        .record_request("confirm", 1, &approval("review.confirm"), false)
+        .unwrap();
+    let (sequence, waiting) = store
+        .read(|read| super::run_progress(read, "run_triage_4"))
+        .unwrap();
+    assert!(waiting && sequence > before);
     // A child continues only under the parent step that started it.
     assert!(matches!(
         child.start_child(ChildStart {
@@ -903,6 +954,7 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
     log.record_request("answer", 1, &turn_request, false)
         .unwrap();
     let turn = waiting_requests(&store, "run_turn_1").unwrap().remove(0);
+    let initial = log.execution_sequence().unwrap();
     let target = CallTarget::Tool {
         tool: "data.digest".into(),
     };
@@ -940,6 +992,10 @@ fn a_call_leaves_the_run_paused_at_its_turn() {
         .unwrap();
     }
 
+    let (sequence, waiting) = store
+        .read(|read| super::run_progress(read, "run_turn_1"))
+        .unwrap();
+    assert!(waiting && sequence > initial);
     let listing = list_runs(&env, workspace.path(), &RunFilter::default()).unwrap();
     assert_eq!(listing.runs[0].state, RunState::Paused);
     assert_eq!(
@@ -1117,6 +1173,11 @@ fn a_paused_run_waits_on_every_open_request_in_its_tree() {
     })
     .unwrap();
 
+    let standing = store
+        .read(|read| super::run_standing(read, &BTreeMap::new(), _root.path(), "run_tree_1"))
+        .unwrap();
+    assert!(!standing.turn_models.contains_key("answer"));
+    assert!(!standing.turn_models.contains_key("answer/0#report"));
     assert_eq!(
         waiting_ids(&store, "run_tree_1"),
         ["answer", "answer/0#report", "answer/0#report/0"],
@@ -1184,7 +1245,7 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
     )
     .unwrap();
     child
-        .record_sealed(&receipt, None, None, None, None)
+        .record_sealed(&receipt, None, None, None, None, None)
         .unwrap();
 
     assert!(waiting_ids(&store, "run_held_1").is_empty());
@@ -1192,6 +1253,13 @@ fn a_run_whose_child_sealed_before_its_step_was_recorded_stays_paused() {
         .unwrap()
         .expect("the parent is still paused, so a continuation can take it further");
     assert!(paused.waiting.is_empty());
+    let waits = store
+        .read(|read| -> Result<_, super::RunRecordError> {
+            let standing = super::run_standing(read, &env, workspace.path(), "run_held_1")?;
+            Ok(standing.waits(super::run_judged(read, &standing)?.as_ref()))
+        })
+        .unwrap();
+    assert_eq!(waits, super::RunWaits::Orphaned);
 }
 
 /// A step and the effect it settles commit together: a step record that is
@@ -1505,7 +1573,12 @@ fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
         input_digest: None,
         gate: None,
     };
+    let ready = || crate::execution::skill_front::answers_waiting(&store, "run_triage_10").unwrap();
+    let before = log.execution_sequence();
+    assert!(ready().is_empty());
     log.record_answer(&answer).unwrap();
+    assert!(ready().contains("send.approval"));
+    assert_eq!(log.execution_sequence(), before);
 
     // The answer leaves the run where it waits, and any later driver finds
     // it in the record.
@@ -1524,6 +1597,7 @@ fn an_admitted_answer_waits_in_the_record_until_a_step_uses_it() {
     log.record_step(&step("run_triage_10", "send"), &[answer])
         .unwrap();
     assert!(log.admitted().unwrap().is_empty());
+    assert!(ready().is_empty());
 }
 
 /// A call of step `step_id` settled by `outcome`, as a turn or a script
@@ -2321,7 +2395,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
         )
         .unwrap();
         let claimed = since();
-        log.record_sealed(&read.receipt, None, None, None, None)
+        log.record_sealed(&read.receipt, None, None, None, None, None)
             .unwrap();
         let sealed = since();
         let child = log.child("nested").unwrap();
@@ -2347,7 +2421,7 @@ fn a_run_syncs_only_where_it_reaches_the_world_or_answers_its_host() {
             .record_request("ask", 1, &approval("ask"), false)
             .unwrap();
         child
-            .record_sealed(&read.receipt, None, None, None, None)
+            .record_sealed(&read.receipt, None, None, None, None, None)
             .unwrap();
         let child_run = since();
         (progress, held, claimed, sealed, child_run)
@@ -2610,7 +2684,8 @@ fn a_runs_changes_are_its_claims_on_the_world_and_how_they_settled() {
     // each that may have reached the world stays unknown (Codex, upgrade
     // review, finding 12).
     receipt.seal.outcome = runx_contracts::RunOutcome::Declined;
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
     assert_eq!(
         read(),
         RunChanges {
@@ -2740,6 +2815,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
         .begin(StartRequest {
             skill: "triage",
             skill_path: "skills/triage",
+            execution_workspace: None,
             method: "default",
             description: None,
             package_digest: "sha256:package",
@@ -2777,7 +2853,7 @@ fn a_run_an_earlier_runx_started_with_an_act_in_flight_is_stranded_and_its_answe
     )
     .expect("receipt");
     current
-        .record_sealed(&receipt, None, None, None, None)
+        .record_sealed(&receipt, None, None, None, None, None)
         .expect("seal");
     let ended = crate::execution::skill_front::deliver_answers(
         "run_current",
@@ -2918,7 +2994,7 @@ fn a_call_replays_with_what_a_model_gave_its_turns_whoever_drove_them() {
         )
         .unwrap();
         child
-            .record_sealed(&sealed, None, None, None, None)
+            .record_sealed(&sealed, None, None, None, None, None)
             .unwrap();
         let mut called = step("run_relay", "relay");
         called.nested_receipts = vec![sealed];
@@ -3135,7 +3211,8 @@ fn a_runs_models_folded_on_are_its_models_worked_out_whole() {
         signature().signature_policy(),
     )
     .unwrap();
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
     same("it seals");
 }
 
@@ -3268,7 +3345,8 @@ fn a_sealed_run_is_shown_driven_while_its_driver_holds_it() {
         signature().signature_policy(),
     )
     .unwrap();
-    log.record_sealed(&receipt, None, None, None, None).unwrap();
+    log.record_sealed(&receipt, None, None, None, None, None)
+        .unwrap();
     let shown = || {
         let standing = run_standing(&env, at, "run_sealing").unwrap();
         (standing.run.state, standing.run.driven)
@@ -3310,4 +3388,75 @@ fn a_model_no_read_asks_for_is_let_go_and_worked_out_whole_again() {
         "run_swept_a's, worked out whole again"
     );
     assert_eq!(held, models(&env, at, "run_swept_a", false));
+}
+
+#[test]
+fn workspace_evidence_has_one_strict_representation() {
+    let (_root, store) = store();
+    let log = RunLog::open(store, "run_relative").unwrap();
+    start(&log, &JsonObject::new());
+    let document = serde_json::to_value(log.start_and_seal().unwrap().0.unwrap()).unwrap();
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!("relative"),
+    ] {
+        let mut malformed = document.clone();
+        malformed["execution_workspace"] = value;
+        assert!(serde_json::from_value::<super::Started>(malformed).is_err());
+    }
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!("/original"),
+    ] {
+        let mut malformed = document.clone();
+        malformed["project_relative"] = value;
+        malformed["execution_workspace"] = serde_json::json!(".");
+        assert!(serde_json::from_value::<super::Started>(malformed).is_err());
+    }
+}
+
+#[test]
+fn confirming_an_earlier_start_does_not_answer_the_approval() {
+    for relative in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let env = BTreeMap::from([("RUNX_CWD".into(), cwd.display().to_string())]);
+        let paths = crate::RunxPaths::resolve(&env, &cwd);
+        let store = KernelStore::for_project(&paths).unwrap();
+        let source = RunLog::open(Arc::clone(&store), "run_fixture").unwrap();
+        start(&source, &JsonObject::new());
+        let mut started = source.start_and_seal().unwrap().0.unwrap();
+        started.skill_path = if relative {
+            "skills/triage".to_owned()
+        } else {
+            cwd.join("skills/triage").display().to_string()
+        };
+        let digest = started.closure_digest.clone();
+        let id = "run_original";
+        let log = RunLog::open(Arc::clone(&store), id).unwrap();
+        log.append_first(RunEvent::Started(started), vec![])
+            .unwrap();
+        log.record_request("send", 1, &approval("send.approval"), false)
+            .unwrap();
+        let pending = waiting_ids(&store, id);
+        assert!(!pending.is_empty());
+        assert!(confirm_workspace(&paths, id, &cwd, "wrong").is_err());
+        assert!(confirm_workspace(&paths, id, &cwd.join("other"), &digest).is_err());
+        {
+            let _driver = DriverLock::acquire(&paths, id).unwrap();
+            assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
+        }
+        confirm_workspace(&paths, id, &cwd, &digest).unwrap();
+        assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
+        assert_eq!(waiting_ids(&store, id), pending);
+        let reopened = RunLog::open(store, id).unwrap();
+        let confirmed = reopened.start_and_seal().unwrap().0.unwrap();
+        assert_eq!(
+            confirmed.execution_workspace.as_deref(),
+            Some(cwd.as_path())
+        );
+        assert_eq!(confirmed.closure_digest, digest);
+    }
 }

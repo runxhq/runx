@@ -128,6 +128,14 @@ impl InboxEvent {
     }
 
     #[must_use]
+    pub(crate) const fn provider_delivery(&self) -> bool {
+        matches!(
+            self,
+            Self::Webhook { .. } | Self::Feed { .. } | Self::Gap { .. }
+        )
+    }
+
+    #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Clock { .. } => "clock",
@@ -147,7 +155,8 @@ pub struct Writes {
     /// The loop whose file it is, when it isn't this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    pub bytes: String,
+    /// None only for a removal, conditional on the original file instance.
+    pub bytes: Option<String>,
     /// The digest of the file it replaces, written only over that; none for
     /// a new loop's file, written only where none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,10 +201,21 @@ pub enum RecordEvent {
     /// The person removed the loop, deleting its file. Its record stays, so
     /// its runs still read, and it leaves the loops listing until a file of
     /// that name is written again.
-    Removed { by: Actor, at: String },
+    Removed {
+        by: Actor,
+        at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlink: Option<String>,
+    },
     /// The person resumed a paused loop on its revision: a retry of its
     /// batch, or after a skip. A pending revision still waits for a start.
-    Resumed { by: Actor, at: String },
+    Resumed {
+        by: Actor,
+        at: String,
+        /// First inbox position when the decision concerns a failed batch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<u64>,
+    },
     /// The loop paused itself, saying why. `asks` is the proposal whose
     /// answer ends the pause: a run's `done` (§20).
     Paused {
@@ -372,6 +392,13 @@ pub enum RecordEvent {
         why: String,
         at: String,
         retry_at: String,
+        /// Last event in a refused wake. A later manual request can try
+        /// again, but this same request must respect its retry deadline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<u64>,
+        /// A goal check and an inbox wake retry independently.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        check: bool,
         /// Whether its file doesn't validate, which a valid file clears.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         file: bool,

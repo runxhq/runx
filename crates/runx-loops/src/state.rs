@@ -32,11 +32,52 @@ pub enum Status {
 /// `through`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
+    pub(crate) lifetime: u64,
+    /// A wake stays part of a handover even if all its siblings finish first.
+    pub(crate) overlapping: bool,
     pub run: String,
     pub from: u64,
     pub through: u64,
     pub revision: String,
     pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Admitted {
+    Wake,
+    Check,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WakeDelay {
+    // Only an ambiguous legacy delay needs evidence of both admissions.
+    seen: Option<Admitted>,
+    pub why: String,
+    pub attempts: u32,
+    pub since: DateTime<Utc>,
+    pub through: Option<u64>,
+    pub retry_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckDelay {
+    pub since: String,
+    pub why: String,
+    pub retry_at: DateTime<Utc>,
+    pub attempts: u32,
+}
+
+/// A failed batch that needs another attempt. Its range, failure
+/// count and permission to try again belong to this batch alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedBatch {
+    pub since: String,
+    pub wake: Live,
+    pub last: Last,
+    pub pause: Option<String>,
+    pub retry_at: Option<DateTime<Utc>>,
+    pub failures: u32,
+    pub outages: u32,
 }
 
 /// A feed the loop can't read now: why, and since when.
@@ -49,6 +90,7 @@ pub struct FeedFailing {
 /// A person's run on the loop (§10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonRun {
+    pub(crate) lifetime: u64,
     pub run: String,
     pub method: String,
     pub by: Actor,
@@ -142,7 +184,9 @@ pub struct Reservation {
 /// A check of the loop's goal under way (§19.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checking {
+    lifetime: u64,
     pub run: String,
+    pub(crate) origin: Option<String>,
     /// The revision of the loop's file it checks under.
     pub revision: String,
     pub window: Window,
@@ -189,6 +233,8 @@ impl LastCheck {
 /// answer holds, and what counts toward a miss.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GoalState {
+    /// A check refused before a run started. Only that check backs off.
+    pub(crate) admission: Option<CheckDelay>,
     pub checking: Option<Checking>,
     /// The digest of the goal the checks below judged: a goal edited since
     /// starts them over.
@@ -248,7 +294,12 @@ pub struct LoopState {
     /// Whether the person removed it since it last ran.
     pub removed: bool,
     /// Version of the last removal, which invalidates outstanding file actions.
-    last_removal: u64,
+    pub(crate) last_removal: u64,
+    // Only the inbox since the most recent removal shares a namespace.
+    pub(crate) checked_deliveries: u64,
+    pub(crate) delivery_hold: Option<String>,
+    pub(crate) removed_entry: Option<String>,
+    activation: u64,
     /// Every revision of the loop's file, by digest: its bytes, and whether
     /// it widened the revision before it.
     pub revisions: BTreeMap<String, (String, bool)>,
@@ -261,6 +312,10 @@ pub struct LoopState {
     /// The inbox version the loop has answered for.
     pub position: u64,
     pub live: Option<Live>,
+    /// Earlier conversation batches still owned by their original runs.
+    pub parked: BTreeMap<String, Live>,
+    /// All unresolved failures, ordered by their first inbox event.
+    pub(crate) batches: BTreeMap<u64, FailedBatch>,
     pub people: BTreeMap<String, PersonRun>,
     /// Failures in a row, and when the wake is tried again.
     pub failures: u32,
@@ -268,6 +323,10 @@ pub struct LoopState {
     /// whatever a person's run on it did since.
     pub failed: Option<Ending>,
     pub retry_at: Option<DateTime<Utc>>,
+    /// A claim can fail before the earlier wake settles. Its deadline
+    /// belongs to admission, independent of that wake's retry ladder.
+    admissions: BTreeMap<u64, WakeDelay>,
+    pub(crate) outage: Option<Last>,
     /// Why the loop last couldn't run, and how many times in a row, until a
     /// run starts.
     pub couldnt: Option<String>,
@@ -282,9 +341,6 @@ pub struct LoopState {
     /// Wakes in a row whose model was unavailable, which space the next try;
     /// a wake that answers or is closed clears them.
     pub outages: u32,
-    /// The end of the batch the next try takes up: a wake that didn't move
-    /// the loop leaves it, and a person's skip moves past it.
-    pub retry_through: Option<u64>,
     /// How its latest runs settled, oldest first: the latest `SETTLED`.
     pub settled: VecDeque<Last>,
     /// When a run last settled with an answer of its own.
@@ -307,6 +363,8 @@ pub struct LoopState {
     pub feeds_failing: BTreeMap<String, FeedFailing>,
     /// Each webhook's token digest, by its name.
     pub tokens: BTreeMap<String, String>,
+    /// A pre-start token without a recorded file needs fresh issuance.
+    pub(crate) unbound_tokens: BTreeMap<String, String>,
     /// Its goal's checks, when its file has a goal.
     pub goal: GoalState,
     /// When it last started.
@@ -320,18 +378,280 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
 }
 
 impl LoopState {
+    // Both a new settlement and an older record that stopped without
+    // writing Paused owe the same decision under the admitted policy.
+    pub(crate) fn pause_after(
+        ending: &Ending,
+        failures: u32,
+        pause_after: Option<u32>,
+    ) -> Option<String> {
+        match ending {
+            Ending::Refused { reason, .. } => Some(format!("admission refused its run: {reason}")),
+            Ending::FailedAfterChange { why, changed, .. } => Some(format!(
+                "its run changed {changed} thing(s) and then failed{}: retry or skip it",
+                why.as_deref()
+                    .map(|why| format!(": {why}"))
+                    .unwrap_or_default()
+            )),
+            Ending::Failed { why, .. } => {
+                pause_after.filter(|after| failures >= *after).map(|after| {
+                    if after == 1 {
+                        return why.as_ref().map_or_else(
+                            || "its run failed".to_owned(),
+                            |why| format!("its run failed. {why}"),
+                        );
+                    }
+                    format!(
+                        "{after} failures in a row{}",
+                        why.as_deref()
+                            .map(|why| format!(", the last: {why}"))
+                            .unwrap_or_default()
+                    )
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl LoopState {
+    // A committed removal can outlive its file operation. Until the
+    // host settles it, no visible file belongs to the next lifetime.
+    pub(crate) fn removing(&self) -> bool {
+        self.removed
+            && self
+                .unwritten
+                .iter()
+                .any(|w| w.target.is_none() && w.bytes.is_none())
+    }
+
+    pub(crate) fn pending_unlink(&mut self, token: String) {
+        self.unwritten.push(crate::records::Writes {
+            target: None,
+            bytes: None,
+            base: Some(token),
+        });
+    }
+
+    pub(crate) fn publishing(&self) -> bool {
+        self.unwritten.iter().any(|write| write.target.is_none())
+    }
+
+    pub(crate) fn active_token(&self) -> Option<String> {
+        self.origin_token()
+            .filter(|_| !self.invalid_file && !self.publishing() && self.delivery_hold.is_none())
+    }
+
+    // A temporary admission barrier cannot supersede an admitted goal.
+    fn origin_token(&self) -> Option<String> {
+        self.active
+            .as_deref()
+            .filter(|_| !self.removed)
+            .map(|digest| format!("{}:{}", self.activation, self.revision_token(digest)))
+    }
+
+    pub(crate) fn serial_retry_through(&self) -> Option<u64> {
+        self.next_batch()
+            .filter(|batch| !batch.wake.overlapping)
+            .map(|batch| batch.wake.through)
+    }
+
+    fn admitted(&mut self, owner: Admitted) {
+        if let Some(delay) = self.admissions.get_mut(&0) {
+            if delay.seen.as_ref().is_some_and(|seen| *seen != owner) {
+                self.admissions.remove(&0);
+            } else {
+                delay.seen = Some(owner);
+            }
+        }
+    }
+
+    pub(crate) fn unassigned(&self) -> bool {
+        self.admissions.contains_key(&0)
+    }
+
+    /// While a claim is outstanding, only that exact gap owns its delay.
+    /// Before overlapping claims the cursor still precedes the live wake.
+    fn first_unclaimed(&self) -> u64 {
+        self.live
+            .as_ref()
+            .map_or(self.position, |wake| self.position.max(wake.through))
+            .saturating_add(1)
+    }
+
+    pub(crate) fn admission_for(&self, from: u64) -> Option<&WakeDelay> {
+        self.admissions.get(&from)
+    }
+
+    pub(crate) fn admission(&self) -> Option<&WakeDelay> {
+        // A retry cannot displace a foreground wake. While it waits, the
+        // only admissible range starts after the last assignment.
+        let from = self
+            .decision()
+            .or_else(|| self.next_batch().filter(|_| self.live.is_none()))
+            .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from);
+        self.admission_for(0).or_else(|| self.admission_for(from))
+    }
+
+    pub(crate) fn retired_check(&self) -> bool {
+        self.goal
+            .checking
+            .as_ref()
+            .is_some_and(|check| check.lifetime != self.last_removal)
+    }
+
+    pub(crate) fn current_check(&self) -> Option<&Checking> {
+        let token = self.origin_token()?;
+        self.goal.checking.as_ref().filter(|check| {
+            check.origin.as_ref() == Some(&token) && self.active.as_ref() == Some(&check.revision)
+        })
+    }
+
+    /// Only a contiguous prefix is answered. The assignment cursor may
+    /// already have passed a batch whose run is still waiting for a reply.
+    pub(crate) fn answered_through(&self) -> u64 {
+        self.open_wakes()
+            .chain(self.batches.values().map(|batch| &batch.wake))
+            .fold(self.position, |through, wake| {
+                through.min(wake.from.saturating_sub(1))
+            })
+    }
+
+    /// A failed range carries its ladder across retries and handovers.
+    pub(crate) fn attempts(&self, wake: &Live) -> (u32, u32) {
+        self.batches
+            .get(&wake.from)
+            .map_or((0, 0), |batch| (batch.failures, batch.outages))
+    }
+
+    pub(crate) fn can_retry(&self) -> bool {
+        matches!(self.status, Status::Paused { .. })
+            && (self.asks().is_none() || self.decision().is_some() || self.unassigned())
+    }
+
+    pub(crate) fn can_skip(&self) -> bool {
+        matches!(self.status, Status::Paused { .. })
+            && !self.unassigned()
+            && self.decision().is_some()
+    }
+
+    fn show_batch(&mut self) {
+        let selected = self.decision().or_else(|| self.next_batch());
+        let since = selected.map(|batch| batch.since.clone());
+        let (failures, outages, retry, last) = selected.map_or((0, 0, None, None), |batch| {
+            (
+                batch.failures,
+                batch.outages,
+                batch.retry_at,
+                Some(batch.last.clone()),
+            )
+        });
+        self.troubled_since = since;
+        self.failures = failures;
+        self.outages = outages;
+        self.retry_at = retry;
+        self.failed = last
+            .as_ref()
+            .filter(|_| failures > 0)
+            .map(|last| last.ending.clone());
+        self.outage = last.filter(|_| outages > 0);
+    }
+
+    fn show_refusal(&mut self) {
+        if self.invalid_file {
+            return;
+        }
+        self.couldnts = self.admission().map_or(0, |delay| delay.attempts);
+        self.couldnt = self.admission().map(|delay| delay.why.clone()).or_else(|| {
+            self.outage.as_ref().and_then(|last| match &last.ending {
+                Ending::Unavailable { why, .. } => Some(
+                    why.clone()
+                        .unwrap_or_else(|| "its model couldn't be reached".to_owned()),
+                ),
+                _ => None,
+            })
+        });
+    }
+
+    pub(crate) fn decision(&self) -> Option<&FailedBatch> {
+        self.batches.values().find(|batch| batch.pause.is_some())
+    }
+
+    pub(crate) fn next_batch(&self) -> Option<&FailedBatch> {
+        // An admitted replacement already owns this exact range. Keep
+        // its ladder until it settles without offering another claim.
+        self.batches
+            .values()
+            .find(|batch| !self.open_wakes().any(|wake| wake.from == batch.wake.from))
+    }
+
+    pub(crate) fn owns_proposal(&self, run: &str) -> bool {
+        !self.removed
+            && (self
+                .open_wakes()
+                .any(|w| w.run == run && w.lifetime == self.last_removal)
+                || self
+                    .people
+                    .values()
+                    .any(|p| p.run == run && p.lifetime == self.last_removal)
+                || self.current_check().is_some_and(|c| c.run == run)
+                || self.settled.iter().any(|last| last.run == run))
+    }
+
+    /// Runs whose recovery belongs to this loop, including work left
+    /// open when the file changed or was removed.
+    pub(crate) fn open_runs(&self) -> impl Iterator<Item = &str> {
+        self.open_wakes()
+            .map(|wake| wake.run.as_str())
+            .chain(self.people.values().map(|person| person.run.as_str()))
+            .chain(self.goal.checking.iter().map(|check| check.run.as_str()))
+    }
+
+    pub(crate) fn open_wakes(&self) -> impl Iterator<Item = &Live> {
+        self.live.iter().chain(self.parked.values())
+    }
+
     /// A file action is bound to the file and the lifetime of the named loop.
     pub(crate) fn revision_token(&self, digest: &str) -> String {
-        if self.last_removal == 0 {
+        Self::token_at(self.last_removal, digest)
+    }
+
+    pub(crate) fn token_at(removal: u64, digest: &str) -> String {
+        if removal == 0 {
             return digest.to_owned();
         }
-        crate::file::digest(format!("{}:{digest}", self.last_removal).as_bytes())
+        crate::file::digest(format!("{removal}:{digest}").as_bytes())
     }
 
     /// Fold `event`, the record's `version`th.
     pub fn apply(&mut self, version: u64, event: &RecordEvent) {
+        if matches!(event, RecordEvent::Resumed {by, batch:Some(_), ..} if by.is_person()) {
+            self.admissions.remove(&0);
+        }
         self.fold(version, event);
-        if self.failures == 0 && self.couldnts == 0 && self.outages == 0 {
+        if !self.batches.is_empty()
+            && matches!(
+                event,
+                RecordEvent::Woke { .. }
+                    | RecordEvent::Resumed { .. }
+                    | RecordEvent::Paused { .. }
+                    | RecordEvent::Started { .. }
+            )
+        {
+            self.show_batch();
+        }
+        // One decision never clears another. A start cannot authorize a
+        // replay of a batch that changed something before failing.
+        if matches!(
+            event,
+            RecordEvent::Started { .. } | RecordEvent::Paused { .. } | RecordEvent::Resumed { .. }
+        ) && !matches!(self.status, Status::Stopped { .. })
+            && let Some(why) = self.decision().and_then(|batch| batch.pause.clone())
+        {
+            self.status = Status::Paused { why, asks: None };
+        }
+        self.show_refusal();
+        if self.failures == 0 && self.outages == 0 {
             self.troubled_since = None;
         }
     }
@@ -357,6 +677,23 @@ impl LoopState {
         self.notices.drain(..excess);
     }
 
+    fn resume_after_decision(&mut self) {
+        self.status = self
+            .proposals
+            .values()
+            .find_map(|pending| {
+                if let Proposal::Done { why } = &pending.proposal {
+                    Some(Status::Paused {
+                        why: format!("its run says it's done: {why}"),
+                        asks: Some(pending.id.clone()),
+                    })
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(Status::Running);
+    }
+
     /// Close each run's `done` still waiting on the person: the loop's start,
     /// stop or resume answers it (§20).
     fn close_dones(&mut self) {
@@ -376,19 +713,52 @@ impl LoopState {
         }
     }
 
+    /// Only continuously active timers retain their coverage. An edit that
+    /// needs approval changes nothing here until the person starts it.
+    fn activate(&mut self, revision: &str) {
+        if self.active.as_deref() != Some(revision) {
+            self.activation = self.version;
+            self.goal.revise_owed = None;
+            if let Some(file) = self.file_of(revision) {
+                if self
+                    .active
+                    .as_deref()
+                    .and_then(|active| self.file_of(active))
+                    .and_then(|old| old.goal)
+                    != file.goal
+                {
+                    self.goal.admission = None;
+                }
+                self.feeds_failing.retain(|key,_|file.on.iter().any(|source|{
+                    matches!(source,crate::file::Trigger::Feed{connector,feed} if key==&format!("{connector}/{feed}"))
+                }));
+                self.frontiers.retain(|id, _| {
+                    file.on
+                        .iter()
+                        .any(|trigger| trigger.is_clock() && trigger.id() == *id)
+                });
+            }
+        }
+        self.active = Some(revision.to_owned());
+        self.pending = None;
+    }
+
     fn fold(&mut self, version: u64, event: &RecordEvent) {
+        let paired = version == self.version;
         self.version = version;
         match event {
             RecordEvent::Revision { digest, bytes, .. } => {
                 if self.removed {
+                    // History remains available to open runs. A reused name
+                    // has no previous revision to inherit or widen.
+                    self.active = None;
+                    self.pending = None;
                     self.status = Status::New;
                 }
                 self.removed = false;
+                self.removed_entry = None;
                 // A valid file clears the couldn't-run its invalid one left.
-                if self.invalid_file {
-                    self.invalid_file = false;
-                    self.couldnt = None;
-                }
+                self.invalid_file = false;
                 let widens = self.widens(bytes);
                 self.revisions
                     .insert(digest.clone(), (bytes.clone(), widens));
@@ -404,8 +774,7 @@ impl LoopState {
                     }
                     // A revision that doesn't widen what the loop may do is
                     // the one it runs from here; one that does waits.
-                    self.active = Some(digest.clone());
-                    self.pending = None;
+                    self.activate(digest);
                 } else {
                     self.pending = Some(digest.clone());
                 }
@@ -433,13 +802,13 @@ impl LoopState {
                 self.started_at = Some(at.clone());
                 self.setup.remove(revision);
                 self.status = Status::Running;
-                self.active = Some(revision.clone());
-                self.pending = None;
+                self.activate(revision);
                 self.failures = 0;
                 self.outages = 0;
+                self.outage = None;
                 self.retry_at = None;
-                self.couldnt = None;
-                self.couldnts = 0;
+                self.failed = None;
+                // A new start grants no permission to shorten a pending delay.
                 self.goal.missed_in_a_row = 0;
                 self.close_dones();
             }
@@ -457,23 +826,83 @@ impl LoopState {
                     self.notice(&format!("{at}/stopped"), run, told, None, at);
                 }
             }
-            RecordEvent::Removed { .. } => {
+            RecordEvent::Removed { unlink, .. } => {
                 self.removed = true;
                 self.last_removal = version;
+                self.checked_deliveries = self.position;
+                self.delivery_hold = None;
+                self.removed_entry = unlink.clone();
+                self.wakes.clear();
+                self.proposals.clear();
+                // The original run history and reservations stay in the
+                // record. No decisions or schedules govern the next file.
+                self.unwritten.retain(|write| write.target.is_some());
+                if let Some(token) = unlink {
+                    self.pending_unlink(token.clone());
+                }
+                self.answers.clear();
+                self.decided.clear();
+                self.settled.clear();
+                self.last_answered_at = None;
+                self.started_at = None;
+                self.cursors.clear();
+                self.tokens.clear();
+                self.unbound_tokens.clear();
+                self.feeds_failing.clear();
+                self.batches.clear();
+                self.admissions.clear();
+                self.show_batch();
+                self.goal = GoalState {
+                    checking: self.goal.checking.take(),
+                    ..GoalState::default()
+                };
+                self.frontiers.clear();
                 self.setup.clear();
                 self.connections.clear();
             }
-            RecordEvent::Resumed { .. } => {
-                self.status = Status::Running;
-                self.failures = 0;
-                self.outages = 0;
-                self.retry_at = None;
-                self.couldnt = None;
-                self.couldnts = 0;
-                self.goal.missed_in_a_row = 0;
-                self.close_dones();
+            RecordEvent::Resumed { by, batch, .. } => {
+                // A legacy explicit retry carried no position. It could
+                // only address the solitary serial pause still in force.
+                if self.decision().is_some() && !by.is_person() {
+                    return;
+                }
+                let target = batch.or_else(|| {
+                    self.decision()
+                        .filter(|b| {
+                            // A legacy decline or skip wrote Resumed beside
+                            // the original decision in the same commit.
+                            !paired
+                                && !b.wake.overlapping
+                                && matches!(self.status, Status::Paused { asks: None, .. })
+                        })
+                        .map(|b| b.wake.from)
+                });
+                if let Some(from) = target {
+                    if let Some(batch) = self.batches.get_mut(&from) {
+                        batch.pause = None;
+                        batch.failures = 0;
+                        batch.outages = 0;
+                        batch.retry_at = None;
+                    }
+                    self.admissions.remove(&from);
+                } else {
+                    self.goal.missed_in_a_row = 0;
+                }
+                self.show_batch();
+                self.resume_after_decision();
             }
-            RecordEvent::Paused { why, asks, .. } => {
+            RecordEvent::Paused { why, asks, run, .. } => {
+                if asks.is_none()
+                    && let Some(batch) = self.batches.values_mut().find(|batch| {
+                        run.as_ref()
+                            .map_or(!batch.wake.overlapping, |r| batch.wake.run == *r)
+                    })
+                {
+                    batch.pause = Some(why.clone());
+                    if matches!(self.status, Status::Stopped { .. }) {
+                        return;
+                    }
+                }
                 self.status = Status::Paused {
                     why: why.clone(),
                     asks: asks.clone(),
@@ -488,15 +917,39 @@ impl LoopState {
                 day,
                 at,
             } => {
+                self.admitted(Admitted::Wake);
+                // Only a successfully admitted conversation message can
+                // claim the next batch while the previous one is open.
+                if let Some(mut previous) = self.live.take() {
+                    previous.overlapping = true;
+                    self.position = self.position.max(previous.through);
+                    self.parked.insert(previous.run.clone(), previous);
+                }
+                // A smaller batch policy retries a prefix. The rest has
+                // already been attempted too and keeps its own deadline.
+                if let Some(prior) = self.batches.get(from)
+                    && prior.wake.through > *through
+                {
+                    let mut suffix = prior.clone();
+                    suffix.wake.from = through.saturating_add(1);
+                    self.batches.insert(suffix.wake.from, suffix);
+                }
                 self.live = Some(Live {
+                    lifetime: self.last_removal,
+                    overlapping: !self.parked.is_empty()
+                        || self.batches.get(from).is_some_and(|b| b.wake.overlapping),
                     run: run.clone(),
                     from: *from,
                     through: *through,
                     revision: revision.clone(),
                     at: at.clone(),
                 });
-                self.couldnt = None;
-                self.couldnts = 0;
+                // A narrower batch limit can split an unclaimed range.
+                if let Some(delay) = self.admissions.remove(from)
+                    && delay.through.is_some_and(|end| end > *through)
+                {
+                    self.admissions.insert(through.saturating_add(1), delay);
+                }
                 self.retry_at = None;
                 self.reserve(run, day, *reserved_micro_usd);
             }
@@ -509,9 +962,13 @@ impl LoopState {
                 goal: Some(GoalRun::Check { window, subject }),
                 ..
             } => {
+                self.admitted(Admitted::Check);
                 // A check sits beside the wakes and the person's runs, and
                 // takes nothing of theirs.
+                self.goal.admission = None;
                 self.goal.checking = Some(Checking {
+                    lifetime: self.last_removal,
+                    origin: self.origin_token(),
                     run: run.clone(),
                     revision: revision.clone(),
                     window: window.clone(),
@@ -537,6 +994,7 @@ impl LoopState {
                 self.people.insert(
                     method.clone(),
                     PersonRun {
+                        lifetime: self.last_removal,
                         run: run.clone(),
                         method: method.clone(),
                         by: by.clone(),
@@ -557,51 +1015,84 @@ impl LoopState {
                 if let Some(reservation) = self.reservations.remove(run) {
                     *self.spent.entry(reservation.day).or_default() += spent_micro_usd;
                 }
-                // A check's end is its `checked`, which follows: it's none of
-                // the loop's own runs, which the loop's last run and counts
-                // are of.
+                // Superseded checks settle without a verdict. Neither kind
+                // of check counts towards the loop's own wakes.
                 if self
                     .goal
                     .checking
-                    .as_ref()
-                    .is_some_and(|checking| checking.run == *run)
+                    .take_if(|checking| checking.run == *run)
+                    .is_some()
                 {
                     return;
                 }
+                let retired = self
+                    .people
+                    .values()
+                    .any(|p| p.run == *run && p.lifetime != self.last_removal);
                 self.people.retain(|_, person| person.run != *run);
-                if let Some(live) = self.live.take_if(|live| live.run == *run) {
-                    // The loop moves past what its settlement says it moved
-                    // past: an ending that moves, or a failure the person's no
-                    // came before, which its retry would only ask again.
-                    if let Some(through) = through {
-                        self.position = self.position.max(*through);
+                let wake = self
+                    .parked
+                    .remove(run)
+                    .or_else(|| self.live.take_if(|live| live.run == *run));
+                if retired
+                    || wake
+                        .as_ref()
+                        .is_some_and(|w| w.lifetime != self.last_removal)
+                {
+                    return;
+                }
+                if let Some(wake) = wake {
+                    // Only concurrent claims advance assignment ahead of
+                    // settlement. A serial failure owns the same ladder
+                    // without moving the ordinary inbox cursor.
+                    if wake.overlapping || through.is_some() {
+                        self.position = self.position.max(through.unwrap_or(wake.through));
                     }
-                    if ending.moves() {
-                        self.failures = 0;
-                        self.outages = 0;
-                        self.retry_at = None;
-                        self.retry_through = None;
-                    } else {
-                        self.retry_through = Some(live.through);
-                        match ending {
-                            Ending::Failed { .. } => {
-                                self.failures += 1;
-                                self.failed = Some(ending.clone());
-                                self.troubled_since.get_or_insert_with(|| at.clone());
-                                self.retry_at = retry_at.as_deref().and_then(instant);
-                            }
-                            Ending::Unavailable { why, .. } => {
-                                self.outages += 1;
-                                self.troubled_since.get_or_insert_with(|| at.clone());
-                                self.couldnt =
-                                    Some(why.clone().unwrap_or_else(|| {
-                                        "its model couldn't be reached".to_owned()
-                                    }));
-                                self.retry_at = retry_at.as_deref().and_then(instant);
-                            }
-                            _ => {}
-                        }
+                    let prior = self.batches.remove(&wake.from);
+                    if through.is_none() && !ending.moves() {
+                        let failures = if !matches!(ending, Ending::Unavailable { .. }) {
+                            prior
+                                .as_ref()
+                                .map_or(1, |batch| batch.failures.saturating_add(1))
+                        } else {
+                            0
+                        };
+                        let outages = if matches!(ending, Ending::Unavailable { .. }) {
+                            prior
+                                .as_ref()
+                                .map_or(1, |batch| batch.outages.saturating_add(1))
+                        } else {
+                            0
+                        };
+                        self.batches.insert(
+                            wake.from,
+                            FailedBatch {
+                                since: prior
+                                    .as_ref()
+                                    .filter(|old| {
+                                        (old.failures > 0 && failures > 0)
+                                            || (old.outages > 0 && outages > 0)
+                                    })
+                                    .map_or_else(|| at.clone(), |old| old.since.clone()),
+                                wake: wake.clone(),
+                                pause: Self::pause_after(
+                                    ending,
+                                    failures,
+                                    self.file_of(&wake.revision)
+                                        .and_then(|file| file.policy.on_failure.pause_after),
+                                ),
+                                failures,
+                                outages,
+                                last: Last {
+                                    run: run.clone(),
+                                    ending: ending.clone(),
+                                    at: at.clone(),
+                                },
+                                retry_at: retry_at.as_deref().and_then(instant),
+                            },
+                        );
                     }
+                    self.show_batch();
                 }
                 if matches!(ending, Ending::Answered { .. }) {
                     self.last_answered_at = Some(at.clone());
@@ -623,7 +1114,7 @@ impl LoopState {
                 refused,
                 at,
             } => {
-                if refused.is_some() {
+                if refused.is_some() || (self.last_removal != 0 && !self.owns_proposal(run)) {
                     return;
                 }
                 match proposal {
@@ -659,6 +1150,33 @@ impl LoopState {
                     | Proposal::Start { .. }
                     | Proposal::Remove { .. }
                     | Proposal::NewLoop { .. } => {
+                        // Replacing the proposal retires its old decision
+                        // handle. A page still showing it cannot approve
+                        // different instructions from the same run.
+                        self.proposals.retain(|_, prior| {
+                            if prior.run != *run {
+                                return true;
+                            }
+                            match (&prior.proposal, proposal) {
+                                (
+                                    Proposal::Change { target: a, .. },
+                                    Proposal::Change { target: b, .. },
+                                ) => a != b,
+                                (
+                                    Proposal::NewLoop { name: a, .. },
+                                    Proposal::NewLoop { name: b, .. },
+                                )
+                                | (
+                                    Proposal::Start { target: a, .. },
+                                    Proposal::Start { target: b, .. },
+                                )
+                                | (
+                                    Proposal::Remove { target: a, .. },
+                                    Proposal::Remove { target: b, .. },
+                                ) => a != b,
+                                _ => true,
+                            }
+                        });
                         self.proposals.insert(
                             id.clone(),
                             Pending {
@@ -684,7 +1202,11 @@ impl LoopState {
                 if *accepted && let Some(writes) = writes {
                     self.unwritten.push(writes.clone());
                 }
+                let releases = !accepted && self.asks().is_some_and(|asked| asked.id == *id);
                 if let Some(pending) = self.proposals.remove(id) {
+                    if releases {
+                        self.resume_after_decision();
+                    }
                     self.answers.push(Answer {
                         id: id.clone(),
                         run: pending.run,
@@ -721,9 +1243,25 @@ impl LoopState {
                     );
                 }
             }
-            RecordEvent::Skipped { through, .. } => {
+            RecordEvent::Skipped { through, by, .. } => {
+                if !by.is_person() && self.decision().is_some() {
+                    return;
+                }
+                if let Some(from) = self
+                    .decision()
+                    .filter(|batch| batch.wake.through == *through)
+                    .map(|batch| batch.wake.from)
+                {
+                    self.batches.remove(&from);
+                    self.admissions.remove(&from);
+                    self.show_batch();
+                    // The paired Resumed restores any independent decision.
+                    self.position = self.position.max(*through);
+                    return;
+                }
+                self.admissions.remove(&self.position.saturating_add(1));
                 self.position = self.position.max(*through);
-                self.retry_through = None;
+                self.batches.retain(|_, b| b.wake.through != *through);
                 self.failures = 0;
                 self.retry_at = None;
             }
@@ -753,20 +1291,97 @@ impl LoopState {
             RecordEvent::Couldnt {
                 why,
                 retry_at,
+                check: true,
+                at,
+                ..
+            } => {
+                let attempts = self
+                    .goal
+                    .admission
+                    .as_ref()
+                    .map_or(1, |failed| failed.attempts.saturating_add(1));
+                let since = self
+                    .goal
+                    .admission
+                    .as_ref()
+                    .map_or_else(|| at.clone(), |delay| delay.since.clone());
+                self.goal.admission = instant(retry_at).map(|retry_at| CheckDelay {
+                    since,
+                    why: why.clone(),
+                    retry_at,
+                    attempts,
+                });
+            }
+            RecordEvent::Couldnt {
+                why,
+                retry_at,
+                check: false,
+                through,
                 file,
                 at,
             } => {
-                self.invalid_file = *file;
-                self.couldnt = Some(why.clone());
-                self.couldnts += 1;
-                self.troubled_since.get_or_insert_with(|| at.clone());
-                self.retry_at = instant(retry_at);
+                if *file {
+                    self.invalid_file = true;
+                    self.couldnt = Some(why.clone());
+                    return;
+                }
+                let Some(retry_at) = instant(retry_at) else {
+                    return;
+                };
+                // Every retry of an overlapping gap ends at its recorded
+                // through. An unassigned historic refusal owns no range.
+                let from = through.map_or(0, |end| {
+                    self.batches
+                        .values()
+                        .find(|batch| batch.wake.through == end)
+                        .map_or_else(|| self.first_unclaimed(), |batch| batch.wake.from)
+                });
+                if let Some(end) = through
+                    && let Some(prior) = self.admission_for(from)
+                    && prior.through.is_some_and(|old| old > *end)
+                {
+                    self.admissions.insert(end.saturating_add(1), prior.clone());
+                }
+                let prior = self.admission_for(from);
+                self.admissions.insert(
+                    from,
+                    WakeDelay {
+                        seen: None,
+                        attempts: prior.map_or(1, |delay| delay.attempts.saturating_add(1)),
+                        since: prior
+                            .map(|delay| delay.since)
+                            .or_else(|| instant(at))
+                            .unwrap_or(retry_at),
+                        why: why.clone(),
+                        through: *through,
+                        retry_at,
+                    },
+                );
             }
             RecordEvent::Written { target, .. } => {
+                // An old token cannot distinguish a replacement from the
+                // removed file. Written ends the stopped reconciliation.
+                // Keep current identities to detect a lost directory sync.
+                if self.removed
+                    && target.is_none()
+                    && self
+                        .removed_entry
+                        .as_deref()
+                        .is_some_and(|token| !crate::edits::supported_token(token))
+                {
+                    self.removed_entry = None;
+                }
                 self.unwritten.retain(|writes| writes.target != *target);
             }
-            RecordEvent::Token { name, digest, .. } => {
-                self.tokens.insert(name.clone(), digest.clone());
+            RecordEvent::Token { name, digest, at } => {
+                // A token issued while no revision owned this name belongs
+                // to no loop. A new draft is recorded with its first token.
+                if self.removed {
+                    self.unbound_tokens.insert(name.clone(), at.clone());
+                } else {
+                    self.unbound_tokens.remove(name);
+                    self.tokens.insert(name.clone(), digest.clone());
+                }
             }
             RecordEvent::Checked {
                 run,
@@ -778,7 +1393,6 @@ impl LoopState {
                 told,
                 at,
             } => {
-                self.goal.checking.take_if(|checking| checking.run == *run);
                 // A goal edited since the last check is judged afresh.
                 let file = self.file_of(revision);
                 let goal = file.as_ref().and_then(|file| file.goal.as_ref());
@@ -890,6 +1504,11 @@ impl LoopState {
                 self.notice(&format!("{run}/unrevised"), Some(run), told, None, at);
             }
             RecordEvent::Decided { run, decisions, at } => {
+                // Decided accompanies Settled. The history keeps retired
+                // decisions, but only a current settlement informs a wake.
+                if self.settled.back().is_none_or(|last| last.run != *run) {
+                    return;
+                }
                 self.decided
                     .extend(decisions.iter().map(|decision| DecidedIn {
                         run: run.clone(),
@@ -904,7 +1523,7 @@ impl LoopState {
 
     /// Revision `revision` of the loop's file, when the record holds it and
     /// it validates.
-    fn file_of(&self, revision: &str) -> Option<crate::file::LoopFile> {
+    pub(crate) fn file_of(&self, revision: &str) -> Option<crate::file::LoopFile> {
         let (bytes, _) = self.revisions.get(revision)?;
         crate::file::LoopFile::parse(bytes.as_bytes()).ok()
     }

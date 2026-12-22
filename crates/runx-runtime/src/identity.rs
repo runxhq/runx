@@ -149,6 +149,12 @@ impl ChainLink {
         env: &BTreeMap<String, String>,
     ) -> Result<Self, String> {
         if loaded.package_root == self.root {
+            if loaded.package.package_digest != self.digest {
+                return Err(
+                    "a child at the same installation changed without an independent admission"
+                        .into(),
+                );
+            }
             return Ok(self.clone());
         }
         if runx_parser::registry_ref(reference).is_some() {
@@ -303,33 +309,50 @@ pub(crate) fn registry_copy_identity(
             crate::registry::SIGNATURE_FILE
         )
     })?;
-    let parsed = crate::registry::parse_registry_ref(reference);
-    if signed.name != parsed.skill_id
-        || parsed
-            .version
-            .as_deref()
-            .is_some_and(|version| version != signed.version)
-    {
-        return Err(format!(
+    signed.check_selector(reference).map_err(|_| {
+        format!(
             "{reference} resolves to {}, which is signed as {}@{}",
             loaded.package_root.display(),
             signed.name,
             signed.version
-        ));
+        )
+    })?;
+    if crate::registry::signature::files_content_digest(&loaded.package.source.files)?
+        != signed.content_digest
+    {
+        return Err("the package differs from the signed registry contents".into());
     }
     Ok(signed)
 }
 
+/// Bind the verified selector to the loaded bytes before using them for
+/// setup, execution or a manual's guidance.
+pub(crate) fn check_registry(
+    loaded: &LoadedSkillPackage,
+    registry: Option<&SignedPackage>,
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(expected) = registry
+        && &registry_copy_identity(&expected.name, loaded, env)? != expected
+    {
+        return Err("the package differs from the verified registry selection".into());
+    }
+    Ok(())
+}
+
 /// The signature `loaded` carries at its package root, verified under the
 /// registry keys `env` and its home name.
-fn signed_skill(
+pub(crate) fn signed_skill(
     loaded: &LoadedSkillPackage,
     env: &BTreeMap<String, String>,
     paths: &RunxPaths,
 ) -> Result<Option<SignedPackage>, String> {
     // A kept package is verified against the bytes it was kept with, and
     // carries a signature exactly when it was kept with one (E5).
-    if let Some(document) = &loaded.kept_signature {
+    if let crate::skill_package::Signature::Retained { document: kept, .. } = &loaded.signature {
+        let Some(document) = kept else {
+            return Ok(None);
+        };
         let keys = crate::registry::registry_keys(env, paths).map_err(|error| error.to_string())?;
         return crate::registry::verify_package_signature_files(
             document,
@@ -356,7 +379,7 @@ fn signed_skill(
 /// Whether `loaded` carries a signature: the one it was kept with, or one at
 /// its package root.
 pub(crate) fn carries_skill_signature(loaded: &LoadedSkillPackage) -> bool {
-    loaded.kept_signature.is_some() || carries_signature(&loaded.package_root)
+    loaded.signature_document().is_some()
 }
 
 /// The package whose signature covers `connector`'s bytes, when a package

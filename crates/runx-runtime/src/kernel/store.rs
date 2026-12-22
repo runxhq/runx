@@ -103,6 +103,7 @@ impl Blob {
 
 /// One append in a batch.
 pub struct Append {
+    valid_before: Option<std::time::Instant>,
     kind: String,
     key: String,
     expected: Expected,
@@ -116,6 +117,8 @@ pub struct Append {
 /// that holds it, so a reader with only the id finds it in the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndexedReceipt {
+    /// Only a root seal publishes the run tree's copies.
+    pub(crate) export_for: Option<String>,
     pub(crate) id: String,
     pub(crate) run_id: String,
     pub(crate) digest: String,
@@ -148,6 +151,7 @@ impl Append {
         expected: Expected,
         event_type: String,
         data: &serde_json::Value,
+        valid_before: Option<std::time::Instant>,
     ) -> Result<Self, KernelStoreError> {
         if key.is_empty() || key.len() > MAX_KEY_BYTES || key.chars().any(char::is_control) {
             return Err(KernelStoreError::InvalidKey { kind, key });
@@ -157,6 +161,7 @@ impl Append {
             kind,
             key,
             expected,
+            valid_before,
             event_type: std::borrow::Cow::Owned(event_type),
             data,
             blobs: Vec::new(),
@@ -187,6 +192,7 @@ impl Append {
             kind,
             key,
             expected,
+            valid_before: None,
             event_type: std::borrow::Cow::Borrowed(event.event_type()),
             data,
             blobs: Vec::new(),
@@ -261,6 +267,8 @@ pub enum KernelStoreError {
     BlobIntegrity { digest: String },
     #[error("kernel store batch must hold one to {MAX_BATCH} appends to distinct streams")]
     InvalidBatch,
+    #[error("the admission decision expired before commit")]
+    Expired,
     #[error("kernel store stream {kind}/{key} failed its integrity chain at version {version}")]
     Integrity {
         kind: String,
@@ -316,6 +324,12 @@ pub(crate) enum Durability {
     /// cut loses it only with every later one, and durable with the next
     /// durable commit, which syncs the log through it.
     Ordered,
+}
+
+/// A read that must still stand at the instant the write commits.
+pub(super) enum Standing<'a> {
+    Tree(&'a str, &'a str, u64),
+    Stream(&'a str, &'a str, u64),
 }
 
 impl Durability {
@@ -658,16 +672,58 @@ impl KernelStore {
         sequence: u64,
         batch: Vec<Append>,
     ) -> Result<Vec<u64>, KernelStoreError> {
-        self.commit(batch, Durability::Durable, Some((E::KIND, root, sequence)))
+        self.commit(
+            batch,
+            Durability::Durable,
+            Some(Standing::Tree(E::KIND, root, sequence)),
+        )
     }
 
     /// Write the batch, then tell whoever hears this process's commits what
     /// it wrote.
-    fn commit(
+    pub(super) fn commit(
         &self,
         batch: Vec<Append>,
         durability: Durability,
-        standing: Option<(&str, &str, u64)>,
+        standing: Option<Standing<'_>>,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        // The limit is on independent writes. A series is one
+        // indivisible admission, even when it covers many requests.
+        if batch.len() > MAX_BATCH {
+            return Err(KernelStoreError::InvalidBatch);
+        }
+        for (index, append) in batch.iter().enumerate() {
+            if batch[..index]
+                .iter()
+                .any(|other| other.kind == append.kind && other.key == append.key)
+            {
+                return Err(KernelStoreError::InvalidBatch);
+            }
+        }
+        self.commit_series(batch, durability, standing)
+    }
+
+    /// Commit successive events together only while the input stream is
+    /// unchanged. Each append must expect the preceding event's version.
+    pub(crate) fn append_series_while<E: StreamEvent>(
+        &self,
+        key: &str,
+        through: u64,
+        batch: Vec<Append>,
+        durability: Durability,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        self.commit_series(
+            batch,
+            durability,
+            Some(Standing::Stream(E::KIND, key, through)),
+        )
+    }
+
+    fn commit_series(
+        &self,
+        batch: Vec<Append>,
+        durability: Durability,
+        standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
         let wrote = batch.iter().map(Wrote::of).collect::<Vec<_>>();
         let versions = self.write(batch, durability, standing)?;
@@ -679,18 +735,10 @@ impl KernelStore {
         &self,
         batch: Vec<Append>,
         durability: Durability,
-        standing: Option<(&str, &str, u64)>,
+        standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
-        if batch.is_empty() || batch.len() > MAX_BATCH {
+        if batch.is_empty() {
             return Err(KernelStoreError::InvalidBatch);
-        }
-        for (index, append) in batch.iter().enumerate() {
-            if batch[..index]
-                .iter()
-                .any(|other| other.kind == append.kind && other.key == append.key)
-            {
-                return Err(KernelStoreError::InvalidBatch);
-            }
         }
         let committed_at = crate::time::now_iso8601();
         let mut connection = self.lock();
@@ -703,7 +751,23 @@ impl KernelStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| self.database("starting a batch", source))?;
-        if let Some((kind, root, sequence)) = standing {
+        if let Some(Standing::Stream(kind, key, expected)) = standing {
+            let actual = transaction
+                .prepare_cached("SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2")
+                .and_then(|mut stmt| stmt.query_row(params![kind, key], |row| row.get::<_, i64>(0)))
+                .optional()
+                .map_err(|source| self.database("checking a stream head", source))?
+                .unwrap_or_default() as u64;
+            if actual != expected {
+                return Err(KernelStoreError::Conflict {
+                    kind: kind.to_owned(),
+                    key: key.to_owned(),
+                    expected,
+                    actual,
+                });
+            }
+        }
+        if let Some(Standing::Tree(kind, root, sequence)) = standing {
             let last = transaction
                 .prepare_cached(
                     "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",
@@ -814,8 +878,24 @@ impl KernelStore {
                         ])
                     })
                     .map_err(|source| self.database("indexing a receipt", source))?;
+                if let Some(registration) = &receipt.export_for {
+                    transaction.execute(
+                        "INSERT INTO kernel_pending_exports (registration,run_id,receipt_id) VALUES (?1,?2,?3)",
+                        params![registration,receipt.run_id,receipt.id],
+                    ).map_err(|source|self.database("recording a pending receipt export",source))?;
+                }
             }
             versions.push(version);
+        }
+        // Startup, the writer lock and serializing the batch may have
+        // outlasted the host's decision. Dropping the transaction here
+        // rolls back both the claim and the run, including their blobs.
+        let now = std::time::Instant::now();
+        if batch
+            .iter()
+            .any(|append| append.valid_before.is_some_and(|limit| now >= limit))
+        {
+            return Err(KernelStoreError::Expired);
         }
         transaction
             .commit()
@@ -903,6 +983,20 @@ impl KernelStore {
                 .map_err(|source| self.database("opening a reader", source))?,
         };
         Ok((&self.readers, connection))
+    }
+
+    /// Only a matching registration can acknowledge its published copies.
+    pub(crate) fn exported(
+        &self,
+        registration: &str,
+        run: &str,
+        receipt: &str,
+    ) -> Result<(), KernelStoreError> {
+        self.lock().execute(
+            "DELETE FROM kernel_pending_exports WHERE registration=?1 AND run_id=?2 AND receipt_id=?3",
+            params![registration,run,receipt],
+        ).map_err(|source|self.database("acknowledging a receipt export",source))?;
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -1411,6 +1505,49 @@ pub(crate) trait Source {
             .query_map([], |row| row.get(0))
             .and_then(Iterator::collect)
             .map_err(|source| self.store().database("listing sealed receipts", source))
+    }
+
+    fn export_pending(
+        &self,
+        registration: &str,
+        run: &str,
+        receipt: &str,
+    ) -> Result<bool, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
+        self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kernel_pending_exports WHERE registration=?1 AND run_id=?2 AND receipt_id=?3)",
+            params![registration,run,receipt],|row|row.get(0)
+        ).map_err(|source|self.store().database("checking a pending receipt export",source))
+    }
+
+    fn pending_exports(&self, registration: &str) -> Result<Vec<String>, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
+        let connection = self.connection()?;
+        let mut query = connection
+            .prepare_cached(
+                "SELECT run_id FROM kernel_pending_exports WHERE registration=?1 ORDER BY run_id",
+            )
+            .map_err(|source| self.store().database("preparing pending exports", source))?;
+        query
+            .query_map(params![registration], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|source| self.store().database("listing pending exports", source))
+    }
+
+    /// A seal may have published only part of its tree. Until the final
+    /// acknowledgement, retirement must leave the entire tree intact.
+    fn pending_receipt_copy(&self, id: &str) -> Result<bool, KernelStoreError> {
+        self.note(Reading::Kind(RUN_KIND));
+        self.connection()?
+            .cached_row(
+                "SELECT EXISTS(SELECT 1 FROM kernel_receipts AS copy
+                JOIN kernel_receipts AS root ON copy.tree = root.tree
+                JOIN kernel_pending_exports AS pending ON pending.receipt_id = root.receipt_id
+                WHERE copy.receipt_id = ?1)",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.store().database("checking receipt retention", source))
     }
 
     fn sealed_receipt_blob(&self, id: &str) -> Result<Option<String>, KernelStoreError> {

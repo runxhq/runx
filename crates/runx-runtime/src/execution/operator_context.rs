@@ -5,7 +5,6 @@
 //! skill, registry admission, and context-skill loaders as execution.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use runx_contracts::{
@@ -20,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::RuntimeEffectRegistry;
 use crate::RuntimeError;
 use crate::services::{WorkspaceEnv, merge_inferred_tool_roots};
-use crate::tools::{ToolError, ToolInspectOptions, resolve_local_tool};
+use crate::tools::{ToolError, ToolInspectOptions};
 
-use super::skill_context::load_context_skills;
+use super::skill_context::load_context_skills_for;
 use super::skill_front::SkillRunError;
 use super::skill_front::method_manifest::selected_method;
 use super::workflow::{
@@ -189,11 +188,19 @@ pub(crate) struct BlockedChain {
 
 pub(crate) fn load_skill_operator_context_chain_from_package(
     loaded: &crate::LoadedSkillPackage,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
     selected_method_name: Option<&str>,
     options: SkillOperatorContextOptions,
 ) -> Result<SkillOperatorContextChain, Box<BlockedChain>> {
     let mut blocked_at = None;
-    expand_chain(loaded, selected_method_name, options, &mut blocked_at).map_err(|error| {
+    expand_chain(
+        loaded,
+        packages,
+        selected_method_name,
+        options,
+        &mut blocked_at,
+    )
+    .map_err(|error| {
         Box::new(BlockedChain {
             node_path: blocked_at.unwrap_or_else(|| "entry".to_owned()),
             error,
@@ -203,6 +210,7 @@ pub(crate) fn load_skill_operator_context_chain_from_package(
 
 fn expand_chain(
     loaded: &crate::LoadedSkillPackage,
+    packages: Option<&crate::skill_package::AdmittedPackages>,
     selected_method_name: Option<&str>,
     options: SkillOperatorContextOptions,
     blocked_at: &mut Option<String>,
@@ -220,8 +228,8 @@ fn expand_chain(
     let method = selected_method(&manifest, selected_method_name)?.clone();
     let workspace =
         WorkspaceEnv::new(options.env.clone(), options.cwd.clone()).map_err(RuntimeError::from)?;
-    let env = workspace.skill_env_for_skill(&skill_dir);
-    let mut state = ExpansionState::new(options);
+    let env = workspace.skill_env_for_skill(&skill_dir, packages);
+    let mut state = ExpansionState::new(options, packages);
     let entry = state.expand_method_node(NodeInput {
         node_path: "entry".to_owned(),
         package: local_package(&skill_dir, None),
@@ -245,7 +253,8 @@ fn expand_chain(
     })
 }
 
-struct ExpansionState {
+struct ExpansionState<'a> {
+    packages: Option<&'a crate::skill_package::AdmittedPackages>,
     options: SkillOperatorContextOptions,
     node_count: usize,
     content_bytes: usize,
@@ -268,9 +277,13 @@ struct NodeInput {
     depth: usize,
 }
 
-impl ExpansionState {
-    fn new(options: SkillOperatorContextOptions) -> Self {
+impl<'a> ExpansionState<'a> {
+    fn new(
+        options: SkillOperatorContextOptions,
+        packages: Option<&'a crate::skill_package::AdmittedPackages>,
+    ) -> Self {
         Self {
+            packages,
             options,
             node_count: 0,
             content_bytes: 0,
@@ -297,7 +310,7 @@ impl ExpansionState {
         input: &NodeInput,
     ) -> Result<SkillOperatorContextNode, SkillRunError> {
         self.admit_node(input.depth)?;
-        let identity = node_identity(&input.package, &input.skill_dir, &input.method.name)?;
+        let identity = node_identity(&input.package, &input.skill_dir, &input.method.name);
         if !self.ancestry.insert(identity.clone()) {
             return Err(blocked(format!(
                 "operator context chain contains a cycle at {} ({identity})",
@@ -322,6 +335,24 @@ impl ExpansionState {
         let raw = JsonValue::Object(input.method.raw.clone());
         self.add_bytes(serialized_bytes(&raw)?)?;
         let workflow = &input.method.workflow;
+        if let Some(reference) = input.package.reference.as_deref()
+            && crate::kernel::purchase::PaidMethod::reached(
+                reference,
+                None,
+                &input.method.name,
+                input.method.offer.as_ref(),
+            )
+            .is_some()
+        {
+            return Ok(SkillOperatorContextNode {
+                node_path: input.node_path.clone(),
+                package: input.package.clone(),
+                skill_markdown,
+                method: method_context(&input.method, input.requested_method.as_deref(), raw),
+                steps: Vec::new(),
+                tools: Vec::new(),
+            });
+        }
         let tool_names = referenced_tools(workflow);
         let tools = self.load_tools(&input.skill_dir, &tool_names, &input.env)?;
         let steps = self.expand_workflow_steps(
@@ -381,8 +412,14 @@ impl ExpansionState {
             let Some(target) = child.skill() else {
                 continue;
             };
-            let loaded =
-                load_step_skill(workflow_dir, &child, StepSkillLoadOptions::from_disk(env))?;
+            let loaded = load_step_skill(
+                workflow_dir,
+                &child,
+                StepSkillLoadOptions {
+                    env,
+                    packages: self.packages,
+                },
+            )?;
             // A skill step's child seals its receipt beneath the step's,
             // and a turn's or a script's beneath the call that started it.
             let (child_path, path) = match &step.kind {
@@ -435,7 +472,7 @@ impl ExpansionState {
     ) -> Result<SkillOperatorContextNode, SkillRunError> {
         let package = loaded_package(&loaded, reference);
         let mut child_env = env.clone();
-        merge_inferred_tool_roots(&mut child_env, &loaded.directory);
+        merge_inferred_tool_roots(&mut child_env, &loaded.directory, self.packages);
         self.expand_method_node(NodeInput {
             node_path,
             package,
@@ -456,12 +493,19 @@ impl ExpansionState {
         step: &WorkflowStep,
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<SkillOperatorContextContextSkill>, SkillRunError> {
-        let entries = load_context_skills(
+        let owner = self
+            .packages
+            .filter(|_| !step.context_skills.is_empty())
+            .map(|packages| packages.get(workflow_dir))
+            .transpose()?;
+        let entries = load_context_skills_for(
             &step.id,
             workflow_dir,
             &step.context_skills,
             env,
             OPERATOR_CONTEXT_CREATED_AT,
+            owner.as_deref(),
+            self.packages,
         )?;
         step.context_skills
             .iter()
@@ -549,7 +593,7 @@ impl ExpansionState {
                         ),
                     });
                 }
-                match resolve_referenced_local_tool(skill_dir, name, env)? {
+                match resolve_referenced_local_tool(skill_dir, name, env, self.packages)? {
                     Some(tool) => {
                         self.add_bytes(tool.content.len())?;
                         Ok(SkillOperatorContextTool {
@@ -735,9 +779,9 @@ fn node_identity(
     package: &SkillOperatorContextPackage,
     skill_dir: &Path,
     method_name: &str,
-) -> Result<String, SkillRunError> {
+) -> String {
     if let Some(registry) = &package.registry {
-        return Ok(format!(
+        return format!(
             "registry:{}@{}:{}:{}",
             registry.skill_id,
             registry.version,
@@ -746,15 +790,10 @@ fn node_identity(
                 .as_deref()
                 .unwrap_or(&registry.digest),
             method_name
-        ));
+        );
     }
-    let canonical = fs::canonicalize(skill_dir).map_err(|source| {
-        RuntimeError::io(
-            format!("canonicalizing skill directory {}", skill_dir.display()),
-            source,
-        )
-    })?;
-    Ok(format!("local:{}:{method_name}", canonical.display()))
+    // The loader has already resolved this directory. A kept package may outlive it.
+    format!("local:{}:{method_name}", skill_dir.display())
 }
 
 fn referenced_tools(workflow: &Workflow) -> BTreeSet<String> {
@@ -786,6 +825,7 @@ fn resolve_referenced_local_tool(
     skill_dir: &Path,
     name: &str,
     env: &BTreeMap<String, String>,
+    owner: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<Option<ResolvedOperatorContextTool>, SkillRunError> {
     let options = ToolInspectOptions {
         root: crate::RunxPaths::resolve(env, skill_dir)
@@ -804,7 +844,7 @@ fn resolve_referenced_local_tool(
             .unwrap_or_default(),
         allow_explicit_manifest_path: true,
     };
-    match resolve_local_tool(&options) {
+    match crate::tools::inspect::resolve_tool_document(&options, owner) {
         Ok(resolution) => Ok(Some(ResolvedOperatorContextTool {
             path: resolution.manifest_path,
             content: resolution.manifest_source,
@@ -832,6 +872,7 @@ fn blocked(message: impl Into<String>) -> SkillRunError {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::fs;
 
     use tempfile::tempdir;
 
@@ -843,7 +884,7 @@ mod tests {
         options: SkillOperatorContextOptions,
     ) -> Result<SkillOperatorContextChain, SkillRunError> {
         let loaded = crate::load_validated_skill_package(skill_path)?;
-        load_skill_operator_context_chain_from_package(&loaded, selected_method_name, options)
+        load_skill_operator_context_chain_from_package(&loaded, None, selected_method_name, options)
             .map_err(|blocked| blocked.error)
     }
 
@@ -890,6 +931,7 @@ mod tests {
             for method_name in manifest.methods.keys() {
                 if let Err(blocked) = load_skill_operator_context_chain_from_package(
                     &loaded,
+                    None,
                     Some(method_name),
                     SkillOperatorContextOptions::new(env.clone(), workspace.clone())
                         .with_effects(effects.clone()),
@@ -1044,6 +1086,26 @@ methods:
             Some("---\nname: rubric\ndescription: rubric fixture.\n---\nchild-local rubric\n")
         );
         assert!(context.artifact.contains_key("manual_digest"));
+        let loaded = crate::load_validated_skill_package(&entry)?;
+        let binding = crate::skill_package::verify_loaded_execution_binding(
+            loaded.clone(),
+            "main",
+            &BTreeMap::new(),
+            None,
+            None,
+        )?;
+        fs::rename(&entry, temp.path().join("moved"))?;
+        let recovered = super::load_skill_operator_context_chain_from_package(
+            &loaded,
+            Some(&binding.packages),
+            None,
+            SkillOperatorContextOptions::new(BTreeMap::new(), temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        assert_eq!(
+            recovered.entry.steps[0].children[0].steps[0].context_skills[0].artifact,
+            context.artifact
+        );
         Ok(())
     }
 
@@ -1117,6 +1179,92 @@ methods:
     /// A registry child the project holds keeps its registry provenance:
     /// its identity as its signature states it, and the digests of its
     /// installed files.
+    #[test]
+    fn registry_guidance_reopens_from_its_signed_package() -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let project = temp.path().join(".runx");
+        let rubric = project.join("added-skills/acme/rubric/1.0.0");
+        write_skill(&rubric, "rubric", "Original guidance")?;
+        crate::registry::signature::testing::sign(
+            &rubric,
+            runx_contracts::RegistrySubjectKind::Skill,
+            "acme/rubric",
+            "1.0.0",
+        )?;
+        let entry = temp.path().join("entry");
+        write_skill(&entry, "entry", "# Entry\n\n## Agent task: judge\n\nJudge.")?;
+        write_file(
+            &entry.join("run.yaml"),
+            r#"minimum_runx: 0.12.0
+methods:
+  main:
+    steps:
+      - id: judge
+        agent: judge
+        context:
+          skills: [registry:acme/rubric@1.0.0]
+        outputs:
+          judgment: {}
+        result_as: judgment
+"#,
+        )?;
+        let mut env = crate::registry::signature::testing::trusting("acme")?;
+        env.insert(
+            crate::paths::RUNX_CWD_ENV.to_owned(),
+            temp.path().to_string_lossy().into_owned(),
+        );
+        env.insert(
+            crate::paths::RUNX_HOME_ENV.to_owned(),
+            temp.path().join("home").to_string_lossy().into_owned(),
+        );
+        let paths = crate::RunxPaths::resolve(&env, temp.path());
+        let first = package(&entry, &project, Pins::default()).map_err(|e| e.to_string())?;
+        let binding = first
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let pins = Pins {
+            closure_digest: Some(binding.closure_digest.as_deref().ok_or("missing digest")?),
+            continuation: true,
+            ..Pins::default()
+        };
+        fs::rename(&rubric, temp.path().join("retired"))?;
+        fs::rename(&entry, temp.path().join("moved"))?;
+        super::load_skill_operator_context_chain_from_package(
+            &first.loaded,
+            Some(&binding.packages),
+            None,
+            SkillOperatorContextOptions::new(env.clone(), temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        // The old root was unsigned. Replacement files cannot sign it.
+        fs::create_dir_all(&entry)?;
+        fs::write(
+            entry.join(crate::registry::SIGNATURE_FILE),
+            "invalid replacement signature",
+        )?;
+        let loaded = package(&entry, &project, pins).map_err(|e| e.to_string())?;
+        let binding = loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        let chain = super::load_skill_operator_context_chain_from_package(
+            &loaded.loaded,
+            Some(&binding.packages),
+            None,
+            SkillOperatorContextOptions::new(env, temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        let context = &chain.entry.steps[0].context_skills[0];
+        assert!(
+            context
+                .artifact
+                .get("content")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|text| text.contains("Original guidance"))
+        );
+        Ok(())
+    }
+
     #[test]
     fn operator_context_reads_an_installed_registry_childs_provenance_from_its_signature()
     -> Result<(), Box<dyn Error>> {
@@ -1308,6 +1456,579 @@ methods:
     }
 
     #[test]
+    fn implicit_and_configured_roots_follow_the_admitted_search_order() -> Result<(), Box<dyn Error>>
+    {
+        use crate::skill_package::kept::{Pins, package};
+        use crate::tools::inspect::resolve_tool_document;
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let entry = root.join("local");
+        write_skill(&entry, "child", "# Child")?;
+        write_file(
+            &entry.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let relative = "example/record/manifest.json";
+        let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, &root);
+        env.insert("RUNX_CWD".into(), root.display().to_string());
+        let paths = crate::RunxPaths::resolve(&env, &root);
+        let bound = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let mut options = crate::tools::ToolInspectOptions {
+            root: root.clone(),
+            tool: "example.record".into(),
+            search_from_directory: entry.clone(),
+            tool_roots: vec![],
+            source: None,
+            allow_explicit_manifest_path: false,
+        };
+        let missing = bound
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let fallback = root.join(".runx/tools");
+        let first = root.join("tools");
+        write_file(&fallback.join(relative), original)?;
+        assert!(resolve_tool_document(&options, Some(&missing.packages)).is_err());
+        let admitted = bound
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        assert_ne!(missing.closure_digest, admitted.closure_digest);
+        write_file(
+            &first.join(relative),
+            &original.replace("record_result", "other"),
+        )?;
+        let pins = Pins {
+            closure_digest: admitted.closure_digest.as_deref(),
+            continuation: true,
+            ..Pins::default()
+        };
+        let kept = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let held = kept
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            resolve_tool_document(&options, Some(&held.packages))?.manifest_source,
+            original
+        );
+        let blocked = root.join("blocked");
+        write_file(&blocked.join("example"), "not a directory")?;
+        options.tool_roots = vec![first.clone(), fallback.clone(), blocked];
+        env.insert(
+            "RUNX_TOOL_ROOTS".into(),
+            std::env::join_paths(&options.tool_roots)?
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let configured = bound
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            resolve_tool_document(&options, Some(&configured.packages))?.manifest_path,
+            first.join(relative)
+        );
+        options.tool_roots.swap(0, 1);
+        assert!(resolve_tool_document(&options, Some(&configured.packages)).is_err());
+        env.insert(
+            "RUNX_TOOL_ROOTS".into(),
+            std::env::join_paths(&options.tool_roots)?
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let changed = bound
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        assert_ne!(configured.closure_digest, changed.closure_digest);
+        assert_eq!(
+            resolve_tool_document(&options, Some(&changed.packages))?.manifest_path,
+            fallback.join(relative)
+        );
+
+        // A previous development build stored root-relative manifest
+        // names without their search order. Never resolve them live.
+        let key = pins
+            .closure_digest
+            .ok_or("no digest")?
+            .trim_start_matches("sha256:");
+        let record = paths
+            .project()
+            .join("kept/closures")
+            .join(format!("{key}.json"));
+        let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&record)?)?;
+        let package_record = legacy["packages"][0]
+            .as_object_mut()
+            .ok_or("missing package")?;
+        package_record.shift_remove("tool_selections");
+        package_record.insert(
+            "workspace_manifests".to_owned(),
+            serde_json::json!({
+                "example/record/manifest.json":runx_contracts::sha256_prefixed(original.as_bytes()),
+                "example/write/manifest.json":null,
+            }),
+        );
+        fs::write(&record, serde_json::to_vec(&legacy)?)?;
+        let error = package(&entry, paths.project(), pins)
+            .err()
+            .ok_or("accepted ambiguous tool roots")?;
+        assert!(error.to_string().contains("workspace_manifests"), "{error}");
+        legacy["packages"][0]
+            .as_object_mut()
+            .ok_or("missing package")?
+            .shift_remove("workspace_manifests");
+        fs::write(record, serde_json::to_vec(&legacy)?)?;
+        let earlier = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let missing = earlier
+            .bind("main", &env, &paths, pins)
+            .err()
+            .ok_or("discovered a new manifest for an old closure")?;
+        assert!(
+            missing.to_string().contains("no retained tool selection"),
+            "{missing}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_loaded_method_outside_skills_pins_its_inherited_candidates() -> Result<(), Box<dyn Error>>
+    {
+        use crate::skill_package::kept::{Pins, package};
+        for explicit in [false, true] {
+            let temp = tempdir()?;
+            let root = temp.path().canonicalize()?;
+            let entry = root.join("local");
+            let relative = "example/record/manifest.json";
+            let workspace = root.join("tools");
+            let local = entry.join("tools");
+            fs::create_dir(&workspace)?;
+            write_skill(&entry, "child", "# Child")?;
+            write_file(
+                &entry.join("run.yaml"),
+                "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+            )?;
+            let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+            write_file(&local.join(relative), original)?;
+            let mut env = BTreeMap::new();
+            crate::paths::isolate(&mut env, &root);
+            if explicit {
+                env.insert("RUNX_CWD".into(), root.display().to_string());
+            }
+            env.insert("RUNX_TOOL_ROOTS".into(), workspace.display().to_string());
+            let paths = crate::RunxPaths::resolve(&env, &root);
+            let bound =
+                package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+            let first = bound
+                .bind("main", &env, &paths, Pins::default())
+                .map_err(|e| e.to_string())?;
+            write_file(
+                &workspace.join(relative),
+                &original.replace("record_result", "other"),
+            )?;
+            let pins = Pins {
+                closure_digest: first.closure_digest.as_deref(),
+                continuation: true,
+                ..Pins::default()
+            };
+            let kept = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+            let verified = kept
+                .bind("main", &env, &paths, pins)
+                .map_err(|e| e.to_string())?;
+            let options = crate::tools::ToolInspectOptions {
+                root: root.clone(),
+                tool: "example.record".into(),
+                search_from_directory: entry,
+                tool_roots: vec![workspace, local.clone()],
+                source: None,
+                allow_explicit_manifest_path: false,
+            };
+            let selected =
+                crate::tools::inspect::resolve_tool_document(&options, Some(&verified.packages))?;
+            assert_eq!(selected.manifest_path, local.join(relative));
+            let next = bound
+                .bind("main", &env, &paths, Pins::default())
+                .map_err(|e| e.to_string())?;
+            assert_ne!(first.closure_digest, next.closure_digest);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_child_keeps_the_original_tool_precedence_when_the_workspace_moves()
+    -> Result<(), Box<dyn Error>> {
+        for (existing, empty) in [(true, false), (false, false), (false, true)] {
+            use crate::skill_package::kept::{Pins, package};
+            let temp = tempdir()?;
+            let entry = temp.path().join("skills/parent");
+            let child = temp.path().join("skills/child");
+            write_skill(&entry, "parent", "# Parent")?;
+            write_skill(&child, "child", "# Child")?;
+            write_entry_workflow(&entry, "../child", "")?;
+            write_file(
+                &child.join("run.yaml"),
+                "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+            )?;
+            let relative = "tools/example/record/manifest.json";
+            let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+            write_file(&child.join(relative), original)?;
+            let workspace_tool = original.replace("record_result", "replacement");
+            if empty {
+                fs::create_dir(temp.path().join("tools"))?;
+            }
+            if existing {
+                write_file(&temp.path().join(relative), &workspace_tool)?;
+            }
+            let mut env = BTreeMap::new();
+            crate::paths::isolate(&mut env, temp.path());
+            let paths = crate::RunxPaths::resolve(&env, temp.path());
+            let root =
+                package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+            let binding = root
+                .bind("main", &env, &paths, Pins::default())
+                .map_err(|e| e.to_string())?;
+            fs::rename(temp.path().join("skills"), temp.path().join("moved"))?;
+            write_file(
+                &temp.path().join(relative),
+                &original.replace("record_result", "replacement"),
+            )?;
+            let pins = Pins {
+                closure_digest: binding.closure_digest.as_deref(),
+                continuation: true,
+                ..Pins::default()
+            };
+            let kept = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+            let verified = kept
+                .bind("main", &env, &paths, pins)
+                .map_err(|e| e.to_string())?;
+            let recovered = super::load_skill_operator_context_chain_from_package(
+                &kept.loaded,
+                Some(&verified.packages),
+                None,
+                SkillOperatorContextOptions::new(env, temp.path().to_path_buf()),
+            )
+            .map_err(|e| e.error)?;
+            let tool = &recovered.entry.steps[0].children[0].tools[0];
+            let expected = if existing {
+                workspace_tool.as_str()
+            } else {
+                original
+            };
+            assert_eq!(tool.content.as_deref(), Some(expected));
+            if existing {
+                write_file(&temp.path().join(relative), original)?;
+                let options = crate::tools::ToolInspectOptions {
+                    tool: "example.record".into(),
+                    root: temp.path().into(),
+                    search_from_directory: child.clone(),
+                    source: None,
+                    allow_explicit_manifest_path: false,
+                    tool_roots: vec![temp.path().join("tools"), child.join("tools")],
+                };
+                let result = crate::tools::inspect::resolve_tool_document(
+                    &options,
+                    Some(&verified.packages),
+                );
+                assert!(
+                    result
+                        .is_err_and(|error| error.to_string().contains("changed since admission"))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_child_owns_its_tool_and_a_loaded_revision_owns_its_replacement()
+    -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let entry = root.join("entry");
+        let child = root.join("child");
+        write_skill(&entry, "entry", "# Entry")?;
+        write_skill(&child, "child", "# Child")?;
+        write_entry_workflow(
+            &entry,
+            "../child",
+            "      - id: record\n        tool: example.record\n",
+        )?;
+        write_file(
+            &child.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let manifest = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+        let path = child.join("tools/example/record/manifest.json");
+        write_file(&path, manifest)?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, &root);
+        env.insert("RUNX_TOOL_ROOTS".into(), "child/tools".to_owned());
+        let paths = crate::RunxPaths::resolve(&env, &root);
+        let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let parent = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let mut options = crate::tools::ToolInspectOptions {
+            root: root.clone(),
+            tool: "example.record".into(),
+            source: None,
+            search_from_directory: entry.clone(),
+            tool_roots: vec!["child/tools".into()],
+            allow_explicit_manifest_path: false,
+        };
+        let read = |options: &crate::tools::ToolInspectOptions,
+                    packages: &crate::skill_package::AdmittedPackages| {
+            crate::tools::inspect::resolve_tool_document(options, Some(packages))
+                .map(|found| found.manifest_source)
+        };
+        assert_eq!(read(&options, &parent.packages)?, manifest);
+        let replacement = manifest.replace("record_result", "new_result");
+        write_file(&path, &replacement)?;
+        let loaded =
+            package(&child, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let pins = Pins {
+            caller_tools: Some(&parent.packages),
+            ..Pins::default()
+        };
+        let own = loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        assert!(own.packages.owner_of(&entry.join("run.yaml")).is_none());
+        options.search_from_directory = child.clone();
+        assert_eq!(read(&options, &own.packages)?, replacement);
+        use crate::execution::prepared_skill::{PreparedContext, verify_prepared_artifact_at_use};
+        let parent_profile = entry.join("run.yaml");
+        let parent_bytes = fs::read(&parent_profile)?;
+        let prepared = PreparedContext {
+            digest: "caller".to_owned(),
+            artifact_guards: BTreeMap::from([
+                (
+                    path.display().to_string(),
+                    runx_contracts::sha256_prefixed(manifest.as_bytes()),
+                ),
+                (
+                    parent_profile.display().to_string(),
+                    runx_contracts::sha256_prefixed(&parent_bytes),
+                ),
+            ]),
+        };
+        let mut caller = env.clone();
+        PreparedContext::apply(Some(&prepared), &mut caller)?;
+        assert!(verify_prepared_artifact_at_use(&caller, &path, None).is_err());
+        let mut nested = caller.clone();
+        PreparedContext::for_loaded_packages(&mut nested, &own.packages)?;
+        verify_prepared_artifact_at_use(&nested, &path, None)?;
+        assert!(
+            verify_prepared_artifact_at_use(&nested, &parent_profile, Some(b"changed")).is_err()
+        );
+        assert!(verify_prepared_artifact_at_use(&caller, &path, None).is_err());
+        assert!(
+            verify_prepared_artifact_at_use(&nested, &path, Some(b"another revision")).is_err()
+        );
+        let resume = Pins {
+            closure_digest: own.closure_digest.as_deref(),
+            continuation: true,
+            ..pins
+        };
+        fs::rename(&child, root.join("moved"))?;
+        let held = package(&child, paths.project(), resume).map_err(|e| e.to_string())?;
+        let reopened = held
+            .bind("main", &env, &paths, resume)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(read(&options, &reopened.packages)?, replacement);
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_child_can_inherit_different_empty_roots() -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let entry = root.join("entry");
+        let child = root.join("child");
+        write_skill(&entry, "entry", "# Entry")?;
+        write_skill(&child, "child", "# Child")?;
+        write_entry_workflow(
+            &entry,
+            "../left/skills/left",
+            "      - id: other\n        skill: ../right/skills/right\n        outputs:\n          other_result: {}\n        result_as: other_result\n",
+        )?;
+        for parent in ["left", "right"] {
+            let dir = root.join(parent).join("skills").join(parent);
+            write_skill(&dir, parent, "# Parent")?;
+            write_entry_workflow(&dir, "../../../child", "")?;
+            fs::create_dir_all(root.join(parent).join("tools"))?;
+        }
+        write_file(
+            &child.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let manifest = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+        let relative = "tools/example/record/manifest.json";
+        write_file(&child.join(relative), manifest)?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, &root);
+        let paths = crate::RunxPaths::resolve(&env, &root);
+        let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let binding = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let pins = Pins {
+            closure_digest: binding.closure_digest.as_deref(),
+            continuation: true,
+            ..Pins::default()
+        };
+        for parent in ["left", "right"] {
+            write_file(&root.join(parent).join(relative), "replacement")?;
+        }
+        let held = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let reopened = held
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        for parent in ["left", "right"] {
+            let options = crate::tools::ToolInspectOptions {
+                root: root.clone(),
+                tool: "example.record".into(),
+                source: None,
+                search_from_directory: child.clone(),
+                tool_roots: vec![root.join(parent).join("tools"), child.join("tools")],
+                allow_explicit_manifest_path: false,
+            };
+            assert_eq!(
+                crate::tools::inspect::resolve_tool_document(&options, Some(&reopened.packages))?
+                    .manifest_source,
+                manifest
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_children_with_different_inherited_tools_are_refused_before_execution()
+    -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let root = temp.path();
+        for name in ["entry", "left", "right", "child"] {
+            write_skill(&root.join(name), name, "# Package")?;
+        }
+        let entry = root.join("entry");
+        write_entry_workflow(
+            &entry,
+            "../left",
+            "      - id: other\n        skill: ../right\n        outputs:\n          other_result: {}\n        result_as: other_result\n",
+        )?;
+        for parent in ["left", "right"] {
+            let directory = root.join(parent);
+            write_entry_workflow(&directory, "../child", "")?;
+            let manifest = serde_json::json!({"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[parent],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"});
+            write_file(
+                &directory.join("tools/example/record/manifest.json"),
+                &manifest.to_string(),
+            )?;
+        }
+        write_file(
+            &root.join("child/run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, root);
+        let paths = crate::RunxPaths::resolve(&env, root);
+        let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let error = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .err()
+            .ok_or("accepted two tool selections")?;
+        assert!(
+            error.to_string().contains("different callers select"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn child_uses_the_retained_parent_tool_before_a_workspace_replacement()
+    -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let entry = temp.path().join("parent");
+        let child = temp.path().join("child");
+        write_skill(&entry, "parent", "# Parent")?;
+        write_skill(&child, "child", "# Child")?;
+        write_entry_workflow(&entry, "../child", "")?;
+        write_file(
+            &child.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let relative = "tools/example/record/manifest.json";
+        let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+        write_file(&entry.join(relative), original)?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, temp.path());
+        let paths = crate::RunxPaths::resolve(&env, temp.path());
+        let root = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let binding = root
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        fs::rename(&entry, temp.path().join("moved"))?;
+        write_file(
+            &temp.path().join(relative),
+            &original.replace("record_result", "replacement"),
+        )?;
+        let pins = Pins {
+            closure_digest: binding.closure_digest.as_deref(),
+            continuation: true,
+            ..Pins::default()
+        };
+        let kept = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let verified = kept
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        // Loading a method dynamically replaces callable packages only.
+        let independent =
+            package(&child, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let mut inherited = env.clone();
+        let caller = kept.loaded.directory.join("tools");
+        inherited.insert("RUNX_TOOL_ROOTS".into(), caller.display().to_string());
+        let own = independent
+            .bind(
+                "main",
+                &inherited,
+                &paths,
+                Pins {
+                    caller_tools: Some(&verified.packages),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let nested = own.packages;
+        assert!(!nested.holds(&kept.loaded.directory));
+        let options = crate::tools::ToolInspectOptions {
+            root: temp.path().to_path_buf(),
+            search_from_directory: independent.loaded.directory.clone(),
+            tool_roots: vec![caller],
+            tool: "example.record".into(),
+            source: None,
+            allow_explicit_manifest_path: false,
+        };
+        let dynamic = crate::tools::inspect::resolve_tool_document(&options, Some(&nested))?;
+        assert_eq!(dynamic.manifest_source, original);
+        let document = kept.loaded.directory.join(relative);
+        let owner = nested
+            .owner_of(&document)
+            .ok_or("lost parent tool ownership")?;
+        assert_eq!(owner.file_at(&document), Some(original.as_bytes()));
+        assert!(owner.confirm_on_disk("nested").is_err());
+        let recovered = super::load_skill_operator_context_chain_from_package(
+            &kept.loaded,
+            Some(&verified.packages),
+            None,
+            SkillOperatorContextOptions::new(env, temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        let tool = &recovered.entry.steps[0].children[0].tools[0];
+        assert_eq!(tool.content.as_deref(), Some(original));
+        Ok(())
+    }
+
+    #[test]
     fn operator_context_surfaces_local_tool_manifest() -> Result<(), Box<dyn Error>> {
         let temp = tempdir()?;
         let entry = temp.path().join("entry");
@@ -1354,6 +2075,159 @@ methods:
                 .as_deref()
                 .is_some_and(|content| content.contains("\"command\": \"true\""))
         );
+        use crate::skill_package::kept::{Pins, package};
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, temp.path());
+        let paths = crate::RunxPaths::resolve(&env, temp.path());
+        let bound = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let binding = bound
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let pins = Pins {
+            closure_digest: Some(binding.closure_digest.as_deref().ok_or("no digest")?),
+            continuation: true,
+            ..Pins::default()
+        };
+        let moved = temp.path().join("moved");
+        fs::rename(&entry, &moved)?;
+        let loaded = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let admitted = loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        let kept = super::load_skill_operator_context_chain_from_package(
+            &loaded.loaded,
+            Some(&admitted.packages),
+            None,
+            SkillOperatorContextOptions::new(env.clone(), temp.path().to_path_buf()),
+        )
+        .map_err(|e| e.error)?;
+        assert_eq!(kept.entry.tools, chain.entry.tools);
+        // With the local skill gone, workspace discovery must not supply
+        // a replacement contract or executable. A different configured
+        // root can take precedence only on a fresh admission.
+        let entry = loaded.loaded.directory.clone();
+        let relative = "tools/example/record/manifest.json";
+        let shadow =
+            fs::read_to_string(moved.join(relative))?.replace("record_result", "other_result");
+        write_file(&temp.path().join(relative), &shadow)?;
+        let mut inferred = env.clone();
+        crate::services::merge_inferred_tool_roots(&mut inferred, &entry, Some(&admitted.packages));
+        let mut configured = env.clone();
+        configured.insert(
+            "RUNX_TOOL_ROOTS".into(),
+            temp.path().join("tools").to_string_lossy().into_owned(),
+        );
+        crate::services::merge_inferred_tool_roots(
+            &mut configured,
+            &entry,
+            Some(&admitted.packages),
+        );
+        let effects = crate::RuntimeEffectRegistry::default();
+        let artifacts = crate::services::LocalArtifactService::default();
+        let credentials = crate::CredentialDelivery::none();
+        let paths_in = crate::services::InputPaths::default();
+        use crate::tools::dispatch::{ToolDispatchRequest, dispatch_tool, resolve_tool_result};
+        for (env, key) in [(&inferred, "record_result"), (&configured, "other_result")] {
+            let request = ToolDispatchRequest {
+                owner: Some(&admitted.packages),
+                tool: "example.record".into(),
+                inputs: std::borrow::Cow::Owned(Default::default()),
+                resolved_inputs: std::borrow::Cow::Owned(Default::default()),
+                env,
+                skill_directory: &entry,
+                credential_delivery: &credentials,
+                local_artifacts: &artifacts,
+                skill_name: "entry",
+                allow_explicit_manifest_path: false,
+                effect_admission: None,
+                reach: runx_contracts::Reach::Inputs,
+                input_paths: &paths_in,
+                call: None,
+            };
+            if key == "other_result" {
+                let error = resolve_tool_result(&request, &effects)
+                    .err()
+                    .ok_or("adopted a new tool after admission")?;
+                assert!(
+                    error.to_string().contains("changed since admission"),
+                    "{error}"
+                );
+                continue;
+            }
+            let contract = resolve_tool_result(&request, &effects)?;
+            assert!(
+                contract
+                    .outputs
+                    .as_ref()
+                    .is_some_and(|outputs| outputs.contains_key(key)),
+                "expected {key} in {:?}",
+                contract.outputs
+            );
+            if key == "record_result" {
+                let error = dispatch_tool(
+                    request,
+                    &effects,
+                    "2026-11-17T00:00:00Z",
+                    std::time::Instant::now(),
+                )
+                .err()
+                .ok_or("ran a replacement process")?;
+                assert!(
+                    error.to_string().contains("changed since the run admitted"),
+                    "{error}"
+                );
+            }
+        }
+        let at_new =
+            package(&moved, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let new_binding = at_new
+            .bind("main", &configured, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let options = crate::tools::ToolInspectOptions {
+            root: temp.path().to_path_buf(),
+            tool: "example.record".into(),
+            search_from_directory: at_new.loaded.directory.clone(),
+            tool_roots: crate::tools::dispatch::configured_tool_roots(&configured),
+            source: None,
+            allow_explicit_manifest_path: false,
+        };
+        let selected =
+            crate::tools::inspect::resolve_tool_document(&options, Some(&new_binding.packages))?;
+        assert_eq!(selected.manifest_source, shadow);
+        let same = at_new
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        assert_eq!(binding.closure_digest, same.closure_digest);
+        let second = package(&moved, paths.project(), pins).map_err(|e| e.to_string())?;
+        assert_eq!(second.loaded.directory, at_new.loaded.directory);
+        second.loaded.confirm_on_disk("moved")?;
+        let first = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        assert_eq!(first.loaded.directory, entry);
+        assert!(first.loaded.confirm_on_disk("original").is_err());
+        // A new signature does not change the digest of these sources.
+        // Reusing the first run's retained identity must still fail.
+        crate::registry::signature::testing::sign(
+            &moved,
+            runx_contracts::RegistrySubjectKind::Skill,
+            "acme/entry",
+            "1.0.0",
+        )?;
+        env.extend(crate::registry::signature::testing::trusting("acme")?);
+        let fresh = package(&moved, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let signed = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        assert_ne!(binding.closure_digest, signed.closure_digest);
+        let original = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        assert!(!crate::identity::carries_skill_signature(&original.loaded));
+        // Neither signed nor unsigned source on disk proves who was admitted.
+        let records = paths.project().join("kept/closures");
+        fs::rename(&records, paths.project().join("aside"))?;
+        assert!(package(&moved, paths.project(), pins).is_err());
+        fs::rename(paths.project().join("aside"), records)?;
+        loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -1464,7 +2338,8 @@ expect:
     #[test]
     fn operator_context_surfaces_native_tool_contract() -> Result<(), Box<dyn Error>> {
         let temp = tempdir()?;
-        let entry = temp.path().join("entry");
+        let entry = temp.path().join("skills/entry");
+        write_file(&temp.path().join("tools/runx"), "unrelated file")?;
         write_skill(&entry, "entry", "# Entry")?;
         write_file(
             &entry.join("run.yaml"),

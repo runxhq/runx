@@ -938,7 +938,7 @@ fn skill_fixture_target(
     super::isolate_test_environment(&mut env, &credentials);
     env.extend(fixture.env.clone());
     resolve_fixture_path(&mut env, &skill_dir)?;
-    crate::services::merge_inferred_tool_roots(&mut env, &skill_dir);
+    crate::services::merge_inferred_tool_roots(&mut env, &skill_dir, None);
     Ok(SkillFixtureTarget {
         method,
         env,

@@ -14,11 +14,11 @@ use runx_contracts::{
 use runx_parser::{Operand, Source, StepKind, ToolTarget, WorkflowStep};
 
 use super::LoadedSkillPackage;
-pub(super) use closure::ClosureInspector;
 pub use closure::Fixtures;
 pub(crate) use closure::RegistryReferenceScope;
 use closure::inspect_local_closure;
 use closure::unheld_registry_refs;
+pub(super) use closure::{Admission, ClosureInspector};
 pub(crate) use closure::{CaseClosureTarget, LocalClosure};
 use closure::{UnheldRegistryRefs, inspect_closures, inspect_method_closure};
 use method::{fixture_examples, inspect_method};
@@ -295,6 +295,8 @@ fn connector_readiness(
 pub struct LaunchSetup {
     pub requirements: Vec<runx_contracts::SetupRequirement>,
     pub needs_model: bool,
+    /// Local agent methods and the packages selecting their models.
+    pub model_methods: BTreeSet<(String, String)>,
     pub connections: runx_contracts::admission::ConnectionSelections,
 }
 
@@ -307,8 +309,9 @@ pub fn launch_setup(
     authority: Option<&crate::RunAuthority>,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-    activating: bool,
+    launch: (bool, Option<&crate::registry::SignedPackage>),
 ) -> Result<LaunchSetup, SkillInspectionError> {
+    let (activating, registry) = launch;
     let loaded = super::load_validated_skill_package(skill_path)?;
     let manifest = loaded
         .manifest()
@@ -318,23 +321,35 @@ pub fn launch_setup(
     method
         .require_launch(runx_contracts::views::SkillLaunch::Loop)
         .map_err(|why| RuntimeError::failed("launch".to_owned(), why))?;
+    // Person actions inherit only what the loop file supplied. Each
+    // method materializes its own defaults and constraints independently.
+    let explicit = inputs;
     let inputs = crate::input_contract::materialize_complete_method_inputs(
         &method.inputs,
         &method.input_constraints,
         inputs,
     )
     .map_err(|error| error.into_runtime_error())?;
+    crate::identity::check_registry(&loaded, registry, env)
+        .map_err(SkillInspectionError::Identity)?;
+    let purchased = method.offer.is_some() && registry.is_some();
     let method_name = method.name.clone();
     let loaded = Arc::new(loaded);
-    let mut setup = project_launch_setup(
-        &loaded,
-        &method_name,
-        &inputs,
-        authority,
-        env,
-        cwd,
-        (None, false, activating),
-    )?;
+    // Only the purchased method runs at its seller. A required free
+    // action still runs in the buyer's workspace.
+    let mut setup = if purchased {
+        LaunchSetup::default()
+    } else {
+        project_launch_setup(
+            &loaded,
+            &method_name,
+            &inputs,
+            authority,
+            env,
+            cwd,
+            (None, false, activating),
+        )?
+    };
     if activating {
         let manifest = loaded
             .manifest()
@@ -345,7 +360,7 @@ pub fn launch_setup(
                 continue;
             };
             let action = &manifest.methods[method.as_str()];
-            let inherited = inputs
+            let inherited = explicit
                 .iter()
                 .filter(|(name, _)| action.inputs.contains_key(*name))
                 .map(|(name, value)| (name.clone(), value.clone()))
@@ -356,6 +371,23 @@ pub fn launch_setup(
                 &inherited,
             )
             .map_err(|error| error.into_runtime_error())?;
+            if registry.is_some() && action.offer.is_some() {
+                // A required purchase inherits the buyer's inputs, never
+                // the connections or environment of the offered body.
+                continue;
+            }
+            let missing = unheld_registry_refs(
+                Arc::clone(&loaded),
+                env,
+                RegistryReferenceScope::Run(Some(method.as_str())),
+            )?;
+            if let Some(reference) = missing.first() {
+                return Err(RuntimeError::failed(
+                    method.to_string(),
+                    format!("required loop action needs {reference} installed before starting"),
+                )
+                .into());
+            }
             let action_setup = project_launch_setup(
                 &loaded,
                 method.as_str(),
@@ -365,6 +397,7 @@ pub fn launch_setup(
                 cwd,
                 (None, true, true),
             )?;
+            setup.model_methods.extend(action_setup.model_methods);
             setup.requirements.extend(action_setup.requirements);
             setup.connections.extend(action_setup.connections);
         }
@@ -391,7 +424,7 @@ pub(crate) fn project_launch_setup(
 ) -> Result<LaunchSetup, SkillInspectionError> {
     let mut setup = Vec::new();
     let mut connections = runx_contracts::admission::ConnectionSelections::new();
-    let mut needs_model = false;
+    let mut model_methods = BTreeSet::new();
     let (packages, required_action, declared_calls) = binding;
     let mut projected_calls = BTreeSet::new();
     // The run's delegations resolve once, where the root starts, as the
@@ -431,9 +464,11 @@ pub(crate) fn project_launch_setup(
         Cow::Borrowed(inputs),
         vec![root],
         "launch".to_owned(),
+        Vec::new(),
     )];
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
-    while let Some((package, method, inputs, chain, run_path)) = pending.pop() {
+    while let Some((package, method, inputs, chain, run_path, mut ancestors)) = pending.pop() {
+        ancestors.push((package.directory.clone(), method.clone()));
         let manifest = package
             .manifest()
             .ok_or(SkillInspectionError::ManifestUnavailable)?;
@@ -454,9 +489,18 @@ pub(crate) fn project_launch_setup(
             }
         }
         let steps = required_launch_steps(method, &inputs)?;
-        needs_model |= steps
+        if steps
             .iter()
-            .any(|step| matches!(step.kind, StepKind::Agent(_)));
+            .any(|step| matches!(step.kind, StepKind::Agent(_)))
+        {
+            let executing = chain.last().ok_or_else(|| {
+                SkillInspectionError::Identity("setup has no owning skill".to_owned())
+            })?;
+            model_methods.insert((
+                executing.package.as_str().to_owned(),
+                method.name.to_string(),
+            ));
+        }
         let requirements = launch_requirements(&manifest.connectors, &steps, &inputs);
         if !requirements.is_empty() {
             let rows = crate::kernel::admission::skill_readiness(
@@ -510,7 +554,7 @@ pub(crate) fn project_launch_setup(
         // its caller's to give, so setup projects what it needs whatever
         // it's given. Each declaration is projected once, so a skill that
         // calls itself ends.
-        for step in steps.iter().rev().filter(|step| step.bindings.is_empty()) {
+        for step in steps.iter().rev() {
             for (step, declared) in child_steps(step, declared_calls) {
                 let Some(target) = step.skill() else { continue };
                 if target.skill.starts_with('$')
@@ -541,15 +585,6 @@ pub(crate) fn project_launch_setup(
                     manifest,
                     target.method.as_deref(),
                 )?;
-                let Some(inputs) = crate::input_contract::materialize_complete_method_inputs(
-                    &child_method.inputs,
-                    &child_method.input_constraints,
-                    &step.inputs,
-                )
-                .ok()
-                .or_else(|| declared.then(JsonObject::new)) else {
-                    continue;
-                };
                 let parent = chain.last().ok_or_else(|| {
                     SkillInspectionError::Identity("setup has no owning skill".to_owned())
                 })?;
@@ -562,6 +597,80 @@ pub(crate) fn project_launch_setup(
                         env,
                     )
                     .map_err(SkillInspectionError::Identity)?;
+                if crate::kernel::purchase::PaidMethod::reached(
+                    &target.skill,
+                    child
+                        .registry
+                        .as_ref()
+                        .map(|r| r.signed.version.as_str())
+                        .or(manifest.version.as_deref()),
+                    &child_method.name,
+                    child_method.offer.as_ref(),
+                )
+                .is_some()
+                {
+                    continue;
+                }
+                // An unresolved binding is not an omitted input. In
+                // particular, a string default cannot stand in for a path
+                // the preceding step still has to produce.
+                let unknown = declared || !step.bindings.is_empty();
+                if required_action
+                    && unknown
+                    && child_method.prerequisites.iter().any(|p| {
+                        matches!(
+                            p,
+                            runx_contracts::MethodPrerequisite::WorkspaceFile { .. }
+                                | runx_contracts::MethodPrerequisite::SkillRecord { .. }
+                        )
+                    })
+                {
+                    return Err(RuntimeError::failed(step.id.clone(),format!(
+                        "setup for required child {} depends on inputs unknown before activation",target.skill
+                    )).into());
+                }
+                if !declared
+                    && ancestors.iter().any(|(dir, name)| {
+                        *dir == child.package.directory && *name == child_method.name
+                    })
+                {
+                    return Err(RuntimeError::failed(
+                        step.id.clone(),
+                        format!(
+                            "recursive setup for {}#{} cannot be established before activation",
+                            target.skill, child_method.name
+                        ),
+                    )
+                    .into());
+                }
+                // An unconditional child can own a model even when its
+                // caller cannot know its arguments yet. Keep dynamic inputs
+                // unknown through deeper calls, including declared calls
+                // whose arguments are supplied by the agent or script.
+                let inputs = if unknown {
+                    let mut partial = step.inputs.clone();
+                    for key in child_method.inputs.keys() {
+                        if !partial.contains_key(key.as_str()) {
+                            partial.insert(key.to_string(), JsonValue::Null);
+                        }
+                    }
+                    Some(partial)
+                } else {
+                    crate::input_contract::materialize_complete_method_inputs(
+                        &child_method.inputs,
+                        &child_method.input_constraints,
+                        &step.inputs,
+                    )
+                    .ok()
+                };
+                let Some(inputs) = inputs else {
+                    if required_action {
+                        return Err(RuntimeError::failed(step.id.clone(),format!(
+                            "setup for required child {} cannot be determined from its inputs before activation",target.skill
+                        )).into());
+                    }
+                    continue;
+                };
                 if &link != parent {
                     child_chain.push(link);
                 }
@@ -571,6 +680,7 @@ pub(crate) fn project_launch_setup(
                     Cow::Owned(inputs),
                     child_chain,
                     format!("{run_path}/{}", step.id),
+                    ancestors.clone(),
                 ));
             }
         }
@@ -578,7 +688,8 @@ pub(crate) fn project_launch_setup(
     runx_contracts::admission::group_setup_requirements(&mut setup);
     Ok(LaunchSetup {
         requirements: setup,
-        needs_model,
+        needs_model: !model_methods.is_empty(),
+        model_methods,
         connections,
     })
 }
@@ -962,12 +1073,14 @@ pub(crate) fn inspect_loaded_skill_package(
 }
 
 pub(crate) struct InspectedClosureBinding {
+    pub(super) admission: Admission,
     pub(crate) digest: String,
     pub(crate) fully_bound: bool,
     pub(crate) may_need_launch_setup: bool,
     /// Every package the closure binds, as it was loaded, by canonical
     /// directory.
     pub(crate) packages: BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
+    pub(crate) children: BTreeMap<PathBuf, Vec<crate::skill_package::Child>>,
     /// Who each package is, by its package root.
     pub(crate) identities: BTreeMap<PathBuf, crate::identity::PackageIdentity>,
     /// The root of each `project:<name>` it binds as itself.
@@ -983,9 +1096,10 @@ pub(crate) fn inspect_loaded_closure_binding(
     env: &std::collections::BTreeMap<String, String>,
     kept: Option<&super::AdmittedPackages>,
     started: Option<&str>,
+    caller: Option<&super::InheritedTools>,
 ) -> Result<InspectedClosureBinding, SkillInspectionError> {
-    let (closure, packages, identities, projects, may_need_launch_setup) =
-        inspect_method_closure(loaded, selected_method, env, kept, started)?;
+    let (closure, packages, children, identities, projects, may_need_launch_setup, admission) =
+        inspect_method_closure(loaded, selected_method, env, kept, started, caller)?;
     let closure = closure
         .as_object()
         .ok_or_else(|| SkillInspectionError::ClosureInvalid {
@@ -1009,10 +1123,12 @@ pub(crate) fn inspect_loaded_closure_binding(
             problem: "omitted digest",
         })?;
     Ok(InspectedClosureBinding {
+        admission,
         digest,
         fully_bound,
         may_need_launch_setup,
         packages,
+        children,
         identities,
         projects,
     })
@@ -1501,6 +1617,225 @@ operations:
 
         // The root calls no operation itself; its child's is what a run admits.
         assert_eq!(projected(&root, temp.path())?, ["acme/notes notes.write"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_required_action_reports_its_uninstalled_dependency()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("SKILL.md"), ROOT_MANUAL)?;
+        fs::write(
+            root.join("run.yaml"),
+            "minimum_runx: 0.12.0
+methods:
+  schedule:
+    launches: [loop]
+    prerequisites:
+      - kind: loop_action
+        method: prepare
+    steps:
+      - id: digest
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+  prepare:
+    launches: [loop_action]
+    steps:
+      - id: prepare
+        skill: registry:acme/absent@0.1.0#run
+",
+        )?;
+        let mut env = std::collections::BTreeMap::new();
+        crate::paths::isolate(&mut env, temp.path());
+        let error = super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        )
+        .err()
+        .ok_or("missing dependency was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("required loop action needs registry:acme/absent"),
+            "{error}"
+        );
+        let direct = fs::read_to_string(root.join("run.yaml"))?;
+        fs::write(
+            root.join("SKILL.md"),
+            format!("{ROOT_MANUAL}\n## Agent task: judge\n\nJudge.\n"),
+        )?;
+        let agent = direct.replace(
+            "skill: registry:acme/absent@0.1.0#run",
+            "agent: judge
+        outputs:
+          summary: {type: string}
+        context:
+          skills:
+            - registry:acme/guide@0.1.0",
+        );
+        fs::write(root.join("run.yaml"), agent)?;
+        let error = super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        )
+        .err()
+        .ok_or("missing context was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("required loop action needs registry:acme/guide"),
+            "{error}"
+        );
+        let nested = direct.replace(
+            "skill: registry:acme/absent@0.1.0#run",
+            "skill: .#assess
+  assess:
+    steps:
+      - id: judge
+        agent: judge
+        outputs:
+          summary: {type: string}",
+        );
+        fs::write(root.join("run.yaml"), nested)?;
+        let setup = super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        )?;
+        assert_eq!(
+            setup
+                .model_methods
+                .iter()
+                .map(|(_, method)| method.as_str())
+                .collect::<Vec<_>>(),
+            ["assess"]
+        );
+        let bound = fs::read_to_string(root.join("run.yaml"))?.replace(
+            "- id: prepare\n        skill: .#assess\n  assess:",
+            "- id: hash
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+      - id: prepare
+        skill: .#assess
+        inputs: {source: $steps.hash.digest_result.digest}
+  assess:\n    inputs:\n      source: {type: string}",
+        );
+        fs::write(
+            root.join("run.yaml"),
+            bound.replace("launches: [loop_action]", "launches: [loop_action, loop]"),
+        )?;
+        let evaluator = super::launch_setup(
+            &root,
+            "prepare",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (false, None),
+        )?;
+        assert!(
+            evaluator
+                .model_methods
+                .iter()
+                .any(|(_, method)| method == "assess")
+        );
+        fs::write(root.join("run.yaml"), &bound)?;
+        match super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        ) {
+            Ok(setup) => assert!(
+                setup
+                    .model_methods
+                    .iter()
+                    .any(|(_, method)| method == "assess")
+            ),
+            Err(why) => assert!(
+                why.to_string().contains("setup for required child"),
+                "{why}"
+            ),
+        }
+        let defaulted = bound.replace(
+            "source: {type: string}",
+            "source: {type: string, default: exists.txt}
+    prerequisites:
+      - kind: workspace_file
+        input: source
+        guidance: Provide the file.",
+        );
+        fs::write(temp.path().join("exists.txt"), "ok")?;
+        fs::write(root.join("run.yaml"), &defaulted)?;
+        let setup = || {
+            super::launch_setup(
+                &root,
+                "schedule",
+                &JsonObject::new(),
+                None,
+                &env,
+                temp.path(),
+                (true, None),
+            )
+        };
+        let error = setup()
+            .err()
+            .ok_or("unknown path was replaced with its default")?;
+        assert!(
+            error.to_string().contains("setup for required child"),
+            "{error}"
+        );
+        fs::write(
+            root.join("run.yaml"),
+            defaulted.replace(
+                "        inputs: {source: $steps.hash.digest_result.digest}\n",
+                "",
+            ),
+        )?;
+        assert!(setup()?.requirements.is_empty());
+        let declared=defaulted.replace(
+            "skill: .#assess\n        inputs: {source: $steps.hash.digest_result.digest}",
+            "agent: judge\n        calls:\n          skills: [.#assess]\n        outputs:\n          summary: {type: string}",
+        );
+        assert_ne!(declared, defaulted);
+        fs::write(root.join("run.yaml"), declared)?;
+        let error = setup()
+            .err()
+            .ok_or("a declared argument cannot use an omitted input's default")?;
+        assert!(
+            error.to_string().contains("setup for required child"),
+            "{error}"
+        );
+        let recursive = direct.replace(
+            "registry:acme/absent@0.1.0#run",
+            ".#cycle
+  cycle:
+    steps:
+      - id: again
+        skill: .#cycle",
+        );
+        fs::write(root.join("run.yaml"), recursive)?;
+        let error = setup().err().ok_or("recursive action was accepted")?;
+        assert!(error.to_string().contains("recursive setup"), "{error}");
         Ok(())
     }
 

@@ -466,7 +466,7 @@ const base = {
   },
   decisions: [{ loop: "outreach", at: H(9, 12), said: "approved", n: 4 }, { loop: "payables", at: H(8, 44), said: "approved", n: 1 }],
   messages: [
-    { loop: "outreach", who: "you", text: "skip anyone at Meridian, we already talk to them", at: D(-2, 10, 5), took: 18,
+    { loop: "outreach", who: "run_contacts", text: "Meridian already has an active conversation.", at: D(-2, 10, 5), took: 18,
       reply: "Meridian Freight is out for `outreach`. I kept it as your words, so every wake of it reads that before it drafts." },
     { loop: "runx", who: "you", text: "run inbox-brief now, I've been out since Thursday", at: H(11, 20), took: 72, woke: "inbox-brief",
       reply: "Nine need you. Harbor Logistics is chasing AUD 1,240.00 for the second time, and Mira Castellanos was charged twice on the 14th: `support` drafted her refund, and it waits on you.\n\nThe rest can wait:\n- 3 are replies you were copied on\n- 41 are noise" },

@@ -25,6 +25,7 @@ pub(crate) struct ToolDispatchRequest<'a> {
     pub inputs: Cow<'a, JsonObject>,
     pub resolved_inputs: Cow<'a, JsonObject>,
     pub env: &'a BTreeMap<String, String>,
+    pub owner: Option<&'a crate::skill_package::AdmittedPackages>,
     pub skill_directory: &'a Path,
     pub credential_delivery: &'a CredentialDelivery,
     pub local_artifacts: &'a crate::services::LocalArtifactService,
@@ -42,11 +43,16 @@ pub(crate) struct ToolDispatchRequest<'a> {
 /// execution time, so a turn offers its real description and input contract.
 pub(crate) fn inspect_tool(
     tool: &str,
-    env: &BTreeMap<String, String>,
+    options: &crate::execution::engine::RuntimeOptions,
     skill_directory: &Path,
-    effects: &RuntimeEffectRegistry,
 ) -> Result<ToolInspectResult, RuntimeError> {
-    local::inspect_tool(tool, env, skill_directory, effects)
+    local::inspect_tool(
+        tool,
+        &options.env,
+        skill_directory,
+        &options.effects,
+        options.packages.as_ref(),
+    )
 }
 
 /// What a named tool says it returns, which a tool step projects into its
@@ -204,7 +210,7 @@ fn invoke_native_tool(
     Ok(output)
 }
 
-pub(super) fn configured_tool_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+pub(crate) fn configured_tool_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     env.get("RUNX_TOOL_ROOTS")
         .map(|value| {
             std::env::split_paths(value)

@@ -72,7 +72,9 @@ pub use read::{
     RunChanges, changes, departed_session, is_session, read_call, read_run, read_run_summary,
     run_has_inputs, setup_choices, stopped,
 };
-pub use standing::{RunJudged, RunStanding, RunWaits, persons, run_judged, run_standing};
+pub use standing::{
+    RunJudged, RunStanding, RunWaits, persons, run_judged, run_progress, run_standing,
+};
 
 /// IDs of root runs with open heads, oldest activity first. Recheck the
 /// record and drive ownership before resuming a candidate.
@@ -82,6 +84,28 @@ pub fn open_run_ids(
 ) -> Result<Vec<String>, RunRecordError> {
     let paths = crate::paths::RunxPaths::resolve(env, cwd);
     Ok(KernelStore::for_project(&paths)?.open_run_keys()?)
+}
+
+/// Read the signed receipt's recorded reason from the same snapshot as
+/// settlement, without opening the destination directory or repairing it.
+///
+/// # Errors
+/// Refuses a missing or mismatched seal.
+pub fn sealed_reason(
+    at: &impl crate::kernel::store::At,
+    id: &str,
+) -> Result<Option<String>, RunRecordError> {
+    let read = at.moment();
+    let invalid = || RunRecordError::Invalid {
+        run_id: id.to_owned(),
+        reason: "missing or mismatched sealed receipt".to_owned(),
+    };
+    let digest = read.sealed_receipt_blob(id)?.ok_or_else(invalid)?;
+    let receipt: Receipt = read.blob_json(&digest)?;
+    if receipt.id.as_str() != id {
+        return Err(invalid());
+    }
+    Ok(receipt.seal.reason.map(|reason| reason.label().to_owned()))
 }
 
 /// The browser host's private run-state query. Only exact, terminal root
@@ -111,6 +135,22 @@ pub fn browser_sealed_roots(
         .map_err(|error| error.to_string())?;
     crate::kernel::store::sealed_root_keys(path, &roots).map_err(|error| error.to_string())
 }
+/// Decide whether to resolve a sealed submission before preparing live
+/// code. A non-terminal head leaves the run stream unread for its driver.
+///
+/// # Errors
+/// Refuses an invalid run ID or an unreadable store.
+pub fn sealed_head(paths: &crate::RunxPaths, id: &str) -> Result<bool, RunRecordError> {
+    let id = validate_run_id(id)?;
+    let path = paths
+        .project()
+        .join(crate::kernel::store::KERNEL_STORE_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    Ok(!crate::kernel::store::sealed_root_keys(&path, &[id])?.is_empty())
+}
+
 pub(crate) use read::{not_decided_by, read_call_pinned, reproduction};
 pub use view::{Returned, returned, run_view};
 
@@ -183,7 +223,10 @@ pub(crate) fn stranded_by(
     }
     Ok(Some(Stranded {
         started_by: started.implementation.runtime.to_string(),
-        why: IN_FLIGHT.to_owned(),
+        why: format!(
+            "{}. The previous runtime stopped while an act of its was under way. Check the outcome before closing this run.",
+            crate::implementation::IN_FLIGHT
+        ),
     }))
 }
 
@@ -198,11 +241,75 @@ pub(crate) fn retry_due(due_at: Option<&str>) -> chrono::DateTime<chrono::Utc> {
         })
 }
 
-/// Why a run an earlier runx started, with an act in flight, goes on only
-/// under that runx.
-const IN_FLIGHT: &str = "an earlier runx started it while an act of its was under way, and \
-    runx doesn't know how that act ended, so it goes on only under the runx that started it: \
-    close it, and its loop wakes again";
+/// Bind an earlier start to the original execution directory
+/// explicitly verified by the operator. This never drives or answers it.
+///
+/// # Errors
+///
+/// Refuses a different workspace, closure, outstanding journal, child,
+/// sealed run, active driver or run already bound to a workspace.
+pub fn confirm_workspace(
+    paths: &crate::RunxPaths,
+    run_id: &str,
+    workspace: &std::path::Path,
+    closure_digest: &str,
+) -> Result<(), RunRecordError> {
+    let run_id = validate_run_id(run_id)?;
+    let invalid = |reason: &str| RunRecordError::Invalid {
+        run_id: run_id.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if !workspace.is_absolute()
+        || paths.workspace().canonicalize().ok().as_deref() != Some(workspace)
+    {
+        return Err(invalid(
+            "supply the original canonical workspace from that same workspace",
+        ));
+    }
+    let _driver = DriverLock::acquire(paths, run_id)?;
+    let store = KernelStore::for_project(paths)?;
+    let log = RunLog::open(Arc::clone(&store), run_id)?;
+    let Some(record) = log.load()? else {
+        return Err(invalid("missing start"));
+    };
+    let Origin::Run(mut started) = record.origin else {
+        return Err(invalid("only a top-level run can be confirmed"));
+    };
+    if record.sealed.is_some() {
+        return Err(invalid("a sealed run cannot be confirmed"));
+    }
+    if let Some(reason) = log.stranded()? {
+        return Err(invalid(&format!(
+            "{} Reconcile the outstanding act on its original runtime before confirming the workspace.",
+            reason.why
+        )));
+    }
+    if let Some(bundle) = &started.bundled
+        && crate::registry::bundled_name(&paths.installed(&started.skill_path), paths).as_ref()
+            != Some(bundle)
+    {
+        return Err(invalid(
+            "the original bundled installation does not belong to this home",
+        ));
+    }
+    let confirmation = || ConfirmedWorkspace {
+        workspace: workspace.to_path_buf(),
+        closure_digest: closure_digest.to_owned(),
+    };
+    started.confirm(confirmation()).map_err(invalid)?;
+    if !crate::filesystem::check_original_root(&store, run_id, workspace)
+        .map_err(|error| invalid(&error.to_string()))?
+    {
+        return Err(invalid("an unfinished change belongs to another workspace"));
+    }
+    crate::skill_package::kept::confirm_placement(paths, workspace, &started)
+        .map_err(|error| invalid(&error.to_string()))?;
+    log.append(
+        RunEvent::WorkspaceConfirmed(confirmation()),
+        Vec::new(),
+        Durability::Durable,
+    )
+}
 
 /// One event in a run's stream.
 #[derive(Debug, Serialize, Deserialize)]
@@ -224,6 +331,7 @@ enum RunEvent {
     Sealed(Box<SealedEvent>),
     Answered(Box<AnsweredEvent>),
     Standing(Box<StandingEvent>),
+    WorkspaceConfirmed(ConfirmedWorkspace),
 }
 
 impl StreamEvent for RunEvent {
@@ -247,6 +355,7 @@ impl StreamEvent for RunEvent {
             Self::Sealed(_) => "sealed",
             Self::Answered(_) => ANSWERED,
             Self::Standing(_) => "standing",
+            Self::WorkspaceConfirmed(_) => "workspace_confirmed",
         }
     }
 }
@@ -307,6 +416,14 @@ pub(crate) struct Started {
     pub skill: String,
     /// The path the skill was loaded from, for `runx resume`.
     pub skill_path: String,
+    /// The project owner's workspace, or the external workspace selected
+    /// when the run started. Only an earlier record can omit this field.
+    #[serde(
+        default,
+        deserialize_with = "read_workspace",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub execution_workspace: Option<std::path::PathBuf>,
     pub method: String,
     /// The invoked method's description from the admitted package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,7 +479,46 @@ pub(crate) struct Started {
     connections: runx_contracts::admission::ConnectionSelections,
 }
 
+fn read_workspace<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<std::path::PathBuf>, D::Error> {
+    let path = std::path::PathBuf::deserialize(decoder)?;
+    if path.is_absolute() || path == std::path::Path::new(".") {
+        Ok(Some(path))
+    } else {
+        Err(serde::de::Error::custom("invalid execution workspace"))
+    }
+}
+
+/// An operator confirmation is metadata, not an answer. It preserves
+/// both the original start and the position of every pending request.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmedWorkspace {
+    workspace: std::path::PathBuf,
+    closure_digest: String,
+}
+
 impl Started {
+    fn confirm(&mut self, confirmation: ConfirmedWorkspace) -> Result<(), &'static str> {
+        if self.execution_workspace.is_some() {
+            return Err("only an earlier start with no workspace can be confirmed");
+        }
+        if self.closure_digest != confirmation.closure_digest
+            || !confirmation.workspace.is_absolute()
+        {
+            return Err("the original closure and absolute workspace must match");
+        }
+        self.execution_workspace = Some(confirmation.workspace);
+        Ok(())
+    }
+
+    /// Only the explicit project-owner marker survives relocation.
+    /// An absolute or unmarked start must match every journal root.
+    pub(crate) fn can_relocate(&self) -> bool {
+        self.execution_workspace.as_deref() == Some(std::path::Path::new("."))
+    }
+
     /// Whether it is an attached host's session: a run of runx's own agent's
     /// session method.
     pub(crate) fn is_session(&self) -> bool {
@@ -1309,6 +1465,9 @@ struct RunLogInner {
     store: Arc<KernelStore>,
     run_id: String,
     version: Mutex<u64>,
+    /// All children share the root driver's inbox cursor. Publishing an
+    /// answer and using it are separate commits, each subject to delivery.
+    inbox: Arc<std::sync::atomic::AtomicU64>,
     /// Whether a run another writer advanced since this log last read it is
     /// contended; a log that only reads takes the run as it finds it.
     strict: bool,
@@ -1492,17 +1651,34 @@ impl std::fmt::Debug for RunLog {
 }
 
 impl RunLog {
+    /// Sample this attempt before the binding releases its driver.
+    pub(crate) fn execution_sequence(&self) -> Option<u64> {
+        self.0
+            .store
+            .read(|read| run_progress(read, &self.0.run_id))
+            .ok()
+            .map(|(sequence, _)| sequence)
+    }
+
     /// The log of `run_id`, positioned at the stream's current version.
     pub fn open(
         store: Arc<KernelStore>,
         run_id: impl Into<String>,
     ) -> Result<Self, RunRecordError> {
-        let run_id = run_id.into();
+        Self::open_with_inbox(store, run_id.into(), Arc::default())
+    }
+
+    fn open_with_inbox(
+        store: Arc<KernelStore>,
+        run_id: String,
+        inbox: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<Self, RunRecordError> {
         let version = store.version::<RunEvent>(&run_id)?;
         Ok(Self(Arc::new(RunLogInner {
             store,
             run_id,
             version: Mutex::new(version),
+            inbox,
             strict: true,
             act: OnceLock::new(),
             kept: Mutex::default(),
@@ -1522,6 +1698,7 @@ impl RunLog {
             store: Arc::clone(&self.0.store),
             run_id: self.0.run_id.clone(),
             version: Mutex::new(version),
+            inbox: Arc::new(self.inbox_through().into()),
             strict: false,
             act: self.0.act.clone(),
             kept: Mutex::new(kept),
@@ -1726,7 +1903,11 @@ impl RunLog {
         if let Some(child) = self.kept().children.get(&child_id) {
             return Ok(child.clone());
         }
-        let child = Self::open(Arc::clone(&self.0.store), child_id.clone())?;
+        let child = Self::open_with_inbox(
+            Arc::clone(&self.0.store),
+            child_id.clone(),
+            Arc::clone(&self.0.inbox),
+        )?;
         Ok(self
             .kept()
             .children
@@ -1766,53 +1947,33 @@ impl RunLog {
         }
     }
 
-    /// The run as a continuation finds it while it waits: what started it
-    /// and what it waits on, from the record this log took; `None` when it
-    /// waits on nothing or is a child run, which continues with its parent.
-    pub(crate) fn paused(&self) -> Result<Option<PausedRun>, RunRecordError> {
+    /// A host with an empty resume can take over an interrupted root
+    /// between steps. Answers and turn attachments still require a wait.
+    pub(crate) fn continuation_start(
+        &self,
+        recover: bool,
+    ) -> Result<Option<(Box<Started>, bool)>, RunRecordError> {
         let Some(record) = self.load()? else {
             return Ok(None);
         };
-        if record.sealed.is_some() || (record.suspension.is_none() && record.setup.is_none()) {
+        let sealed = record.sealed.is_some();
+        if !sealed && !recover && record.suspension.is_none() && record.setup.is_none() {
             return Ok(None);
         }
         let Origin::Run(started) = record.origin else {
             return Ok(None);
         };
-        Ok(Some(PausedRun {
-            run_id: self.0.run_id.clone(),
-            skill: started.skill,
-            skill_path: started.skill_path,
-            method: started.method,
-            package_digest: started.package_digest,
-            closure_digest: started.closure_digest,
-            bundled: started.bundled,
-            purchase: started.purchase,
-            waiting: self.waiting()?,
-        }))
+        Ok(Some((started, sealed)))
     }
 
-    /// What started the run, whatever it's come to: none for a run that
-    /// hasn't started, or that isn't a run of its own.
-    pub(crate) fn started(&self) -> Result<Option<Box<Started>>, RunRecordError> {
+    /// Read the original identity and its seal from one snapshot.
+    pub(crate) fn start_and_seal(&self) -> Result<(Option<Box<Started>>, bool), RunRecordError> {
         let Some(record) = self.load()? else {
-            return Ok(None);
+            return Ok((None, false));
         };
         match record.origin {
-            Origin::Run(started) => Ok(Some(started)),
-            _ => Ok(None),
-        }
-    }
-
-    /// What a sealed run started as: none for a run that hasn't sealed, or
-    /// that isn't a run of its own.
-    pub(crate) fn sealed_start(&self) -> Result<Option<Box<Started>>, RunRecordError> {
-        let Some(record) = self.load()? else {
-            return Ok(None);
-        };
-        match (record.sealed, record.origin) {
-            (Some(_), Origin::Run(started)) => Ok(Some(started)),
-            _ => Ok(None),
+            Origin::Run(started) => Ok((Some(started), record.sealed.is_some())),
+            _ => Ok((None, false)),
         }
     }
 
@@ -2186,6 +2347,7 @@ impl RunLog {
         let event = Started {
             skill: started.skill.to_owned(),
             skill_path: started.skill_path.to_owned(),
+            execution_workspace: started.execution_workspace,
             method: started.method.to_owned(),
             description: started.description.map(str::to_owned),
             package_digest: started.package_digest.to_owned(),
@@ -2723,37 +2885,86 @@ impl RunLog {
         )
     }
 
-    /// An answer a resume admits, recorded before the run goes further, so
-    /// the next driver to reach its request uses it even after a crash.
+    #[cfg(test)]
     pub(crate) fn record_answer(&self, answer: &Answer) -> Result<(), RunRecordError> {
-        let value = Blob::json(&answer.value)?;
-        self.append(
-            RunEvent::Answered(Box::new(AnsweredEvent {
-                request_id: answer.request_id.clone(),
-                request_digest: answer.request_digest.clone(),
-                value: value.digest().to_owned(),
-                by: answer.by.clone(),
-            })),
-            vec![value],
-            Durability::Ordered,
+        self.admit(
+            self.store().version::<inbox::InboxEvent>(self.run_id())?,
+            None,
+            std::slice::from_ref(answer),
         )
     }
 
-    /// The person's new standing approvals, recorded before the run goes
-    /// further.
-    pub(crate) fn record_standing(
+    /// Publish the person's decisions, including every grant covered by
+    /// their new standing set, in one transaction. An intervening delivery
+    /// invalidates the selection before any decision becomes effective.
+    pub(crate) fn admit(
         &self,
-        approvals: &[StandingApproval],
-        by: &runx_contracts::Actor,
+        through: u64,
+        standing: Option<(&[StandingApproval], &runx_contracts::Actor)>,
+        answers: &[Answer],
     ) -> Result<(), RunRecordError> {
-        self.append(
-            RunEvent::Standing(Box::new(StandingEvent {
-                approvals: approvals.to_vec(),
-                by: by.clone(),
-            })),
-            Vec::new(),
-            Durability::Ordered,
-        )
+        if standing.is_none() && answers.is_empty() {
+            return Ok(());
+        }
+        let mut logs = BTreeMap::new();
+        let mut batch = Vec::new();
+        let mut add = |log: Self,
+                       event: RunEvent,
+                       blobs: Vec<Blob>|
+         -> Result<(), RunRecordError> {
+            let key = log.run_id().to_owned();
+            let (_, version) = logs.entry(key.clone()).or_insert_with(|| {
+                let version = *log.version();
+                (log, version)
+            });
+            if *version == 0 {
+                return Err(RunRecordError::UnknownRun { run_id: key });
+            }
+            batch.push(Append::kernel(key, Expected::Version(*version), &event)?.with_blobs(blobs));
+            *version += 1;
+            Ok(())
+        };
+        if let Some((approvals, by)) = standing {
+            add(
+                self.clone(),
+                RunEvent::Standing(Box::new(StandingEvent {
+                    approvals: approvals.to_vec(),
+                    by: by.clone(),
+                })),
+                Vec::new(),
+            )?;
+        }
+        for answer in answers {
+            let log = self.log_of(&run_of_address(self.run_id(), &answer.request_id))?;
+            let value = Blob::json(&answer.value)?;
+            add(
+                log,
+                RunEvent::Answered(Box::new(AnsweredEvent {
+                    request_id: answer.request_id.clone(),
+                    request_digest: answer.request_digest.clone(),
+                    value: value.digest().to_owned(),
+                    by: answer.by.clone(),
+                })),
+                vec![value],
+            )?;
+        }
+        match self.store().append_series_while::<inbox::InboxEvent>(
+            self.run_id(),
+            through,
+            batch,
+            Durability::Durable,
+        ) {
+            Ok(_) => {
+                for (log, version) in logs.into_values() {
+                    *log.version() = version;
+                }
+                Ok(())
+            }
+            Err(KernelStoreError::Conflict { .. }) => Err(RunRecordError::Contended {
+                run_id: self.run_id().to_owned(),
+            }),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Every answer this run's tree has taken: each a resume admitted, used
@@ -3042,8 +3253,16 @@ impl RunLog {
         stop: Option<&crate::Failure>,
         refusal: Option<&JsonObject>,
         declined: Option<&crate::approval::No>,
+        export_for: Option<String>,
     ) -> Result<(), RunRecordError> {
-        self.seal(receipt, terminal_result, stop, refusal, declined, None)
+        self.seal(
+            (receipt, export_for),
+            terminal_result,
+            stop,
+            refusal,
+            declined,
+            None,
+        )
     }
 
     /// Seal a run its host closed, with who closed it.
@@ -3052,13 +3271,21 @@ impl RunLog {
         receipt: &Receipt,
         result: &JsonValue,
         by: &runx_contracts::Actor,
+        export_for: Option<String>,
     ) -> Result<(), RunRecordError> {
-        self.seal(receipt, Some(result), None, None, None, Some(by))
+        self.seal(
+            (receipt, export_for),
+            Some(result),
+            None,
+            None,
+            None,
+            Some(by),
+        )
     }
 
     fn seal(
         &self,
-        receipt: &Receipt,
+        (receipt, export_for): (&Receipt, Option<String>),
         terminal_result: Option<&JsonValue>,
         stop: Option<&crate::Failure>,
         refusal: Option<&JsonObject>,
@@ -3079,7 +3306,10 @@ impl RunLog {
             declined: declined.map(NoEvent::of),
             closed_by: closed_by.cloned(),
         };
-        let receipts = self.indexed(receipt, &receipt_blob, &[], &[]);
+        let mut receipts = self.indexed(receipt, &receipt_blob, &[], &[]);
+        if let Some(root) = receipts.first_mut() {
+            root.export_for = export_for;
+        }
         let mut blobs = vec![receipt_blob];
         blobs.extend(terminal_result);
         self.append_settling(
@@ -3118,6 +3348,7 @@ impl RunLog {
         std::iter::once((receipt, blob))
             .chain(nested.iter().zip(blobs))
             .map(|(receipt, blob)| IndexedReceipt {
+                export_for: None,
                 id: receipt.id.to_string(),
                 run_id: self.0.run_id.clone(),
                 digest: blob.digest().to_owned(),
@@ -3187,6 +3418,34 @@ impl RunLog {
         .map(|_| ())
     }
 
+    pub(crate) fn inbox_through(&self) -> u64 {
+        self.0.inbox.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn took_inbox(&self, through: u64) {
+        self.0
+            .inbox
+            .store(through, std::sync::atomic::Ordering::Release);
+    }
+
+    fn commit_execution(
+        &self,
+        batch: Vec<Append>,
+        durability: Durability,
+        consumes: bool,
+    ) -> Result<Vec<u64>, KernelStoreError> {
+        if consumes {
+            self.0.store.append_series_while::<inbox::InboxEvent>(
+                crate::kernel::store::tree_of(self.run_id()),
+                self.inbox_through(),
+                batch,
+                durability,
+            )
+        } else {
+            self.0.store.append_as(batch, durability)
+        }
+    }
+
     fn commit(
         &self,
         expected: Expected,
@@ -3202,7 +3461,14 @@ impl RunLog {
             .with_receipts(receipts);
         let mut batch = vec![append];
         batch.extend(settles);
-        match self.0.store.append_as(batch, durability) {
+        let consumes = match &event {
+            RunEvent::Step(step) => !step.answers.is_empty(),
+            RunEvent::Suspended(held) => {
+                !held.answers.is_empty() || matches!(held.hold, HoldEvent::Claimed { .. })
+            }
+            _ => false,
+        };
+        match self.commit_execution(batch, durability, consumes) {
             Ok(versions) => {
                 let before = *version;
                 *version = versions.first().copied().unwrap_or(before + 1);
@@ -3300,7 +3566,7 @@ impl RunLog {
                 run_event,
             )?);
         }
-        match self.0.store.append_as(batch, durability) {
+        match self.commit_execution(batch, durability, run_event.is_some() || matches!(&event, RunEvent::Call(call) if matches!(call.outcome, CallOutcomeEvent::Claimed { .. }))) {
             Ok(versions) => {
                 if run_event.is_some() {
                     *version = versions.get(run_position).copied().unwrap_or(*version + 1);
@@ -3347,6 +3613,7 @@ impl RunLog {
 pub(crate) struct StartRequest<'a> {
     pub skill: &'a str,
     pub skill_path: &'a str,
+    pub execution_workspace: Option<std::path::PathBuf>,
     pub method: &'a str,
     pub description: Option<&'a str>,
     pub package_digest: &'a str,
@@ -3521,6 +3788,7 @@ fn stands_still(event: &RunEvent) -> bool {
         event,
         RunEvent::Answered(_)
             | RunEvent::Standing(_)
+            | RunEvent::WorkspaceConfirmed(_)
             | RunEvent::Consumed(_)
             | RunEvent::SetupBound(_)
     )
@@ -3549,6 +3817,70 @@ fn standing_event(
         latest = earlier;
     }
     Ok(Some(latest))
+}
+
+/// An older writer could stop between recording a standing decision
+/// and recording the grants it covered. Recover only the original
+/// requests, before the run or any of its children executed again.
+pub(crate) fn interrupted_standing(
+    store: &impl Source,
+    root: &str,
+) -> Result<Option<(Vec<StandingApproval>, runx_contracts::Actor)>, RunRecordError> {
+    if store
+        .tree_keys_with::<RunEvent>(root, "standing")?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let Some((at, rule)) = store
+        .read_stream::<RunEvent>(root)?
+        .into_iter()
+        .rev()
+        .find_map(|r| {
+            if let RunEvent::Standing(rule) = r.event {
+                Some((r.sequence, rule))
+            } else {
+                None
+            }
+        })
+    else {
+        return Ok(None);
+    };
+    if rule.approvals.is_empty() {
+        return Ok(None);
+    }
+    // Neither an old rule nor a replay may authorise a later request.
+    // A partial series of Answered records leaves every wait in place.
+    for head in store.tree_heads::<RunEvent>(root)? {
+        if head.sequence > at
+            && standing_event(store, &head.key)?.is_some_and(|event| event.sequence > at)
+        {
+            return Ok(None);
+        }
+    }
+    if !rule.by.is_person() {
+        return Err(RunRecordError::Invalid {
+            run_id: root.to_owned(),
+            reason: "the interrupted standing decision has no recorded person".into(),
+        });
+    }
+    Ok(Some((rule.approvals, rule.by)))
+}
+
+/// Unconsumed direct submissions in this same read. Only streams with
+/// an admitted decision need their record. Use the execution replay so
+/// step, call and claim consumption all agree with the next driver.
+pub(crate) fn admitted_decisions(
+    store: &impl Source,
+    run_id: &str,
+) -> Result<Vec<Answer>, RunRecordError> {
+    let mut answers = Vec::new();
+    for key in store.tree_keys_with::<RunEvent>(run_id, ANSWERED)? {
+        if let Some(record) = replay(store, &key, store.read_stream::<RunEvent>(&key)?)? {
+            answers.extend(record.admitted);
+        }
+    }
+    Ok(answers)
 }
 
 /// The digest an answer to `request` binds to.
@@ -3707,12 +4039,19 @@ impl RunRecord {
                 RunEvent::SetupChanged(_)
                     | RunEvent::SetupCompleted(_)
                     | RunEvent::SetupBound(_)
+                    | RunEvent::WorkspaceConfirmed(_)
                     | RunEvent::Sealed(_)
             )
         {
             return Err(invalid("a run cannot execute while its setup is pending"));
         }
         match event {
+            RunEvent::WorkspaceConfirmed(confirmation) => {
+                let Origin::Run(started) = &mut record.origin else {
+                    return Err(invalid("only a top-level start can be confirmed"));
+                };
+                started.confirm(confirmation).map_err(invalid)?;
+            }
             RunEvent::SetupBound(bindings) => record.connections.extend(bindings),
             RunEvent::SetupChanged(request) if record.setup.is_some() => {
                 record.setup = Some(request.read(store)?);
@@ -4017,6 +4356,7 @@ pub(crate) fn run_of_address(root: &str, address: &str) -> String {
         _ => root.to_owned(),
     }
 }
+type TurnOwner = (RunDriver, String, String, crate::ModelName);
 
 /// Who works the turns of run `run_id`, any run of a tree, with the skill
 /// and method it runs: as it recorded when it started, or, for a child
@@ -4025,27 +4365,33 @@ pub(crate) fn run_of_address(root: &str, address: &str) -> String {
 pub(crate) fn worked_by(
     store: &impl Source,
     run_id: &str,
-) -> Result<Option<(RunDriver, String, String)>, RunRecordError> {
+) -> Result<Option<TurnOwner>, RunRecordError> {
     let first = |stream: &str| -> Result<Option<RunEvent>, RunRecordError> {
         Ok(store.first::<RunEvent>(stream)?.map(|first| first.event))
     };
     Ok(match first(run_id)? {
-        Some(RunEvent::Started(started)) => Some((started.driver, started.skill, started.method)),
+        Some(RunEvent::Started(started)) => {
+            Some((started.driver, started.skill, started.method, started.model))
+        }
         Some(RunEvent::ChildStarted(started)) => {
             let ChildStarted {
                 skill,
                 method,
                 driver,
+                mut model,
                 ..
             } = *started;
             let driver = match driver {
                 Some(driver) => Some(driver),
                 None => match first(root_run_id(run_id))? {
-                    Some(RunEvent::Started(root)) => Some(root.driver),
+                    Some(RunEvent::Started(root)) => {
+                        model = root.model;
+                        Some(root.driver)
+                    }
                     _ => None,
                 },
             };
-            driver.map(|driver| (driver, skill, method))
+            driver.map(|driver| (driver, skill, method, model))
         }
         _ => None,
     })

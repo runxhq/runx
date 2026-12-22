@@ -12,8 +12,9 @@ mod target;
 pub(crate) use skill::find_load_skill_ref;
 pub use skill::{
     AbsentPins, Holder, RegistryTrustState, ResolvedSkillRef, SkillRefKind, SkillResolverOptions,
-    find_skill_ref, resolve_skill_method_details, resolve_skill_method_path, resolve_skill_path,
-    resolve_skill_ref_details, unfound,
+    SkillSubmission, available_skill_method, find_skill_ref, resolve_project_method,
+    resolve_project_submission, resolve_skill_method_details, resolve_skill_path,
+    resolve_skill_ref_details, resolve_skill_submission, unfound,
 };
 pub use target::{RegistryTarget, resolve_registry_target};
 
@@ -141,6 +142,14 @@ pub fn install_skill_ref<T>(
             Err(super::RegistryClientError::HttpStatus { status: 404, .. }) => Ok(None),
             acquired => {
                 let acquired = acquired?;
+                if acquired.skill_id != skill_id || version.is_some_and(|v| v != acquired.version) {
+                    return Err(ResolveError::Usage(format!(
+                        "registry returned {}@{} for {skill_id} at {}",
+                        acquired.skill_id,
+                        acquired.version,
+                        version.unwrap_or("the current version")
+                    )));
+                }
                 let candidate =
                     candidate_from_acquired(&skill_id, &acquired, source_authority.clone());
                 Ok(Some((candidate, Some(acquired))))

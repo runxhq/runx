@@ -375,6 +375,7 @@ fn every_act_stored_in_flight_reaches_its_provider_as_it_should_and_settles_once
         let root = temp_root(&format!("runx-corpus-{}", act.name()));
         copy_dir(&stored, &root)?;
         keyed_home(&root)?;
+        super::confirm_restored_workspace(&root, &act.run_id())?;
         if let Err(error) = resumed(act, &root, &builds) {
             failed.push(format!("the stored act {}: {error}", act.name()));
         }

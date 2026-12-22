@@ -265,6 +265,12 @@ traps it open. The run seals with that outcome and the seal reason
 `host_closed`; it is allowed while a retry waits, and an effect the run left
 unconfirmed stays unconfirmed.
 
+When a run stops between steps and has no pending requests, use
+`runx resume <run-id>` in its workspace. It uses the recorded inputs
+and the verified files retained at the start. A command that needs
+executable files on disk still requires the original package at its
+recorded location. A retry that needs a decision still waits for it.
+
 A driver stops gracefully on `SIGTERM` (`runx resume`, and `runx skill` while
 it drives a run) and on MCP's cancellation of an in-flight call
 (`notifications/cancelled` to `runx mcp`): the run admits no further step or

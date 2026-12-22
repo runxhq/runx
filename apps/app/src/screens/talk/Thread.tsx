@@ -116,6 +116,17 @@ export function heldTurn(waiting: readonly WaitingRun[] | undefined, workspace: 
   return !!requests?.length && requests.every(q => q.waited.request.kind === "turn");
 }
 
+/** An approval or input belongs to its own message. Requests that block
+    later messages explain what the person can do in Today. */
+export function blockingRequest(waiting: readonly WaitingRun[] | undefined, workspace: string, run: string): string | undefined {
+  const requests = waiting?.find(w => w.workspace === workspace && w.run === run)?.requests;
+  const request = requests?.map(q => q.waited.request).find(q => q.kind !== "turn" && q.kind !== "approval" && q.kind !== "input");
+  if (!request) return undefined;
+  if (request.kind === "setup") return "Finish setup for the previous reply in Today.";
+  if (request.kind === "purchase") return "Review the purchase for the previous reply in Today.";
+  return "Review the previous reply’s request in Today.";
+}
+
 /** Where a turn's run stands, on the line that opens to its progress. While runx works it, the line says what it's
     doing now and counts how long, and its progress is open, each step landing as it ends. A run that waits says what
     on: the person, whose answer is asked under it, or something of runx's. One that ended says how long it worked,
@@ -125,7 +136,8 @@ export function heldTurn(waiting: readonly WaitingRun[] | undefined, workspace: 
 function Work({ workspace, loop, run, wake, said, answering, reply, replied }: { readonly workspace: string; readonly loop: string; readonly run: string; readonly wake: Wake | undefined; readonly said: number; readonly answering: boolean; readonly reply?: string; readonly replied?: string }) {
   const { now } = useApp(), { loopAt, today } = useCore(), [chosen, setChosen] = useState<boolean | null>(null);
   // A run that still answers is at work unless its wake says it waits on something.
-  const waits = answering ? wake?.open ?? "nothing" : undefined, working = waits === "nothing", open = chosen ?? working;
+  const waiting = today?.waiting.some((item) => item.workspace === workspace && item.run === run);
+  const waits = answering ? wake?.open ?? (waiting ? "person" : "nothing") : undefined, working = waits === "nothing", open = chosen ?? working;
   const head = () => {
     if (working) return <><Spin /><Doing workspace={workspace} run={run} wake={wake} /></>;
     if (waits === "person") return <><i class="dot you" /><b>{heldTurn(today?.waiting, workspace, run) ? "Waiting for a model driver" : OUTCOME.waiting}</b>{wake?.waiting_since ? <i>{` since ${when(instant(wake.waiting_since), now.value)}`}</i> : null}</>;
@@ -230,22 +242,25 @@ function Queued({ workspace, at }: { readonly workspace: string; readonly at: nu
   const { data: view } = useView<LoopView>(conversation ? uri.loop(workspace, conversation) : null);
   if (!conversation) return null;
   const loop = loopAt(workspace, conversation), overdue = today?.overdue.find((o) => o.workspace === workspace && o.loop === conversation);
-  const setup = view?.setup?.requirements.length ? SETUP_FIRST : undefined;
-  // A wake that failed or couldn't run holds what it was woken for until runx tries again, but what the person says
-  // after it wakes the conversation at once, so that failure isn't why this one waits.
-  const retried = (loop?.state === "failing" || loop?.state === "couldnt_run") && loop.last ? instant(loop.last.at) : undefined;
-  const stuck = loop?.why && loop.state !== "running" && loop.state !== "new" && !(retried !== undefined && at > retried) ? loop.why : undefined;
-  // A turn still open holds the next message until it ends, so what that turn waits on is why this one waits.
   const live = loop?.live;
-  const behind = live?.waits_on === "person" && heldTurn(today?.waiting, workspace, live.run)
-    ? "until a model driver continues the previous reply or you stop that run."
-    : live ? BEHIND[live.waits_on] : undefined;
-  const why = (setup ?? stuck ?? behind ?? overdue?.why)?.replace(/\.$/, "");
-  // What a turn before it waits on reads on from the word itself: "Queued until the current reply finishes."
+  const setup = view?.setup?.requirements.length ? SETUP_FIRST
+    : live?.waits_on === "person" ? blockingRequest(today?.waiting, workspace, live.run) : undefined;
+  const held = live?.waits_on === "person" && heldTurn(today?.waiting, workspace, live.run);
+  const behind = held ? "until a model driver continues the previous reply or you stop that run."
+    : live && live.waits_on !== "person" ? BEHIND[live.waits_on] : undefined;
+  const due = loop?.next_wake ? instant(loop.next_wake) : undefined;
+  const queue = due !== undefined && due > now.value ? `Next check ${when(due, now.value)}` : undefined;
+  const stuck = loop?.state !== "running" && loop?.state !== "new" ? loop?.why : undefined;
+  const why = (setup ?? stuck ?? behind ?? overdue?.why ?? queue)?.replace(/\.$/, "");
   const detail = why ? (behind && !setup && !stuck ? ` ${why}.` : ` · ${why}.`) : "";
   const again = stuck && !setup && loop?.retry_at ? ` runx tries again at ${when(instant(loop.retry_at), now.value)}.` : "";
-  const on = setup || (!stuck && loop?.live?.waits_on === "person") ? "you" : stuck ? "trouble" : undefined;
+  const on = setup ? "you" : stuck ? "trouble" : undefined;
   return <div class="t-run"><Pending at={at} why={detail ? `${detail}${again}` : undefined} on={on} /></div>;
+}
+
+/** Stop belongs to the foreground reply. An older request can still be open in the thread. */
+export function answeringRun(messages: readonly LoopMessage[], live: string | undefined): string | undefined {
+  return live && messages.some(({ answer }) => answer?.as === "answering" && answer.run === live) ? live : undefined;
 }
 
 /** The messages a run took together, oldest first: it answers them once, so they're one exchange. Messages no run has
@@ -279,7 +294,12 @@ export function Thread({ workspace, lanes, messages, sending, asks }: Of & { rea
     const day = dayStart(instant(said[0].at)), last = said[said.length - 1];
     return [i && dayStart(instant(turns[i - 1][0].at)) === day ? null : <li class="t-day" key={`day ${day}`}>{name(day)}</li>,
       <li class="t-turn" key={said[0].id ?? said[0].at}>
-        {said.map((message) => <div class="t-you" key={message.id ?? message.at}>{about(message.about)}<p>{message.text}</p></div>)}
+        {said.map(({ by, id, at, about: topic, text }) => by.kind === "person"
+          ? <div class="t-you" key={id ?? at}>{about(topic)}<p>{text}</p></div>
+          : <div class="t-run t-sender" key={id ?? at}>
+              <span class="who">{by.kind === "run" ? `Run ${by.id}` : by.kind}</span>
+              {about(topic)}<p>{text}</p>
+            </div>)}
         <Answer workspace={workspace} lanes={lanes} message={last} decided={last.answer ? decided.get(last.answer.run) : undefined} />
       </li>];
   })}{sendingDay !== undefined && (!last || dayStart(instant(last[0].at)) !== sendingDay)

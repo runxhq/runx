@@ -33,14 +33,6 @@ const VERDICT: &str = "verdict";
 /// The output a check reads the verdict's criteria set from.
 const CRITERIA: &str = "criteria";
 
-/// A goal's evaluator as a check starts it.
-pub(crate) struct Evaluator {
-    bound: Bound,
-    /// Whether it returns its criteria set as a packet, held in its
-    /// envelope: which outputs are packets is declared, never guessed.
-    criteria_packet: bool,
-}
-
 /// How a check that ended came out: its verdict and what the one rule
 /// decided, or why it couldn't check.
 type Outcome = Result<(Verdict, VerdictAnswer), String>;
@@ -58,7 +50,7 @@ impl Loops {
     /// `verdict`, a `runx.verdict.v1`, with the criteria set it answers as
     /// `criteria`; and the goal's `revise`, when it names one, an action on
     /// the loop. Why not, otherwise: the loop isn't ready until it can.
-    pub(crate) fn evaluator(&self, file: &LoopFile, goal: &Goal) -> Result<Evaluator, String> {
+    pub(crate) fn evaluator(&self, file: &LoopFile, goal: &Goal) -> Result<Bound, String> {
         let named = goal.evaluator.to_string();
         let refuse = |why: String| format!("its goal's evaluator {named}: {why}");
         let bound = self.bind(&goal.evaluator).map_err(refuse)?;
@@ -128,44 +120,56 @@ impl Loops {
             crate::pass::stored_inputs(&inputs).map_err(|error| refuse(error.to_string()))?;
         runx_runtime::check_method_inputs(&bound.skill_path, &goal.evaluator.method, &inputs)
             .map_err(|why| refuse(format!("its inputs don't validate: {why}")))?;
-        // A check's turns are worked as its loop's runs' are, and metered as
-        // they are.
-        if runx_runtime::method_opens_turns(
-            &self.env,
-            &self.cwd,
-            &goal.evaluator.skill,
-            &goal.evaluator.method,
-        )
-        .map_err(refuse)?
-        {
-            let metered = self
-                .authority(
-                    file,
-                    None,
-                    file.policy.spend.per_day_micro_usd(),
-                    crate::now(),
-                )
-                .map_err(refuse)?
-                .is_some_and(|authority| authority.max_spend_micro_usd.is_some());
-            let model = runx_runtime::chosen_model(
-                &self.env,
-                &self.cwd,
-                &bound.owner,
-                &goal.evaluator.method,
+        let authority = self
+            .check_authority(
+                file,
+                goal,
+                &bound,
+                file.policy.spend.per_day_micro_usd(),
+                crate::now(),
             )
-            .map_err(|error| refuse(error.to_string()))?;
-            if let Some(why) = self.unworkable(&model, metered) {
-                return Err(refuse(format!("it opens a model's turn, and {why}")));
-            }
-        }
+            .map_err(refuse)?;
+        self.evaluator_models(&bound, &inputs, authority.as_ref())
+            .map_err(refuse)?;
         if let Some(revise) = &goal.revise {
             self.revise_ready(file, revise)
                 .map_err(|why| format!("its goal's revise {}#{revise}: {why}", file.calls.skill))?;
         }
-        Ok(Evaluator {
-            bound,
-            criteria_packet,
-        })
+        Ok(bound)
+    }
+
+    fn check_authority(
+        &self,
+        file: &LoopFile,
+        goal: &Goal,
+        bound: &Bound,
+        reserved: Option<u64>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<runx_runtime::RunAuthority>, String> {
+        let owner = (goal.evaluator.skill == file.calls.skill).then_some(bound.owner.as_str());
+        Ok(self
+            .authority(file, owner, reserved, now)?
+            .map(|mut authority| {
+                authority.effects = Effects::None;
+                authority
+            }))
+    }
+
+    fn evaluator_models(
+        &self,
+        bound: &Bound,
+        inputs: &runx_contracts::JsonObject,
+        authority: Option<&runx_runtime::RunAuthority>,
+    ) -> Result<(), String> {
+        let setup = self
+            .launch_requirements(bound, inputs, authority, true)
+            .map_err(|error| error.to_string())?;
+        for requirement in setup.requirements {
+            if let runx_contracts::SetupRequirement::Model { guidance } = requirement {
+                return Err(format!("it opens a model's turn, and {guidance}"));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the goal's `revise`, a method of the loop's skill, can start
@@ -196,7 +200,11 @@ impl Loops {
     /// End check run `run` where it stands, as runx: it changed nothing, so
     /// nothing is left half done.
     pub(crate) fn close_check(&self, run: &str) -> Result<(), LoopError> {
-        self.orchestrator
+        if matches!(self.judge(run)?, Judged::Ended { .. }) {
+            return Ok(());
+        }
+        let result = self
+            .orchestrator
             .resume(&runx_runtime::orchestrator::ResumeRequest {
                 run_id: run.to_owned(),
                 answers: runx_runtime::Answers {
@@ -216,7 +224,13 @@ impl Loops {
                 closure_digest: None,
             })
             .map(|_| ())
-            .map_err(|error| LoopError::Runtime(format!("closing check {run}: {error}")))
+            .map_err(|error| LoopError::Runtime(format!("closing check {run}: {error}")));
+        // Another host may have sealed it since the read. A real close
+        // failure still propagates while the run remains open.
+        if result.is_err() && matches!(self.judge(run)?, Judged::Ended { .. }) {
+            return Ok(());
+        }
+        result
     }
 
     /// When loop `name`'s goal is next checked, at `state`: once
@@ -228,6 +242,9 @@ impl Loops {
         let goal = file.goal.as_ref()?;
         if state.goal.checking.is_some() {
             return None;
+        }
+        if let Some(delay) = &state.goal.admission {
+            return Some(delay.retry_at);
         }
         let answered = state.last_answered_at.as_deref().and_then(instant);
         let Some(last) = state.goal.last_started.as_deref().and_then(instant) else {
@@ -243,7 +260,13 @@ impl Loops {
             };
         };
         if state.goal.couldnts > 0 {
-            return Some(last + file.policy.retry_after(state.goal.couldnts));
+            let ended = state
+                .goal
+                .last
+                .as_ref()
+                .and_then(|check| instant(&check.at))
+                .unwrap_or(last);
+            return Some(ended + file.policy.retry_after(state.goal.couldnts));
         }
         Some(if answered.is_some_and(|answered| answered > last) {
             last + file.policy.check_interval.0
@@ -272,9 +295,13 @@ impl Loops {
             .last()
             .and_then(|last| instant(&last.at))
             .map_or(now, |ended| ended.max(now));
-        if Self::check_due(state, file).is_none_or(|due| due > now) {
+        if file.end()?.is_some_and(|end| end <= now)
+            || Self::check_due(state, file).is_none_or(|due| due > now)
+        {
             return Ok(());
         }
+        let revision = state.active_token();
+        let began = std::time::Instant::now();
         let started = self
             .evaluator(file, goal)
             .map_err(LoopError::Refused)
@@ -286,16 +313,45 @@ impl Loops {
                     goal,
                     &evaluator,
                     &Actor::Runx,
-                    now,
-                    passed,
+                    now + crate::pass::since(began),
                 )
             });
         match started {
-            // The loop can't run until it can be checked, said once.
-            Err(LoopError::Refused(why)) if state.couldnt.as_deref() != Some(why.as_str()) => {
-                self.couldnt(name, state, file, now, why, passed)
+            Ok(Some(_)) => self.settle_check(name, state, now + crate::pass::since(began), passed),
+            Ok(None) => Ok(()),
+            Err(LoopError::Refused(why)) => {
+                let (recorded, _) = self.decide(name, state, |state| {
+                    let now = now + crate::pass::since(began);
+                    if revision.is_none()
+                        || file.end()?.is_some_and(|end| end <= now)
+                        || state.active_token() != revision
+                        || state.status != Status::Running
+                        || Self::check_due(state, file).is_none_or(|due| due > now)
+                    {
+                        return Ok(Decision::answer(false));
+                    }
+                    let tries = state
+                        .goal
+                        .admission
+                        .as_ref()
+                        .map_or(1, |failed| failed.attempts.saturating_add(1));
+                    Ok(Decision::commit(
+                        vec![RecordEvent::Couldnt {
+                            why: why.clone(),
+                            at: stamp(now),
+                            retry_at: stamp(now + file.policy.retry_after(tries)),
+                            through: None,
+                            check: true,
+                            file: false,
+                        }],
+                        true,
+                    ))
+                })?;
+                if recorded {
+                    passed.couldnt = Some(why);
+                }
+                Ok(())
             }
-            Err(LoopError::Refused(_)) | Ok(_) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -315,11 +371,20 @@ impl Loops {
         by: &Actor,
         now: DateTime<Utc>,
     ) -> Result<Option<LastCheck>, LoopError> {
+        let began = std::time::Instant::now();
         self.require(name)?;
         let mut state = self.state_now(name)?;
-        self.take_revision(name, &mut state, now)?;
+        self.take_revision(name, &mut state, now + crate::pass::since(began))?;
         let mut passed = Passed::default();
-        if state.goal.checking.is_none() {
+        let superseded = || {
+            LoopError::Refused(format!(
+                "loop {name}'s check was superseded: check its current goal again"
+            ))
+        };
+        let revision = state.active_token();
+        let run = if let Some(check) = &state.goal.checking {
+            check.run.clone()
+        } else {
             let file = state.active_file().transpose()?.ok_or_else(|| {
                 LoopError::Refused(format!("loop {name}'s file doesn't validate"))
             })?;
@@ -347,16 +412,39 @@ impl Loops {
                 goal,
                 &evaluator,
                 by,
-                now,
-                &mut passed,
-            )?;
+                now + crate::pass::since(began),
+            )?
+            .or_else(|| {
+                state
+                    .goal
+                    .checking
+                    .as_ref()
+                    .map(|checking| checking.run.clone())
+            })
+            .ok_or_else(superseded)?
+        };
+        self.settle_check(
+            name,
+            &mut state,
+            now + crate::pass::since(began),
+            &mut passed,
+        )?;
+        if revision.is_none() || state.active_token() != revision {
+            return Err(superseded());
         }
-        self.settle_check(name, &mut state, now, &mut passed)?;
-        Ok(if state.goal.checking.is_some() {
-            None
-        } else {
-            state.goal.last.clone()
-        })
+        if let Some(checking) = &state.goal.checking {
+            return if checking.run == run && state.current_check().is_some() {
+                Ok(None)
+            } else {
+                Err(superseded())
+            };
+        }
+        state
+            .goal
+            .last
+            .filter(|check| check.run == run)
+            .map(Some)
+            .ok_or_else(superseded)
     }
 
     /// Start a check of `goal` over the window ending now, in the commit
@@ -370,12 +458,23 @@ impl Loops {
         state: &mut LoopState,
         file: &LoopFile,
         goal: &Goal,
-        evaluator: &Evaluator,
+        evaluator: &Bound,
         by: &Actor,
         now: DateTime<Utc>,
-        passed: &mut Passed,
-    ) -> Result<bool, LoopError> {
+    ) -> Result<Option<String>, LoopError> {
+        let expected = state.active_token();
+        let began = std::time::Instant::now();
         let (started, _) = self.decide(name, state, |state| {
+            let origin = now;
+            let now = origin + crate::pass::since(began);
+            if expected.is_none()
+                || state.active_token() != expected
+                || (!by.is_person()
+                    && (file.end()?.is_some_and(|end| end <= now)
+                        || Self::check_due(state, file).is_none_or(|due| due > now)))
+            {
+                return Ok(Decision::answer(None));
+            }
             // None starts while one is under way, or on a loop running no
             // revision; and runx's own starts none on a loop stopped or
             // paused meanwhile, as a person's may.
@@ -385,33 +484,27 @@ impl Loops {
                 .filter(|_| state.goal.checking.is_none())
                 .filter(|_| by.is_person() || state.status == Status::Running)
             else {
-                return Ok(Decision::answer(false));
+                return Ok(Decision::answer(None));
             };
             let window = Window {
                 from: stamp(now - goal.window.0),
                 until: stamp(now),
             };
             let subject = subject(name, state.version, &window)?;
-            let (day, _, _) = file.day_zone().day_bounds(now)?;
+            let (day, _, day_end) = file.day_zone().day_bounds(now)?;
             // A run of the loop's own skill reads the memory its file
             // declares; another skill's evaluator acts under the loop's
             // authority alone. Either way it changes nothing, and, where the
             // loop's day limit meters its runs, it's held to what's left of
             // the day as they are.
-            let owner = (goal.evaluator.skill == file.calls.skill)
-                .then_some(evaluator.bound.owner.as_str());
             let reserved = file
                 .policy
                 .spend
                 .per_day_micro_usd()
                 .map(|limit| state.left_today(limit, &day));
             let authority = self
-                .authority(file, owner, reserved, now)
-                .map_err(LoopError::Refused)?
-                .map(|mut authority| {
-                    authority.effects = Effects::None;
-                    authority
-                });
+                .check_authority(file, goal, evaluator, reserved, now)
+                .map_err(LoopError::Refused)?;
             let reserved = authority
                 .as_ref()
                 .and_then(|authority| authority.max_spend_micro_usd)
@@ -445,15 +538,28 @@ impl Loops {
                 &window,
                 (subject.reference.as_str(), subject.revision.as_str()),
             ));
+            self.evaluator_models(
+                evaluator,
+                &crate::pass::stored_inputs(&inputs)?,
+                authority.as_ref(),
+            )
+            .map_err(LoopError::Refused)?;
             let request = self.request(
-                &evaluator.bound,
+                &evaluator.skill_path,
                 &run,
                 &inputs,
                 current_context,
                 authority,
                 DrivePolicy::Inline { max_rounds: None },
             )?;
+            let limit = crate::pass::claim_limit(
+                began,
+                origin,
+                day_end,
+                if by.is_person() { None } else { file.end()? },
+            );
             let claim = HostEvents {
+                valid_before: Some(limit),
                 host: HostName::new(crate::records::HOST)?,
                 appends: Self::record_append(name, state, &[ran])?
                     .into_iter()
@@ -461,7 +567,12 @@ impl Loops {
             };
             let started = self.driving(|| {
                 self.orchestrator
-                    .run_claimed(&request, Some(&goal.evaluator.method), claim)
+                    .run_claimed(
+                        &request,
+                        Some(&goal.evaluator.method),
+                        claim,
+                        evaluator.registry.as_ref(),
+                    )
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             });
@@ -474,9 +585,12 @@ impl Loops {
                 )? {
                     (Claim::Landed(_), after) => Decision::Claimed {
                         after,
-                        answer: true,
+                        answer: Some(run),
                     },
                     (Claim::Overtaken, _) => Decision::Overtaken,
+                    (Claim::Failed(_), _) if std::time::Instant::now() >= limit => {
+                        Decision::Overtaken
+                    }
                     (Claim::Failed(why), _) => {
                         return Err(LoopError::Refused(format!(
                             "its goal's check couldn't start: {why}"
@@ -485,9 +599,6 @@ impl Loops {
                 },
             )
         })?;
-        if started {
-            self.settle_check(name, state, now, passed)?;
-        }
         Ok(started)
     }
 
@@ -522,49 +633,64 @@ impl Loops {
                 "loop {name}'s check names a revision with no goal"
             )));
         };
-        let evaluator = self.evaluator(&file, &goal);
-        let mut judged = self.judge(&checking.run)?;
+        // The pass may have begun before a removal. Decide whether to
+        // continue using the owner and the run from the same store read.
+        let (current, judged) = self.moment(|read| {
+            let current = self.state(read, name)?;
+            let same = current
+                .goal
+                .checking
+                .as_ref()
+                .is_some_and(|pending| pending.run == checking.run);
+            let judged = same
+                .then(|| self.judge_at(read, &checking.run))
+                .transpose()?;
+            Ok((current, judged))
+        })?;
+        *state = std::sync::Arc::unwrap_or_clone(current);
+        let Some(mut judged) = judged else {
+            return Ok(());
+        };
+        if state.retired_check() && matches!(judged, Judged::Open(_)) {
+            self.close_check(&checking.run)?;
+            judged = self.judge(&checking.run)?;
+        }
         let mut ended = now;
-        if let (Judged::Open(waiting), Ok(evaluator)) = (&judged, &evaluator)
+        let mut deferred = false;
+        if let Judged::Open(waiting) = &judged
+            && !state.retired_check()
             && self.drives_on(waiting, now)
         {
             let began = std::time::Instant::now();
-            self.drive_on(&checking.run, &evaluator.bound, waiting)?;
+            deferred = !self.drive_on(&checking.run)?;
             ended += chrono::Duration::from_std(began.elapsed()).unwrap_or_default();
             judged = self.judge(&checking.run)?;
         }
         // A check never waits on anyone, and one that can't be taken on
         // would hold every check after it: either is closed where it stands,
         // and couldn't check, saying why.
-        let stuck = match (&judged, &evaluator) {
-            (Judged::Open(RunWaits::Person | RunWaits::Stranded), _) => {
-                Some("it waited on a person, and a check runs with nobody watching".to_owned())
-            }
-            (Judged::Open(waiting), Err(why)) if self.drives_on(waiting, now) => {
-                Some(format!("it couldn't be taken on: {why}"))
-            }
-            _ => None,
-        };
+        let stuck = matches!(judged, Judged::Open(RunWaits::Person | RunWaits::Stranded))
+            .then(|| "it waited on a person, and a check runs with nobody watching".to_owned());
         if stuck.is_some() {
             self.close_check(&checking.run)?;
             judged = self.judge(&checking.run)?;
         }
+        passed.recheck_driver(&judged, ended);
         let (ending, spent) = match judged {
             Judged::Open(waiting) => {
-                if let RunWaits::Until(at) = waiting {
+                if let RunWaits::Until(at) = waiting
+                    && (!deferred || at > now)
+                {
                     passed.people_until = Some(passed.people_until.map_or(at, |next| next.min(at)));
                 }
                 return Ok(());
             }
             Judged::Ended { ending, spent, .. } => (ending, spent),
         };
-        let outcome: Outcome = match (&ending, &evaluator) {
-            (_, _) if stuck.is_some() => Err(stuck.clone().unwrap_or_default()),
-            (_, Err(why)) => Err(why.clone()),
-            (Ending::Answered { .. }, Ok(evaluator)) => {
-                self.decide_verdict(&checking.run, evaluator, state, &checking)
-            }
-            (ending, Ok(_)) => Err(format!("its evaluator's run {}", ended_why(ending))),
+        let outcome: Outcome = match (&ending, stuck) {
+            (_, Some(why)) => Err(why),
+            (Ending::Answered { .. }, None) => self.decide_verdict(state, &checking),
+            (ending, None) => Err(format!("its evaluator's run {}", ended_why(ending))),
         };
         let at = stamp(ended);
         let settled = self
@@ -577,6 +703,20 @@ impl Loops {
                     .is_none_or(|now| now.run != checking.run)
                 {
                     return Ok(Decision::answer(false));
+                }
+                let settlement = RecordEvent::Settled {
+                    run: checking.run.clone(),
+                    ending: ending.clone(),
+                    through: None,
+                    changed: false,
+                    spent_micro_usd: spent,
+                    retry_at: None,
+                    at: at.clone(),
+                };
+                // Accounting belongs to this run. Its decision belongs only
+                // to the revision that commissioned the check.
+                if state.current_check().is_none() {
+                    return Ok(Decision::commit(vec![settlement], true));
                 }
                 let (verdict, decided, couldnt) = match outcome.clone() {
                     Ok((verdict, decided)) => (Some(verdict), Some(decided), None),
@@ -619,18 +759,7 @@ impl Loops {
                     told,
                     at: at.clone(),
                 };
-                let mut record = vec![
-                    RecordEvent::Settled {
-                        run: checking.run.clone(),
-                        ending: ending.clone(),
-                        through: None,
-                        changed: false,
-                        spent_micro_usd: spent,
-                        retry_at: None,
-                        at: at.clone(),
-                    },
-                    checked.clone(),
-                ];
+                let mut record = vec![settlement, checked.clone()];
                 let mut after = state.clone();
                 after.apply(state.version + 1, &record[0]);
                 after.apply(state.version + 1, &checked);
@@ -683,31 +812,42 @@ impl Loops {
     /// The verdict check run `run` returned, decided by the one rule against
     /// the subject it was given and the criteria set its revision answers:
     /// the one its first check fixed, else this one's.
-    fn decide_verdict(
-        &self,
-        run: &str,
-        evaluator: &Evaluator,
-        state: &LoopState,
-        checking: &crate::state::Checking,
-    ) -> Outcome {
-        let read = |output: &str, packet: bool| -> Result<Value, String> {
-            let value = self
+    fn decide_verdict(&self, state: &LoopState, checking: &crate::state::Checking) -> Outcome {
+        let run = &checking.run;
+        let method = runx_runtime::skill_front::admitted_method(&self.env, &self.cwd, run)
+            .map_err(|error| error.to_string())?;
+        let read = |output: &str| -> Result<Value, String> {
+            let (step_id, value) = self
                 .last_output(run, output)
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| format!("its evaluator returned no {output}"))?;
-            Ok(if packet {
+            let step = method
+                .workflow
+                .steps
+                .iter()
+                .find(|step| step.id == step_id)
+                .ok_or_else(|| format!("its evaluator has no step {step_id}"))?;
+            let packet = step
+                .artifacts
+                .as_ref()
+                .and_then(|artifacts| artifacts.packets.get(output));
+            if output == VERDICT && packet.map(|schema| schema.as_str()) != Some(VERDICT_SCHEMA) {
+                return Err(format!(
+                    "its evaluator's step {step_id} declared no {VERDICT_SCHEMA} verdict"
+                ));
+            }
+            Ok(if packet.is_some() {
                 value.get("data").cloned().unwrap_or(Value::Null)
             } else {
                 value
             })
         };
-        let verdict: Verdict = serde_json::from_value(read(VERDICT, true)?).map_err(|error| {
+        let verdict: Verdict = serde_json::from_value(read(VERDICT)?).map_err(|error| {
             format!("its evaluator's verdict isn't a {VERDICT_SCHEMA}: {error}")
         })?;
-        let criteria: Criteria = serde_json::from_value(read(CRITERIA, evaluator.criteria_packet)?)
-            .map_err(|error| {
-                format!("its evaluator's criteria aren't a runx.criteria.v1 set: {error}")
-            })?;
+        let criteria: Criteria = serde_json::from_value(read(CRITERIA)?).map_err(|error| {
+            format!("its evaluator's criteria aren't a runx.criteria.v1 set: {error}")
+        })?;
         let fixed = state
             .goal
             .criteria
@@ -738,6 +878,7 @@ impl Loops {
         file: &LoopFile,
         now: DateTime<Utc>,
     ) -> Result<(), LoopError> {
+        let began = std::time::Instant::now();
         let (Some(owed), Some(goal)) = (state.goal.revise_owed.clone(), &file.goal) else {
             return Ok(());
         };
@@ -751,6 +892,9 @@ impl Loops {
         if state.people.contains_key(method) {
             return Ok(());
         }
+        let Some(revision) = state.active_token() else {
+            return Ok(());
+        };
         let failures = state
             .goal
             .last
@@ -791,14 +935,9 @@ impl Loops {
                     method,
                     &given,
                     &Actor::Runx,
-                    now,
+                    now + crate::pass::since(began),
                     Driven::ByItsHost,
-                    (
-                        told,
-                        Some(GoalRun::Revise {
-                            window: owed.window.clone(),
-                        }),
-                    ),
+                    (told, Some((&revision, &owed))),
                 )
             });
         match started {
@@ -813,11 +952,8 @@ impl Loops {
                 let why = error.to_string();
                 self.decide(name, state, |state| {
                     // Owed once: one another writer settled is owed no longer.
-                    if state
-                        .goal
-                        .revise_owed
-                        .as_ref()
-                        .is_none_or(|now| now.run != owed.run)
+                    if state.active_token().as_ref() != Some(&revision)
+                        || state.goal.revise_owed.as_ref() != Some(&owed)
                     {
                         return Ok(Decision::answer(()));
                     }

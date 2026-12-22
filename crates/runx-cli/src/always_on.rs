@@ -214,6 +214,7 @@ fn clear_serving(dir: &Path) -> Result<(), String> {
 
 fn service_running(dir: &Path) -> Result<bool, String> {
     let file = match std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .open(dir.join("lock"))
     {
@@ -225,8 +226,11 @@ fn service_running(dir: &Path) -> Result<bool, String> {
 }
 
 fn service_lock_held(file: &std::fs::File) -> Result<bool, String> {
-    match file.try_lock_exclusive() {
-        Ok(()) => Ok(false),
+    // Status readers may overlap. Only the host holds this exclusively.
+    match FileExt::try_lock_shared(file) {
+        Ok(()) => FileExt::unlock(file)
+            .map(|()| false)
+            .map_err(|e| format!("releasing the service lock probe: {e}")),
         Err(e)
             if e.kind() == std::io::ErrorKind::WouldBlock
                 || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
@@ -324,10 +328,7 @@ fn stage_write(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
 /// canonical, and its own state and receipt roots, so the host loads it
 /// there and never where the host was started.
 fn served_location(workspace: &WorkspaceEnv) -> Result<WorkspaceLocation, String> {
-    let mut location = workspace.location();
-    location.workspace = location
-        .workspace
-        .canonicalize()
+    let location = WorkspaceLocation::served(workspace.env(), workspace.cwd())
         .map_err(|error| format!("reading {}: {error}", workspace.cwd().display()))?;
     Ok(location)
 }
@@ -791,6 +792,30 @@ fn stop_within(dir: std::path::PathBuf, within: StdDuration) -> Result<String, S
     }
 }
 
+#[test]
+fn status_readers_are_not_service_owners() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(dir.join("lock"))?;
+    let host = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))?;
+    FileExt::lock_shared(&reader)?;
+    assert!(!service_running(dir)?);
+    assert!(!service_lock_held(&host)?);
+    FileExt::unlock(&reader)?;
+    host.try_lock_exclusive()?;
+    assert!(service_running(dir)?);
+    FileExt::unlock(&host)?;
+    assert!(!service_running(dir)?);
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 fn receive_off(server: &TcpListener) -> std::io::Result<TcpStream> {
     let (mut channel, _) = server.accept()?;
@@ -946,7 +971,7 @@ struct Bell {
     giving_way: Arc<AtomicBool>,
     /// What it couldn't do, until it does, by workspace, loop and feed,
     /// kept in `troubles.json` in its directory as it changes.
-    troubles: BTreeMap<TroubleKey, Trouble>,
+    troubles: BTreeMap<TroubleKey, Arc<Trouble>>,
     home: PathBuf,
     /// When it last wasn't running, from and until: off, stopped or asleep.
     /// A clock's wake that came due in between is late for that.

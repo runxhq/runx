@@ -167,25 +167,29 @@ impl Project {
         ))
     }
 
+    fn request(&self, skill_dir: PathBuf) -> TestResult<SkillRunRequest> {
+        Ok(SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: Some(serde_json::from_value(serde_json::json!({
+                "purpose": "Answer the person's question about the project."
+            }))?),
+            skill_path: skill_dir,
+            receipt_dir: Some(self.root.join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: JsonObject::new(),
+            env: self.env()?,
+            cwd: self.root.clone(),
+            drive: DrivePolicy::HostDriven,
+        })
+    }
+
     /// Start the session and stop at its turn.
     fn start(&self, skill_dir: PathBuf) -> TestResult<String> {
         let started = self.orchestrator()?.run_skill_with_binding(
-            &SkillRunRequest {
-                current_context: Vec::new(),
-                historical_context: Vec::new(),
-                run_authority: None,
-                act: Some(serde_json::from_value(serde_json::json!({
-                    "purpose": "Answer the person's question about the project."
-                }))?),
-                skill_path: skill_dir,
-                receipt_dir: Some(self.root.join("receipts")),
-                run_id: None,
-                answers: None,
-                inputs: JsonObject::new(),
-                env: self.env()?,
-                cwd: self.root.clone(),
-                drive: DrivePolicy::HostDriven,
-            },
+            &self.request(skill_dir)?,
             None,
             None,
             None,
@@ -827,7 +831,11 @@ fn a_skill_of_several_methods_is_read_without_trust_and_binds_the_method_named()
 fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
-    for (directory, name) in [("skills/notes", "notes"), ("skills/tools/clip", "clip")] {
+    for (directory, name) in [
+        ("skills/notes", "notes"),
+        ("skills/tools/clip", "clip"),
+        ("runx/local-example", "local-example"),
+    ] {
         crate::support::write_test_skill_package(
             &project.root.join(directory),
             &format!("---\nname: {name}\ndescription: Digests a value.\n---\n# {name}\n"),
@@ -840,7 +848,9 @@ fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestRe
         "---\nname: calling\ndescription: Calls the notes.\n---\n# Calling\n\n## Agent task: work\n\nCall the notes, then summarize.\n",
         "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        calls:\n          skills: [../skills/notes#jot, ../skills/tools/clip]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
     )?;
-    let called = tool_names(&project.open(&project.start(calling)?)?)?;
+    let caller = project.start(calling)?;
+    let called_names = tool_names(&project.open(&caller)?)?;
+    let called = &called_names;
     assert!(
         called.contains(&"skill__notes__jot".to_owned())
             && called.contains(&"skill__tools_clip".to_owned()),
@@ -854,7 +864,83 @@ fn a_packages_method_is_offered_by_one_name_whether_called_or_loaded() -> TestRe
         None,
         input(serde_json::json!({"skill": "skills/notes", "method": "jot"}))?,
     )?)?;
+    loaded(&turn.call(
+        TURN,
+        "load",
+        None,
+        input(serde_json::json!({"skill": "./runx/local-example", "method": "jot"}))?,
+    )?)?;
+    std::fs::rename(
+        project.root.join("runx/local-example"),
+        project.root.join("moved"),
+    )?;
+    let names = tool_names(&turn)?;
+    let name = names
+        .iter()
+        .find(|n| n.starts_with("skill__runx_local"))
+        .ok_or_else(|| format!("missing local package in {names:?}"))?;
+    let called = turn.call(TURN, name, None, input(serde_json::json!({"value":"hi"}))?)?;
+    assert!(
+        matches!(called.outcome, TurnCallOutcome::Completed { .. }),
+        "{called:?}"
+    );
+    // A script uses the stable workspace name. Resolving its loaded
+    // method must never follow the moved folder or select a bundle.
+    let scripted = turn.call(
+        TURN,
+        "script",
+        None,
+        input(serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            const child = await ctx.skill("runx/local-example#jot", { value: "scripted" });
+            return { digested: Object.keys(child).length > 0 };
+        }"##,
+            "inputs":{}
+        }))?,
+    )?;
+    let TurnCallOutcome::Completed { output, .. } = &scripted.outcome else {
+        return Err(format!("script failed: {scripted:?}").into());
+    };
+    assert_eq!(
+        serde_json::to_value(output)?,
+        serde_json::json!({"digested":true})
+    );
     let loaded_names = tool_names(&turn)?;
+    drop(turn);
+    std::fs::rename(
+        project.root.join("skills/notes"),
+        project.root.join("archived-notes"),
+    )?;
+    let reopened = project.open(&caller)?;
+    assert_eq!(tool_names(&reopened)?, called_names);
+    let direct = reopened.call(
+        TURN,
+        "skill__notes__jot",
+        None,
+        input(serde_json::json!({"value":"direct"}))?,
+    )?;
+    assert!(
+        matches!(direct.outcome, TurnCallOutcome::Completed { .. }),
+        "{direct:?}"
+    );
+    let scripted = reopened.call(
+        TURN,
+        "script",
+        None,
+        input(serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            const child=await ctx.skill("skills/notes#jot", { value: "scripted" });
+            return {digested:Object.keys(child).length>0};
+        }"##,"inputs":{}
+        }))?,
+    )?;
+    let TurnCallOutcome::Completed { output, .. } = &scripted.outcome else {
+        return Err(format!("reopened script failed: {scripted:?}").into());
+    };
+    assert_eq!(
+        serde_json::to_value(output)?,
+        serde_json::json!({"digested":true})
+    );
     assert!(
         loaded_names.contains(&"skill__notes__jot".to_owned()),
         "{loaded_names:?}"
@@ -1118,6 +1204,23 @@ fn a_loaded_connectors_operations_are_tools_of_the_turn() -> TestResult {
 }
 
 #[test]
+fn a_connector_load_does_not_offer_a_second_name_for_a_declared_operation() -> TestResult {
+    let temp = tempdir()?;
+    let project = Project::new(temp.path())?;
+    let session = project.session(serde_json::json!([{"registry":{"trust":"verified"}}]))?;
+    let profile = session.join("run.yaml");
+    let yaml = std::fs::read_to_string(&profile)?;
+    std::fs::write(
+        &profile,
+        yaml.replace(
+            "          load:",
+            "          operations: [store/keys.list]\n          load:",
+        ),
+    )?;
+    loads_and_calls_store(&project, session)
+}
+
+#[test]
 fn a_bundled_session_calls_the_connector_it_loads_from_the_project() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
@@ -1131,11 +1234,12 @@ fn a_bundled_session_calls_the_connector_it_loads_from_the_project() -> TestResu
 fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
     let run_id = project.start(session)?;
     let turn = project.open(&run_id)?;
+    let before = tool_names(&turn)?;
 
     let bound = loaded(&turn.call(
         TURN,
         "load",
-        None,
+        Some("bind_store"),
         input(serde_json::json!({"connector": "store"}))?,
     )?)?;
     assert!(
@@ -1154,6 +1258,31 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
     );
     let names = tool_names(&turn)?;
     assert!(names.contains(&"store__keys_list".to_owned()), "{names:?}");
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("store__keys_list"))
+            .count(),
+        1
+    );
+    assert!(
+        bound
+            .tools
+            .iter()
+            .all(|tool| names.iter().any(|name| name == tool.name.as_str()))
+    );
+    drop(turn);
+    let turn = project.open(&run_id)?;
+    assert_eq!(names, tool_names(&turn)?);
+
+    let replay = loaded(&turn.call(
+        TURN,
+        "load",
+        Some("bind_store"),
+        input(serde_json::json!({"connector":"store"}))?,
+    )?)?;
+    assert_eq!(bound, replay);
+    assert_eq!(names, tool_names(&turn)?);
 
     // The turn lists its own package's stream, with no naming.
     let heads = turn.call(
@@ -1166,6 +1295,14 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
         matches!(heads.outcome, TurnCallOutcome::Completed { .. }),
         "{heads:?}"
     );
+    if before.iter().any(|name| name == "store__keys_list") {
+        assert!(bound.tools.is_empty());
+        assert_eq!(
+            names, before,
+            "a load cannot widen the declared store requirement"
+        );
+        return Ok(());
+    }
     // Its own call never writes to store (D19): its package's deterministic
     // steps do, a script's calls among them.
     let append = turn.call(
@@ -1524,5 +1661,135 @@ fn a_connector_a_verified_package_carries_reads_under_none_with_nothing_asked() 
         "{reason}"
     );
     assert!(!stamp.exists(), "no process ran");
+    Ok(())
+}
+
+#[test]
+fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
+    check_loaded_revision(false)?;
+    check_loaded_revision(true)
+}
+
+fn check_loaded_revision(prepared: bool) -> TestResult {
+    let temp = tempdir()?;
+    let project = Project::new(temp.path())?;
+    let child = project.root.join("skills/notes");
+    let initial = format!("minimum_runx: 0.12.0\nmethods:\n  jot:\n{DIGEST_METHOD}");
+    crate::support::write_test_skill_package(
+        &child,
+        "---\nname: notes\ndescription: Digests a value.\n---\n# Notes\n",
+        &initial,
+    )?;
+    let caller = project.root.join("calling");
+    crate::support::write_test_skill_package(
+        &caller,
+        "---\nname: calling\ndescription: Calls notes.\n---\n# Calling\n\n## Agent task: work\n\nCall the notes, then summarize.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        calls:\n          skills: [../skills/notes#jot]\n          load: [{project: true}]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
+    )?;
+    let caller_id = if prepared {
+        let mut request = project.request(caller)?;
+        request.run_id = Some("run_prepared_notes".into());
+        let host = project.orchestrator()?;
+        let mut prepared = host.prepare_skill(request, None, Default::default())?;
+        prepared.bind_context()?;
+        assert_eq!(
+            host.run_prepared_skill(&prepared)?.status,
+            runx_runtime::RunStatus::NeedsAgent
+        );
+        "run_prepared_notes".to_owned()
+    } else {
+        project.start(caller)?
+    };
+    let turn = project.open(&caller_id)?;
+    let call = |turn: &TurnSession,
+                name: &str,
+                params: serde_json::Value|
+     -> TestResult<serde_json::Value> {
+        let result = turn.call(TURN, name, None, input(params)?)?;
+        let TurnCallOutcome::Completed { output, .. } = &result.outcome else {
+            return Err(format!("call failed: {result:?}").into());
+        };
+        Ok(serde_json::to_value(output)?)
+    };
+    let value = serde_json::json!({"value":"input"});
+    let original = call(&turn, "skill__notes__jot", value.clone())?;
+    std::fs::write(
+        child.join("run.yaml"),
+        initial.replace("$input.value", "replacement"),
+    )?;
+    let second = loaded(&turn.call(
+        TURN,
+        "load",
+        None,
+        input(serde_json::json!({"skill":"skills/notes","method":"jot"}))?,
+    )?)?;
+    let first = call(
+        &turn,
+        "script",
+        serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            return {loaded:await ctx.skill("./skills/notes#jot", {value:"input"})};
+        }"##,"inputs":{}
+        }),
+    )?;
+    std::fs::write(
+        child.join("run.yaml"),
+        initial.replace("$input.value", "third"),
+    )?;
+    std::fs::write(
+        child.join("SKILL.md"),
+        "---\nname: notes\ndescription: Digests the third revision.\n---\n# Notes\n",
+    )?;
+    let third = loaded(&turn.call(
+        TURN,
+        "load",
+        None,
+        input(serde_json::json!({"skill":"skills/notes","method":"jot"}))?,
+    )?)?;
+    assert_eq!(second.tools[0].name.as_str(), "skill__notes__jot_2");
+    assert_eq!(third.tools[0].name.as_str(), "skill__notes__jot_3");
+    let status = turn.status(TURN)?;
+    let script = status
+        .tools
+        .iter()
+        .find(|tool| tool.name.as_str() == "script")
+        .ok_or("missing script")?;
+    assert_eq!(
+        script
+            .description
+            .as_str()
+            .matches("./skills/notes#jot (")
+            .count(),
+        1
+    );
+    assert_eq!(
+        status
+            .tools
+            .iter()
+            .filter(|tool| tool.name.as_str().starts_with("skill__notes__jot"))
+            .count(),
+        3
+    );
+    drop(turn);
+    std::fs::rename(&child, project.root.join("archive"))?;
+    let reopened = project.open(&caller_id)?;
+    let direct = call(&reopened, second.tools[0].name.as_str(), value.clone())?;
+    assert_eq!(direct, first["loaded"]);
+    let newest = call(&reopened, third.tools[0].name.as_str(), value.clone())?;
+    assert_ne!(direct, newest);
+    let reply = call(
+        &reopened,
+        "script",
+        serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            const declared = await ctx.skill("skills/notes#jot", {value:"input"});
+            const loaded = await ctx.skill("./skills/notes#jot", {value:"input"});
+            return {declared,loaded};
+        }"##,"inputs":{}
+        }),
+    )?;
+    assert_eq!(reply["declared"], original);
+    assert_ne!(reply["loaded"], original);
+    assert_eq!(reply["loaded"], first["loaded"]);
     Ok(())
 }

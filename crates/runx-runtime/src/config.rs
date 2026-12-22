@@ -1431,6 +1431,19 @@ mod tests {
             Some(ModelName::Default),
             "the process's own variable stays"
         );
+        // An approval-only continuation has no inline worker to consult.
+        // It must still record the managed child's selected model.
+        fs::write(home.join("config.json"), serde_json::to_vec(&config)?)?;
+        let mut work = crate::host::TurnWork::of_root(runx_contracts::RunDriver::Managed);
+        work.model_source = Some(std::sync::Arc::new(crate::WorkspaceEnv::new(
+            at_home,
+            temp.path().to_owned(),
+        )?));
+        assert_eq!(work.child_driver("acme/verse", "write")?.model, lite);
+        assert_eq!(
+            work.child_driver("acme/verse", "other")?.model,
+            ModelName::Default
+        );
         Ok(())
     }
 

@@ -167,6 +167,9 @@ pub fn written_names(cwd: &Path) -> Result<std::collections::BTreeSet<LoopName>,
     Ok(names)
 }
 
+type DriveReport = Box<dyn FnOnce(Result<(), (String, Option<u64>)>)>;
+type ObserveDrive = dyn Fn(&str) -> Option<DriveReport> + Send + Sync;
+
 /// The loops of one workspace, and the acts on them.
 pub struct Loops {
     env: BTreeMap<String, String>,
@@ -174,6 +177,7 @@ pub struct Loops {
     streams: HostStreams,
     orchestrator: LocalOrchestrator,
     giving_way: Option<GivingWay>,
+    observe_drive: Option<Box<ObserveDrive>>,
     /// The loop its host names the workspace's conversation, which answers
     /// what the person says to a loop that answers none.
     conversation: Option<LoopName>,
@@ -198,6 +202,7 @@ impl Loops {
             streams,
             orchestrator,
             giving_way: None,
+            observe_drive: None,
             conversation: None,
             workspace_id: None,
             away: None,
@@ -234,6 +239,20 @@ impl Loops {
     #[must_use]
     pub fn served(mut self, giving_way: GivingWay) -> Self {
         self.giving_way = Some(giving_way);
+        self
+    }
+
+    /// Reserve each continuation where it is driven. Return None when
+    /// another worker already owns that run. The returned callback
+    /// receives confirmed progress or a failure immediately, even if a later
+    /// sibling fails the pass. Failures include the observed execution
+    /// sequence. A handoff without progress drops the callback.
+    #[must_use]
+    pub fn observing_drives(
+        mut self,
+        observe: impl Fn(&str) -> Option<DriveReport> + Send + Sync + 'static,
+    ) -> Self {
+        self.observe_drive = Some(Box::new(observe));
         self
     }
 
@@ -288,7 +307,43 @@ impl Loops {
     ///
     /// Returns why `loops/` or a record couldn't be read.
     pub fn names(&self, read: &Read<'_>) -> Result<Vec<LoopName>, LoopError> {
+        self.listed_names(read, false)
+    }
+
+    /// Include interrupted removals in normal host retry until settled.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the loop directory or a record could not be read.
+    pub fn host_names_now(&self) -> Result<Vec<LoopName>, LoopError> {
+        self.moment(|read| self.listed_names(read, true))
+    }
+
+    fn listed_names(&self, read: &Read<'_>, host: bool) -> Result<Vec<LoopName>, LoopError> {
         let mut names = written_names(&self.cwd)?;
+        for name in self.recorded_names(read)? {
+            let state = self.state(read, &name)?;
+            if !host && state.removing() {
+                names.remove(&name);
+                continue;
+            }
+            if !state.removed
+                || (host
+                    && (state.open_wakes().next().is_some()
+                        || !state.people.is_empty()
+                        || !state.unwritten.is_empty()
+                        || state.goal.checking.is_some()))
+            {
+                names.insert(name);
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+
+    // An explicitly removed loop leaves the listing, but its admitted
+    // runs still belong to its record and cannot become standalone work.
+    fn recorded_names(&self, read: &Read<'_>) -> Result<Vec<LoopName>, LoopError> {
+        let mut names = Vec::new();
         let mut after: Option<String> = None;
         loop {
             let keys = self
@@ -299,19 +354,15 @@ impl Loops {
             };
             after = Some(last.clone());
             for key in &keys {
-                // A loop whose file has gone still lists, its trouble shown,
-                // unless the person removed it.
                 if let Some(name) = key
                     .strip_suffix("/record")
                     .and_then(|name| LoopName::new(name).ok())
-                    && !names.contains(&name)
-                    && !self.state(read, &name)?.removed
                 {
-                    names.insert(name);
+                    names.push(name);
                 }
             }
         }
-        Ok(names.into_iter().collect())
+        Ok(names)
     }
 
     /// The store the loops are kept in, by its key, and its position where

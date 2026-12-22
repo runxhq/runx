@@ -8,20 +8,23 @@ use runx_parser::{
 
 use super::{PacketSchemaEntry, PacketSchemas, declared_input_packet_ids};
 
-/// Resolve every packet-valued input exactly once at package admission. All
+/// Resolve each declared packet at package admission, including step outputs. All
 /// downstream consumers then use the ordinary input schema path; packet
 /// references do not create a parallel validator or inspection surface.
-pub(crate) fn hydrate_packet_input_contracts(
+pub(crate) fn hydrate_packet_contracts(
     package: &mut ValidatedSkillPackage,
     package_root: &Path,
+    retained: Option<&BTreeMap<std::path::PathBuf, PacketSchemaEntry>>,
 ) -> Result<BTreeMap<PacketId, PacketSchemaEntry>, SkillPackageError> {
-    if !package_uses_packet_inputs(package) {
+    let packet_ids = package_packet_ids(package);
+    if packet_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-
-    let packet_ids = package_input_packet_ids(package);
-    let schemas = PacketSchemas::for_validated_package(package, package_root, [], &packet_ids)
-        .map_err(package_error)?;
+    let schemas = match retained {
+        Some(entries) => PacketSchemas::admitted(package, package_root, entries.values()),
+        None => PacketSchemas::for_validated_package(package, package_root, [], &packet_ids),
+    }
+    .map_err(package_error)?;
 
     for (profile_path, manifest) in &mut package.profiles {
         hydrate_inputs(
@@ -51,18 +54,12 @@ pub(crate) fn hydrate_packet_input_contracts(
             &schemas,
         )?;
     }
-    packet_ids
+    // Input declarations were required above. An unresolved output
+    // remains a contract error if its producing step is actually used.
+    Ok(packet_ids
         .into_iter()
-        .map(|packet_id| {
-            let entry = schemas.get(&packet_id).cloned().ok_or_else(|| {
-                SkillPackageError::invalid(
-                    "packet schemas",
-                    format!("admitted input packet schema '{packet_id}' disappeared"),
-                )
-            })?;
-            Ok((packet_id, entry))
-        })
-        .collect()
+        .filter_map(|id| schemas.get(&id).cloned().map(|entry| (id, entry)))
+        .collect())
 }
 
 pub(crate) fn hydrate_standalone_tool_input_contracts(
@@ -88,35 +85,45 @@ pub(crate) fn hydrate_standalone_tool_input_contracts(
     )
 }
 
-fn package_uses_packet_inputs(package: &ValidatedSkillPackage) -> bool {
-    package.profiles.values().any(|manifest| {
-        inputs_use_packets(&manifest.shared_inputs)
-            || manifest
-                .methods
-                .values()
-                .any(|method| inputs_use_packets(&method.inputs))
-    }) || package
-        .tools
-        .values()
-        .any(|tool| inputs_use_packets(&tool.tool.inputs))
-}
-
 fn inputs_use_packets(inputs: &runx_contracts::DeclaredInputs) -> bool {
     inputs.values().any(|input| input.packet.is_some())
 }
 
-fn package_input_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<PacketId> {
+pub(crate) fn package_packet_ids(package: &ValidatedSkillPackage) -> BTreeSet<PacketId> {
     let mut packet_ids = BTreeSet::new();
     for manifest in package.profiles.values() {
         packet_ids.extend(declared_input_packet_ids(&manifest.shared_inputs));
         for method in manifest.methods.values() {
-            packet_ids.extend(declared_input_packet_ids(&method.inputs));
+            packet_ids.extend(super::declared_method_packet_ids(method));
         }
     }
     for package_tool in package.tools.values() {
-        packet_ids.extend(declared_input_packet_ids(&package_tool.tool.inputs));
+        packet_ids.extend(super::declared_tool_packet_ids(&package_tool.tool));
     }
     packet_ids
+}
+
+/// An explicit retry checks the selected method. Other methods,
+/// tools and outputs need no live schema provider to read this result.
+pub(crate) fn hydrate_admitted_inputs(
+    package: &mut ValidatedSkillPackage,
+    root: &Path,
+    entries: &BTreeMap<std::path::PathBuf, PacketSchemaEntry>,
+    profile: &str,
+    method: &str,
+) -> Result<BTreeMap<PacketId, PacketSchemaEntry>, SkillPackageError> {
+    let schemas =
+        PacketSchemas::admitted(package, root, entries.values()).map_err(package_error)?;
+    let definition = package
+        .profiles
+        .get_mut(profile)
+        .and_then(|p| p.methods.get_mut(method))
+        .ok_or_else(|| SkillPackageError::invalid(profile, "missing admitted method"))?;
+    hydrate_inputs(&mut definition.inputs, method, &schemas)?;
+    Ok(declared_input_packet_ids(&definition.inputs)
+        .into_iter()
+        .filter_map(|id| schemas.get(&id).cloned().map(|entry| (id, entry)))
+        .collect())
 }
 
 fn hydrate_inputs(
