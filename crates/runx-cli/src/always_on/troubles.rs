@@ -3,6 +3,7 @@
 //! directory for `runx status` and the views.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use runx_loops::{Feed, LoopName, Trouble};
@@ -46,7 +47,7 @@ pub(super) fn troubled(
     bell: &Ringer,
     workspace: &Path,
     name: Option<&LoopName>,
-    feed: Option<&Feed>,
+    feed: Option<(&Feed, Option<&AtomicBool>)>,
     why: Option<String>,
 ) {
     trouble(
@@ -54,13 +55,14 @@ pub(super) fn troubled(
         Trouble {
             workspace: workspace.to_path_buf(),
             loop_name: name.map(ToString::to_string),
-            feed: feed.map(ToString::to_string),
+            feed: feed.map(|(feed, _)| feed.to_string()),
             run: None,
             unheard: None,
             why: String::new(),
             since: String::new(),
         },
         why,
+        feed.and_then(|(_, stop)| stop),
     );
 }
 
@@ -79,6 +81,7 @@ pub(super) fn run_troubled(bell: &Ringer, workspace: &Path, run: &str, why: Opti
             since: String::new(),
         },
         why,
+        None,
     );
 }
 
@@ -97,14 +100,20 @@ pub(super) fn unheard(bell: &Ringer, workspace: &Path, path: &Path, why: Option<
             since: String::new(),
         },
         why,
+        None,
     );
 }
 
 /// Hold `what`'s trouble with `why`, from when it began, or let it go.
-fn trouble(bell: &Ringer, what: Trouble, why: Option<String>) {
+fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&AtomicBool>) {
     let Ok(mut state) = bell.0.lock() else {
         return;
     };
+    // Retirement clears this key under the same lock before a new
+    // reader starts. Its predecessor can no longer publish or clear it.
+    if stopped.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return;
+    }
     let key = (
         what.workspace.display().to_string(),
         what.loop_name.clone(),
@@ -207,6 +216,8 @@ mod tests {
             connector: "mail".to_owned(),
             feed: "events".to_owned(),
         };
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let retired = std::sync::atomic::AtomicBool::new(true);
         let kept = || -> Tested<Vec<Trouble>> {
             Ok(serde_json::from_slice(&std::fs::read(
                 home.path().join(super::TROUBLES),
@@ -216,8 +227,15 @@ mod tests {
             &bell,
             workspace,
             Some(&name),
-            Some(&feed),
+            Some((&feed, Some(&active))),
             Some("no term covers it".to_owned()),
+        );
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&retired))),
+            None,
         );
         let first = kept()?;
         assert_eq!(first.len(), 1);
@@ -232,7 +250,7 @@ mod tests {
             &bell,
             workspace,
             Some(&name),
-            Some(&feed),
+            Some((&feed, Some(&active))),
             Some("no term covers it".to_owned()),
         );
         assert_eq!(
@@ -248,8 +266,21 @@ mod tests {
             Some("its store is locked".to_owned()),
         );
         assert_eq!(kept()?.len(), 2);
-        super::troubled(&bell, workspace, Some(&name), Some(&feed), None);
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&active))),
+            None,
+        );
         super::troubled(&bell, workspace, Some(&name), None, None);
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&feed, Some(&retired))),
+            Some("late".into()),
+        );
         assert!(kept()?.is_empty(), "what works again is no trouble");
         Ok(())
     }

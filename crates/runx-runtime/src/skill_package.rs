@@ -255,7 +255,7 @@ pub(crate) struct Child {
 pub(crate) struct AdmittedPackages {
     /// A loaded method has its own callable closure but inherits its
     /// caller's tool roots. These packages can supply only tool documents.
-    inherited_tools: Option<Arc<AdmittedPackages>>,
+    inherited_tools: Option<InheritedTools>,
     packages: Arc<BTreeMap<PathBuf, Arc<LoadedSkillPackage>>>,
     /// Dependency names resolve at admission, including references
     /// found through configured skill roots outside the calling package.
@@ -269,26 +269,38 @@ pub(crate) struct AdmittedPackages {
     pub(crate) may_need_launch_setup: bool,
 }
 
-impl AdmittedPackages {
-    pub(crate) fn with_caller_tools(&self, caller: Option<&Self>) -> Self {
-        let mut child = self.clone();
-        child.inherited_tools = caller.cloned().map(Arc::new);
-        child
-    }
+/// A loaded target can inherit tool documents only via the roots
+/// supplied by its caller. These packages are never callable children.
+#[derive(Clone, Debug)]
+pub(crate) struct InheritedTools {
+    caller: Arc<AdmittedPackages>,
+    roots: Vec<PathBuf>,
+}
 
-    /// Nested methods inherit tool roots from their caller. A document
-    /// belongs to the innermost package that admitted its directory.
+/// Use the innermost package in both inspection and execution. At the
+/// same installation the executing revision takes precedence.
+pub(crate) fn tool_owner<'a>(
+    packages: &'a BTreeMap<PathBuf, Arc<LoadedSkillPackage>>,
+    inherited: Option<&'a InheritedTools>,
+    path: &Path,
+) -> Option<&'a LoadedSkillPackage> {
+    let parent = inherited
+        .filter(|tools| tools.roots.iter().any(|root| path.starts_with(root)))
+        .and_then(|tools| tools.caller.owner_of(path));
+    parent
+        .into_iter()
+        .chain(
+            packages
+                .values()
+                .map(Arc::as_ref)
+                .filter(|p| path.starts_with(&p.package_root)),
+        )
+        .max_by_key(|p| p.package_root.components().count())
+}
+
+impl AdmittedPackages {
     pub(crate) fn owner_of(&self, path: &Path) -> Option<&LoadedSkillPackage> {
-        self.packages
-            .values()
-            .map(Arc::as_ref)
-            .filter(|p| path.starts_with(&p.package_root))
-            .chain(
-                self.inherited_tools
-                    .as_ref()
-                    .and_then(|parent| parent.owner_of(path)),
-            )
-            .max_by_key(|p| p.package_root.components().count())
+        tool_owner(&self.packages, self.inherited_tools.as_ref(), path)
     }
 
     pub(crate) fn at(&self, directory: &Path) -> Option<&LoadedSkillPackage> {
@@ -413,13 +425,23 @@ fn verify_binding(
     let started = pins
         .bundled
         .filter(|_| pins.continuation && expected_package_digest.is_some());
+    let inherited_tools = pins.caller_tools.map(|caller| {
+        let paths = crate::RunxPaths::resolve(env, &loaded.directory);
+        InheritedTools {
+            caller: Arc::new(caller.clone()),
+            roots: crate::tools::dispatch::configured_tool_roots(env)
+                .iter()
+                .map(|root| paths.installed(&paths.named(root)))
+                .collect(),
+        }
+    });
     let closure = inspect_loaded_closure_binding(
         Arc::clone(&loaded),
         method,
         env,
         kept,
         started,
-        pins.caller_tools,
+        inherited_tools.as_ref(),
     )?;
     if let Some(name) = started
         && !matches!(closure.identities.get(&loaded.package_root),Some(crate::identity::PackageIdentity::Bundled{name:actual}) if actual==name)
@@ -454,7 +476,7 @@ fn verify_binding(
     Ok(ExecutionBinding {
         closure_digest: closure.fully_bound.then_some(closure.digest),
         packages: AdmittedPackages {
-            inherited_tools: None,
+            inherited_tools,
             packages: Arc::new(closure.packages),
             children: Arc::new(closure.children),
             identities: Arc::new(closure.identities),

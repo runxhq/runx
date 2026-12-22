@@ -62,9 +62,15 @@ impl Loops {
         let original = self.file_state(name)?.last_removal;
         self.decide_now(name, |state| {
         if state.last_removal!=original{return Err(LoopError::Moved(name.to_string()));}
-        let file = self
-            .file(name, state)?
-            .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
+        let mut facts=Vec::new();
+        let file=if state.removed {
+            if state.removing(){return Err(LoopError::Moved(name.to_string()));}
+            let written=self.written(name)?.ok_or_else(||LoopError::Unknown(name.to_string()))?;
+            facts.push(RecordEvent::Revision{digest:digest(written.bytes.as_bytes()),bytes:written.bytes,at:stamp(crate::now())});
+            written.file?
+        } else {
+            self.file(name,state)?.ok_or_else(||LoopError::Unknown(name.to_string()))?
+        };
         let named = webhooks(&file);
         let webhook = match (webhook, named.as_slice()) {
             (Some(webhook), _) if named.contains(&webhook) => webhook.to_owned(),
@@ -87,7 +93,8 @@ impl Loops {
             digest: token_digest.to_owned(),
             at: stamp(crate::now()),
         };
-        Ok(Decision::commit(vec![token], webhook))
+        facts.push(token);
+        Ok(Decision::commit(facts, webhook))
         })
         .map(|(_, webhook)| webhook)
     }
@@ -144,7 +151,7 @@ impl Loops {
         let payload = serde_json::from_slice(body)
             .map_err(|error| LoopError::Invalid(format!("a webhook's payload is JSON: {error}")))?;
         let event = InboxEvent::Webhook {
-            identity: state.delivery_id(format!("webhook/{webhook}/{delivery}")),
+            identity: format!("webhook/{webhook}/{delivery}"),
             name: webhook.to_owned(),
             payload,
         };

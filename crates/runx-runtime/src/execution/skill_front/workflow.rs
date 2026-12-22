@@ -170,6 +170,7 @@ impl BoundRun {
                             log.store(),
                             log.run_id(),
                             self.workspace.paths().workspace(),
+                            started.can_relocate(),
                             || {
                                 crate::workspace_lock::WorkspaceLock::take(
                                     self.workspace.paths(),

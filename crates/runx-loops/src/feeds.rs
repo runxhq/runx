@@ -173,7 +173,7 @@ impl Loops {
             })
         });
         if !current(&original) || !named {
-            return Err(LoopError::Moved(name.to_string()));
+            return Ok(Polled::default());
         }
         let result = self
             .read_page(name, feed, wait, &original)
@@ -184,9 +184,12 @@ impl Loops {
         let why = error.to_string();
         let at = stamp(crate::now());
         // Failure reporting is best effort, only for the source read.
-        let _ = self.decide_now(name, |state| {
-            if !current(state) || state.feeds_failing.get(&key).is_some_and(|f| f.why == why) {
-                return Ok(Decision::answer(()));
+        let reported = self.decide_now(name, |state| {
+            if !current(state) {
+                return Ok(Decision::answer(false));
+            }
+            if state.feeds_failing.get(&key).is_some_and(|f| f.why == why) {
+                return Ok(Decision::answer(true));
             }
             Ok(Decision::commit(
                 vec![RecordEvent::FeedFailing {
@@ -194,9 +197,12 @@ impl Loops {
                     why: why.clone(),
                     at: at.clone(),
                 }],
-                (),
+                true,
             ))
         });
+        if matches!(reported, Ok((_, false))) {
+            return Ok(Polled::default());
+        }
         Err(error)
     }
 
@@ -265,7 +271,7 @@ impl Loops {
             let data = serde_json::to_value(&event.data)
                 .map_err(|error| LoopError::json("a feed's event", &error))?;
             let event = InboxEvent::Feed {
-                identity: state.delivery_id(format!("feed/{key}/{}", event.id)),
+                identity: format!("feed/{key}/{}", event.id),
                 connector: feed.connector.clone(),
                 feed: feed.feed.clone(),
                 event_id: event.id,
@@ -278,8 +284,7 @@ impl Loops {
         let from = state.cursors.get(&key).cloned();
         if page.gap {
             let event = InboxEvent::Gap {
-                identity: state
-                    .delivery_id(format!("gap/{key}/{}", from.as_deref().unwrap_or("start"))),
+                identity: format!("gap/{key}/{}", from.as_deref().unwrap_or("start")),
                 connector: feed.connector.clone(),
                 feed: feed.feed.clone(),
                 cursor: from.clone(),

@@ -250,7 +250,7 @@ pub(super) fn inspect_method_closure(
     env: &BTreeMap<String, String>,
     kept: Option<&crate::skill_package::AdmittedPackages>,
     started: Option<&str>,
-    caller: Option<&crate::skill_package::AdmittedPackages>,
+    caller: Option<&crate::skill_package::InheritedTools>,
 ) -> Result<AdmittedClosure, SkillInspectionError> {
     let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Reject)?;
     inspector.identify = true;
@@ -633,7 +633,7 @@ pub(crate) struct ClosureInspector<'a> {
     /// The packages a kept closure gives, which its child skills are read
     /// from instead of disk, so a continuation binds what its run admitted.
     kept: Option<&'a crate::skill_package::AdmittedPackages>,
-    caller_tools: Option<&'a crate::skill_package::AdmittedPackages>,
+    caller_tools: Option<&'a crate::skill_package::InheritedTools>,
     /// The `runx/<name>` a run that goes on started as, whose root's bytes
     /// its binding checked against the digest the run started on: its root
     /// goes on as it (`identity::started_skill_identity`).
@@ -845,6 +845,7 @@ impl<'a> ClosureInspector<'a> {
         let mut walk = ExecutionWalkState {
             closure: &mut closure,
             visited: &mut visited,
+            bindings: Vec::new(),
             tool_roots: self
                 .env
                 .map(crate::tools::dispatch::configured_tool_roots)
@@ -868,6 +869,7 @@ impl<'a> ClosureInspector<'a> {
             },
             &mut walk,
         )?;
+        self.bind_tools(walk)?;
         // A method's result is a declared artifact when a step its
         // `result_from` names declares a packet or `result_as`, whatever kind
         // of step it is: the packets its inspection lists.
@@ -892,6 +894,7 @@ impl<'a> ClosureInspector<'a> {
         let mut walk = ExecutionWalkState {
             closure: &mut closure,
             visited: &mut visited,
+            bindings: Vec::new(),
             tool_roots: self
                 .env
                 .map(crate::tools::dispatch::configured_tool_roots)
@@ -915,6 +918,7 @@ impl<'a> ClosureInspector<'a> {
                 &mut walk,
             )?;
         }
+        self.bind_tools(walk)?;
         // A fixture package's closure declares an artifact when any method's
         // result does.
         closure.declared_artifact = loaded.manifest().is_some_and(|manifest| {
@@ -924,6 +928,74 @@ impl<'a> ClosureInspector<'a> {
                 .any(|method| !method.result_artifacts().is_empty())
         });
         Ok(closure)
+    }
+
+    /// Only the completed walk knows every package that may supply a
+    /// tool. Resolve each method with its own ordered roots, including
+    /// repeated visits to the same child through different parents.
+    fn bind_tools(&self, walk: ExecutionWalkState<'_>) -> Result<(), SkillInspectionError> {
+        let empty = BTreeMap::new();
+        let paths = crate::RunxPaths::resolve(self.env.unwrap_or(&empty), &self.root_directory);
+        let mut combined: BTreeMap<PathBuf, crate::tools::inspect::ToolSelections> =
+            BTreeMap::new();
+        for (directory, roots, mut binding) in walk.bindings {
+            let loaded =
+                walk.closure.packages.get(&directory).ok_or_else(|| {
+                    SkillInspectionError::Identity("missing admitted package".into())
+                })?;
+            let method = loaded
+                .manifest()
+                .and_then(|manifest| manifest.methods.get(&binding.method))
+                .ok_or_else(|| SkillInspectionError::SubSkillNamedMethodMissing {
+                    path: directory.clone(),
+                    method: binding.method.clone(),
+                })?;
+            let selections = crate::tools::inspect::admit_tools(
+                &method.workflow,
+                loaded,
+                &paths,
+                &roots,
+                &walk.closure.packages,
+                self.kept.is_some(),
+                self.caller_tools,
+            )?;
+            if !selections.is_empty() {
+                binding.tool_selection_digest = Some(
+                    runx_contracts::canonical_json::canonical_digest(&selections).map_err(
+                        |error| {
+                            SkillInspectionError::Identity(format!("binding named tools: {error}"))
+                        },
+                    )?,
+                );
+            }
+            let recorded = combined.entry(directory).or_default();
+            for (name, selection) in selections {
+                if let Some(prior) = recorded.get_mut(&name) {
+                    if !prior.combine(&selection) {
+                        return Err(SkillInspectionError::Identity(format!(
+                            "different callers select different manifests for {name} in {}; choose a single tool root before starting",
+                            binding.method
+                        )));
+                    }
+                } else {
+                    recorded.insert(name, selection);
+                }
+            }
+            walk.closure.package_bindings.insert(binding);
+        }
+        for (directory, selections) in combined {
+            if let Some(package) = walk.closure.packages.get_mut(&directory) {
+                if self.kept.is_some() && package.tool_selections != selections {
+                    return Err(SkillInspectionError::Identity(
+                        "retained tool search evidence does not match this closure".into(),
+                    ));
+                }
+                if package.tool_selections != selections {
+                    Arc::make_mut(package).tool_selections = selections;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn walk_method(
@@ -1156,43 +1228,13 @@ impl<'a> ClosureInspector<'a> {
                 walk.tool_roots.push(root);
             }
         }
-        let empty = BTreeMap::new();
-        let paths = crate::RunxPaths::resolve(self.env.unwrap_or(&empty), &self.root_directory);
-        let selections = crate::tools::inspect::admit_tools(
-            &method.workflow,
-            &loaded,
-            &paths,
-            &walk.tool_roots,
-            &walk.closure.packages,
-            self.kept.is_some(),
-            self.caller_tools,
-        )?;
-        let tool_selection_digest = if selections.is_empty() {
-            None
-        } else {
-            let digest =
-                runx_contracts::canonical_json::canonical_digest(&selections).map_err(|error| {
-                    SkillInspectionError::Identity(format!("binding named tools: {error}"))
-                })?;
-            if let Some(package) = walk.closure.packages.get_mut(&skill_directory) {
-                let recorded = &mut Arc::make_mut(package).tool_selections;
-                for (name, selection) in selections {
-                    if recorded.get(&name).is_some_and(|prior| prior != &selection) {
-                        return Err(SkillInspectionError::Identity(format!(
-                            "different callers select different manifests for {name} in {method_name}; choose a single tool root before starting"
-                        )));
-                    }
-                    recorded.insert(name, selection);
-                }
-            }
-            Some(digest)
-        };
-        walk.closure
-            .package_bindings
-            .insert(ExecutionPackageBinding {
+        walk.bindings.push((
+            skill_directory.clone(),
+            walk.tool_roots.clone(),
+            ExecutionPackageBinding {
                 empty_tool_root: loaded.empty_tool_root,
                 workspace_tools: loaded.workspace_tools,
-                tool_selection_digest,
+                tool_selection_digest: None,
                 // Legacy project records omitted all signing evidence. An
                 // unsigned admission must never recreate a lost legacy key.
                 // Bundled starts keep their distinct home-copy contract.
@@ -1222,7 +1264,8 @@ impl<'a> ClosureInspector<'a> {
                 external_output_schemas,
                 source_path: package_root.to_string_lossy().into_owned(),
                 source_files: loaded.package.source.files.keys().cloned().collect(),
-            });
+            },
+        ));
         if materialize_local {
             let packet_ids = walk.closure.local_packages.entry(package_root).or_default();
             packet_ids.extend(crate::packet_schemas::declared_method_packet_ids(method));
@@ -1591,6 +1634,7 @@ struct ExecutionWalkState<'a> {
     closure: &'a mut ClosureAccumulator,
     visited: &'a mut BTreeSet<MethodVisit>,
     tool_roots: Vec<PathBuf>,
+    bindings: Vec<(PathBuf, Vec<PathBuf>, ExecutionPackageBinding)>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]

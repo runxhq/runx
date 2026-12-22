@@ -1650,6 +1650,47 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
         None,
         input(serde_json::json!({"skill":"skills/notes","method":"jot"}))?,
     )?)?;
+    let first = call(
+        &turn,
+        "script",
+        serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            return {loaded:await ctx.skill("./skills/notes#jot", {value:"input"})};
+        }"##,"inputs":{}
+        }),
+    )?;
+    std::fs::write(
+        child.join("run.yaml"),
+        initial.replace("$input.value", "third"),
+    )?;
+    loaded(&turn.call(
+        TURN,
+        "load",
+        None,
+        input(serde_json::json!({"skill":"skills/notes","method":"jot"}))?,
+    )?)?;
+    let status = turn.status(TURN)?;
+    let script = status
+        .tools
+        .iter()
+        .find(|tool| tool.name.as_str() == "script")
+        .ok_or("missing script")?;
+    assert_eq!(
+        script
+            .description
+            .as_str()
+            .matches("./skills/notes#jot (")
+            .count(),
+        1
+    );
+    assert_eq!(
+        status
+            .tools
+            .iter()
+            .filter(|tool| tool.name.as_str().starts_with("skill__notes__jot"))
+            .count(),
+        3
+    );
     drop(turn);
     std::fs::rename(&child, project.root.join("archive"))?;
     let reopened = project.open(&caller_id)?;
@@ -1666,5 +1707,6 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
     )?;
     assert_eq!(reply["declared"], original);
     assert_ne!(reply["loaded"], original);
+    assert_eq!(reply["loaded"], first["loaded"]);
     Ok(())
 }

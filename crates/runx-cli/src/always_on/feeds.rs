@@ -48,12 +48,21 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                 loops = Some(opened);
                 polled
             });
+            if stopped() {
+                break;
+            }
             match read {
                 Ok(polled) => {
                     if failing.take().is_some() {
                         log(&format!("{name} reads feed {feed} again"));
-                        troubled(&bell, &location.workspace, Some(name), Some(feed), None);
                     }
+                    troubled(
+                        &bell,
+                        &location.workspace,
+                        Some(name),
+                        Some((feed, Some(&stop))),
+                        None,
+                    );
                     if polled.taken > 0 {
                         log(&format!("{name}: {} new from feed {feed}", polled.taken));
                         let (state, signal) = &*bell;
@@ -79,7 +88,7 @@ pub(super) fn read_feed(reading: (Key, Feed), bell: Ringer, stop: Arc<AtomicBool
                                 &bell,
                                 &location.workspace,
                                 Some(name),
-                                Some(feed),
+                                Some((feed, Some(&stop))),
                                 Some(why.clone()),
                             );
                             FEED_RETRY.0

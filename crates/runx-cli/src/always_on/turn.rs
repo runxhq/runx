@@ -556,7 +556,15 @@ pub(super) fn serve(workspace: &WorkspaceEnv, sim: bool) -> Result<String, Strin
             readers.retain(|reading, stop: &mut Arc<AtomicBool>| {
                 let keep = feeding.contains(reading);
                 if !keep {
-                    stop.store(true, Ordering::Relaxed);
+                    stop.store(true, Ordering::Release);
+                    let ((location, name), feed) = reading;
+                    super::troubles::troubled(
+                        &bell,
+                        &location.workspace,
+                        Some(name),
+                        Some((feed, None)),
+                        None,
+                    );
                 }
                 keep
             });

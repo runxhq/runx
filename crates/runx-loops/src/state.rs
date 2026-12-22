@@ -294,6 +294,7 @@ pub struct LoopState {
     pub removed: bool,
     /// Version of the last removal, which invalidates outstanding file actions.
     pub(crate) last_removal: u64,
+    pub(crate) removed_entry: Option<String>,
     activation: u64,
     /// Every revision of the loop's file, by digest: its bytes, and whether
     /// it widened the revision before it.
@@ -588,15 +589,6 @@ impl LoopState {
         self.live.iter().chain(self.parked.values())
     }
 
-    /// A provider may deliver the same id to another lifetime.
-    pub(crate) fn delivery_id(&self, id: String) -> String {
-        if self.last_removal == 0 {
-            id
-        } else {
-            format!("after/{}/{id}", self.last_removal)
-        }
-    }
-
     /// A file action is bound to the file and the lifetime of the named loop.
     pub(crate) fn revision_token(&self, digest: &str) -> String {
         Self::token_at(self.last_removal, digest)
@@ -739,6 +731,7 @@ impl LoopState {
                     self.status = Status::New;
                 }
                 self.removed = false;
+                self.removed_entry = None;
                 // A valid file clears the couldn't-run its invalid one left.
                 self.invalid_file = false;
                 let widens = self.widens(bytes);
@@ -811,6 +804,7 @@ impl LoopState {
             RecordEvent::Removed { unlink, .. } => {
                 self.removed = true;
                 self.last_removal = version;
+                self.removed_entry = unlink.clone();
                 self.wakes.clear();
                 self.proposals.clear();
                 // The original run history and reservations stay in the
@@ -1339,7 +1333,11 @@ impl LoopState {
                 self.unwritten.retain(|writes| writes.target != *target);
             }
             RecordEvent::Token { name, digest, .. } => {
-                self.tokens.insert(name.clone(), digest.clone());
+                // A token issued while no revision owned this name belongs
+                // to no loop. A new draft is recorded with its first token.
+                if !self.removed {
+                    self.tokens.insert(name.clone(), digest.clone());
+                }
             }
             RecordEvent::Checked {
                 run,

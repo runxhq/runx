@@ -3323,10 +3323,21 @@ fn an_earlier_relative_start_still_names_the_project_owner() {
     let mut document = serde_json::to_value(log.started().unwrap().unwrap()).unwrap();
     document["project_relative"] = serde_json::json!(true);
     let old: super::Started = serde_json::from_value(document.clone()).unwrap();
-    assert_eq!(
-        old.execution_workspace.as_deref(),
-        Some(std::path::Path::new("."))
-    );
+    assert!(old.valid_workspace());
+    assert_eq!(old.project_relative, Some(true));
     document["execution_workspace"] = serde_json::json!(".");
+    let mixed: super::Started = serde_json::from_value(document.clone()).unwrap();
+    assert!(!mixed.valid_workspace());
+    document
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("project_relative");
+    document["execution_workspace"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<super::Started>(document.clone()).is_err());
+    document
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("execution_workspace");
+    document["project_relative"] = serde_json::json!("/other");
     assert!(serde_json::from_value::<super::Started>(document).is_err());
 }

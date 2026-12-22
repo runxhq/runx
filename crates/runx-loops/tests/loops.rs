@@ -2237,7 +2237,7 @@ fn a_provider_returning_after_removal_cannot_deliver_to_an_identical_replacement
         let before = loops.state_now(&name)?.version;
         let feed = loops.sources(&name)?.feeds.remove(0);
         let result = loops.poll(&name, &feed, std::time::Duration::from_secs(50));
-        assert!(result.is_err());
+        assert_eq!(result?, runx_loops::Polled::default());
         let after = loops.state_now(&name)?;
         assert!(after.version > before && !after.removed);
         assert!(after.cursors.is_empty() && after.feeds_failing.is_empty());
@@ -2495,6 +2495,14 @@ fn a_webhook_knows_each_delivery_by_its_sender_s_header() -> TestResult {
     assert!(loops.sources(&acme)?.webhooks.is_empty());
     loops.rotate_token(&acme, None, &token)?;
     assert!(loops.take_webhook(&acme, "inbound", &token, &delivered("d1"), br#"{"n": 1}"#)?);
+    let reopened = open(root)?;
+    assert!(!reopened.take_webhook(&acme, "inbound", &token, &delivered("d1"), b"{}")?);
+    let bytes = std::fs::read(&path)?;
+    reopened.remove(&acme, &kam(), Utc::now())?;
+    std::fs::write(&path, bytes)?;
+    reopened.rotate_token(&acme, None, &token)?;
+    reopened.start(&acme, &kam(), Utc::now())?;
+    assert!(loops.take_webhook(&acme, "inbound", &token, &delivered("d1"), b"{}")?);
     let missing = loops
         .take_webhook(&acme, "inbound", &token, &[], br#"{"n": 3}"#)
         .err()

@@ -170,27 +170,16 @@ impl Loops {
                 Ok::<_, LoopError>(())
             },
         )?;
-        // Some filesystems cannot acknowledge directory flushes. A
-        // Written event alone cannot prove that a removed entry stayed
-        // gone across a power cut. The original identity remains in the
-        // removal fact until another revision owns this name.
+        // A power cut can undo an unlink even after Written. Reconcile
+        // outside the durable fold. An inaccessible entry holds only this
+        // name, so the host retries it and reports any error on that loop.
         if state.removed
             && !state.removing()
-            && let Some(entry) = crate::edits::original_entry(&name.path(self.cwd()))?
+            && let Some(token) = &state.removed_entry
+            && crate::edits::is_original(&name.path(self.cwd()), token).unwrap_or(true)
         {
-            let version = state.last_removal;
-            self.each_fact_after(read, name, version.saturating_sub(1), |placed, event| {
-                if placed.version == version
-                    && let RecordEvent::Removed {
-                        unlink: Some(original),
-                        ..
-                    } = event
-                    && original == entry
-                {
-                    std::sync::Arc::make_mut(&mut state).pending_unlink(original);
-                }
-                Ok(())
-            })?;
+            let original = token.clone();
+            std::sync::Arc::make_mut(&mut state).pending_unlink(original);
         }
         // This hold is a projection, never a cached fact. New evidence
         // must see the underlying status, just as a cold replay would.
@@ -589,6 +578,32 @@ impl Loops {
         Ok((claim, after))
     }
 
+    // Provider IDs are stable even across upgrades. Reuse the same
+    // stream only if its last delivery predates this loop's removal.
+    // Both the record and this exact seen version are guarded at commit.
+    fn seen_before_removal(
+        &self,
+        keys: &Keys,
+        seen: &str,
+        removal: u64,
+    ) -> Result<Option<u64>, LoopError> {
+        self.moment(|read| {
+            let version = self.streams.version(read, seen)?;
+            if version == 0 {
+                return Ok(None);
+            }
+            let latest = self.streams.read_after(read, seen, version - 1, 1)?;
+            let boundary = self
+                .streams
+                .read_after(read, &keys.record, removal - 1, 1)?;
+            Ok(latest
+                .first()
+                .zip(boundary.first())
+                .filter(|(delivery, removed)| delivery.sequence < removed.sequence)
+                .map(|_| version))
+        })
+    }
+
     /// Commit `record` after the version `state` read, and `inbox` after the
     /// version of the inbox of the loop it names, which may be another, once
     /// for its identity: both land, or neither does, but an event whose
@@ -623,7 +638,7 @@ impl Loops {
                     std::slice::from_ref(event),
                 )?);
             }
-            if let (Some((_, event)), Some(keys)) = (inbox, &inbox_keys) {
+            if let (Some((to, event)), Some(keys)) = (inbox, &inbox_keys) {
                 let (event_type, data) = split(event)
                     .map_err(|error| LoopError::json("encoding an inbox event", &error))?;
                 appends.push(HostAppend {
@@ -632,9 +647,22 @@ impl Loops {
                     event_type,
                     data: to_store(data)?,
                 });
+                let key = keys.seen(event.identity());
+                let expected = if to == name
+                    && state.last_removal != 0
+                    && matches!(
+                        event,
+                        InboxEvent::Webhook { .. }
+                            | InboxEvent::Feed { .. }
+                            | InboxEvent::Gap { .. }
+                    ) {
+                    self.seen_before_removal(keys, &key, state.last_removal)?
+                } else {
+                    None
+                };
                 appends.push(HostAppend {
-                    key: keys.seen(event.identity()),
-                    expected: None,
+                    key,
+                    expected,
                     event_type: "seen".to_owned(),
                     data: to_store(serde_json::json!({ "identity": event.identity() }))?,
                 });

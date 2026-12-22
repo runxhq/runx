@@ -617,7 +617,7 @@ where
         // package changed since (E5); a load from before closures were kept
         // reads it from where it lies, and is refused if it changed.
         let pins = crate::skill_package::kept::Pins {
-            caller_tools: None,
+            caller_tools: options.packages.as_ref(),
             package_digest: Some(bound.package_digest.as_str()),
             closure_digest: Some(bound.closure_digest.as_str()),
             continuation: true,
@@ -1873,6 +1873,21 @@ where
         }
     }
 
+    /// Each spelling identifies its first offer for the life of a
+    /// script. Further revisions remain callable by their direct names.
+    fn script_offers<'t>(
+        &self,
+        tools: impl Iterator<Item = &'t TurnTool>,
+    ) -> Vec<(String, &'t TurnTool)> {
+        let mut named = std::collections::BTreeSet::new();
+        tools
+            .filter_map(|tool| {
+                let name = self.scripted_name(&tool.target)?;
+                named.insert(name.clone()).then_some((name, tool))
+            })
+            .collect()
+    }
+
     /// The call a script names by `target`, as the turn offers it: a skill's
     /// method a load bound, which a script names `<skill>#<method>`, is
     /// called as the load bound it.
@@ -1885,13 +1900,12 @@ where
         else {
             return Ok(target);
         };
-        for load in self.loads()? {
-            for tool in load.tools {
-                if matches!(tool.target, CallTarget::Skill { bound: Some(_), .. })
-                    && self.scripted_name(&tool.target).as_deref() == Some(skill.as_str())
-                {
-                    return Ok(tool.target);
-                }
+        let loads = self.loads()?;
+        for (name, tool) in self.script_offers(loads.iter().flat_map(|load| load.tools.iter())) {
+            if matches!(tool.target, CallTarget::Skill { bound: Some(_), .. })
+                && name == skill.as_str()
+            {
+                return Ok(tool.target.clone());
             }
         }
         Ok(target)
@@ -4406,13 +4420,11 @@ where
         distinct_names(&mut tools);
         // A script makes the calls listed so far, by their real names.
         if self.ledger.offers_script()? {
-            let scriptable = tools
-                .iter()
-                .filter_map(|tool| {
-                    self.ledger
-                        .scripted_name(&tool.target)
-                        .map(|name| (name, tool.name.as_str()))
-                })
+            let scriptable = self
+                .ledger
+                .script_offers(tools.iter())
+                .into_iter()
+                .map(|(name, tool)| (name, tool.name.as_str()))
                 .collect::<Vec<_>>();
             tools.push(script_tool(&scriptable)?);
         }

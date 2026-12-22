@@ -67,7 +67,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
     assert!(!root.join("gone.md").exists());
 
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
-    recover(&store, "run_journal", root, || lock(&env, root))?;
+    recover(&store, "run_journal", root, true, || lock(&env, root))?;
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
     assert_eq!(fs::read_to_string(root.join("gone.md"))?, "gone\n");
     assert!(!root.join("made").exists(), "a directory it made is gone");
@@ -77,7 +77,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
         Some(BundleEvent::Ended(ended)) if ended.outcome == Outcome::RolledBack
     ));
     // Recovering again changes nothing.
-    recover(&store, "run_journal", root, || lock(&env, root))?;
+    recover(&store, "run_journal", root, true, || lock(&env, root))?;
     assert_eq!(
         store.read_stream::<BundleEvent>("run_journal")?.len(),
         events.len()
@@ -92,7 +92,7 @@ fn a_bundle_a_crash_left_begun_is_rolled_back_by_the_next_driver() -> TestResult
         Some(&journal),
     )?;
     assert!(report.contains_key("journal"));
-    recover(&store, "run_journal", root, || lock(&env, root))?;
+    recover(&store, "run_journal", root, true, || lock(&env, root))?;
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "after\n");
     Ok(())
 }
@@ -125,7 +125,7 @@ fn a_rollback_leaves_a_file_changed_since_the_crash_and_says_so() -> TestResult 
     fs::create_dir(root.join("gone.md"))?;
 
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
-    recover(&store, "run_journal", root, || lock(&env, root))?;
+    recover(&store, "run_journal", root, true, || lock(&env, root))?;
     assert_eq!(
         fs::read_to_string(root.join("kept.md"))?,
         "the person's later edit\n"
@@ -169,7 +169,7 @@ fn a_rollback_never_follows_a_directory_turned_link_out_of_the_workspace() -> Te
     std::os::unix::fs::symlink(outside.path(), root.join("made"))?;
 
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
-    recover(&store, "run_journal", root, || lock(&env, root))?;
+    recover(&store, "run_journal", root, true, || lock(&env, root))?;
     assert_eq!(fs::read_to_string(outside.path().join("new.md"))?, "new\n");
     let events = store.read_stream::<BundleEvent>("run_journal")?;
     assert!(matches!(
@@ -220,7 +220,7 @@ fn a_rollback_follows_no_link_and_rolls_back_a_moved_workspace_where_it_is() -> 
     fs::remove_dir_all(root.join("made"))?;
     std::os::unix::fs::symlink(root.join("elsewhere"), root.join("made"))?;
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, root))?;
-    recover(&store, "run_journal", root, || lock(&env, root))?;
+    recover(&store, "run_journal", root, true, || lock(&env, root))?;
     assert_eq!(fs::read_to_string(root.join("elsewhere/new.md"))?, "new\n");
     assert_eq!(left(&store)?, ["made/new.md", "made"]);
     assert_eq!(fs::read_to_string(root.join("kept.md"))?, "before\n");
@@ -242,7 +242,9 @@ fn a_rollback_follows_no_link_and_rolls_back_a_moved_workspace_where_it_is() -> 
         ),
     ]);
     let store = crate::kernel::store::KernelStore::for_project(&RunxPaths::resolve(&env, &moved))?;
-    recover(&store, "run_journal", &moved, || lock(&env, &moved))?;
+    assert!(recover(&store, "run_journal", &moved, false, || lock(&env, &moved)).is_err());
+    assert_ne!(fs::read_to_string(moved.join("kept.md"))?, "before\n");
+    recover(&store, "run_journal", &moved, true, || lock(&env, &moved))?;
     assert!(!was.exists(), "nothing was made where the workspace was");
     assert_eq!(left(&store)?, Vec::<String>::new());
     assert_eq!(fs::read_to_string(moved.join("kept.md"))?, "before\n");

@@ -312,10 +312,10 @@ pub(crate) fn recover(
     store: &Arc<KernelStore>,
     run_id: &str,
     workspace: &Path,
+    can_relocate: bool,
     lock: impl FnOnce() -> Result<WorkspaceLock, RuntimeError>,
 ) -> Result<(), RuntimeError> {
-    let mut lock = Some(lock);
-    let mut _alone = None;
+    let mut pending = Vec::new();
     for head in store
         .tree_heads::<BundleEvent>(run_id)
         .map_err(journal_error)?
@@ -334,22 +334,35 @@ pub(crate) fn recover(
                 }
             }
         }
-        if open.is_empty() {
-            continue;
+        if !open.is_empty() {
+            pending.push((head.key, open));
         }
-        if let Some(take) = lock.take() {
-            _alone = Some(take()?);
-        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let _alone = lock()?;
+    let root = workspace.canonicalize().map_err(|source| {
+        RuntimeError::io(
+            format!("resolving {} to roll back its changes", workspace.display()),
+            source,
+        )
+    })?;
+    // Check every outstanding journal before touching even the first
+    // file. A home installation can be shared by multiple workspaces.
+    if !can_relocate
+        && pending
+            .iter()
+            .flat_map(|(_, open)| open.values())
+            .any(|begun| Path::new(&begun.root) != root)
+    {
+        return Err(RuntimeError::ContinuationRejected{reason:"the original execution workspace cannot be established for an unfinished change; reconcile its journal in the original workspace".into()});
+    }
+    for (key, open) in pending {
         let journal = Journal {
             store: Arc::clone(store),
-            key: head.key.clone(),
+            key,
         };
-        let root = workspace.canonicalize().map_err(|source| {
-            RuntimeError::io(
-                format!("resolving {} to roll back its changes", workspace.display()),
-                source,
-            )
-        })?;
         for (bundle, begun) in open {
             let mut left = Vec::new();
             for file in begun.files.iter().rev() {

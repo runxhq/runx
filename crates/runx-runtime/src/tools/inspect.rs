@@ -21,6 +21,20 @@ enum Selected {
 }
 
 impl Selection {
+    /// The digest and manifest must agree. Different callers may have
+    /// looked in different empty directories before reaching that file.
+    pub(crate) fn combine(&mut self, other: &Self) -> bool {
+        if self.selected != other.selected {
+            return false;
+        }
+        for path in &other.misses {
+            if !self.misses.contains(path) {
+                self.misses.push(path.clone());
+            }
+        }
+        true
+    }
+
     pub(crate) fn files(&self) -> impl Iterator<Item = (&Path, Option<&str>)> {
         self.misses
             .iter()
@@ -41,7 +55,7 @@ pub(crate) fn admit_tools(
     roots: &[PathBuf],
     packages: &BTreeMap<PathBuf, std::sync::Arc<LoadedSkillPackage>>,
     kept: bool,
-    caller: Option<&crate::skill_package::AdmittedPackages>,
+    caller: Option<&crate::skill_package::InheritedTools>,
 ) -> Result<ToolSelections, crate::RuntimeError> {
     let mut names = BTreeSet::new();
     for step in &workflow.steps {
@@ -63,13 +77,16 @@ pub(crate) fn admit_tools(
         let Ok(relative) = named_manifest(name) else {
             continue;
         };
-        if kept {
-            let selection=loaded.tool_selections.get(name).ok_or_else(||crate::RuntimeError::ContinuationRejected{
-                reason:format!("no retained tool selection for {name}; reconcile the original tool roots and effects before starting a new run"),
-            })?;
-            selections.insert(name.to_owned(), selection.clone());
-            continue;
-        }
+        let mismatch = || crate::RuntimeError::ContinuationRejected {
+            reason: format!(
+                "no retained tool selection for {name} under these roots; reconcile the original tool roots and effects before starting a new run"
+            ),
+        };
+        let previous = if kept {
+            Some(loaded.tool_selections.get(name).ok_or_else(mismatch)?)
+        } else {
+            None
+        };
         let options = ToolInspectOptions {
             root: paths.installed("."),
             search_from_directory: loaded.directory.clone(),
@@ -85,13 +102,7 @@ pub(crate) fn admit_tools(
         for root in resolve_tool_roots(&options) {
             let path = root.join(&relative);
             let path = paths.installed(&paths.named(&path));
-            if let Some(owner) = packages
-                .values()
-                .map(std::sync::Arc::as_ref)
-                .filter(|p| path.starts_with(&p.package_root))
-                .chain(caller.and_then(|packages| packages.owner_of(&path)))
-                .max_by_key(|p| p.package_root.components().count())
-            {
+            if let Some(owner) = crate::skill_package::tool_owner(packages, caller, &path) {
                 if let Some((manifest, _, _)) = package_tool(owner, &path) {
                     choice.selected = Some(Selected::Package {
                         digest: owner.package.package_digest.clone(),
@@ -102,6 +113,18 @@ pub(crate) fn admit_tools(
                 continue;
             }
             let key = PathBuf::from(paths.named(&path));
+            if let Some(prior) = previous {
+                if prior.misses.contains(&key) {
+                    choice.misses.push(key);
+                    continue;
+                }
+                if matches!(&prior.selected,Some(Selected::Workspace{manifest,..}) if manifest==&key)
+                {
+                    choice.selected = prior.selected.clone();
+                    break;
+                }
+                return Err(mismatch());
+            }
             if let Some(digest) = LoadedSkillPackage::workspace_manifest(&path)? {
                 choice.selected = Some(Selected::Workspace {
                     digest,
@@ -110,6 +133,9 @@ pub(crate) fn admit_tools(
                 break;
             }
             choice.misses.push(key);
+        }
+        if previous.is_some_and(|prior| prior.selected != choice.selected) {
+            return Err(mismatch());
         }
         selections.insert(name.to_owned(), choice);
     }

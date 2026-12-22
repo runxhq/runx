@@ -23,8 +23,18 @@ pub(crate) fn removal_file(path: &std::path::Path) -> Result<Option<(String, Vec
 
 /// Replay can encounter a replacement of another kind. It is not
 /// eligible for the original file's deletion.
-pub(crate) fn original_entry(path: &std::path::Path) -> Result<Option<String>, LoopError> {
-    Ok(observe_removal(path, false)?.map(|(token, _)| token))
+pub(crate) fn is_original(path: &std::path::Path, expected: &str) -> Result<bool, LoopError> {
+    let Some((observed, _)) = observe_removal(path, false)? else {
+        return Ok(false);
+    };
+    #[cfg(windows)]
+    if !expected.starts_with("win:") {
+        return Err(LoopError::Refused(format!(
+            "cannot verify the original file identity for {}",
+            path.display()
+        )));
+    }
+    Ok(observed == expected)
 }
 
 fn observe_removal(
@@ -72,7 +82,25 @@ fn observe_removal(
             metadata.ctime_nsec()
         ));
     }
-    Ok(Some((digest(identity.as_bytes()), bytes)))
+    #[cfg(windows)]
+    let token = {
+        let info = winapi_util::file::information(&file).map_err(failed)?;
+        if info.file_index() == 0 {
+            return Err(LoopError::Refused(format!(
+                "no stable file identity for {}",
+                path.display()
+            )));
+        }
+        identity.push_str(&format!(
+            ":{}:{}",
+            info.volume_serial_number(),
+            info.file_index()
+        ));
+        format!("win:{}", digest(identity.as_bytes()))
+    };
+    #[cfg(not(windows))]
+    let token = digest(identity.as_bytes());
+    Ok(Some((token, bytes)))
 }
 
 /// A loop's file as written now: the revision an edit names, and the

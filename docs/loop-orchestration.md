@@ -320,9 +320,17 @@ owner. An older absolute local installation alone cannot identify the
 workspace that owns its files. Reconcile any file changes, open requests
 and provider effects against the original project snapshot before starting
 a new run. Missing process tool selections also require reconciliation.
+For a previous home bundle with no execution workspace on record,
+an unfinished change can roll back only at its original journal root.
+Restore the original workspace before retrying a held recovery.
+
 A dynamically loaded skill inherits its caller's tool search, without
 gaining access to the caller's other methods. If two paths to one child
 would select different tools, choose one common root before starting.
+Different empty directories can lead to the same tool. The host checks
+each path again using the retained search evidence. A script uses the
+first binding of a reference. Call a later revision by its distinct
+direct tool name.
 
 Older records can contain a refusal without an inbox position or a goal marker.
 runx checks whether a goal was due and which events were pending at the refusal's
@@ -343,12 +351,16 @@ the deletion, even if the file is already absent. Removal accepts regular
 files only. Recreating a file starts a new lifetime, even with the same
 contents. Where directory flushes are unavailable, the removal record
 retains the original file identity. If that entry returns after a power
-cut the host checks it again before accepting a replacement.
+cut the host checks it again before accepting a replacement. On Windows,
+a removal needs file and volume identity. An unreadable file or missing
+identity can hold that loop while the host keeps serving other loops.
 
 Feed and webhook deliveries are bound to the activation that received
 them. A late poll cannot update a new loop's cursor or report a failure
 on its behalf. After a removal, issue a fresh webhook token for the new
-file. A provider delivery ID can be reused in that new lifetime.
+file. A token issued without a file after removal is invalid. A provider
+delivery ID can be reused only if its last delivery preceded the removal.
+This applies to deliveries accepted before the upgrade as well.
 
 Use the same or a newer reader once the upgraded host accepts work. Older
 readers may reject the installation evidence on a new run or miss a pending

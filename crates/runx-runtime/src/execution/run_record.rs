@@ -304,14 +304,13 @@ pub(crate) struct Started {
     pub skill: String,
     /// The path the skill was loaded from, for `runx resume`.
     pub skill_path: String,
+    /// An earlier writer marked relative project installations.
+    /// This cannot coexist with explicit workspace evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_relative: Option<bool>,
     /// The project owner's workspace, or the external workspace selected
     /// when the run started. Absent only on records from earlier releases.
-    #[serde(
-        default,
-        alias = "project_relative",
-        deserialize_with = "read_workspace",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_workspace: Option<std::path::PathBuf>,
     pub method: String,
     /// The invoked method's description from the admitted package.
@@ -368,28 +367,22 @@ pub(crate) struct Started {
     connections: runx_contracts::admission::ConnectionSelections,
 }
 
-/// A relative start recorded by an earlier host explicitly binds the
-/// project owner. False carried no independent workspace identity.
-fn read_workspace<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> Result<Option<std::path::PathBuf>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Location {
-        Path(std::path::PathBuf),
-        Relative(bool),
-    }
-    match Location::deserialize(decoder)? {
-        Location::Relative(true) => Ok(Some(".".into())),
-        Location::Relative(false) => Ok(None),
-        Location::Path(path) if path.is_absolute() || path == std::path::Path::new(".") => {
-            Ok(Some(path))
-        }
-        Location::Path(_) => Err(serde::de::Error::custom("invalid execution workspace")),
-    }
-}
-
 impl Started {
+    fn valid_workspace(&self) -> bool {
+        match (&self.execution_workspace, self.project_relative) {
+            (Some(_), Some(_)) => false,
+            (Some(path), None) => path.is_absolute() || path == std::path::Path::new("."),
+            (None, Some(true)) => !std::path::Path::new(&self.skill_path).is_absolute(),
+            (None, _) => true,
+        }
+    }
+
+    /// A home bundle's absolute directory alone cannot identify which
+    /// project wrote an open bundle. Its own journal must prove that.
+    pub(crate) fn can_relocate(&self) -> bool {
+        self.execution_workspace.is_some() || !std::path::Path::new(&self.skill_path).is_absolute()
+    }
+
     /// Whether it is an attached host's session: a run of runx's own agent's
     /// session method.
     pub(crate) fn is_session(&self) -> bool {
@@ -2214,6 +2207,7 @@ impl RunLog {
         let event = Started {
             skill: started.skill.to_owned(),
             skill_path: started.skill_path.to_owned(),
+            project_relative: None,
             execution_workspace: started.execution_workspace,
             method: started.method.to_owned(),
             description: started.description.map(str::to_owned),
@@ -3642,6 +3636,9 @@ impl RunRecord {
         };
         let (origin, inputs_digest, context, created_at) = match first {
             RunEvent::Started(started) => {
+                if !started.valid_workspace() {
+                    return Err(invalid("inconsistent execution workspace evidence"));
+                }
                 let digest = Some(started.inputs.clone());
                 let context = started
                     .context

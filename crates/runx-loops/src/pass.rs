@@ -3763,6 +3763,72 @@ methods:
 
     #[cfg(unix)]
     #[test]
+    fn an_unreadable_retired_entry_holds_only_its_own_loop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let good = LoopName::new("other")?;
+        let path = name.path(temp.path());
+        let now = crate::now();
+        std::fs::copy(&path, good.path(temp.path()))?;
+        loops.start(&good, &kam(), now)?;
+        let (token, _) = crate::edits::removal_file(&path)?.ok_or("no file")?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: Some(token),
+            }],
+        )?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Written {
+                target: None,
+                at: stamp(now),
+            }],
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+        if std::fs::File::open(&path).is_err() {
+            assert!(loops.state_now(&name)?.removing());
+            assert!(loops.pass(&name, now).is_err());
+            let names = loops.host_names_now()?;
+            assert!(names.contains(&good) && names.contains(&name));
+            loops.run_now(&good, &kam())?;
+            assert!(loops.pass(&good, now)?.woke.is_some());
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        assert!(!loops.state_now(&name)?.removing());
+        Ok(())
+    }
+
+    #[test]
+    fn a_token_written_without_a_loop_has_no_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let path = name.path(temp.path());
+        let bytes = std::fs::read(&path)?;
+        let now = crate::now();
+        loops.remove(&name, &kam(), now)?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Token {
+                name: "hook".into(),
+                digest: "unbound".into(),
+                at: stamp(now),
+            }],
+        )?;
+        std::fs::write(&path, bytes)?;
+        loops.start(&name, &kam(), now)?;
+        assert!(loops.state_now(&name)?.tokens.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn an_absent_file_still_requires_a_durable_removal() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let loops = counter_loops(temp.path())?;

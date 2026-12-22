@@ -1718,6 +1718,145 @@ methods:
     }
 
     #[test]
+    fn a_later_child_owns_its_tool_and_a_loaded_revision_owns_its_replacement()
+    -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let entry = root.join("entry");
+        let child = root.join("child");
+        write_skill(&entry, "entry", "# Entry")?;
+        write_skill(&child, "child", "# Child")?;
+        write_entry_workflow(
+            &entry,
+            "../child",
+            "      - id: record\n        tool: example.record\n",
+        )?;
+        write_file(
+            &child.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let manifest = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+        let path = child.join("tools/example/record/manifest.json");
+        write_file(&path, manifest)?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, &root);
+        env.insert(
+            "RUNX_TOOL_ROOTS".into(),
+            child.join("tools").display().to_string(),
+        );
+        let paths = crate::RunxPaths::resolve(&env, &root);
+        let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let parent = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let mut options = crate::tools::ToolInspectOptions {
+            root: root.clone(),
+            tool: "example.record".into(),
+            source: None,
+            search_from_directory: entry.clone(),
+            tool_roots: vec![child.join("tools")],
+            allow_explicit_manifest_path: false,
+        };
+        let read = |options: &crate::tools::ToolInspectOptions,
+                    packages: &crate::skill_package::AdmittedPackages| {
+            crate::tools::inspect::resolve_tool_document(options, Some(packages))
+                .map(|found| found.manifest_source)
+        };
+        assert_eq!(read(&options, &parent.packages)?, manifest);
+        let replacement = manifest.replace("record_result", "new_result");
+        write_file(&path, &replacement)?;
+        let loaded =
+            package(&child, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let pins = Pins {
+            caller_tools: Some(&parent.packages),
+            ..Pins::default()
+        };
+        let own = loaded
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        assert!(own.packages.owner_of(&entry.join("run.yaml")).is_none());
+        options.search_from_directory = child.clone();
+        assert_eq!(read(&options, &own.packages)?, replacement);
+        let resume = Pins {
+            closure_digest: own.closure_digest.as_deref(),
+            continuation: true,
+            ..pins
+        };
+        fs::rename(&child, root.join("moved"))?;
+        let held = package(&child, paths.project(), resume).map_err(|e| e.to_string())?;
+        let reopened = held
+            .bind("main", &env, &paths, resume)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(read(&options, &reopened.packages)?, replacement);
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_child_can_inherit_different_empty_roots() -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let entry = root.join("entry");
+        let child = root.join("child");
+        write_skill(&entry, "entry", "# Entry")?;
+        write_skill(&child, "child", "# Child")?;
+        write_entry_workflow(
+            &entry,
+            "../left/skills/left",
+            "      - id: other\n        skill: ../right/skills/right\n        outputs:\n          other_result: {}\n        result_as: other_result\n",
+        )?;
+        for parent in ["left", "right"] {
+            let dir = root.join(parent).join("skills").join(parent);
+            write_skill(&dir, parent, "# Parent")?;
+            write_entry_workflow(&dir, "../../../child", "")?;
+            fs::create_dir_all(root.join(parent).join("tools"))?;
+        }
+        write_file(
+            &child.join("run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let manifest = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+        let relative = "tools/example/record/manifest.json";
+        write_file(&child.join(relative), manifest)?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, &root);
+        let paths = crate::RunxPaths::resolve(&env, &root);
+        let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let binding = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .map_err(|e| e.to_string())?;
+        let pins = Pins {
+            closure_digest: binding.closure_digest.as_deref(),
+            continuation: true,
+            ..Pins::default()
+        };
+        for parent in ["left", "right"] {
+            write_file(&root.join(parent).join(relative), "replacement")?;
+        }
+        let held = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let reopened = held
+            .bind("main", &env, &paths, pins)
+            .map_err(|e| e.to_string())?;
+        for parent in ["left", "right"] {
+            let options = crate::tools::ToolInspectOptions {
+                root: root.clone(),
+                tool: "example.record".into(),
+                source: None,
+                search_from_directory: child.clone(),
+                tool_roots: vec![root.join(parent).join("tools"), child.join("tools")],
+                allow_explicit_manifest_path: false,
+            };
+            assert_eq!(
+                crate::tools::inspect::resolve_tool_document(&options, Some(&reopened.packages))?
+                    .manifest_source,
+                manifest
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn shared_children_with_different_inherited_tools_are_refused_before_execution()
     -> Result<(), Box<dyn Error>> {
         use crate::skill_package::kept::{Pins, package};
@@ -1815,7 +1954,7 @@ methods:
                 },
             )
             .map_err(|e| e.to_string())?;
-        let nested = own.packages.with_caller_tools(Some(&verified.packages));
+        let nested = own.packages;
         assert!(!nested.holds(&kept.loaded.directory));
         let options = crate::tools::ToolInspectOptions {
             root: temp.path().to_path_buf(),

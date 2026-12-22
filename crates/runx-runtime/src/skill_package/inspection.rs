@@ -984,7 +984,7 @@ pub(crate) fn inspect_loaded_closure_binding(
     env: &std::collections::BTreeMap<String, String>,
     kept: Option<&super::AdmittedPackages>,
     started: Option<&str>,
-    caller: Option<&super::AdmittedPackages>,
+    caller: Option<&super::InheritedTools>,
 ) -> Result<InspectedClosureBinding, SkillInspectionError> {
     let (closure, packages, children, identities, projects, may_need_launch_setup) =
         inspect_method_closure(loaded, selected_method, env, kept, started, caller)?;
