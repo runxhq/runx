@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
 use runx_contracts::{Answerers, RunDriver, RunState};
@@ -84,7 +84,6 @@ impl RunQueue {
 pub(super) enum PassEnd {
     Next(Option<DateTime<Utc>>),
     Retry(Option<DateTime<Utc>>),
-    Failed,
 }
 
 /// One pass over one loop, on its own thread: what it found, its earliest
@@ -97,7 +96,9 @@ pub(super) fn pass(key: Key, slot: ActiveRun, found: std::sync::mpsc::Sender<(Ke
 }
 
 fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> PassEnd {
-    let retry_drive = Arc::new(AtomicBool::new(false));
+    // An attempt is outstanding until it reports success. An observer
+    // dropped on runtime contention still owes a bounded retry.
+    let retry_drive = Arc::new(AtomicUsize::new(0));
     let loops = WorkspaceEnv::load_located(location)
         .map_err(|error| error.to_string())
         .and_then(|workspace| crate::loops::open(&workspace))
@@ -106,10 +107,11 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
             let selected = location.clone();
             let failed = Arc::clone(&retry_drive);
             let loops = loops.served(giving_way(bell)).observing_drives(move |run| {
+                failed.fetch_add(1, Ordering::Release);
                 let key = Arc::new((selected.clone(), run.to_owned()));
                 let Some(slot) = ActiveRun::in_pass(&host, Arc::clone(&key)) else {
                     // Keep a retry if a concurrent driver wins the slot.
-                    failed.store(true, Ordering::Release);
+
                     return None;
                 };
                 let observed = host
@@ -121,11 +123,11 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
                 Some(Box::new(move |result| {
                     match result {
                         Ok(()) => {
+                            failed.fetch_sub(1, Ordering::Release);
                             super::troubles::resolved_run(&slot.bell, &key, observed.as_ref())
                         }
                         Err((why, progress)) => {
                             drive_troubled(&slot.bell, &key, observed.as_ref(), why, progress);
-                            failed.store(true, Ordering::Release);
                         }
                     }
                     drop(slot);
@@ -136,9 +138,10 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
                 None => loops,
             }
         });
+    let mut next = None;
     let passed = match loops {
         Ok(loops) => loops
-            .pass(name, runx_loops::now())
+            .pass_with_deadline(name, runx_loops::now(), &mut next)
             .map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
@@ -154,7 +157,7 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
             if let Some(why) = &passed.couldnt {
                 log(&format!("{name} couldn't run: {why}"));
             }
-            if retry_drive.load(Ordering::Acquire) {
+            if retry_drive.load(Ordering::Acquire) != 0 {
                 PassEnd::Retry(passed.next)
             } else {
                 PassEnd::Next(passed.next)
@@ -163,7 +166,7 @@ fn pass_loop(location: &WorkspaceLocation, name: &LoopName, bell: &Ringer) -> Pa
         Err(error) => {
             log(&format!("{name}: {error}"));
             troubled(bell, location, Some(name), None, Some(error));
-            PassEnd::Failed
+            PassEnd::Retry(next)
         }
     }
 }

@@ -891,7 +891,7 @@ impl Served {
             PassEnd::Retry(None) => again,
             PassEnd::Next(Some(next)) => next,
             PassEnd::Next(None) if simulating => DateTime::<Utc>::MAX_UTC,
-            PassEnd::Next(None) | PassEnd::Failed => again,
+            PassEnd::Next(None) => again,
         };
         self.next = self.next.min(next);
     }

@@ -418,7 +418,7 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
                 must_match: true,
                 reach: runx_contracts::Reach::default(),
                 driver: Some(driver),
-                model: crate::ModelName::Default,
+                model: crate::ModelName::Named("writer".into()),
                 created_at: "2026-10-09T00:00:00.000Z",
             })
             .unwrap();
@@ -441,6 +441,15 @@ fn a_run_read_shows_a_child_turn_another_driver_works_as_its_skill_alone() {
         }]
     );
     let hosts = read("run_opaque_2", RunDriver::Attached);
+    for id in ["run_opaque_1", "run_opaque_2"] {
+        let standing = store
+            .read(|read| super::run_standing(read, &env, root.path(), id))
+            .unwrap();
+        assert_eq!(
+            standing.turn_models.get("drafts#write"),
+            Some(&crate::ModelName::Named("writer".into()))
+        );
+    }
     assert!(hosts.turns.is_empty());
     assert_eq!(
         hosts

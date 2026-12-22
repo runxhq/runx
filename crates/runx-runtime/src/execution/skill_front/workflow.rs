@@ -192,6 +192,9 @@ impl BoundRun {
                     }
 
                     host.work.working.driver = started.driver;
+                    if started.driver == RunDriver::Managed && !host.work.drives_root() {
+                        host.work.model_source = Some(std::sync::Arc::new(self.workspace.clone()));
+                    }
                     host.work.working.model = started.model.clone();
                     if started.is_session() {
                         host.work.session = Some(self.session_children());

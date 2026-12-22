@@ -196,12 +196,12 @@ pub(super) fn check_owners<'a>(
             continue;
         }
         match crate::execution::run_record::worked_by(store, &run)? {
-            Some((runx_contracts::RunDriver::Managed, skill, method)) => {
+            Some((runx_contracts::RunDriver::Managed, skill, method, _)) => {
                 return Err(invalid(format!(
                     "turn {address} of {skill}#{method} is runx's to work, so another host cannot work it"
                 )));
             }
-            Some((runx_contracts::RunDriver::Unassigned, skill, method)) => {
+            Some((runx_contracts::RunDriver::Unassigned, skill, method, _)) => {
                 return Err(invalid(format!(
                     "no driver works turn {address} of {skill}#{method}, so nothing can work it"
                 )));
@@ -237,10 +237,16 @@ pub(super) fn waiting_answers(
         crate::execution::run_record::inbox::delivered_after(store, run_id, after)
             .map_err(crate::execution::run_record::RunRecordError::from)?;
     let mut answers = resolution_answers::ResolutionAnswers::default();
-    for delivery in documents {
+    if documents.is_empty() {
+        return Ok((read_to, answers));
+    }
+    let order = super::run_record::inbox::decision_order(store, run_id)
+        .map_err(super::run_record::RunRecordError::from)?;
+    for (sequence, delivery) in documents {
         let mut delivered =
             resolution_answers::ResolutionAnswers::from_document(delivery.document, &delivery.by)?;
         delivered.retain_waiting(waiting);
+        delivered.after_decisions(&order, sequence);
         if delivered.check_waiting(run_id, waiting).is_ok()
             && check_owners(store, run_id, delivered.agent_work()).is_ok()
         {

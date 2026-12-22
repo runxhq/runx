@@ -424,6 +424,7 @@ fn decided(
                 },
             });
         }
+        let judged = runx_runtime::run_record::run_judged(read, &standing).map_err(runtime)?;
         let after = match (standing.run.state, standing.run.outcome) {
             (RunState::Sealed, Some(outcome)) => RunAfter::Ended {
                 at: standing.run.updated_at.clone(),
@@ -434,7 +435,7 @@ fn decided(
             _ if standing
                 .waiting
                 .iter()
-                .any(|waited| loops.persons(&waited.request, &standing)) =>
+                .any(|waited| loops.unanswered_for_person(waited, &standing, &judged)) =>
             {
                 RunAfter::Waiting {}
             }
@@ -601,10 +602,7 @@ fn waiting(
         let asked = standing
             .waiting
             .iter()
-            .filter(|waited| {
-                loops.persons(&waited.request, &standing)
-                    && !judged.answered.contains(waited.address.as_str())
-            })
+            .filter(|waited| loops.unanswered_for_person(waited, &standing, &judged))
             .cloned()
             .collect::<Vec<_>>();
         if asked.is_empty() {

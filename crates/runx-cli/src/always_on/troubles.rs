@@ -78,11 +78,24 @@ pub(super) fn run_troubled(
     run: &str,
     why: Option<String>,
 ) {
+    let key = (location.clone(), run.to_owned());
+    let observed = bell
+        .0
+        .lock()
+        .ok()
+        .and_then(|state| observed_run(&state, &key));
     let marker = why.as_ref().and_then(|_| {
         let workspace = WorkspaceEnv::load_located(location).ok()?;
         progress(&workspace, run).map(|(sequence, _)| sequence)
     });
-    trouble(bell, run_issue(location, run, marker), why, None, None);
+    let marker = marker.or_else(|| observed.as_ref().and_then(|issue| issue.run_progress));
+    trouble(
+        bell,
+        run_issue(location, run, marker),
+        why,
+        None,
+        Some(observed.as_ref()),
+    );
 }
 
 fn run_issue(location: &WorkspaceLocation, run: &str, run_progress: Option<u64>) -> Trouble {
@@ -155,8 +168,15 @@ pub(super) fn observed_run(state: &Bell, key: &super::RunKey) -> Option<Arc<Trou
 /// A successful drive clears only the trouble it observed. A queued
 /// probe is not evidence of another failure.
 pub(super) fn resolved_run(bell: &Ringer, key: &super::RunKey, observed: Option<&Arc<Trouble>>) {
+    clear_run(bell, key, observed, false);
+}
+
+fn clear_run(bell: &Ringer, key: &super::RunKey, observed: Option<&Arc<Trouble>>, if_idle: bool) {
     let Some(observed) = observed else { return };
     let Ok(mut state) = bell.0.lock() else { return };
+    if if_idle && state.active_runs.contains(key) {
+        return;
+    }
     let key = run_key(key);
     // Each report is a distinct occurrence, even when text and time agree.
     if state
@@ -186,7 +206,7 @@ pub(super) fn reconcile_runs(bell: &Ringer, workspace: &WorkspaceEnv) {
     for (run, issue) in issues {
         let key = (location.clone(), run);
         if reached_wait(workspace, &issue) {
-            resolved_run(bell, &key, Some(&issue));
+            clear_run(bell, &key, Some(&issue), true);
         } else if crate::workspace::read_now(workspace, |read| {
             runx_runtime::run_record::run_standing(read, workspace.env(), workspace.cwd(), &key.1)
         })

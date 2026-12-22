@@ -447,23 +447,26 @@ pub(super) fn others_turns(
     root: &str,
     driver: RunDriver,
     waiting: Vec<WaitedRequest>,
+    models: &mut BTreeMap<String, crate::ModelName>,
 ) -> Result<(Vec<WaitedRequest>, Vec<runx_contracts::WaitedTurn>), RunRecordError> {
     let mut theirs = Vec::new();
     let mut turns = Vec::new();
     for waited in waiting {
         if matches!(waited.request, ResolutionRequest::Turn { .. })
-            && let Some((owner, skill, method)) =
+            && let Some((owner, skill, method, model)) =
                 super::worked_by(store, &super::run_of_address(root, waited.address.as_str()))?
-            && owner != driver
         {
-            turns.push(runx_contracts::WaitedTurn {
-                id: waited.address,
-                skill: skill.into(),
-                method: method.into(),
-            });
-        } else {
-            theirs.push(waited);
+            models.insert(waited.address.as_str().to_owned(), model);
+            if owner != driver {
+                turns.push(runx_contracts::WaitedTurn {
+                    id: waited.address,
+                    skill: skill.into(),
+                    method: method.into(),
+                });
+                continue;
+            }
         }
+        theirs.push(waited);
     }
     Ok((theirs, turns))
 }

@@ -57,7 +57,11 @@ pub struct Passed {
 }
 
 impl Passed {
-    fn finish(mut self, trouble: Option<LoopError>) -> Result<Self, LoopError> {
+    fn finish(
+        mut self,
+        trouble: Option<LoopError>,
+        next: &mut Option<DateTime<Utc>>,
+    ) -> Result<Self, LoopError> {
         if !self.deferred_live
             && let Some(RunWaits::Until(at)) = self.waiting
         {
@@ -66,6 +70,7 @@ impl Passed {
         if let Some(at) = self.people_until {
             self.next = Some(self.next.map_or(at, |next| next.min(at)));
         }
+        *next = self.next;
         trouble.map_or(Ok(self), Err)
     }
 }
@@ -230,6 +235,18 @@ fn names_absolute_path(value: &Value) -> bool {
 impl Loops {
     /// One pass over loop `name` at `now`.
     pub fn pass(&self, name: &LoopName, now: DateTime<Utc>) -> Result<Passed, LoopError> {
+        self.pass_with_deadline(name, now, &mut None)
+    }
+
+    /// Like [Self::pass], preserving the next independent deadline even
+    /// when a continuation error is reported after productive work.
+    pub fn pass_with_deadline(
+        &self,
+        name: &LoopName,
+        now: DateTime<Utc>,
+        next: &mut Option<DateTime<Utc>>,
+    ) -> Result<Passed, LoopError> {
+        *next = None;
         let entered = std::time::Instant::now();
         let clock = || now + since(entered);
         let mut passed = Passed::default();
@@ -289,7 +306,7 @@ impl Loops {
         // runs on the revision before it as if nothing were wrong.
         if !valid || state.active_token().is_none() {
             passed.couldnt = state.couldnt.clone();
-            return passed.finish(trouble);
+            return passed.finish(trouble, next);
         }
         let revision = state.active_token();
         let stale = |state: &LoopState| state.active_token() != revision;
@@ -303,14 +320,14 @@ impl Loops {
             {
                 self.reach_end(name, &mut state, &file, end)?;
                 if stale(&state) {
-                    return passed.finish(trouble);
+                    return passed.finish(trouble, next);
                 }
             }
             let running = state.status == Status::Running;
             if running {
                 self.fire(name, &mut state, &file, now)?;
                 if stale(&state) {
-                    return passed.finish(trouble);
+                    return passed.finish(trouble, next);
                 }
             }
             // The person's "run now" or message wakes the loop whatever its
@@ -322,7 +339,7 @@ impl Loops {
             {
                 self.wake(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
-                    return passed.finish(trouble);
+                    return passed.finish(trouble, next);
                 }
             }
             // A wake or evaluator may have run inline across a deadline
@@ -339,19 +356,19 @@ impl Loops {
             let mut now = clock();
             after(&mut state, now)?;
             if stale(&state) {
-                return passed.finish(trouble);
+                return passed.finish(trouble, next);
             }
             if state.status == Status::Running && !self.giving_way() {
                 self.check_when_due(name, &mut state, &file, clock(), &mut passed)?;
                 if stale(&state) {
-                    return passed.finish(trouble);
+                    return passed.finish(trouble, next);
                 }
                 if file.goal.is_some() {
                     now = clock();
                     after(&mut state, now)?;
                 }
                 if stale(&state) {
-                    return passed.finish(trouble);
+                    return passed.finish(trouble, next);
                 }
                 if state.status == Status::Running && !self.giving_way() {
                     self.revise_when_owed(name, &mut state, &file, clock())?;
@@ -360,7 +377,7 @@ impl Loops {
                         after(&mut state, now)?;
                     }
                     if stale(&state) {
-                        return passed.finish(trouble);
+                        return passed.finish(trouble, next);
                     }
                 }
             }
@@ -382,7 +399,7 @@ impl Loops {
                 passed.next = Some(passed.next.map_or(end, |next| next.min(end)));
             }
         }
-        passed.finish(trouble)
+        passed.finish(trouble, next)
     }
 
     /// Stop loop `name`, whose job was over at `end`, by its file's `ends`,
@@ -1663,33 +1680,47 @@ impl Loops {
         // moves: whatever shows it is read again as runx turns.
         // A turn another driver works is that driver's: only the run's own
         // turns are ever the person's.
-        let owns_a_turn = standing
-            .waiting
-            .iter()
-            .any(|waited| matches!(waited.request, ResolutionRequest::Turn { .. }));
         let waits = match standing.waits(&judged) {
-            RunWaits::Turn if owns_a_turn && self.turn_is_persons(standing) => RunWaits::Person,
+            RunWaits::Turn
+                if standing
+                    .waiting
+                    .iter()
+                    .any(|waited| self.turn_is_persons(waited, standing)) =>
+            {
+                RunWaits::Person
+            }
             waits => waits,
         };
         Ok((waits, judged))
     }
 
-    /// Whether `request`, which the run `standing` says waits on it, is the
-    /// person's to answer here: the run's own rule, and a model's turn where
-    /// [`Self::turn_is_persons`] says.
-    pub(crate) fn persons(&self, request: &ResolutionRequest, standing: &RunStanding) -> bool {
-        runx_runtime::run_record::persons(request, standing.run.driven)
-            || (matches!(request, ResolutionRequest::Turn { .. }) && self.turn_is_persons(standing))
+    /// The queue, schedule and previous decisions show the same remaining
+    /// requests, including while a driver is consuming another answer.
+    pub(crate) fn unanswered_for_person(
+        &self,
+        waited: &runx_contracts::WaitedRequest,
+        standing: &RunStanding,
+        judged: &RunJudged,
+    ) -> bool {
+        !judged.answered.contains(waited.address.as_str())
+            && (runx_runtime::run_record::persons(&waited.request, standing.run.driven)
+                || self.turn_is_persons(waited, standing))
     }
 
-    /// The loop's one rule of whose a model's turn is: the loop's own to
-    /// drive on a model that can work it, and the person's while nothing
-    /// drives it on any other, since only the person can drive it.
-    fn turn_is_persons(&self, standing: &RunStanding) -> bool {
-        !standing.run.driven
-            && self
-                .unworkable(&standing.model, standing.money_limit.is_some())
-                .is_some()
+    fn turn_is_persons(
+        &self,
+        waited: &runx_contracts::WaitedRequest,
+        standing: &RunStanding,
+    ) -> bool {
+        if standing.run.driven || !matches!(waited.request, ResolutionRequest::Turn { .. }) {
+            return false;
+        }
+        let model = standing
+            .turn_models
+            .get(waited.address.as_str())
+            .unwrap_or(&standing.model);
+        self.unworkable(model, standing.money_limit.is_some())
+            .is_some()
     }
 
     /// How run `run`, whose `standing` says it's sealed with nothing it
@@ -1859,11 +1890,15 @@ impl Loops {
                 Err(LoopError::Runtime(error))
             }
             Ok(status) => {
-                if !matches!(
+                if matches!(
                     status,
                     runx_runtime::RunStatus::Accepted | runx_runtime::RunStatus::Failed
-                ) && let Some(report) = report
-                {
+                ) {
+                    // A contending driver may have taken the lock after
+                    // reservation. Keep a retry without clearing a warning.
+                    return Ok(false);
+                }
+                if let Some(report) = report {
                     report(Ok(()));
                 }
                 Ok(true)
@@ -5340,6 +5375,16 @@ methods:
             ),
         )?;
         let now = crate::now();
+        let end = now + chrono::Duration::seconds(45);
+        let source = temp.path().join("loops/acme.yaml");
+        std::fs::write(
+            &source,
+            format!(
+                "{}ends: {}\n",
+                std::fs::read_to_string(&source)?,
+                stamp(end)
+            ),
+        )?;
         let revision = loops
             .start(&name, &kam(), now)?
             .active
@@ -5367,7 +5412,12 @@ methods:
         )?;
         loops.message(&name, &kam(), "count")?;
         for _ in 0..2 {
-            let error = loops.pass(&name, now).err().ok_or("expected missing run")?;
+            let mut next = None;
+            let error = loops
+                .pass_with_deadline(&name, now, &mut next)
+                .err()
+                .ok_or("expected missing run")?;
+            assert_eq!(next.map(stamp), Some(stamp(end)));
             assert!(error.to_string().contains("missing-run"), "{error}");
             let state = loops.state_now(&name)?;
             assert_eq!(state.answered_through(), 1);

@@ -30,6 +30,8 @@ pub struct RunStanding {
     pub waiting: Vec<WaitedRequest>,
     /// The turns it waits on that a driver other than its own works.
     pub turns: Vec<WaitedTurn>,
+    /// The recorded model for each pending turn, by full request address.
+    pub turn_models: BTreeMap<String, crate::ModelName>,
     /// The request its step is held on, while it's paused.
     pub pending_request_id: Option<String>,
     /// When the bounded retry it's held on is due, as its hold records it,
@@ -284,6 +286,7 @@ fn standing_of(stood: &Stood, paths: &RunxPaths, run_id: &str, driven: bool) -> 
         },
         waiting: stood.waiting.clone(),
         turns: stood.turns.clone(),
+        turn_models: stood.turn_models.clone(),
         pending_request_id: stood.pending_request_id.clone(),
         retry_due: stood.retry_due,
         stopped: stood.stop.clone(),
@@ -316,6 +319,7 @@ pub(super) struct Stood {
     stop: Option<crate::Failure>,
     waiting: Vec<WaitedRequest>,
     turns: Vec<WaitedTurn>,
+    turn_models: BTreeMap<String, crate::ModelName>,
     pending_request_id: Option<String>,
     retry_due: Option<DateTime<Utc>>,
 }
@@ -367,7 +371,8 @@ fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecor
             })
         })
         .collect::<Result<Vec<_>, RunRecordError>>()?;
-    let (waiting, turns) = others_turns(store, run_id, started.driver, waiting)?;
+    let mut turn_models = BTreeMap::new();
+    let (waiting, turns) = others_turns(store, run_id, started.driver, waiting, &mut turn_models)?;
     let held = match latest.event {
         RunEvent::Suspended(_) | RunEvent::SetupChanged(_) | RunEvent::Started(_)
             if state == RunState::Paused =>
@@ -387,6 +392,7 @@ fn stood_in(store: &impl Source, run_id: &str) -> Result<Option<Stood>, RunRecor
         receipt_id,
         waiting,
         turns,
+        turn_models,
         pending_request_id,
         retry_due,
     }))
@@ -403,12 +409,10 @@ pub fn run_judged(
     read: &Read<'_>,
     standing: &RunStanding,
 ) -> Result<std::sync::Arc<RunJudged>, RunRecordError> {
-    // Whether a driver holds it is read, never held: a paused run a driver
-    // holds is being worked, and a running one needs nothing judged.
-    match standing.run.state {
-        RunState::Running => return Ok(std::sync::Arc::default()),
-        RunState::Paused if standing.run.driven => return Ok(std::sync::Arc::default()),
-        _ => {}
+    // A driver can be applying one decision while a sibling still waits.
+    // Keep the answered set available to every reader during that interval.
+    if standing.run.state == RunState::Running {
+        return Ok(std::sync::Arc::default());
     }
     let run_id = standing.run.run_id.as_str();
     read.model(

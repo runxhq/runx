@@ -293,20 +293,42 @@ pub fn run_native_resume_with_workspace(
 /// The person's answers, typed at their terminal to each request the run
 /// waits on. Anywhere else an answers document is given.
 fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDocument, String> {
+    use runx_runtime::run_record::{RunRecordError, RunWaits, run_judged, run_standing};
     use std::io::IsTerminal;
-    let read = crate::workspace::read_now(workspace, |read| {
-        runx_runtime::run_record::read_run(read, workspace.env(), workspace.cwd(), run_id, None)
+    let (standing, judged) = crate::workspace::read_now(workspace, |read| {
+        let standing = run_standing(read, workspace.env(), workspace.cwd(), run_id)?;
+        let judged = run_judged(read, &standing)?;
+        Ok::<_, RunRecordError>((standing, judged))
     })?;
-    if read.waiting.is_empty() && read.run.state == runx_contracts::RunState::Stopped {
-        return Ok(ResumeDocument::default());
+    if let Some(stranded) = &judged.stranded {
+        return Err(stranded.why.to_string());
     }
-    if !read.waiting.is_empty()
-        && read.waiting.iter().all(|waited| {
+    let waits = standing.waits(&judged);
+    let waiting = standing
+        .waiting
+        .iter()
+        .filter(|waited| {
+            !judged.answered.contains(waited.address.as_str())
+                && runx_runtime::run_record::persons(&waited.request, standing.run.driven)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if !waiting.is_empty()
+        && waiting.iter().all(|waited| {
             matches!(
                 waited.request,
                 runx_contracts::ResolutionRequest::Setup { .. }
             )
         })
+    {
+        return Ok(ResumeDocument::default());
+    }
+    if waiting.is_empty()
+        && !standing.run.driven
+        && matches!(
+            waits,
+            RunWaits::Orphaned | RunWaits::Answered | RunWaits::Until(_) | RunWaits::Turn
+        )
     {
         return Ok(ResumeDocument::default());
     }
@@ -316,10 +338,10 @@ fn answer_at_terminal(run_id: &str, workspace: &WorkspaceEnv) -> Result<ResumeDo
                 .to_owned(),
         );
     }
-    if read.waiting.is_empty() {
+    if waiting.is_empty() {
         return Err(format!("run {run_id} waits on nothing"));
     }
-    crate::answer::answer_at_this_terminal(&read.waiting)
+    crate::answer::answer_at_this_terminal(&waiting)
 }
 
 fn read_answers(path: &Path, workspace: &WorkspaceEnv) -> Result<ResumeDocument, String> {

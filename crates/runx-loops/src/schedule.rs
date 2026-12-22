@@ -142,16 +142,19 @@ pub(crate) fn lane(
                 let Some(standing) = loops.recorded_standing(read, &woke.run)? else {
                     continue;
                 };
+                let (waits, judged) = loops.waits(read, &standing)?;
                 let since = glance
                     .waiting_since(
                         standing
                             .waiting
                             .iter()
-                            .filter(|waited| loops.persons(&waited.request, &standing))
+                            .filter(|waited| {
+                                loops.unanswered_for_person(waited, &standing, &judged)
+                            })
                             .map(|waited| waited.address.as_str()),
                     )
                     .cloned();
-                (Some(waits_on_of(loops.waits(read, &standing)?.0).0), since)
+                (Some(waits_on_of(waits).0), since)
             }
         };
         wakes.push(ScheduledWake {

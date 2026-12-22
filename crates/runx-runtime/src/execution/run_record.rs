@@ -4208,6 +4208,7 @@ pub(crate) fn run_of_address(root: &str, address: &str) -> String {
         _ => root.to_owned(),
     }
 }
+type TurnOwner = (RunDriver, String, String, crate::ModelName);
 
 /// Who works the turns of run `run_id`, any run of a tree, with the skill
 /// and method it runs: as it recorded when it started, or, for a child
@@ -4216,27 +4217,33 @@ pub(crate) fn run_of_address(root: &str, address: &str) -> String {
 pub(crate) fn worked_by(
     store: &impl Source,
     run_id: &str,
-) -> Result<Option<(RunDriver, String, String)>, RunRecordError> {
+) -> Result<Option<TurnOwner>, RunRecordError> {
     let first = |stream: &str| -> Result<Option<RunEvent>, RunRecordError> {
         Ok(store.first::<RunEvent>(stream)?.map(|first| first.event))
     };
     Ok(match first(run_id)? {
-        Some(RunEvent::Started(started)) => Some((started.driver, started.skill, started.method)),
+        Some(RunEvent::Started(started)) => {
+            Some((started.driver, started.skill, started.method, started.model))
+        }
         Some(RunEvent::ChildStarted(started)) => {
             let ChildStarted {
                 skill,
                 method,
                 driver,
+                mut model,
                 ..
             } = *started;
             let driver = match driver {
                 Some(driver) => Some(driver),
                 None => match first(root_run_id(run_id))? {
-                    Some(RunEvent::Started(root)) => Some(root.driver),
+                    Some(RunEvent::Started(root)) => {
+                        model = root.model;
+                        Some(root.driver)
+                    }
                     _ => None,
                 },
             };
-            driver.map(|driver| (driver, skill, method))
+            driver.map(|driver| (driver, skill, method, model))
         }
         _ => None,
     })

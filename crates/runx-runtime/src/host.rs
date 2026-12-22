@@ -149,6 +149,9 @@ pub(crate) struct TurnWork {
     #[cfg(feature = "agent")]
     pub(crate) root: Option<Arc<crate::adapters::drive::Drive>>,
     pub(crate) session: Option<Arc<SessionChildren>>,
+    /// A managed run can reach a new child on a pass with no inline
+    /// worker. The pass still selects the child's model from its workspace.
+    pub(crate) model_source: Option<Arc<crate::WorkspaceEnv>>,
     pub(crate) working: Working,
 }
 
@@ -192,6 +195,7 @@ impl TurnWork {
             #[cfg(feature = "agent")]
             root: None,
             session: None,
+            model_source: None,
             working: Working {
                 driver,
                 model: crate::ModelName::Default,
@@ -302,7 +306,9 @@ impl TurnWork {
         {
             return drive.chosen_model(package, method);
         }
-        let _ = (package, method);
+        if let Some(source) = &self.model_source {
+            return crate::agent_config::chosen_model(source.env(), source.cwd(), package, method);
+        }
         Ok(crate::ModelName::Default)
     }
 

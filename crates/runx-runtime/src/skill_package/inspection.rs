@@ -552,7 +552,11 @@ pub(crate) fn project_launch_setup(
         // its caller's to give, so setup projects what it needs whatever
         // it's given. Each declaration is projected once, so a skill that
         // calls itself ends.
-        for step in steps.iter().rev().filter(|step| step.bindings.is_empty()) {
+        for step in steps
+            .iter()
+            .rev()
+            .filter(|step| required_action || step.bindings.is_empty())
+        {
             for (step, declared) in child_steps(step, declared_calls) {
                 let Some(target) = step.skill() else { continue };
                 if target.skill.starts_with('$')
@@ -583,15 +587,6 @@ pub(crate) fn project_launch_setup(
                     manifest,
                     target.method.as_deref(),
                 )?;
-                let Some(inputs) = crate::input_contract::materialize_complete_method_inputs(
-                    &child_method.inputs,
-                    &child_method.input_constraints,
-                    &step.inputs,
-                )
-                .ok()
-                .or_else(|| declared.then(JsonObject::new)) else {
-                    continue;
-                };
                 let parent = chain.last().ok_or_else(|| {
                     SkillInspectionError::Identity("setup has no owning skill".to_owned())
                 })?;
@@ -618,6 +613,20 @@ pub(crate) fn project_launch_setup(
                 {
                     continue;
                 }
+                let Some(inputs) = crate::input_contract::materialize_complete_method_inputs(
+                    &child_method.inputs,
+                    &child_method.input_constraints,
+                    &step.inputs,
+                )
+                .ok()
+                .or_else(|| declared.then(JsonObject::new)) else {
+                    if required_action {
+                        return Err(RuntimeError::failed(step.id.clone(),format!(
+                            "setup for required child {} cannot be determined from its inputs before activation",target.skill
+                        )).into());
+                    }
+                    continue;
+                };
                 if &link != parent {
                     child_chain.push(link);
                 }
@@ -1672,6 +1681,37 @@ methods:
                 .collect::<Vec<_>>(),
             ["assess"]
         );
+        let bound = fs::read_to_string(root.join("run.yaml"))?.replace(
+            "- id: prepare\n        skill: .#assess\n  assess:",
+            "- id: hash
+        tool: data.digest
+        inputs: {value: ok, encoding: utf8_text}
+      - id: prepare
+        skill: .#assess
+        inputs: {source: $steps.hash.digest_result.digest}
+  assess:\n    inputs:\n      source: {type: string}",
+        );
+        fs::write(root.join("run.yaml"), bound)?;
+        match super::launch_setup(
+            &root,
+            "schedule",
+            &JsonObject::new(),
+            None,
+            &env,
+            temp.path(),
+            (true, None),
+        ) {
+            Ok(setup) => assert!(
+                setup
+                    .model_methods
+                    .iter()
+                    .any(|(_, method)| method == "assess")
+            ),
+            Err(why) => assert!(
+                why.to_string().contains("setup for required child"),
+                "{why}"
+            ),
+        }
         Ok(())
     }
 

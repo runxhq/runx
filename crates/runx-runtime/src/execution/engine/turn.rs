@@ -3217,7 +3217,7 @@ where
                 crate::execution::run_record::root_run_id(run.run_id()),
                 id.as_str(),
             );
-            if let Some((driver, skill, method)) =
+            if let Some((driver, skill, method, _)) =
                 crate::execution::run_record::worked_by(run.store(), &owner)?
                 && Some(driver) != viewer
             {

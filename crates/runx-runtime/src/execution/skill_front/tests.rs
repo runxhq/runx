@@ -157,9 +157,7 @@ fn a_run_starts_a_worker_only_when_its_method_can_run_javascript() {
     }
 }
 
-#[test]
-fn a_resume_takes_its_run_whole_once() {
-    let test = concat!(module_path!(), "::a_resume_takes_its_run_whole_once");
+fn two_approval_run() -> (tempfile::TempDir, BTreeMap<String, String>, String) {
     let root = tempfile::tempdir().unwrap();
     let env: BTreeMap<String, String> = [
         ("RUNX_CWD".to_owned(), root.path().display().to_string()),
@@ -207,6 +205,86 @@ fn a_resume_takes_its_run_whole_once() {
         .as_str()
         .unwrap()
         .to_owned();
+    (root, env, run_id)
+}
+
+#[test]
+fn a_later_recorded_decline_survives_reopening_an_older_inbox() {
+    use crate::execution::run_record::{self, Answer};
+    let (root, env, run_id) = two_approval_run();
+    let paths = crate::RunxPaths::resolve(&env, root.path());
+    let log = super::run_log(&paths, &run_id).unwrap();
+    let waiting = log.waiting().unwrap();
+    let request = &waiting[0];
+    let approve = crate::Answers {
+        document: serde_json::from_value(serde_json::json!({"approvals":{
+            request.id.as_str():{"request_digest":request.digest,"approved":true}
+        }}))
+        .unwrap(),
+        by: runx_contracts::Answerers::terminal("person".into()),
+    };
+    let decision = |approved| {
+        runx_contracts::JsonValue::Object(JsonObject::from([(
+            "approved".to_owned(),
+            runx_contracts::JsonValue::Bool(approved),
+        )]))
+    };
+    let queue = || {
+        run_record::inbox::deliver(log.store(), &run_id, &approve, log.standing().unwrap()).unwrap()
+    };
+    let reopen = || {
+        let log = super::run_log(&paths, &run_id).unwrap();
+        let (_, mut choices) =
+            super::waiting_answers(log.store(), &run_id, 0, &log.waiting().unwrap()).unwrap();
+        choices.join_recorded(log.admitted().unwrap());
+        choices.get(&request.id, &request.digest).cloned()
+    };
+    queue();
+    assert_eq!(reopen(), Some(decision(true)));
+    let decline = Answer {
+        request_id: request.id.clone(),
+        request_digest: request.digest.clone(),
+        value: decision(false),
+        by: runx_contracts::Actor::person_at_terminal("person".into()),
+        input_digest: None,
+        gate: None,
+    };
+    log.record_answer(&decline).unwrap();
+    assert_eq!(reopen(), Some(decision(false)));
+    queue();
+    assert_eq!(reopen(), Some(decision(true)));
+    log.record_answer(&decline).unwrap();
+    let result = crate::LocalOrchestrator::default()
+        .resume(&crate::ResumeRequest {
+            run_id: run_id.clone(),
+            answers: crate::Answers {
+                document: Default::default(),
+                by: runx_contracts::Answerers::runx(),
+            },
+            receipt_dir: Some(root.path().join("receipts")),
+            env,
+            cwd: root.path().to_owned(),
+            drive: Default::default(),
+            package_digest: None,
+            closure_digest: None,
+        })
+        .unwrap();
+    let recovered = super::run_log(&paths, &run_id).unwrap();
+    let record = recovered.load().unwrap().unwrap();
+    assert!(record.admitted.is_empty());
+    assert_eq!(record.answers.len(), 1);
+    assert_eq!(record.answers[0].request_id, decline.request_id);
+    assert_eq!(record.answers[0].value, decline.value);
+    let pending = recovered.waiting().unwrap();
+    assert_eq!(pending.len(), 1, "{:?}", result.output);
+    assert_eq!(pending[0].id, "holds.again");
+}
+
+#[test]
+fn a_resume_takes_its_run_whole_once() {
+    let test = concat!(module_path!(), "::a_resume_takes_its_run_whole_once");
+    let (root, env, run_id) = two_approval_run();
+    let orchestrator = crate::execution::orchestrator::LocalOrchestrator::default();
     let held = crate::execution::run_record::test_reads::read_run(&env, root.path(), &run_id, None)
         .unwrap()
         .waiting

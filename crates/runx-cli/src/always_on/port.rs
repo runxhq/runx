@@ -439,6 +439,16 @@ mod tests {
                 closure_digest: None,
             })?;
             assert!(troubles::reached_wait(&workspace, earlier));
+            {
+                let mut state = held.0.lock().map_err(|_| "broken bell")?;
+                state.active_runs.insert(Arc::new(key.clone()));
+            }
+            troubles::reconcile_runs(&held, &workspace);
+            {
+                let mut state = held.0.lock().map_err(|_| "broken bell")?;
+                assert!(troubles::observed_run(&state, &key).is_some());
+                state.active_runs.remove(&key);
+            }
             troubles::reconcile_runs(&held, &workspace);
             assert!(
                 held.0

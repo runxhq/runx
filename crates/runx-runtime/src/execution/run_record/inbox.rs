@@ -63,7 +63,7 @@ pub(crate) fn delivered_after(
     store: &impl Source,
     run_id: &str,
     after: u64,
-) -> Result<(u64, Vec<Answers>), KernelStoreError> {
+) -> Result<(u64, Vec<(u64, Answers)>), KernelStoreError> {
     let delivered = store.read_all_after::<InboxEvent>(run_id, after)?;
     let through = delivered.last().map_or(after, |recorded| recorded.version);
     Ok((
@@ -71,8 +71,45 @@ pub(crate) fn delivered_after(
         delivered
             .into_iter()
             .map(|recorded| match recorded.event {
-                InboxEvent::Delivered { answers } => *answers,
+                InboxEvent::Delivered { answers } => (recorded.sequence, *answers),
             })
             .collect(),
     ))
+}
+
+/// A fresh driver rereads the inbox. A later direct decision for one
+/// request must not discard the other decisions in the same envelope.
+#[derive(Default)]
+pub(crate) struct DecisionOrder {
+    pub(crate) requests: std::collections::BTreeMap<(String, String), u64>,
+    pub(crate) standing: u64,
+}
+
+pub(crate) fn decision_order(
+    store: &impl Source,
+    root: &str,
+) -> Result<DecisionOrder, KernelStoreError> {
+    use super::RunEvent;
+    let mut order = DecisionOrder::default();
+    for key in store.tree_keys_with::<RunEvent>(root, super::ANSWERED)? {
+        for recorded in store.read_stream::<RunEvent>(&key)? {
+            if let RunEvent::Answered(answer) = recorded.event {
+                order.requests.insert(
+                    (answer.request_id, answer.request_digest),
+                    recorded.sequence,
+                );
+            }
+        }
+    }
+    if !store
+        .tree_keys_with::<RunEvent>(root, "standing")?
+        .is_empty()
+    {
+        for recorded in store.read_stream::<RunEvent>(root)? {
+            if matches!(recorded.event, RunEvent::Standing(_)) {
+                order.standing = recorded.sequence;
+            }
+        }
+    }
+    Ok(order)
 }
