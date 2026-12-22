@@ -5,6 +5,7 @@ inputs:
   limit: 200
   cursor: prior
 setup:
+  authority: {max_spend_micro_usd: 1}
   connections: [slack]
 providers:
   processes:
