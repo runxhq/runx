@@ -566,6 +566,7 @@ fn every_purchase_stored_in_flight_is_paid_once_as_it_was_decided() -> TestResul
         let root = crate::support::temp_root(&format!("runx-corpus-{}", moment.name()));
         crate::support::copy_dir(&stored, &root)?;
         super::acts::keyed_home(&root)?;
+        super::confirm_restored_workspace(&root, &moment.run_id())?;
         if let Err(error) = resumed(moment, &root, &this) {
             failed.push(format!("the stored purchase {}: {error}", moment.name()));
         }

@@ -167,25 +167,29 @@ impl Project {
         ))
     }
 
+    fn request(&self, skill_dir: PathBuf) -> TestResult<SkillRunRequest> {
+        Ok(SkillRunRequest {
+            current_context: Vec::new(),
+            historical_context: Vec::new(),
+            run_authority: None,
+            act: Some(serde_json::from_value(serde_json::json!({
+                "purpose": "Answer the person's question about the project."
+            }))?),
+            skill_path: skill_dir,
+            receipt_dir: Some(self.root.join("receipts")),
+            run_id: None,
+            answers: None,
+            inputs: JsonObject::new(),
+            env: self.env()?,
+            cwd: self.root.clone(),
+            drive: DrivePolicy::HostDriven,
+        })
+    }
+
     /// Start the session and stop at its turn.
     fn start(&self, skill_dir: PathBuf) -> TestResult<String> {
         let started = self.orchestrator()?.run_skill_with_binding(
-            &SkillRunRequest {
-                current_context: Vec::new(),
-                historical_context: Vec::new(),
-                run_authority: None,
-                act: Some(serde_json::from_value(serde_json::json!({
-                    "purpose": "Answer the person's question about the project."
-                }))?),
-                skill_path: skill_dir,
-                receipt_dir: Some(self.root.join("receipts")),
-                run_id: None,
-                answers: None,
-                inputs: JsonObject::new(),
-                env: self.env()?,
-                cwd: self.root.clone(),
-                drive: DrivePolicy::HostDriven,
-            },
+            &self.request(skill_dir)?,
             None,
             None,
             None,
@@ -1200,6 +1204,23 @@ fn a_loaded_connectors_operations_are_tools_of_the_turn() -> TestResult {
 }
 
 #[test]
+fn a_connector_load_does_not_offer_a_second_name_for_a_declared_operation() -> TestResult {
+    let temp = tempdir()?;
+    let project = Project::new(temp.path())?;
+    let session = project.session(serde_json::json!([{"registry":{"trust":"verified"}}]))?;
+    let profile = session.join("run.yaml");
+    let yaml = std::fs::read_to_string(&profile)?;
+    std::fs::write(
+        &profile,
+        yaml.replace(
+            "          load:",
+            "          operations: [store/keys.list]\n          load:",
+        ),
+    )?;
+    loads_and_calls_store(&project, session)
+}
+
+#[test]
 fn a_bundled_session_calls_the_connector_it_loads_from_the_project() -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
@@ -1213,6 +1234,7 @@ fn a_bundled_session_calls_the_connector_it_loads_from_the_project() -> TestResu
 fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
     let run_id = project.start(session)?;
     let turn = project.open(&run_id)?;
+    let before = tool_names(&turn)?;
 
     let bound = loaded(&turn.call(
         TURN,
@@ -1236,6 +1258,22 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
     );
     let names = tool_names(&turn)?;
     assert!(names.contains(&"store__keys_list".to_owned()), "{names:?}");
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("store__keys_list"))
+            .count(),
+        1
+    );
+    assert!(
+        bound
+            .tools
+            .iter()
+            .all(|tool| names.iter().any(|name| name == tool.name.as_str()))
+    );
+    drop(turn);
+    let turn = project.open(&run_id)?;
+    assert_eq!(names, tool_names(&turn)?);
 
     // The turn lists its own package's stream, with no naming.
     let heads = turn.call(
@@ -1248,6 +1286,14 @@ fn loads_and_calls_store(project: &Project, session: PathBuf) -> TestResult {
         matches!(heads.outcome, TurnCallOutcome::Completed { .. }),
         "{heads:?}"
     );
+    if before.iter().any(|name| name == "store__keys_list") {
+        assert!(bound.tools.is_empty());
+        assert_eq!(
+            names, before,
+            "a load cannot widen the declared store requirement"
+        );
+        return Ok(());
+    }
     // Its own call never writes to store (D19): its package's deterministic
     // steps do, a script's calls among them.
     let append = turn.call(
@@ -1611,6 +1657,11 @@ fn a_connector_a_verified_package_carries_reads_under_none_with_nothing_asked() 
 
 #[test]
 fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
+    check_loaded_revision(false)?;
+    check_loaded_revision(true)
+}
+
+fn check_loaded_revision(prepared: bool) -> TestResult {
     let temp = tempdir()?;
     let project = Project::new(temp.path())?;
     let child = project.root.join("skills/notes");
@@ -1626,7 +1677,20 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
         "---\nname: calling\ndescription: Calls notes.\n---\n# Calling\n\n## Agent task: work\n\nCall the notes, then summarize.\n",
         "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        calls:\n          skills: [../skills/notes#jot]\n          load: [{project: true}]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
     )?;
-    let caller_id = project.start(caller)?;
+    let caller_id = if prepared {
+        let mut request = project.request(caller)?;
+        request.run_id = Some("run_prepared_notes".into());
+        let host = project.orchestrator()?;
+        let mut prepared = host.prepare_skill(request, None, Default::default())?;
+        prepared.bind_context()?;
+        assert_eq!(
+            host.run_prepared_skill(&prepared)?.status,
+            runx_runtime::RunStatus::NeedsAgent
+        );
+        "run_prepared_notes".to_owned()
+    } else {
+        project.start(caller)?
+    };
     let turn = project.open(&caller_id)?;
     let call = |turn: &TurnSession,
                 name: &str,
@@ -1662,6 +1726,10 @@ fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
     std::fs::write(
         child.join("run.yaml"),
         initial.replace("$input.value", "third"),
+    )?;
+    std::fs::write(
+        child.join("SKILL.md"),
+        "---\nname: notes\ndescription: Digests the third revision.\n---\n# Notes\n",
     )?;
     let third = loaded(&turn.call(
         TURN,

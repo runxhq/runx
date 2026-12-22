@@ -201,7 +201,7 @@ pub(crate) fn retry_due(due_at: Option<&str>) -> chrono::DateTime<chrono::Utc> {
         })
 }
 
-/// Bind an earlier absolute start to the original execution directory
+/// Bind an earlier start to the original execution directory
 /// explicitly verified by the operator. This never drives or answers it.
 ///
 /// # Errors
@@ -239,7 +239,7 @@ pub fn confirm_workspace(
         return Err(invalid("a sealed run cannot be confirmed"));
     }
     if let Some(bundle) = &started.bundled
-        && crate::registry::bundled_name(std::path::Path::new(&started.skill_path), paths).as_ref()
+        && crate::registry::bundled_name(&paths.installed(&started.skill_path), paths).as_ref()
             != Some(bundle)
     {
         return Err(invalid(
@@ -453,10 +453,8 @@ struct ConfirmedWorkspace {
 
 impl Started {
     fn confirm(&mut self, confirmation: ConfirmedWorkspace) -> Result<(), &'static str> {
-        if self.execution_workspace.is_some()
-            || !std::path::Path::new(&self.skill_path).is_absolute()
-        {
-            return Err("only an earlier absolute start with no workspace can be confirmed");
+        if self.execution_workspace.is_some() {
+            return Err("only an earlier start with no workspace can be confirmed");
         }
         if self.closure_digest != confirmation.closure_digest
             || !confirmation.workspace.is_absolute()
@@ -467,10 +465,10 @@ impl Started {
         Ok(())
     }
 
-    /// A home bundle's absolute directory alone cannot identify which
-    /// project wrote an open bundle. Its own journal must prove that.
+    /// Only the explicit project-owner marker survives relocation.
+    /// An absolute or unmarked start must match every journal root.
     pub(crate) fn can_relocate(&self) -> bool {
-        self.execution_workspace.is_some() || !std::path::Path::new(&self.skill_path).is_absolute()
+        self.execution_workspace.as_deref() == Some(std::path::Path::new("."))
     }
 
     /// Whether it is an attached host's session: a run of runx's own agent's

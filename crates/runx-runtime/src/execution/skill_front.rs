@@ -499,14 +499,14 @@ pub(super) fn continuation_directory(
     supplied: &Path,
     started: &crate::execution::run_record::Started,
 ) -> Result<std::path::PathBuf, SkillRunError> {
-    let recorded = paths.installed(&started.skill_path);
+    let recorded = recorded_directory(paths, started)?;
     if !same_installation(paths, &recorded, started)? {
         return Err(invalid(
             "submitted path does not name the recorded skill directory",
         ));
     }
     let same = |path: &Path| paths.named(path) == paths.named(&recorded);
-    if same(supplied) {
+    if same(supplied) || supplied == paths.installed(&started.skill_path) {
         return Ok(recorded);
     }
     let resolved = crate::skill_package::resolve_skill_package_directory(supplied)
@@ -518,35 +518,57 @@ pub(super) fn continuation_directory(
     Err(invalid("submitted path does not name the recorded skill"))
 }
 
-/// Relative paths in an older external project identify a workspace
-/// only when the original closure has one unambiguous placement.
+/// Earlier writers could record a profile or manual. Ask the retained
+/// package which directory that spelling selected. A replacement symlink
+/// is never evidence of what the run admitted.
+fn recorded_directory(
+    paths: &crate::RunxPaths,
+    started: &crate::execution::run_record::Started,
+) -> Result<std::path::PathBuf, SkillRunError> {
+    let recorded = paths.installed(&started.skill_path);
+    if matches!(
+        recorded.file_name().and_then(|base| base.to_str()),
+        Some("SKILL.md" | runx_parser::PROFILE_FILE)
+    ) {
+        if let Some(bound) = crate::skill_package::kept::kept(
+            paths.project(),
+            started_pins(started),
+            Some(&recorded),
+        )
+        .map_err(bind_error)?
+        {
+            return Ok(bound.loaded.directory.clone());
+        }
+        if started.bundled.is_some()
+            && let Some(parent) = recorded.parent()
+        {
+            return Ok(parent.to_path_buf());
+        }
+    }
+    Ok(recorded)
+}
+
+/// A historical closure can represent several runs in separate
+/// workspaces even when only its first installation was retained.
 pub(super) fn same_installation(
     paths: &crate::RunxPaths,
     directory: &Path,
     started: &crate::execution::run_record::Started,
 ) -> Result<bool, SkillRunError> {
-    if let Some(original) = &started.execution_workspace {
-        let same_workspace = if original.is_absolute() {
-            paths.workspace().canonicalize().ok().as_ref() == Some(original)
-        } else {
-            *original == paths.execution_workspace()
-        };
-        return Ok(same_workspace && paths.installed(&started.skill_path) == directory);
-    }
-    if Path::new(&started.skill_path).is_absolute() {
+    let Some(original) = &started.execution_workspace else {
         return Err(invalid(
-            "this earlier run records an absolute skill path but no execution workspace; verify the original directory and closure before using runx resume --confirm-workspace",
+            "this earlier run records no execution workspace. Verify the original directory and closure before using runx resume --confirm-workspace",
         ));
-    }
-    if paths.named(directory) != started.skill_path {
-        return Ok(false);
-    }
-    let retained = crate::skill_package::kept::kept(paths.project(),started_pins(started),None)
-        .map_err(|error|invalid(format!("cannot establish the original skill directory: {error} Reconcile the workspace with the original project before resuming")))?;
-    Ok(
-        retained
-            .is_some_and(|bound| bound.loaded.directory == paths.installed(&started.skill_path)),
-    )
+    };
+    let same_workspace = if original.is_absolute() {
+        paths.workspace().canonicalize().ok().as_ref() == Some(original)
+    } else {
+        *original == paths.execution_workspace()
+    };
+    let directory = paths.installed(&paths.named(directory));
+    Ok(same_workspace
+        && (paths.installed(&started.skill_path) == directory
+            || recorded_directory(paths, started)? == directory))
 }
 
 pub(super) fn request_pins<'a>(
@@ -861,17 +883,13 @@ pub(crate) fn close_run(continuation: Continuation<'_>) -> Result<RunResult, Ski
             // This callback runs only for an outstanding filesystem bundle.
             // Closing a run without one needs no package or source tree.
             let paths = workspace.paths();
-            // When an older absolute start has no independent workspace
-            // marker, recovery itself checks every journal's original root.
-            let matches = if started.can_relocate() {
-                same_installation(paths, &paths.installed(&started.skill_path), started).map_err(
-                    |error| RuntimeError::ContinuationRejected {
+            // For an unmarked run, only the journal itself establishes
+            // where to close its changes. Never use a closure placement.
+            let matches = started.execution_workspace.is_none()
+                || same_installation(paths, &paths.installed(&started.skill_path), started)
+                    .map_err(|error| RuntimeError::ContinuationRejected {
                         reason: error.to_string(),
-                    },
-                )?
-            } else {
-                true
-            };
+                    })?;
             if !matches {
                 return Err(RuntimeError::ContinuationRejected {
                     reason: "the run belongs to another workspace or skill directory".into(),

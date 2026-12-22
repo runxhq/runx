@@ -158,11 +158,23 @@ impl Loops {
                         // Order by the store transaction, not the two streams'
                         // unrelated versions or wall clocks. An old request
                         // cannot be served by a new loop with this name.
-                        self.each_inbox_after(read, name, state.position, |item, _| {
+                        // A recreated loop must never silently change the
+                        // provider ID namespace. Check the existing inbox
+                        // during this same replay, before serving the loop.
+                        let mut incompatible=false;
+                        self.each_inbox_after(read, name, state.position, |item, delivery| {
+                            if item.sequence > placed.sequence
+                                && matches!(delivery, InboxEvent::Webhook{..}|InboxEvent::Feed{..}|InboxEvent::Gap{..})
+                                && delivery.identity().split_once('/').is_none_or(|(kind,_)|kind!=delivery.kind()) {
+                                    incompatible=true;
+                                }
                             if item.sequence <= placed.sequence {
                                 state.position = item.version;
                             }
                         })?;
+                        if incompatible {
+                            return Err(LoopError::Refused(format!("loop {name} has unsupported delivery identities. Reconcile the inbox against its stopped snapshot before starting")));
+                        }
                     }
                     state.apply(placed.version, &event);
                     Ok(())

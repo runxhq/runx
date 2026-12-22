@@ -27,6 +27,13 @@ fn is_original(path: &std::path::Path, expected: &str) -> Result<bool, LoopError
     let Some((observed, _)) = observe_removal(path, false)? else {
         return Ok(false);
     };
+    #[cfg(unix)]
+    if !expected.contains('/') {
+        return Err(LoopError::Refused(format!(
+            "cannot verify the earlier removal of {}. Reconcile the file against the stopped snapshot before retrying",
+            path.display()
+        )));
+    }
     #[cfg(windows)]
     if !expected.starts_with("win:") {
         return Err(LoopError::Refused(format!(
@@ -135,7 +142,18 @@ pub(crate) fn unlink_original(path: &std::path::Path, expected: &str) -> Result<
     {
         // Never replace a newer editor save. Leave both files available
         // for reconciliation if another save or a crash intervened.
-        if exists(&claimed)?.is_some_and(|m| m.is_file()) && fs::hard_link(&claimed, path).is_ok() {
+        // A crash after linking can leave both names for the same
+        // replacement. Compare fresh identities, including file and volume,
+        // since creating the link itself changes the metadata.
+        let restored = || -> Result<bool, LoopError> {
+            let Some((token, _)) = observe_removal(&claimed, false)? else {
+                return Ok(false);
+            };
+            is_original(path, &token)
+        };
+        if exists(&claimed)?.is_some_and(|m| m.is_file())
+            && (fs::hard_link(&claimed, path).is_ok() || restored()?)
+        {
             sync(parent)?;
         } else {
             return Err(LoopError::Refused(format!(
@@ -693,9 +711,31 @@ mod tests {
 #[cfg(test)]
 mod removal_tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn earlier_file_identity_cannot_be_mistaken_for_a_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("acme.yaml");
+        std::fs::write(&path, b"original")?;
+        let earlier = digest(b"earlier identity");
+        assert!(unlink_original(&path, &earlier).is_err());
+        assert_eq!(std::fs::read(&path)?, b"original");
+        std::fs::rename(&path, dir.path().join("saved"))?;
+        std::fs::write(&path, b"replacement")?;
+        assert!(unlink_original(&path, &earlier).is_err());
+        assert_eq!(std::fs::read(&path)?, b"replacement");
+        Ok(())
+    }
+
     #[test]
     fn recovery_checks_the_file_actually_claimed() -> Result<(), Box<dyn std::error::Error>> {
-        for (replace, conflict) in [(false, false), (true, false), (true, true)] {
+        for (replace, conflict, restored) in [
+            (false, false, false),
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("acme.yaml");
             std::fs::write(&path, b"original")?;
@@ -707,6 +747,9 @@ mod removal_tests {
                 std::fs::write(&path, b"replacement")?;
             }
             std::fs::rename(&path, claim.join("entry"))?;
+            if restored {
+                std::fs::hard_link(claim.join("entry"), &path)?;
+            }
             if conflict {
                 std::fs::write(&path, b"newest")?;
             }

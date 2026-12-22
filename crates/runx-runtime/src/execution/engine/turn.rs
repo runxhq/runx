@@ -653,13 +653,20 @@ where
         let binding = kept
             .bind(method, &options.env, &paths, pins)
             .map_err(|error| changed(error.to_string()))?;
+        // step_skill verifies the profile and manual before child_env is
+        // built. Both checks belong to this independently admitted package.
+        let mut env = options.env.clone();
+        crate::execution::prepared_skill::PreparedContext::for_loaded_packages(
+            &mut env,
+            &binding.packages,
+        )?;
         let mut skill = step_skill(
             step,
             LoadedStepSkillPackage {
                 package,
                 registry: None,
             },
-            &options.env,
+            &env,
         )?;
         skill.admitted = Some(binding.packages);
         Ok(skill)
@@ -3432,6 +3439,7 @@ where
                 })
             }
             CallTarget::Load => StepKind::Load(LoadStep {
+                declared_connectors: self.scope.connectors.keys().cloned().collect(),
                 reserved_names: self
                     .direct_tools(None)
                     .map_err(|error| error.to_string())?
@@ -3946,13 +3954,11 @@ where
             Some(visible) => self.loads_where(visible)?,
             None => self.loads()?,
         };
-        for load in loads {
-            tools.extend(load.tools.into_iter().filter(|tool| {
-                !matches!(&tool.target, CallTarget::Operation { requirement, operation }
-                if allowance.operations.iter().any(|allowed| {
-                    &allowed.requirement == requirement && &allowed.operation == operation
-                }))
-            }));
+        for mut load in loads {
+            additional_tools(&mut load.tools, |name| {
+                self.scope.connectors.contains_key(name)
+            });
+            tools.extend(load.tools);
         }
         if allowance.asks {
             tools.push(offered(
@@ -5147,6 +5153,12 @@ fn offered(
         input_schema: crate::answer_schema::self_contained(input_schema),
         reads,
     }
+}
+
+/// A call on an existing requirement is checked against that original
+/// declaration. Loading a connector cannot extend or shadow its calls.
+pub(super) fn additional_tools(tools: &mut Vec<TurnTool>, declared: impl Fn(&str) -> bool) {
+    tools.retain(|tool|!matches!(&tool.target,CallTarget::Operation{requirement,..} if declared(requirement.as_str())));
 }
 
 /// Give each tool a distinct name, clear of the host's controls: a repeat

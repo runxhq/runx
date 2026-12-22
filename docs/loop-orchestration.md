@@ -301,11 +301,12 @@ home and project together. Before opening traffic, compare the running loops,
 waiting requests and their digests, last resolved positions and reservations
 on the same snapshot. Leave approvals unanswered.
 
-If several workspaces share a project, check the original installation
-of each outstanding run. Earlier records can name a skill relative to the
-workspace even when the project was external. A single retained installation
-can identify it. If the evidence is ambiguous, restore the original project
-and workspace snapshot together before resuming. Keep any local process
+Check the original installation of each outstanding run. An earlier
+writer could store a relative path in a shared project and retain only
+the first placement of identical code. Even a single saved copy cannot
+identify the workspace that ran it. Closing an unfinished file change
+requires every open journal to name the same original workspace.
+Keep any local process
 files at their approved paths. A changed tool manifest cannot stand in for
 the one the run admitted. The run binds the selected named tool and the
 locations searched before it, including implicit workspace directories. A
@@ -315,9 +316,10 @@ shares a project outside its workspace must also keep its execution workspace.
 Before rollback or continuation, restore the original workspace and skill.
 A project that moved with its workspace keeps relative names.
 
-An earlier absolute installation, including a bundle in the operator's
-home, does not identify the execution workspace. Check the original
-deployment, run id and closure digest against the stopped snapshot.
+Before continuing any earlier run without a recorded workspace, including
+a bundled skill under the operator's home, check its original deployment,
+run id and closure digest against the stopped snapshot. Read the digest
+in `run.closure_digest` from `runx history "$run" --json`.
 From the verified workspace, an operator can record that one binding.
 
 ```sh
@@ -336,7 +338,11 @@ The upgrade retains those IDs and checks commit order. Intermediate
 development builds that experimented with prefixed IDs and a boolean
 marker were never published. Keep their test stores isolated from
 operational projects. Restore the pre-test snapshot before upgrading
-any disposable project opened with those builds.
+any disposable project opened with those builds. Replaying a recreated
+loop with unsupported provider IDs stops before another delivery can
+land. For an earlier unreadable removal identity, reconcile the file
+against the stopped backup and move it aside before retrying the removal.
+Reinstall only a verified replacement.
 
 A dynamically loaded skill inherits its caller's tool search, without
 gaining access to the caller's other methods. If two paths to one child
@@ -382,9 +388,11 @@ This applies to deliveries accepted before the upgrade as well.
 
 Rust callers obtain each `Feed` with its activation from `Loops::sources`.
 Refresh the listing after a superseded poll. The poll reports neither a
-failure nor a successful read for that retired activation. A turn's
-`LoadStep` carries its reserved tool names so load responses and the
-turn use the same direct name for each revision.
+failure nor a successful read for that retired activation. Set
+`Trouble.feed_activation` from the reader when reporting a feed failure.
+A turn's `LoadStep` carries `reserved_names` and `declared_connectors`.
+Loading a connector with an existing requirement keeps the original
+operation list. The load reports only new tools under their callable names.
 
 Use the same or a newer reader once the upgraded host accepts work. Older
 readers may reject the installation evidence on a new run or miss a pending

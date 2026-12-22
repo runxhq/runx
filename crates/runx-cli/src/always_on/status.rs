@@ -130,6 +130,7 @@ pub(super) fn status(workspace: &WorkspaceEnv) -> Result<String, String> {
                     workspace: root.to_path_buf(),
                     loop_name: Some(name.to_string()),
                     feed: Some(feed),
+                    feed_activation: None,
                     run: None,
                     unheard: None,
                     why: failure.why,
@@ -328,7 +329,25 @@ mod tests {
         ));
         loops_listed(&dir, &bell, &Mutex::default()).ok_or("the list didn't read")?;
 
+        // The old poll reported after a removal, before the listing
+        // retired the reader. Neither the host nor CLI owns that failure.
+        let feed = runx_loops::Feed {
+            activation: "retired".into(),
+            connector: "mail".into(),
+            feed: "inbox".into(),
+        };
+        let live = std::sync::atomic::AtomicBool::new(false);
+        super::super::troubles::troubled(
+            &bell,
+            &served.location().workspace,
+            Some(&runx_loops::LoopName::new("prior")?),
+            Some((&feed, Some(&live))),
+            Some("obsolete outage".into()),
+        );
+        assert!(!super::status(&served)?.contains("obsolete outage"));
         let (here, there) = (super::host(&served), super::host(&unserved));
+        assert!(!here.status.status.contains("obsolete outage"));
+        assert!(!there.status.status.contains("obsolete outage"));
         assert!(here.status.on, "{}", here.status.status);
         assert!(!there.status.on, "{}", there.status.status);
         let first = |line: &str| line.lines().next().unwrap_or_default().to_owned();

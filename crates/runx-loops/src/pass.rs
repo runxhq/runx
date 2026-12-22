@@ -1589,13 +1589,15 @@ impl Loops {
     /// ended, by its state, what it changed and who ended it (§7), its
     /// standing and its judging read at one moment.
     pub(crate) fn judge(&self, run: &str) -> Result<Judged, LoopError> {
-        self.moment(|read| {
-            let standing = self.standing(read, run)?;
-            match self.waits(read, &standing)? {
-                (RunWaits::Ended, judged) => self.sealed(read, run, &standing, &judged),
-                (waits, _) => Ok(Judged::Open(waits)),
-            }
-        })
+        self.moment(|read| self.judge_at(read, run))
+    }
+
+    pub(crate) fn judge_at(&self, read: &Read<'_>, run: &str) -> Result<Judged, LoopError> {
+        let standing = self.standing(read, run)?;
+        match self.waits(read, &standing)? {
+            (RunWaits::Ended, judged) => self.sealed(read, run, &standing, &judged),
+            (waits, _) => Ok(Judged::Open(waits)),
+        }
     }
 
     /// How run `run` stands at the moment `read` reads.
@@ -3804,38 +3806,87 @@ methods:
     }
 
     #[test]
+    fn a_recreated_loop_cannot_switch_provider_id_namespaces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(temp.path())?;
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: None,
+            }],
+        )?;
+        let boundary = loops.state_now(&name)?.last_removal;
+        loops.put(
+            &name,
+            &InboxEvent::Webhook {
+                identity: format!("after/{boundary}/webhook/test/one"),
+                name: "test".into(),
+                payload: json!({}),
+            },
+        )?;
+        drop(loops);
+        let reopened = counter_loops(temp.path())?;
+        assert!(reopened.state_now(&name).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn an_interrupted_goal_stays_retired_when_a_replacement_claims_the_name()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let loops = counter_loops(temp.path())?;
+        let old = counter_loops(temp.path())?;
         let name = LoopName::new("acme")?;
-        let path = name.path(temp.path());
-        let now = crate::now();
-        let source = std::fs::read_to_string(&path)? + "on: [{webhook: hook}]\n";
-        std::fs::write(&path, &source)?;
-        loops.start(&name, &kam(), now)?;
-        let revision = digest(source.as_bytes());
-        loops.note(
-            &name,
-            vec![RecordEvent::Ran {
-                run: "still_open".into(),
-                revision,
-                method: "measure".into(),
-                by: Actor::Runx,
-                day: "today".into(),
-                reserved_micro_usd: 17,
-                at: stamp(now),
-                goal: Some(crate::GoalRun::Check {
-                    window: crate::Window {
-                        from: stamp(now),
-                        until: stamp(now),
-                    },
-                    subject: serde_json::from_value(
-                        json!({"ref":"runx:loop:acme","revision":"earlier"}),
-                    )?,
-                }),
-            }],
+        let skill = temp.path().join("skills/counter");
+        let profile = skill.join("run.yaml");
+        let body = std::fs::read_to_string(&profile)?;
+        std::fs::write(
+            &profile,
+            body + r#"  measure:
+    effects: none
+    inputs:
+      subject: {type: object}
+      window: {type: object}
+    steps:
+      - id: evaluate
+        script: {module: check.mjs}
+        calls:
+          tools: [data.digest]
+        max_calls: 2
+        outputs:
+          criteria: {type: object}
+          verdict: {packet: runx.verdict.v1}
+"#,
         )?;
+        std::fs::write(
+            skill.join("check.mjs"),
+            r#"export default async function(ctx) {
+            await ctx.wait({until:ctx.now()});
+            throw new Error("this evaluator must never continue");
+        }"#,
+        )?;
+        let path = name.path(temp.path());
+        let source = std::fs::read_to_string(&path)?
+            + "on: [{webhook: hook}]\ngoal: {says: Check the count., evaluator: ./skills/counter#measure, window: 1d, met: stop}\n";
+        std::fs::write(&path, source)?;
+        let now = crate::now() - chrono::Duration::minutes(5);
+        loops.start(&name, &kam(), now)?;
+        assert!(loops.check_now(&name, &kam(), now)?.is_none());
+        let mut stale = old.state_now(&name)?;
+        let run = stale
+            .goal
+            .checking
+            .as_ref()
+            .ok_or("missing check")?
+            .run
+            .clone();
+        assert!(matches!(old.judge(&run)?, Judged::Open(RunWaits::Until(_))));
         loops.note(
             &name,
             vec![RecordEvent::Removed {
@@ -3849,7 +3900,31 @@ methods:
         let state = loops.state_now(&name)?;
         assert!(!state.removed && state.retired_check());
         assert!(state.current_check().is_none());
-        assert!(state.reservations.contains_key("still_open"));
+        assert!(state.reservations.contains_key(&run));
+        let mut passed = Passed::default();
+        old.settle_check(&name, &mut stale, crate::now(), &mut passed)?;
+        assert!(matches!(
+            old.judge(&run)?,
+            Judged::Ended {
+                ending: Ending::Closed { .. },
+                ..
+            }
+        ));
+        assert!(!stale.reservations.contains_key(&run));
+        assert!(stale.goal.checking.is_none());
+        let version = stale.version;
+        old.settle_check(&name, &mut stale, crate::now(), &mut passed)?;
+        assert_eq!(loops.state_now(&name)?.version, version);
+        assert!(loops.check_now(&name, &kam(), now)?.is_none());
+        assert_ne!(
+            loops
+                .state_now(&name)?
+                .goal
+                .checking
+                .ok_or("missing new check")?
+                .run,
+            run
+        );
         Ok(())
     }
 

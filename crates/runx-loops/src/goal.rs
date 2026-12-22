@@ -613,10 +613,28 @@ impl Loops {
                 "loop {name}'s check names a revision with no goal"
             )));
         };
-        if state.retired_check() {
+        // The pass may have begun before a removal. Decide whether to
+        // continue using the owner and the run from the same store read.
+        let (current, judged) = self.moment(|read| {
+            let current = self.state(read, name)?;
+            let same = current
+                .goal
+                .checking
+                .as_ref()
+                .is_some_and(|pending| pending.run == checking.run);
+            let judged = same
+                .then(|| self.judge_at(read, &checking.run))
+                .transpose()?;
+            Ok((current, judged))
+        })?;
+        *state = std::sync::Arc::unwrap_or_clone(current);
+        let Some(mut judged) = judged else {
+            return Ok(());
+        };
+        if state.retired_check() && matches!(judged, Judged::Open(_)) {
             self.close_check(&checking.run)?;
+            judged = self.judge(&checking.run)?;
         }
-        let mut judged = self.judge(&checking.run)?;
         let mut ended = now;
         if let Judged::Open(waiting) = &judged
             && !state.retired_check()

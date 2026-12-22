@@ -56,6 +56,7 @@ pub(super) fn troubled(
             workspace: workspace.to_path_buf(),
             loop_name: name.map(ToString::to_string),
             feed: feed.map(|(feed, _)| feed.to_string()),
+            feed_activation: feed.map(|(feed, _)| feed.activation.clone()),
             run: None,
             unheard: None,
             why: String::new(),
@@ -75,6 +76,7 @@ pub(super) fn run_troubled(bell: &Ringer, workspace: &Path, run: &str, why: Opti
             workspace: workspace.to_path_buf(),
             loop_name: None,
             feed: None,
+            feed_activation: None,
             run: Some(run.to_owned()),
             unheard: None,
             why: String::new(),
@@ -94,6 +96,7 @@ pub(super) fn unheard(bell: &Ringer, workspace: &Path, path: &Path, why: Option<
             workspace: workspace.to_path_buf(),
             loop_name: None,
             feed: None,
+            feed_activation: None,
             run: None,
             unheard: Some(path.to_path_buf()),
             why: String::new(),
@@ -117,7 +120,7 @@ fn trouble(bell: &Ringer, what: Trouble, why: Option<String>, stopped: Option<&A
     let key = (
         what.workspace.display().to_string(),
         what.loop_name.clone(),
-        what.feed.clone(),
+        what.feed.clone().zip(what.feed_activation.clone()),
         what.run.clone(),
         what.unheard.clone(),
     );
@@ -169,7 +172,7 @@ fn keep(state: &Bell) {
 pub(super) type TroubleKey = (
     String,
     Option<String>,
-    Option<String>,
+    Option<(String, String)>,
     Option<String>,
     Option<PathBuf>,
 );
@@ -182,10 +185,56 @@ pub(super) fn troubles(workspace: &WorkspaceEnv) -> Vec<Trouble> {
     if !running(&dir) {
         return Vec::new();
     }
-    std::fs::read(dir.join(TROUBLES))
+    let mut issues: Vec<Trouble> = std::fs::read(dir.join(TROUBLES))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // A poll can finish between an edit and the next listing. The old
+    // thread still has a live stop flag but no longer owns the feed.
+    if issues.iter().any(|issue| issue.feed.is_some()) {
+        let listed = super::workspaces(&dir).unwrap_or_default();
+        issues.retain(|issue| {
+            if issue.feed.is_none() {
+                return true;
+            }
+            let check = |env: &WorkspaceEnv| {
+                // Never recreate a forgotten project to read its status.
+                env.paths().workspace().is_dir()
+                    && env.paths().project().is_dir()
+                    && match crate::loops::open(env) {
+                        Ok(loops) => current_feed(&loops, issue),
+                        Err(_) => true,
+                    }
+            };
+            if issue.workspace == workspace.location().workspace {
+                return check(workspace);
+            }
+            listed
+                .iter()
+                .find(|item| item.workspace == issue.workspace && item.workspace.is_dir())
+                .and_then(|item| WorkspaceEnv::load_located(item).ok())
+                .is_some_and(|env| check(&env))
+        });
+    }
+    issues
+}
+
+fn current_feed(loops: &runx_loops::Loops, issue: &Trouble) -> bool {
+    let (Some(name), Some(key), Some(activation)) =
+        (&issue.loop_name, &issue.feed, &issue.feed_activation)
+    else {
+        return false;
+    };
+    let Ok(name) = LoopName::new(name) else {
+        return false;
+    };
+    match loops.sources(&name) {
+        Ok(sources) => sources
+            .feeds
+            .iter()
+            .any(|feed| &feed.activation == activation && &feed.to_string() == key),
+        Err(_) => true, // An unreadable store cannot disprove the outage.
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +289,19 @@ mod tests {
         );
         let first = kept()?;
         assert_eq!(first.len(), 1);
+        assert_eq!(first[0].feed_activation.as_deref(), Some("original"));
+        let next = runx_loops::Feed {
+            activation: "replacement".into(),
+            ..feed.clone()
+        };
+        super::troubled(
+            &bell,
+            workspace,
+            Some(&name),
+            Some((&next, Some(&active))),
+            None,
+        );
+        assert_eq!(kept()?, first);
         assert_eq!(
             trouble_line(&first[0]),
             format!(

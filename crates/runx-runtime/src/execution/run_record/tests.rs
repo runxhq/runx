@@ -3344,38 +3344,44 @@ fn workspace_evidence_has_one_strict_representation() {
 
 #[test]
 fn confirming_an_earlier_start_does_not_answer_the_approval() {
-    let root = tempfile::tempdir().unwrap();
-    let cwd = root.path().canonicalize().unwrap();
-    let env = BTreeMap::from([("RUNX_CWD".into(), cwd.display().to_string())]);
-    let paths = crate::RunxPaths::resolve(&env, &cwd);
-    let store = KernelStore::for_project(&paths).unwrap();
-    let source = RunLog::open(Arc::clone(&store), "run_fixture").unwrap();
-    start(&source, &JsonObject::new());
-    let mut started = source.started().unwrap().unwrap();
-    started.skill_path = cwd.join("skills/triage").display().to_string();
-    let digest = started.closure_digest.clone();
-    let id = "run_original";
-    let log = RunLog::open(Arc::clone(&store), id).unwrap();
-    log.append_first(RunEvent::Started(started), vec![])
-        .unwrap();
-    log.record_request("send", 1, &approval("send.approval"), false)
-        .unwrap();
-    let pending = waiting_ids(&store, id);
-    assert!(!pending.is_empty());
-    assert!(confirm_workspace(&paths, id, &cwd, "wrong").is_err());
-    assert!(confirm_workspace(&paths, id, &cwd.join("other"), &digest).is_err());
-    {
-        let _driver = DriverLock::acquire(&paths, id).unwrap();
+    for relative in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let env = BTreeMap::from([("RUNX_CWD".into(), cwd.display().to_string())]);
+        let paths = crate::RunxPaths::resolve(&env, &cwd);
+        let store = KernelStore::for_project(&paths).unwrap();
+        let source = RunLog::open(Arc::clone(&store), "run_fixture").unwrap();
+        start(&source, &JsonObject::new());
+        let mut started = source.started().unwrap().unwrap();
+        started.skill_path = if relative {
+            "skills/triage".to_owned()
+        } else {
+            cwd.join("skills/triage").display().to_string()
+        };
+        let digest = started.closure_digest.clone();
+        let id = "run_original";
+        let log = RunLog::open(Arc::clone(&store), id).unwrap();
+        log.append_first(RunEvent::Started(started), vec![])
+            .unwrap();
+        log.record_request("send", 1, &approval("send.approval"), false)
+            .unwrap();
+        let pending = waiting_ids(&store, id);
+        assert!(!pending.is_empty());
+        assert!(confirm_workspace(&paths, id, &cwd, "wrong").is_err());
+        assert!(confirm_workspace(&paths, id, &cwd.join("other"), &digest).is_err());
+        {
+            let _driver = DriverLock::acquire(&paths, id).unwrap();
+            assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
+        }
+        confirm_workspace(&paths, id, &cwd, &digest).unwrap();
         assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
+        assert_eq!(waiting_ids(&store, id), pending);
+        let reopened = RunLog::open(store, id).unwrap();
+        let confirmed = reopened.started().unwrap().unwrap();
+        assert_eq!(
+            confirmed.execution_workspace.as_deref(),
+            Some(cwd.as_path())
+        );
+        assert_eq!(confirmed.closure_digest, digest);
     }
-    confirm_workspace(&paths, id, &cwd, &digest).unwrap();
-    assert!(confirm_workspace(&paths, id, &cwd, &digest).is_err());
-    assert_eq!(waiting_ids(&store, id), pending);
-    let reopened = RunLog::open(store, id).unwrap();
-    let confirmed = reopened.started().unwrap().unwrap();
-    assert_eq!(
-        confirmed.execution_workspace.as_deref(),
-        Some(cwd.as_path())
-    );
-    assert_eq!(confirmed.closure_digest, digest);
 }

@@ -30,6 +30,9 @@ pub struct Trouble {
     pub loop_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed: Option<String>,
+    /// Which listing commissioned the reader reporting this failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_activation: Option<String>,
     /// A run the host can't take on, after a person answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -582,6 +585,9 @@ fn failing(name: &LoopName, state: &LoopState, troubles: &[Trouble]) -> Vec<Fail
         .filter(|trouble| trouble.loop_name.as_deref() == Some(name.as_str()))
     {
         match &trouble.feed {
+            Some(_)
+                if trouble.feed_activation.is_none()
+                    || trouble.feed_activation != state.active_token() => {}
             Some(feed) if state.feeds_failing.contains_key(feed) => {}
             feed => failing.push(Failing {
                 what: if feed.is_some() {

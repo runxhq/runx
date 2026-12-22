@@ -155,6 +155,9 @@ where
     }
     // Persist the actual direct names in the load result. Status and
     // replay use those same names even after another revision is loaded.
+    super::super::turn::additional_tools(&mut bound.tools, |name| {
+        load.declared_connectors.iter().any(|id| id == name)
+    });
     super::super::turn::distinct_names(&mut bound.tools, &load.reserved_names);
     let output = TurnLoad {
         package: bound.package,

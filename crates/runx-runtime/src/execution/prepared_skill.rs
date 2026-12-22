@@ -1090,11 +1090,11 @@ mod tests {
                     .err()
                     .ok_or("ambiguous installation allowed")?;
                 assert!(
-                    failure.to_string().contains("more than one installation"),
+                    failure.to_string().contains("--confirm-workspace"),
                     "{failure}"
                 );
 
-                // A run with only one retained placement needs no migration.
+                // Earlier writers retained only the first installation of identical bytes.
                 other.run_id = Some("run_original".into());
                 other.skill_path = other.cwd.join("original");
                 write_skill(&other.skill_path, "", "# Original")?;
@@ -1111,8 +1111,14 @@ mod tests {
                     .ok_or("missing original run")?;
                 legacy.execution_workspace = None;
                 legacy.skill_path = "original".to_owned();
-                assert!(verify(&paths, &other.skill_path, &legacy)?);
-                assert!(!verify(&different, &losing.cwd.join("original"), &legacy)?);
+                assert!(verify(&paths, &other.skill_path, &legacy).is_err());
+                assert!(verify(&different, &losing.cwd.join("original"), &legacy).is_err());
+                legacy.execution_workspace = Some(other.cwd.canonicalize()?);
+                for document in ["SKILL.md", runx_parser::PROFILE_FILE] {
+                    legacy.skill_path = format!("original/{document}");
+                    assert!(verify(&paths, &other.skill_path, &legacy)?);
+                    assert!(!verify(&different, &losing.cwd.join("original"), &legacy)?);
+                }
             }
         }
         Ok(())
