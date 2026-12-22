@@ -324,6 +324,12 @@ pub(crate) enum Durability {
     Ordered,
 }
 
+/// A read that must still stand at the instant the write commits.
+pub(super) enum Standing<'a> {
+    Tree(&'a str, &'a str, u64),
+    Stream(&'a str, &'a str, u64),
+}
+
 impl Durability {
     fn synchronous(self) -> &'static str {
         match self {
@@ -664,16 +670,20 @@ impl KernelStore {
         sequence: u64,
         batch: Vec<Append>,
     ) -> Result<Vec<u64>, KernelStoreError> {
-        self.commit(batch, Durability::Durable, Some((E::KIND, root, sequence)))
+        self.commit(
+            batch,
+            Durability::Durable,
+            Some(Standing::Tree(E::KIND, root, sequence)),
+        )
     }
 
     /// Write the batch, then tell whoever hears this process's commits what
     /// it wrote.
-    fn commit(
+    pub(super) fn commit(
         &self,
         batch: Vec<Append>,
         durability: Durability,
-        standing: Option<(&str, &str, u64)>,
+        standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
         let wrote = batch.iter().map(Wrote::of).collect::<Vec<_>>();
         let versions = self.write(batch, durability, standing)?;
@@ -685,7 +695,7 @@ impl KernelStore {
         &self,
         batch: Vec<Append>,
         durability: Durability,
-        standing: Option<(&str, &str, u64)>,
+        standing: Option<Standing<'_>>,
     ) -> Result<Vec<u64>, KernelStoreError> {
         if batch.is_empty() || batch.len() > MAX_BATCH {
             return Err(KernelStoreError::InvalidBatch);
@@ -709,7 +719,23 @@ impl KernelStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| self.database("starting a batch", source))?;
-        if let Some((kind, root, sequence)) = standing {
+        if let Some(Standing::Stream(kind, key, expected)) = standing {
+            let actual = transaction
+                .prepare_cached("SELECT version FROM kernel_keys WHERE stream = ?1 AND key = ?2")
+                .and_then(|mut stmt| stmt.query_row(params![kind, key], |row| row.get::<_, i64>(0)))
+                .optional()
+                .map_err(|source| self.database("checking a stream head", source))?
+                .unwrap_or_default() as u64;
+            if actual != expected {
+                return Err(KernelStoreError::Conflict {
+                    kind: kind.to_owned(),
+                    key: key.to_owned(),
+                    expected,
+                    actual,
+                });
+            }
+        }
+        if let Some(Standing::Tree(kind, root, sequence)) = standing {
             let last = transaction
                 .prepare_cached(
                     "SELECT COALESCE(MAX(sequence), 0) FROM kernel_events WHERE stream = ?1 AND tree = ?2",

@@ -1608,3 +1608,63 @@ fn a_connector_a_verified_package_carries_reads_under_none_with_nothing_asked() 
     assert!(!stamp.exists(), "no process ran");
     Ok(())
 }
+
+#[test]
+fn a_loaded_revision_cannot_shadow_a_declared_script_name() -> TestResult {
+    let temp = tempdir()?;
+    let project = Project::new(temp.path())?;
+    let child = project.root.join("skills/notes");
+    let initial = format!("minimum_runx: 0.12.0\nmethods:\n  jot:\n{DIGEST_METHOD}");
+    crate::support::write_test_skill_package(
+        &child,
+        "---\nname: notes\ndescription: Digests a value.\n---\n# Notes\n",
+        &initial,
+    )?;
+    let caller = project.root.join("calling");
+    crate::support::write_test_skill_package(
+        &caller,
+        "---\nname: calling\ndescription: Calls notes.\n---\n# Calling\n\n## Agent task: work\n\nCall the notes, then summarize.\n",
+        "minimum_runx: 0.12.0\nmethods:\n  work:\n    steps:\n      - id: work\n        agent: work\n        calls:\n          skills: [../skills/notes#jot]\n          load: [{project: true}]\n        inputs: $input\n        outputs:\n          summary: {type: string}\n",
+    )?;
+    let caller_id = project.start(caller)?;
+    let turn = project.open(&caller_id)?;
+    let call = |turn: &TurnSession,
+                name: &str,
+                params: serde_json::Value|
+     -> TestResult<serde_json::Value> {
+        let result = turn.call(TURN, name, None, input(params)?)?;
+        let TurnCallOutcome::Completed { output, .. } = &result.outcome else {
+            return Err(format!("call failed: {result:?}").into());
+        };
+        Ok(serde_json::to_value(output)?)
+    };
+    let value = serde_json::json!({"value":"input"});
+    let original = call(&turn, "skill__notes__jot", value.clone())?;
+    std::fs::write(
+        child.join("run.yaml"),
+        initial.replace("$input.value", "replacement"),
+    )?;
+    loaded(&turn.call(
+        TURN,
+        "load",
+        None,
+        input(serde_json::json!({"skill":"skills/notes","method":"jot"}))?,
+    )?)?;
+    drop(turn);
+    std::fs::rename(&child, project.root.join("archive"))?;
+    let reopened = project.open(&caller_id)?;
+    let reply = call(
+        &reopened,
+        "script",
+        serde_json::json!({
+            "source":r##"export default async function (ctx) {
+            const declared = await ctx.skill("skills/notes#jot", {value:"input"});
+            const loaded = await ctx.skill("./skills/notes#jot", {value:"input"});
+            return {declared,loaded};
+        }"##,"inputs":{}
+        }),
+    )?;
+    assert_eq!(reply["declared"], original);
+    assert_ne!(reply["loaded"], original);
+    Ok(())
+}

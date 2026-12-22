@@ -467,6 +467,7 @@ pub(crate) fn bind_skill_run(
     // the record is read once.
     if overrides.run_log.is_some() {
         let pins = crate::skill_package::kept::Pins {
+            caller_tools: None,
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: true,
@@ -528,8 +529,17 @@ pub(super) fn same_installation(
         return Ok(*original == paths.execution_workspace()
             && paths.installation(directory) == started.skill_path);
     }
-    if started.bundled.is_some() || Path::new(&started.skill_path).is_absolute() {
-        return Ok(paths.installation(directory) == started.skill_path);
+    if let Some(bundle) = &started.bundled {
+        // A home bundle has its own identity and is never selected from
+        // an external project by a shared absolute installation alone.
+        return Ok(paths.execution_workspace() == Path::new(".")
+            && paths.installation(directory) == started.skill_path
+            && crate::registry::bundled_name(directory, paths).as_ref() == Some(bundle));
+    }
+    if Path::new(&started.skill_path).is_absolute() {
+        return Err(invalid(
+            "this earlier run records an absolute skill path but no execution workspace; reconcile the original workspace and any unfinished effects before starting a new run",
+        ));
     }
     if paths.named(directory) != started.skill_path {
         return Ok(false);
@@ -559,6 +569,7 @@ pub(super) fn request_pins<'a>(
             started_pins(started)
         }
         None => crate::skill_package::kept::Pins {
+            caller_tools: None,
             package_digest: expected_package_digest,
             closure_digest: expected_closure_digest,
             continuation: false,
@@ -726,6 +737,7 @@ fn started_pins(
     started: &crate::execution::run_record::Started,
 ) -> crate::skill_package::kept::Pins<'_> {
     crate::skill_package::kept::Pins {
+        caller_tools: None,
         package_digest: Some(&started.package_digest),
         closure_digest: Some(&started.closure_digest),
         continuation: true,

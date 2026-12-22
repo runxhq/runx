@@ -1052,6 +1052,15 @@ mod tests {
                     &legacy
                 )?);
                 legacy.execution_workspace = None;
+                legacy.skill_path = other.skill_path.canonicalize()?.display().to_string();
+                assert!(
+                    crate::execution::skill_front::same_installation(
+                        &different,
+                        &other.skill_path,
+                        &legacy
+                    )
+                    .is_err()
+                );
                 legacy.skill_path = "same".to_owned();
                 let verify = crate::execution::skill_front::same_installation;
                 assert!(verify(&different, &losing.skill_path, &legacy).is_err());
@@ -1182,6 +1191,7 @@ mod tests {
             &BTreeMap::new(),
             None,
             None,
+            None,
         )?;
         assert!(closure.fully_bound);
         let prepared = LocalOrchestrator::default().prepare_skill(
@@ -1237,6 +1247,7 @@ mod tests {
             loaded.into(),
             "main",
             &BTreeMap::new(),
+            None,
             None,
             None,
         )?;

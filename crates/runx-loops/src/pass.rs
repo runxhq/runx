@@ -626,7 +626,9 @@ impl Loops {
         if state.removing() {
             return Ok(None);
         }
-        if let Some(file) = state.active_file() {
+        if !state.removed
+            && let Some(file) = state.active_file()
+        {
             return file.map(Some);
         }
         self.written(name)?.map(|written| written.file).transpose()
@@ -3686,6 +3688,76 @@ methods:
             assert!(path.is_symlink());
             assert!(!loops.state_now(&name)?.removed);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_retired_unlink_is_recovered_if_power_loss_restores_the_entry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let path = name.path(temp.path());
+        let now = crate::now();
+        let (token, _) = crate::edits::removal_file(&path)?.ok_or("missing loop")?;
+        // The durable store is ahead of the directory entry after a power cut.
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: Some(token),
+            }],
+        )?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Written {
+                target: None,
+                at: stamp(now),
+            }],
+        )?;
+        let env = loops.env.clone();
+        drop(loops);
+        let loops = Loops::open(
+            env,
+            temp.path(),
+            runx_runtime::LocalOrchestrator::with_effects(
+                runx_runtime::RuntimeEffectRegistry::local()?,
+            ),
+        )?;
+        assert!(loops.written_file(&name)?.is_none());
+        assert!(loops.run_now(&name, &kam()).is_err());
+        assert!(loops.host_names_now()?.contains(&name));
+        loops.pass(&name, now)?;
+        assert!(!path.exists());
+        assert!(!loops.host_names_now()?.contains(&name));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_symlink_does_not_inherit_a_pending_unlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let loops = counter_loops(temp.path())?;
+        let name = LoopName::new("acme")?;
+        let path = name.path(temp.path());
+        let now = crate::now();
+        let (token, _) = crate::edits::removal_file(&path)?.ok_or("missing loop")?;
+        loops.note(
+            &name,
+            vec![RecordEvent::Removed {
+                by: kam(),
+                at: stamp(now),
+                unlink: Some(token),
+            }],
+        )?;
+        let target = path.with_extension("original");
+        std::fs::rename(&path, &target)?;
+        std::os::unix::fs::symlink(&target, &path)?;
+        loops.pass(&name, now)?;
+        assert!(path.is_symlink() && target.is_file());
+        assert!(!loops.state_now(&name)?.removing());
         Ok(())
     }
 

@@ -208,25 +208,45 @@ impl HostStreams {
     /// Append every event or none, durably, each at the version its writer
     /// read. One stream that moved refuses the whole batch, naming it.
     pub fn append(&self, appends: Vec<HostAppend>) -> Result<Vec<u64>, HostStreamError> {
+        self.append_if(appends, None)
+    }
+
+    /// Commit the batch only while a separate host stream is still at
+    /// the version read. No event is appended to that stream by the check.
+    ///
+    /// # Errors
+    ///
+    /// Returns a conflict if the read or a destination changed, or the
+    /// storage error if the batch could not be committed.
+    pub fn append_if(
+        &self,
+        appends: Vec<HostAppend>,
+        guard: Option<(&str, u64)>,
+    ) -> Result<Vec<u64>, HostStreamError> {
+        use crate::kernel::store::{Durability, Standing};
         let batch = HostEvents {
             valid_before: None,
             host: self.host.clone(),
             appends,
         }
         .into_appends()?;
-        self.store.append(batch).map_err(|error| match error {
-            KernelStoreError::Conflict {
-                key,
-                expected,
-                actual,
-                ..
-            } => HostStreamError::Conflict {
-                key,
-                expected,
-                actual,
-            },
-            other => HostStreamError::Store(other),
-        })
+        let kind = self.host.kind();
+        let standing = guard.map(|(key, version)| Standing::Stream(&kind, key, version));
+        self.store
+            .commit(batch, Durability::Durable, standing)
+            .map_err(|error| match error {
+                KernelStoreError::Conflict {
+                    key,
+                    expected,
+                    actual,
+                    ..
+                } => HostStreamError::Conflict {
+                    key,
+                    expected,
+                    actual,
+                },
+                other => HostStreamError::Store(other),
+            })
     }
 }
 
@@ -258,6 +278,23 @@ mod tests {
             append("acme/inbox", None, 1)?,
         ])?;
         streams.append(vec![append("acme/record", Some(1), 2)?])?;
+        let stale = streams.append_if(
+            vec![append("acme/inbox", Some(1), 2)?],
+            Some(("acme/record", 1)),
+        );
+        assert!(matches!(
+            stale,
+            Err(HostStreamError::Conflict {
+                expected: 1,
+                actual: 2,
+                ..
+            })
+        ));
+        assert_eq!(streams.version(streams.store(), "acme/inbox")?, 1);
+        streams.append_if(
+            vec![append("other/inbox", None, 1)?],
+            Some(("acme/record", 2)),
+        )?;
         let read = streams.read_after(streams.store(), "acme/record", 0, 10)?;
         assert_eq!(
             read.iter().map(|record| record.version).collect::<Vec<_>>(),

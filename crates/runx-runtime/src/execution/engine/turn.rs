@@ -617,6 +617,7 @@ where
         // package changed since (E5); a load from before closures were kept
         // reads it from where it lies, and is refused if it changed.
         let pins = crate::skill_package::kept::Pins {
+            caller_tools: None,
             package_digest: Some(bound.package_digest.as_str()),
             closure_digest: Some(bound.closure_digest.as_str()),
             continuation: true,
@@ -1854,24 +1855,17 @@ where
                     _ => name,
                 })
             }
-            CallTarget::Skill {
-                skill,
-                bound: Some(_),
-                ..
-            } => {
+            CallTarget::Skill { bound: Some(_), .. } => {
                 let name = script_name(target)?;
-                if self
-                    .scope
-                    .allowance
-                    .named_skills()
-                    .any(|listed| listed.as_str() == name)
-                {
+                if self.scope.allowance.named_skills().any(|listed| {
+                    let reference = listed.as_str();
+                    reference == name
+                        || (names_a_place(reference)
+                            && self.workspace_name(reference).as_deref() == Some(name.as_str()))
+                }) {
                     // An explicit local reference may collide with a
                     // declared bundle. Only its explicit spelling is local.
-                    return skill
-                        .as_str()
-                        .starts_with("./")
-                        .then(|| format!("./{name}"));
+                    return Some(format!("./{name}"));
                 }
                 Some(name)
             }
@@ -3869,7 +3863,17 @@ where
                     &self.scope.runtime.options.env,
                     self.scope.workflow_dir,
                 );
-                unregistered_package_name(directory, &paths, &reference).map_err(describing)?
+                let admitted =
+                    loaded
+                        .admitted
+                        .as_ref()
+                        .or(self.scope.runtime.options.packages.as_ref());
+                let identity = admitted.and_then(|packages| {
+                    let package = packages.at(directory)?;
+                    packages.identity(&package.package_root)
+                });
+                unregistered_package_name(directory, &paths, &reference, identity)
+                    .map_err(describing)?
             }
         };
         let method = crate::execution::workflow::turn_skill_target(skill.as_str()).method;
@@ -4974,9 +4978,10 @@ fn unregistered_package_name(
     directory: &Path,
     paths: &crate::paths::RunxPaths,
     reference: &str,
+    identity: Option<&crate::identity::PackageIdentity>,
 ) -> Result<String, String> {
-    if let Some(bundled) = crate::registry::bundled_name(directory, paths) {
-        return Ok(bundled);
+    if let Some(crate::identity::PackageIdentity::Bundled { name }) = identity {
+        return Ok(name.clone());
     }
     let workspace = std::fs::canonicalize(paths.workspace()).ok();
     match workspace.and_then(|workspace| {
@@ -5357,7 +5362,10 @@ mod tests {
             std::fs::create_dir_all(directory)?;
         }
         let tool = |directory: &Path, reference: &str, method: &str| {
-            unregistered_package_name(directory, &paths, reference)
+            let bundle = (directory == kept).then(|| crate::identity::PackageIdentity::Bundled {
+                name: "runx/memory".to_owned(),
+            });
+            unregistered_package_name(directory, &paths, reference, bundle.as_ref())
                 .map(|package| mcp_name(&package_tool_name(&package, Some(method))))
         };
         assert_eq!(

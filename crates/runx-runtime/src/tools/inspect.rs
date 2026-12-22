@@ -41,6 +41,7 @@ pub(crate) fn admit_tools(
     roots: &[PathBuf],
     packages: &BTreeMap<PathBuf, std::sync::Arc<LoadedSkillPackage>>,
     kept: bool,
+    caller: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<ToolSelections, crate::RuntimeError> {
     let mut names = BTreeSet::new();
     for step in &workflow.steps {
@@ -63,9 +64,10 @@ pub(crate) fn admit_tools(
             continue;
         };
         if kept {
-            if let Some(selection) = loaded.tool_selections.get(name) {
-                selections.insert(name.to_owned(), selection.clone());
-            }
+            let selection=loaded.tool_selections.get(name).ok_or_else(||crate::RuntimeError::ContinuationRejected{
+                reason:format!("no retained tool selection for {name}; reconcile the original tool roots and effects before starting a new run"),
+            })?;
+            selections.insert(name.to_owned(), selection.clone());
             continue;
         }
         let options = ToolInspectOptions {
@@ -85,7 +87,9 @@ pub(crate) fn admit_tools(
             let path = paths.installed(&paths.named(&path));
             if let Some(owner) = packages
                 .values()
+                .map(std::sync::Arc::as_ref)
                 .filter(|p| path.starts_with(&p.package_root))
+                .chain(caller.and_then(|packages| packages.owner_of(&path)))
                 .max_by_key(|p| p.package_root.components().count())
             {
                 if let Some((manifest, _, _)) = package_tool(owner, &path) {

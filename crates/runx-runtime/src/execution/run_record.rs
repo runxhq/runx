@@ -306,7 +306,12 @@ pub(crate) struct Started {
     pub skill_path: String,
     /// The project owner's workspace, or the external workspace selected
     /// when the run started. Absent only on records from earlier releases.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "project_relative",
+        deserialize_with = "read_workspace",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub execution_workspace: Option<std::path::PathBuf>,
     pub method: String,
     /// The invoked method's description from the admitted package.
@@ -361,6 +366,27 @@ pub(crate) struct Started {
     setup: Option<SetupRequest>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     connections: runx_contracts::admission::ConnectionSelections,
+}
+
+/// A relative start recorded by an earlier host explicitly binds the
+/// project owner. False carried no independent workspace identity.
+fn read_workspace<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<std::path::PathBuf>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Location {
+        Path(std::path::PathBuf),
+        Relative(bool),
+    }
+    match Location::deserialize(decoder)? {
+        Location::Relative(true) => Ok(Some(".".into())),
+        Location::Relative(false) => Ok(None),
+        Location::Path(path) if path.is_absolute() || path == std::path::Path::new(".") => {
+            Ok(Some(path))
+        }
+        Location::Path(_) => Err(serde::de::Error::custom("invalid execution workspace")),
+    }
 }
 
 impl Started {

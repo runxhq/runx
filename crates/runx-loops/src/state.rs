@@ -418,6 +418,14 @@ impl LoopState {
                 .any(|w| w.target.is_none() && w.bytes.is_none())
     }
 
+    pub(crate) fn pending_unlink(&mut self, token: String) {
+        self.unwritten.push(crate::records::Writes {
+            target: None,
+            bytes: None,
+            base: Some(token),
+        });
+    }
+
     pub(crate) fn publishing(&self) -> bool {
         self.unwritten.iter().any(|write| write.target.is_none())
     }
@@ -578,6 +586,15 @@ impl LoopState {
 
     pub(crate) fn open_wakes(&self) -> impl Iterator<Item = &Live> {
         self.live.iter().chain(self.parked.values())
+    }
+
+    /// A provider may deliver the same id to another lifetime.
+    pub(crate) fn delivery_id(&self, id: String) -> String {
+        if self.last_removal == 0 {
+            id
+        } else {
+            format!("after/{}/{id}", self.last_removal)
+        }
     }
 
     /// A file action is bound to the file and the lifetime of the named loop.
@@ -800,11 +817,7 @@ impl LoopState {
                 // record. No decisions or schedules govern the next file.
                 self.unwritten.retain(|write| write.target.is_some());
                 if let Some(token) = unlink {
-                    self.unwritten.push(crate::records::Writes {
-                        target: None,
-                        bytes: None,
-                        base: Some(token.clone()),
-                    });
+                    self.pending_unlink(token.clone());
                 }
                 self.answers.clear();
                 self.decided.clear();

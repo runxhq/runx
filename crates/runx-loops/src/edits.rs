@@ -18,10 +18,26 @@ use crate::{LoopError, LoopFile, LoopName, Loops};
 /// Identify the exact file observed before a removal. Even a recreation
 /// with identical contents must survive replay of a previous unlink.
 pub(crate) fn removal_file(path: &std::path::Path) -> Result<Option<(String, Vec<u8>)>, LoopError> {
+    observe_removal(path, true)
+}
+
+/// Replay can encounter a replacement of another kind. It is not
+/// eligible for the original file's deletion.
+pub(crate) fn original_entry(path: &std::path::Path) -> Result<Option<String>, LoopError> {
+    Ok(observe_removal(path, false)?.map(|(token, _)| token))
+}
+
+fn observe_removal(
+    path: &std::path::Path,
+    deciding: bool,
+) -> Result<Option<(String, Vec<u8>)>, LoopError> {
     use std::io::Read;
     let failed = |error| LoopError::io(format!("reading {}", path.display()), error);
     match std::fs::symlink_metadata(path) {
         Ok(entry) if !entry.is_file() => {
+            if !deciding {
+                return Ok(None);
+            }
             return Err(LoopError::Refused(format!(
                 "cannot remove {}: expected a regular loop file",
                 path.display()

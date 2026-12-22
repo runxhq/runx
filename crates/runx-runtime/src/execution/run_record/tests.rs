@@ -3314,3 +3314,19 @@ fn a_model_no_read_asks_for_is_let_go_and_worked_out_whole_again() {
     );
     assert_eq!(held, models(&env, at, "run_swept_a", false));
 }
+
+#[test]
+fn an_earlier_relative_start_still_names_the_project_owner() {
+    let (_root, store) = store();
+    let log = RunLog::open(store, "run_relative").unwrap();
+    start(&log, &JsonObject::new());
+    let mut document = serde_json::to_value(log.started().unwrap().unwrap()).unwrap();
+    document["project_relative"] = serde_json::json!(true);
+    let old: super::Started = serde_json::from_value(document.clone()).unwrap();
+    assert_eq!(
+        old.execution_workspace.as_deref(),
+        Some(std::path::Path::new("."))
+    );
+    document["execution_workspace"] = serde_json::json!(".");
+    assert!(serde_json::from_value::<super::Started>(document).is_err());
+}

@@ -1548,11 +1548,25 @@ methods:
                 "example/write/manifest.json":null,
             }),
         );
-        fs::write(record, serde_json::to_vec(&legacy)?)?;
+        fs::write(&record, serde_json::to_vec(&legacy)?)?;
         let error = package(&entry, paths.project(), pins)
             .err()
             .ok_or("accepted ambiguous tool roots")?;
         assert!(error.to_string().contains("workspace_manifests"), "{error}");
+        legacy["packages"][0]
+            .as_object_mut()
+            .ok_or("missing package")?
+            .shift_remove("workspace_manifests");
+        fs::write(record, serde_json::to_vec(&legacy)?)?;
+        let earlier = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+        let missing = earlier
+            .bind("main", &env, &paths, pins)
+            .err()
+            .ok_or("discovered a new manifest for an old closure")?;
+        assert!(
+            missing.to_string().contains("no retained tool selection"),
+            "{missing}"
+        );
         Ok(())
     }
 
@@ -1704,6 +1718,49 @@ methods:
     }
 
     #[test]
+    fn shared_children_with_different_inherited_tools_are_refused_before_execution()
+    -> Result<(), Box<dyn Error>> {
+        use crate::skill_package::kept::{Pins, package};
+        let temp = tempdir()?;
+        let root = temp.path();
+        for name in ["entry", "left", "right", "child"] {
+            write_skill(&root.join(name), name, "# Package")?;
+        }
+        let entry = root.join("entry");
+        write_entry_workflow(
+            &entry,
+            "../left",
+            "      - id: other\n        skill: ../right\n        outputs:\n          other_result: {}\n        result_as: other_result\n",
+        )?;
+        for parent in ["left", "right"] {
+            let directory = root.join(parent);
+            write_entry_workflow(&directory, "../child", "")?;
+            let manifest = serde_json::json!({"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[parent],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"});
+            write_file(
+                &directory.join("tools/example/record/manifest.json"),
+                &manifest.to_string(),
+            )?;
+        }
+        write_file(
+            &root.join("child/run.yaml"),
+            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+        )?;
+        let mut env = BTreeMap::new();
+        crate::paths::isolate(&mut env, root);
+        let paths = crate::RunxPaths::resolve(&env, root);
+        let fresh = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let error = fresh
+            .bind("main", &env, &paths, Pins::default())
+            .err()
+            .ok_or("accepted two tool selections")?;
+        assert!(
+            error.to_string().contains("different callers select"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn child_uses_the_retained_parent_tool_before_a_workspace_replacement()
     -> Result<(), Box<dyn Error>> {
         use crate::skill_package::kept::{Pins, package};
@@ -1744,11 +1801,32 @@ methods:
         // Loading a method dynamically replaces callable packages only.
         let independent =
             package(&child, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+        let mut inherited = env.clone();
+        let caller = kept.loaded.directory.join("tools");
+        inherited.insert("RUNX_TOOL_ROOTS".into(), caller.display().to_string());
         let own = independent
-            .bind("main", &env, &paths, Pins::default())
+            .bind(
+                "main",
+                &inherited,
+                &paths,
+                Pins {
+                    caller_tools: Some(&verified.packages),
+                    ..Default::default()
+                },
+            )
             .map_err(|e| e.to_string())?;
         let nested = own.packages.with_caller_tools(Some(&verified.packages));
         assert!(!nested.holds(&kept.loaded.directory));
+        let options = crate::tools::ToolInspectOptions {
+            root: temp.path().to_path_buf(),
+            search_from_directory: independent.loaded.directory.clone(),
+            tool_roots: vec![caller],
+            tool: "example.record".into(),
+            source: None,
+            allow_explicit_manifest_path: false,
+        };
+        let dynamic = crate::tools::inspect::resolve_tool_document(&options, Some(&nested))?;
+        assert_eq!(dynamic.manifest_source, original);
         let document = kept.loaded.directory.join(relative);
         let owner = nested
             .owner_of(&document)

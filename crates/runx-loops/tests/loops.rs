@@ -2166,6 +2166,7 @@ operations:
 /// given, the last one again once they run out, and keeps each URL it got.
 #[derive(Clone, Default)]
 struct Wire {
+    during: Option<std::sync::Arc<dyn Fn() -> TestResult + Send + Sync>>,
     pages: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     sent: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -2177,6 +2178,11 @@ impl runx_runtime::RuntimeHttpTransport for Wire {
     ) -> Result<runx_runtime::RuntimeHttpResponse, runx_runtime::RuntimeHttpError> {
         if let Ok(mut sent) = self.sent.lock() {
             sent.push(request.url);
+        }
+        if let Some(during) = &self.during {
+            during().map_err(|e| runx_runtime::RuntimeHttpError::Transport {
+                message: e.to_string(),
+            })?;
         }
         let mut pages =
             self.pages
@@ -2194,6 +2200,50 @@ impl runx_runtime::RuntimeHttpTransport for Wire {
             page.to_string(),
         ))
     }
+}
+
+#[test]
+fn a_provider_returning_after_removal_cannot_deliver_to_an_identical_replacement() -> TestResult {
+    const SOURCE: &str = "calls: ./skills/ticker#tick\nbrief: Count mail.\ninputs: {label: acme}\non: [{feed: example/mail/inbox}]\n";
+    for failure in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write_skill(root)?;
+        std::fs::create_dir_all(root.join("connectors/example/mail"))?;
+        std::fs::write(root.join("connectors/example/mail/connector.yaml"), MAIL)?;
+        write_loop(root, "acme", SOURCE)?;
+        let workspace = root.to_path_buf();
+        let wire = Wire {
+            during: Some(std::sync::Arc::new(move || {
+                let second = open(&workspace)?;
+                let name = LoopName::new("acme")?;
+                second.remove(&name, &kam(), Utc::now())?;
+                write_loop(&workspace, "acme", SOURCE)?;
+                second.start(&name, &kam(), Utc::now())?;
+                if failure {
+                    return Err("old provider failed".into());
+                }
+                Ok(())
+            })),
+            ..Default::default()
+        };
+        wire.pages.lock().map_err(|_|"poisoned")?.push(serde_json::json!({"events":[{"id":"late","type":"reply"}],"cursor":"late","more":false,"gap":true}));
+        let effects = runx_runtime::RuntimeEffectRegistry::with_effect(
+            runx_runtime::OperationEffect::with_http_transport(wire),
+        )?;
+        let loops = Loops::open(env(root), root, LocalOrchestrator::with_effects(effects))?;
+        let name = LoopName::new("acme")?;
+        loops.start(&name, &kam(), Utc::now())?;
+        let before = loops.state_now(&name)?.version;
+        let feed = loops.sources(&name)?.feeds.remove(0);
+        let result = loops.poll(&name, &feed, std::time::Duration::from_secs(50));
+        assert!(result.is_err());
+        let after = loops.state_now(&name)?;
+        assert!(after.version > before && !after.removed);
+        assert!(after.cursors.is_empty() && after.feeds_failing.is_empty());
+        assert!(loops.pass(&name, Utc::now())?.woke.is_none());
+    }
+    Ok(())
 }
 
 /// What a feed answers is taken into the loop's inbox once, under each
@@ -2436,6 +2486,15 @@ fn a_webhook_knows_each_delivery_by_its_sender_s_header() -> TestResult {
         loops.take_webhook(&acme, "inbound", &token, &delivered("d2"), br#"{"n": 1}"#)?,
         "another delivery is another event"
     );
+    let path = acme.path(root);
+    let bytes = std::fs::read(&path)?;
+    loops.remove(&acme, &kam(), Utc::now())?;
+    assert!(loops.rotate_token(&acme, None, &token).is_err());
+    std::fs::write(&path, bytes)?;
+    loops.start(&acme, &kam(), Utc::now())?;
+    assert!(loops.sources(&acme)?.webhooks.is_empty());
+    loops.rotate_token(&acme, None, &token)?;
+    assert!(loops.take_webhook(&acme, "inbound", &token, &delivered("d1"), br#"{"n": 1}"#)?);
     let missing = loops
         .take_webhook(&acme, "inbound", &token, &[], br#"{"n": 3}"#)
         .err()

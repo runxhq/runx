@@ -103,9 +103,14 @@ where
         reason,
     };
     let bound = match &load.target {
-        LoadTarget::Skill { skill, method } => {
-            bind_skill(skill, method.as_deref(), &paths, env, Calling::Call)
-        }
+        LoadTarget::Skill { skill, method } => bind_skill(
+            skill,
+            method.as_deref(),
+            &paths,
+            env,
+            Calling::Call,
+            runtime.options.packages.as_ref(),
+        ),
         LoadTarget::Connector { name } => {
             bind_connector(name, &paths, &runtime.options, step.effects)
         }
@@ -242,6 +247,7 @@ fn bind_skill(
     paths: &RunxPaths,
     env: &BTreeMap<String, String>,
     calling: Calling,
+    caller_tools: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<Bound, String> {
     let resolved = resolve_loaded(reference, method, paths, env)?;
     let directory = canonical(&resolved.runnable_path)?;
@@ -341,7 +347,10 @@ fn bind_skill(
                 method,
                 env,
                 paths,
-                crate::skill_package::kept::Pins::default(),
+                crate::skill_package::kept::Pins {
+                    caller_tools,
+                    ..Default::default()
+                },
             )
             .map_err(|error| format!("{reference}#{method}: {error}"))?;
         if identity.is_none() {
@@ -492,7 +501,7 @@ pub fn state_trust(
         );
     }
     let paths = RunxPaths::resolve(env, cwd);
-    let first = bind_skill(reference, method, &paths, env, Calling::Trust)?;
+    let first = bind_skill(reference, method, &paths, env, Calling::Trust, None)?;
     // A load of a skill of several methods without one binds none, so the
     // person trusts each method's closure.
     let bound = if first.closures.is_empty() {
@@ -506,6 +515,7 @@ pub fn state_trust(
                     &paths,
                     env,
                     Calling::Trust,
+                    None,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?

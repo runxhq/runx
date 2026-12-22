@@ -37,7 +37,9 @@ const DELIVERY_MOST: usize = 200;
 /// Whether loop `state` takes requests on its webhook `webhook` now: it runs
 /// or waits paused, and its revision names it.
 fn takes(state: &LoopState, webhook: &str) -> Result<bool, LoopError> {
-    if !matches!(state.status, Status::Running | Status::Paused { .. }) {
+    if state.active_token().is_none()
+        || !matches!(state.status, Status::Running | Status::Paused { .. })
+    {
         return Ok(false);
     }
     Ok(state
@@ -56,7 +58,10 @@ impl Loops {
         webhook: Option<&str>,
         token_digest: &str,
     ) -> Result<String, LoopError> {
+        let _change = self.lock_file_change(name)?;
+        let original = self.file_state(name)?.last_removal;
         self.decide_now(name, |state| {
+        if state.last_removal!=original{return Err(LoopError::Moved(name.to_string()));}
         let file = self
             .file(name, state)?
             .ok_or_else(|| LoopError::Unknown(name.to_string()))?;
@@ -139,11 +144,20 @@ impl Loops {
         let payload = serde_json::from_slice(body)
             .map_err(|error| LoopError::Invalid(format!("a webhook's payload is JSON: {error}")))?;
         let event = InboxEvent::Webhook {
-            identity: format!("webhook/{webhook}/{delivery}"),
+            identity: state.delivery_id(format!("webhook/{webhook}/{delivery}")),
             name: webhook.to_owned(),
             payload,
         };
-        Ok(self.put(name, &event)? == Committed::Done)
+        let activation = state.active_token();
+        Ok(self.put_if(name, &event, |current| {
+            if current.active_token() != activation
+                || !takes(current, webhook)?
+                || current.tokens.get(webhook).map(String::as_str) != Some(token_digest)
+            {
+                return Err(LoopError::Moved(name.to_string()));
+            }
+            Ok(())
+        })? == Committed::Done)
     }
 }
 

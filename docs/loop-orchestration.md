@@ -315,6 +315,15 @@ shares a project outside its workspace must also keep its execution workspace.
 Before rollback or continuation, restore the original workspace and skill.
 A project that moved with its workspace keeps relative names.
 
+A previous host's explicit relative marker still identifies the project
+owner. An older absolute local installation alone cannot identify the
+workspace that owns its files. Reconcile any file changes, open requests
+and provider effects against the original project snapshot before starting
+a new run. Missing process tool selections also require reconciliation.
+A dynamically loaded skill inherits its caller's tool search, without
+gaining access to the caller's other methods. If two paths to one child
+would select different tools, choose one common root before starting.
+
 Older records can contain a refusal without an inbox position or a goal marker.
 runx checks whether a goal was due and which events were pending at the refusal's
 commit. A refusal with one possible owner keeps that owner's deadline. When
@@ -332,7 +341,14 @@ While removal is pending the original cannot receive work or provide a
 revision for an edit. The host confirms the directory change before retiring
 the deletion, even if the file is already absent. Removal accepts regular
 files only. Recreating a file starts a new lifetime, even with the same
-contents.
+contents. Where directory flushes are unavailable, the removal record
+retains the original file identity. If that entry returns after a power
+cut the host checks it again before accepting a replacement.
+
+Feed and webhook deliveries are bound to the activation that received
+them. A late poll cannot update a new loop's cursor or report a failure
+on its behalf. After a removal, issue a fresh webhook token for the new
+file. A provider delivery ID can be reused in that new lifetime.
 
 Use the same or a newer reader once the upgraded host accepts work. Older
 readers may reject the installation evidence on a new run or miss a pending
@@ -361,6 +377,9 @@ were approved for the recovery and retry repair.
   `ask_changes_on` after setup. The route carries both loop lifetimes.
   Hosts constructing `HostEvents` must set `valid_before` to the exclusive
   monotonic admission deadline, or `None` for an untimed transaction.
+  An inbox-only delivery can use `HostStreams::append_if` with the
+  record key and version that authorized it. A conflict invalidates
+  the decision even when the destination inbox is unchanged.
 
 ## What Belongs Where
 

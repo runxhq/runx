@@ -43,6 +43,9 @@ pub(crate) struct Pins<'a> {
     /// The `runx/<name>` a continued run's package bound as when it started,
     /// which it goes on as from the home's own copy of those bytes.
     pub(crate) bundled: Option<&'a str>,
+    /// A dynamic load inherits the caller's process tools, never its
+    /// callable methods or any other package authority.
+    pub(crate) caller_tools: Option<&'a AdmittedPackages>,
 }
 
 /// Why a package couldn't be bound: it couldn't be read, its binding didn't
@@ -150,13 +153,14 @@ impl Bound {
             &resolved
         };
         let fresh = self.kept.is_none();
-        let held = fresh
+        let cacheable = fresh && pins.caller_tools.is_none();
+        let held = cacheable
             .then(|| super::held::binding(&self.loaded, method, env, project, pins))
             .flatten();
         let binding = match held {
             Some(binding) => binding,
             None => {
-                let before = if fresh {
+                let before = if cacheable {
                     super::held::listed(env, paths)
                 } else {
                     Vec::new()
@@ -169,7 +173,7 @@ impl Bound {
                     self.kept.as_ref(),
                 )
                 .map_err(BindError::Binding)?;
-                if fresh {
+                if cacheable {
                     super::held::hold(&self.loaded, method, env, paths, pins, &binding, before);
                 }
                 binding

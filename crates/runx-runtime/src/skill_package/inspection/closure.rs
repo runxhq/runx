@@ -250,10 +250,12 @@ pub(super) fn inspect_method_closure(
     env: &BTreeMap<String, String>,
     kept: Option<&crate::skill_package::AdmittedPackages>,
     started: Option<&str>,
+    caller: Option<&crate::skill_package::AdmittedPackages>,
 ) -> Result<AdmittedClosure, SkillInspectionError> {
     let mut inspector = ClosureInspector::new(loaded, Some(env), UnheldRegistryRefs::Reject)?;
     inspector.identify = true;
     inspector.kept = kept;
+    inspector.caller_tools = caller;
     inspector.started = started;
     let mut closure = inspector.inspect_root_method_accumulator(method_name)?;
     let mut packages = std::mem::take(&mut closure.packages);
@@ -631,6 +633,7 @@ pub(crate) struct ClosureInspector<'a> {
     /// The packages a kept closure gives, which its child skills are read
     /// from instead of disk, so a continuation binds what its run admitted.
     kept: Option<&'a crate::skill_package::AdmittedPackages>,
+    caller_tools: Option<&'a crate::skill_package::AdmittedPackages>,
     /// The `runx/<name>` a run that goes on started as, whose root's bytes
     /// its binding checked against the digest the run started on: its root
     /// goes on as it (`identity::started_skill_identity`).
@@ -716,6 +719,7 @@ impl<'a> ClosureInspector<'a> {
             resolved_skills: None,
             identify: false,
             kept: None,
+            caller_tools: None,
             started: None,
             bundled_apart: false,
             reached: BTreeMap::new(),
@@ -942,6 +946,7 @@ impl<'a> ClosureInspector<'a> {
             skill_directory.clone(),
             method_name.clone(),
             materialize_local,
+            walk.tool_roots.clone(),
         )) {
             return Ok(());
         }
@@ -1146,8 +1151,11 @@ impl<'a> ClosureInspector<'a> {
             None => false,
         };
         let inherited = walk.tool_roots.len();
-        walk.tool_roots
-            .extend(crate::services::package_tool_roots(&loaded));
+        for root in crate::services::package_tool_roots(&loaded) {
+            if !walk.tool_roots.contains(&root) {
+                walk.tool_roots.push(root);
+            }
+        }
         let empty = BTreeMap::new();
         let paths = crate::RunxPaths::resolve(self.env.unwrap_or(&empty), &self.root_directory);
         let selections = crate::tools::inspect::admit_tools(
@@ -1157,19 +1165,27 @@ impl<'a> ClosureInspector<'a> {
             &walk.tool_roots,
             &walk.closure.packages,
             self.kept.is_some(),
+            self.caller_tools,
         )?;
         let tool_selection_digest = if selections.is_empty() {
             None
         } else {
-            let bytes =
-                serde_json::to_vec(&selections).map_err(|source| SkillInspectionError::Json {
-                    context: "binding named tools",
-                    source,
+            let digest =
+                runx_contracts::canonical_json::canonical_digest(&selections).map_err(|error| {
+                    SkillInspectionError::Identity(format!("binding named tools: {error}"))
                 })?;
             if let Some(package) = walk.closure.packages.get_mut(&skill_directory) {
-                Arc::make_mut(package).tool_selections.extend(selections);
+                let recorded = &mut Arc::make_mut(package).tool_selections;
+                for (name, selection) in selections {
+                    if recorded.get(&name).is_some_and(|prior| prior != &selection) {
+                        return Err(SkillInspectionError::Identity(format!(
+                            "different callers select different manifests for {name} in {method_name}; choose a single tool root before starting"
+                        )));
+                    }
+                    recorded.insert(name, selection);
+                }
             }
-            Some(sha256_prefixed(&bytes))
+            Some(digest)
         };
         walk.closure
             .package_bindings
@@ -1569,9 +1585,11 @@ struct WorkflowWalkContext<'a> {
     materialize_local: bool,
 }
 
+type MethodVisit = (PathBuf, String, bool, Vec<PathBuf>);
+
 struct ExecutionWalkState<'a> {
     closure: &'a mut ClosureAccumulator,
-    visited: &'a mut BTreeSet<(PathBuf, String, bool)>,
+    visited: &'a mut BTreeSet<MethodVisit>,
     tool_roots: Vec<PathBuf>,
 }
 
@@ -1945,7 +1963,8 @@ mod tests {
             .and_then(|manifest| manifest.default_method())
             .map(|method| method.name.clone())
             .ok_or("a default method")?;
-        let (closure, ..) = inspect_method_closure(loaded, &method, &BTreeMap::new(), None, None)?;
+        let (closure, ..) =
+            inspect_method_closure(loaded, &method, &BTreeMap::new(), None, None, None)?;
         Ok(closure
             .as_object()
             .and_then(|closure| closure.get("summary"))

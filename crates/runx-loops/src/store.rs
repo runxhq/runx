@@ -170,6 +170,28 @@ impl Loops {
                 Ok::<_, LoopError>(())
             },
         )?;
+        // Some filesystems cannot acknowledge directory flushes. A
+        // Written event alone cannot prove that a removed entry stayed
+        // gone across a power cut. The original identity remains in the
+        // removal fact until another revision owns this name.
+        if state.removed
+            && !state.removing()
+            && let Some(entry) = crate::edits::original_entry(&name.path(self.cwd()))?
+        {
+            let version = state.last_removal;
+            self.each_fact_after(read, name, version.saturating_sub(1), |placed, event| {
+                if placed.version == version
+                    && let RecordEvent::Removed {
+                        unlink: Some(original),
+                        ..
+                    } = event
+                    && original == entry
+                {
+                    std::sync::Arc::make_mut(&mut state).pending_unlink(original);
+                }
+                Ok(())
+            })?;
+        }
         // This hold is a projection, never a cached fact. New evidence
         // must see the underlying status, just as a cold replay would.
         if state.unassigned() && state.status == crate::Status::Running {
@@ -493,6 +515,7 @@ impl Loops {
     /// # Errors
     ///
     /// Returns why the record couldn't be read or written.
+    #[cfg(test)]
     pub(crate) fn note(
         &self,
         name: &LoopName,
@@ -502,16 +525,22 @@ impl Loops {
             .map(|(state, ())| state)
     }
 
-    /// Put `event` in loop `name`'s inbox, once for its identity. It decides
-    /// nothing from the loop's record, which isn't read for it: it's
-    /// appended after the inbox's version, read again when another writer
-    /// added to it first.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the inbox couldn't be written.
+    /// Put an event once, under the caller's file lock.
     pub(crate) fn put(&self, name: &LoopName, event: &InboxEvent) -> Result<Committed, LoopError> {
-        self.decide(name, &mut LoopState::default(), |_| {
+        self.put_if(name, event, |_| Ok(()))
+    }
+
+    /// Check a source again on any conflicting record commit. A feed's
+    /// network read never holds a file lock or an open transaction.
+    pub(crate) fn put_if(
+        &self,
+        name: &LoopName,
+        event: &InboxEvent,
+        check: impl Fn(&LoopState) -> Result<(), LoopError>,
+    ) -> Result<Committed, LoopError> {
+        let mut state = self.state_now(name)?;
+        self.decide(name, &mut state, |state| {
+            check(state)?;
             Ok(Decision::Commit {
                 acceptance: None,
                 record: Vec::new(),
@@ -620,7 +649,13 @@ impl Loops {
             if appends.is_empty() {
                 return Ok(landed(None));
             }
-            match self.streams.append(appends) {
+            // An inbox-only delivery relies on a record it leaves
+            // unchanged. Guard that read in the same store transaction.
+            let keys = Keys::of(name);
+            let guard = record
+                .is_empty()
+                .then_some((keys.record.as_str(), state.version));
+            match self.streams.append_if(appends, guard) {
                 // The record's facts are its first append, when it has any.
                 Ok(versions) => {
                     return Ok(landed(

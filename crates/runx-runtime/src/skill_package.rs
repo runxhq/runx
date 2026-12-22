@@ -383,6 +383,7 @@ pub(crate) fn verify_loaded_execution_binding(
             closure_digest: expected_closure_digest,
             continuation: false,
             bundled: None,
+            caller_tools: None,
         },
         None,
     )
@@ -412,7 +413,14 @@ fn verify_binding(
     let started = pins
         .bundled
         .filter(|_| pins.continuation && expected_package_digest.is_some());
-    let closure = inspect_loaded_closure_binding(Arc::clone(&loaded), method, env, kept, started)?;
+    let closure = inspect_loaded_closure_binding(
+        Arc::clone(&loaded),
+        method,
+        env,
+        kept,
+        started,
+        pins.caller_tools,
+    )?;
     if let Some(name) = started
         && !matches!(closure.identities.get(&loaded.package_root),Some(crate::identity::PackageIdentity::Bundled{name:actual}) if actual==name)
     {

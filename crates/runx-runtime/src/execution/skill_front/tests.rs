@@ -455,6 +455,7 @@ fn a_paused_run_goes_on_as_the_bundled_skill_it_started_as_from_the_homes_copy_a
             env,
             None,
             bundled,
+            None,
         )
         .unwrap();
         let paths = crate::paths::RunxPaths::resolve(env, workspace);
