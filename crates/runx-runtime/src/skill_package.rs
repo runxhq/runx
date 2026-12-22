@@ -69,9 +69,20 @@ pub struct LoadedSkillPackage {
     /// This directory contributes to a turn even when no package file
     /// records its presence. Its existence must survive a move.
     pub(crate) empty_tool_root: bool,
+    /// Did this source admit its sibling workspace tools directory?
+    /// Earlier records without this evidence keep their original discovery.
+    pub(crate) workspace_tools: Option<bool>,
 }
 
 impl LoadedSkillPackage {
+    pub(crate) fn workspace_tools_dir(directory: &Path) -> Option<PathBuf> {
+        directory
+            .parent()
+            .filter(|dir| dir.file_name().is_some_and(|name| name == "skills"))
+            .and_then(Path::parent)
+            .map(|root| root.join("tools"))
+    }
+
     pub(crate) fn has_tool_root(&self) -> bool {
         self.empty_tool_root || contains_tools(&self.package_root, &self.directory, &self.package)
     }
@@ -147,6 +158,7 @@ impl LoadedSkillPackage {
             .map(|_| runx_parser::PROFILE_FILE.to_owned());
         Ok(Self {
             empty_tool_root: false,
+            workspace_tools: None,
             directory: directory.to_owned(),
             package_root: directory.to_owned(),
             profile_path,
@@ -457,10 +469,13 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     }
     let package_root = resolve_owning_package_root(&directory)?;
     // Reuse the validated package only while its source and signature stand.
+    let workspace_tools =
+        LoadedSkillPackage::workspace_tools_dir(&directory).map(|dir| dir.is_dir());
     let stamp = package_stamp(&package_root)?;
     if let Some(loaded) = stamp
         .as_ref()
         .and_then(|stamp| loads().kept(&directory, stamp))
+        .filter(|loaded| loaded.workspace_tools == workspace_tools)
     {
         return Ok(loaded);
     }
@@ -477,6 +492,7 @@ pub fn load_validated_skill_package(path: &Path) -> Result<LoadedSkillPackage, R
     let signature = crate::registry::signature::read_signature(&package_root)
         .map_err(|reason| RuntimeError::failed("reading the package signature", reason))?;
     let loaded = LoadedSkillPackage {
+        workspace_tools,
         empty_tool_root: directory.join("tools").is_dir()
             && !contains_tools(&package_root, &directory, &package),
         directory,
@@ -557,6 +573,7 @@ pub(crate) fn own_loaded(
         crate::packet_schemas::hydrate_packet_contracts(&mut package, &directory, None)?;
     Ok(LoadedSkillPackage {
         empty_tool_root: false,
+        workspace_tools: None,
         package_root: directory.clone(),
         directory,
         profile_path,

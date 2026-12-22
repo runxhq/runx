@@ -294,7 +294,12 @@ export function Thread({ workspace, lanes, messages, sending, asks }: Of & { rea
     const day = dayStart(instant(said[0].at)), last = said[said.length - 1];
     return [i && dayStart(instant(turns[i - 1][0].at)) === day ? null : <li class="t-day" key={`day ${day}`}>{name(day)}</li>,
       <li class="t-turn" key={said[0].id ?? said[0].at}>
-        {said.map((message) => <div class="t-you" key={message.id ?? message.at}>{about(message.about)}<p>{message.text}</p></div>)}
+        {said.map(({ by, id, at, about: topic, text }) => by.kind === "person"
+          ? <div class="t-you" key={id ?? at}>{about(topic)}<p>{text}</p></div>
+          : <div class="t-run t-sender" key={id ?? at}>
+              <span class="who">{by.kind === "run" ? `Run ${by.id}` : by.kind}</span>
+              {about(topic)}<p>{text}</p>
+            </div>)}
         <Answer workspace={workspace} lanes={lanes} message={last} decided={last.answer ? decided.get(last.answer.run) : undefined} />
       </li>];
   })}{sendingDay !== undefined && (!last || dayStart(instant(last[0].at)) !== sendingDay)

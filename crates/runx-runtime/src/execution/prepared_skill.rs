@@ -304,7 +304,7 @@ impl PreparedSkillRun {
         // Another admission can win between preparation and execution.
         // The resolved directory is part of the run even for identical bytes.
         if let Some(started) = &started
-            && paths.named(&self.report.request.skill_path) != started.skill_path
+            && paths.installation(&self.report.request.skill_path) != started.skill_path
         {
             return Err(SkillRunError::Invalid(
                 "prepared skill directory differs from the recorded run".into(),
@@ -983,24 +983,39 @@ mod tests {
 
     #[test]
     fn a_competing_admission_cannot_move_a_prepared_run() -> Result<(), Box<dyn Error>> {
-        let temp = tempdir()?;
-        let orchestrator = LocalOrchestrator::default();
-        let mut first = request(temp.path());
-        first.run_id = Some("run_racing".into());
-        first.skill_path = temp.path().join("first");
-        let mut other = first.clone();
-        other.skill_path = temp.path().join("other");
-        for path in [&first.skill_path, &other.skill_path] {
-            write_skill(path, "", "# Prepared")?;
+        for shared_project in [true, false] {
+            let temp = tempdir()?;
+            let orchestrator = LocalOrchestrator::default();
+            let mut first = request(temp.path());
+            first.run_id = Some("run_racing".into());
+            first.skill_path = temp.path().join("first");
+            let mut other = first.clone();
+            other.skill_path = temp.path().join("other");
+            if shared_project {
+                for candidate in [&mut first, &mut other] {
+                    candidate.cwd = candidate.skill_path.clone();
+                    candidate.skill_path = candidate.cwd.join("same");
+                    candidate
+                        .env
+                        .insert("RUNX_CWD".into(), candidate.cwd.display().to_string());
+                    candidate.env.insert(
+                        "RUNX_PROJECT_DIR".into(),
+                        temp.path().join(".state").display().to_string(),
+                    );
+                }
+            }
+            for path in [&first.skill_path, &other.skill_path] {
+                write_skill(path, "", "# Prepared")?;
+            }
+            let mut prepared =
+                orchestrator.prepare_skill(first, None, PreparedEntryProvenance::default())?;
+            prepared.bind_context()?;
+            orchestrator.run_skill_with_binding(&other, None, None, None)?;
+            let Err(error) = orchestrator.run_prepared_skill(&prepared) else {
+                return Err("the losing installation was used".into());
+            };
+            assert!(error.to_string().contains("skill directory"), "{error}");
         }
-        let mut prepared =
-            orchestrator.prepare_skill(first, None, PreparedEntryProvenance::default())?;
-        prepared.bind_context()?;
-        orchestrator.run_skill_with_binding(&other, None, None, None)?;
-        let Err(error) = orchestrator.run_prepared_skill(&prepared) else {
-            return Err("the losing installation was used".into());
-        };
-        assert!(error.to_string().contains("skill directory"), "{error}");
         Ok(())
     }
 

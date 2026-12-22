@@ -8,6 +8,9 @@ test("the thread is what was said and, under each, the run that answered: how it
   await expect(page.getByRole("region", { name: "Talk to runx" }).getByRole("heading", { name: "Talk to runx" })).toHaveCount(0);
   const turns = page.locator(".thread .t-turn");
   await expect(turns).toHaveCount(7);
+  const report = turns.filter({ hasText: "Meridian already has an active conversation." });
+  await expect(report.locator(".t-sender .who")).toHaveText("Run run_contacts");
+  await expect(report.locator(".t-you")).toHaveCount(0);
   // A turn that woke a loop shows that loop's run, as its history has it, and the run opens.
   const ran = turns.filter({ hasText: "run inbox-brief now" });
   await expect(ran.locator(".t-woke .wake")).toContainText("runx ran");

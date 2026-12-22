@@ -3303,8 +3303,29 @@ where
                 if bound.is_some() {
                     self.refuse_undeclared(target, &inputs)?;
                 }
-                // A script's name for a skill runs as the allowance names it.
-                let listed = self.listed_as(skill.as_str());
+                // A recorded load keeps the original offered target in the
+                // ledger and held turn. Earlier loads displayed project
+                // paths without ./, even for a reserved bundle name.
+                let local = bound.is_some()
+                    && crate::registry::is_bundled_reference(skill.as_str())
+                    && self
+                        .loads()
+                        .map_err(|error| error.to_string())?
+                        .iter()
+                        .any(|load| {
+                            load.projects
+                                .iter()
+                                .any(|project| project.directory == *skill)
+                                && load.tools.iter().any(|tool| tool.target == *target)
+                        });
+                // Only an unbound script call uses a name from the allowance.
+                let listed = if local {
+                    Some(format!("./{skill}"))
+                } else if bound.is_some() {
+                    None
+                } else {
+                    self.listed_as(skill.as_str())
+                };
                 let skill = listed.as_deref().unwrap_or(skill.as_str());
                 let target = match method {
                     Some(method) => SkillTarget {

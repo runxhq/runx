@@ -32,6 +32,8 @@ const RETURNED_WRAP: usize = 96;
 pub struct Told {
     pub to: LoopName,
     pub about: Option<LoopName>,
+    origin: u64,
+    destination: u64,
 }
 
 impl Loops {
@@ -65,19 +67,69 @@ impl Loops {
         self.message_with(name, by, text, None, Some(run))
     }
 
-    /// A message from `by` to loop `name`, as [`Loops::message`] sends one,
-    /// carrying the proposal it asks to be changed when it asks for changes,
-    /// and the run they were looking at.
+    /// Resolve a command before setup, binding both loops to their lifetimes.
+    pub fn message_route(&self, name: &LoopName) -> Result<Told, LoopError> {
+        let _locks = self.lock_route(name)?;
+        self.route(name)
+    }
+
+    fn route(&self, name: &LoopName) -> Result<Told, LoopError> {
+        let to = self.messages_to(name)?;
+        let origin = self.state_now(name)?.last_removal;
+        let destination = if to == *name {
+            origin
+        } else {
+            self.state_now(&to)?.last_removal
+        };
+        Ok(Told {
+            about: (to != *name).then(|| name.clone()),
+            to,
+            origin,
+            destination,
+        })
+    }
+
+    /// Submit on the route the command authorized before performing setup.
+    pub fn message_on(
+        &self,
+        route: &Told,
+        by: &Actor,
+        text: &str,
+        run: Option<&str>,
+    ) -> Result<Told, LoopError> {
+        self.message_with(
+            route.about.as_ref().unwrap_or(&route.to),
+            by,
+            text,
+            Some(route),
+            run,
+        )
+    }
+
     fn message_with(
         &self,
         name: &LoopName,
         by: &Actor,
         text: &str,
-        changes_to: Option<Box<crate::records::ChangesTo>>,
+        expected: Option<&Told>,
         run: Option<&str>,
     ) -> Result<Told, LoopError> {
         let _locks = self.lock_route(name)?;
-        let (told, message) = self.routed(name, by, text, changes_to, run)?;
+        let (told, message) = self.routed(name, by, text, None, run)?;
+        if expected.is_some_and(|route| *route != told) {
+            return Err(LoopError::Moved(name.to_string()));
+        }
+        if let Actor::Run { id } = by
+            && (told.to != *name
+                || self
+                    .loop_of(id.as_str())?
+                    .is_some_and(|(owner, _)| owner == told.to))
+        {
+            return Err(LoopError::at(
+                "/loop",
+                "a run can only message another answering loop",
+            ));
+        }
         self.put(&told.to, &message)?;
         Ok(told)
     }
@@ -117,7 +169,8 @@ impl Loops {
         if self.conversation.as_ref() != Some(name) {
             self.require(name)?;
         }
-        let to = self.messages_to(name)?;
+        let told = self.route(name)?;
+        let to = told.to.clone();
         if self.conversation.as_ref() == Some(&to) && self.state_now(&to)?.removed {
             self.require(&to)?;
         }
@@ -126,10 +179,6 @@ impl Loops {
                 "loop {name} answers no messages, and its host names no conversation to answer for it"
             )));
         }
-        let told = Told {
-            about: (to != *name).then(|| name.clone()),
-            to,
-        };
         let message = InboxEvent::Message {
             identity: fresh("message")?,
             by: by.clone(),
@@ -429,8 +478,14 @@ impl Loops {
     ) -> Result<(Vec<Value>, usize), LoopError> {
         let history = self.history(read, name)?;
         let state = self.state(read, name)?;
+        let mut actionable = std::collections::BTreeSet::new();
+        for pending in state.proposals.values() {
+            if !self.outdated_at(read, &state, pending)? {
+                actionable.insert(pending.id.as_str());
+            }
+        }
         Ok(exchanges_of(name, &history, before, room, |id| {
-            state.proposals.contains_key(id)
+            actionable.contains(id)
         }))
     }
 }
@@ -488,14 +543,11 @@ fn exchanges_of(
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     for proposed in &history.proposed {
-        if history.last_removal != 0 && !took.contains_key(proposed.run.as_str()) {
+        if history.last_removal != 0 && proposed.origin <= history.last_removal {
             continue;
         }
         // A reply is given only by a wake that took a message.
-        let place = (
-            took.get(proposed.run.as_str()).copied().unwrap_or(u64::MAX),
-            RUN,
-        );
+        let place = (proposed.through, RUN);
         let (at, run, id, proposal) = (
             &proposed.at,
             &proposed.run,
@@ -589,12 +641,8 @@ fn exchanges_of(
         kept.push(exchange);
     }
     // Those the history let go came earlier still.
-    let earlier = all.len() - kept.len()
-        + history
-            .let_go
-            .as_ref()
-            .filter(|_| history.last_removal == 0)
-            .map_or(0, |let_go| let_go.exchanges);
+    let earlier =
+        all.len() - kept.len() + history.let_go.as_ref().map_or(0, |let_go| let_go.exchanges);
     kept.reverse();
     (kept, earlier)
 }
@@ -913,6 +961,8 @@ mod tests {
             ended: None,
         }];
         history.proposed = vec![Proposed {
+            origin: 2,
+            through: 1,
             at: at(3),
             run: "run_1".to_owned(),
             id: "run_1/reply".to_owned(),
@@ -937,6 +987,11 @@ mod tests {
         };
         let (exchanges, earlier) =
             exchanges_of(&LoopName::new("runx")?, &history, 2, &room, |_| false);
+        history.last_removal = 1;
+        history.runs.clear();
+        let (later, _) = exchanges_of(&LoopName::new("runx")?, &history, 2, &room, |_| false);
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0]["run"], "run_1");
         history.last_removal = 3;
         assert_eq!(
             exchanges_of(&LoopName::new("runx")?, &history, 2, &room, |_| false),

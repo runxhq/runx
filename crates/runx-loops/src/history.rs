@@ -87,6 +87,9 @@ pub(crate) struct Woke {
 /// A proposal a run made.
 #[derive(Clone, Debug)]
 pub(crate) struct Proposed {
+    // The wake can leave the bounded run list before its reply.
+    pub(crate) origin: u64,
+    pub(crate) through: u64,
     pub(crate) at: String,
     pub(crate) run: String,
     pub(crate) id: String,
@@ -165,6 +168,9 @@ impl History {
             self.runs.retain(|woke| match &woke.ended {
                 Some((ended, _)) if over > 0 => {
                     over -= 1;
+                    if woke.sequence > self.last_removal {
+                        let_go.exchanges += self.decided.get(&woke.run).map_or(0, Vec::len);
+                    }
                     until(ended, &mut let_go);
                     false
                 }
@@ -178,9 +184,7 @@ impl History {
             self.told.retain(|run, _| held.contains(run.as_str()));
             // A run let go takes what the person decided in it along: what
             // the history holds of it is its whole.
-            let before = self.decided.values().map(Vec::len).sum::<usize>();
             self.decided.retain(|run, _| held.contains(run.as_str()));
-            let_go.exchanges += before - self.decided.values().map(Vec::len).sum::<usize>();
         }
         if self.couldnt.len() > kept {
             for (at, _) in self.couldnt.drain(..self.couldnt.len() - kept) {
@@ -189,7 +193,9 @@ impl History {
         }
         if self.proposed.len() > kept {
             for proposed in self.proposed.drain(..self.proposed.len() - kept) {
-                if matches!(proposed.proposal, Proposal::Reply { .. }) {
+                if proposed.origin > self.last_removal
+                    && matches!(proposed.proposal, Proposal::Reply { .. })
+                {
                     let_go.exchanges += 1;
                 }
                 until(&proposed.at, &mut let_go);
@@ -197,13 +203,15 @@ impl History {
         }
         if self.answered.len() > kept {
             for answered in self.answered.drain(..self.answered.len() - kept) {
-                let_go.exchanges += 1;
+                let_go.exchanges +=
+                    usize::from(self.last_removal == 0 || answered.sequence > self.last_removal);
                 until(&answered.at, &mut let_go);
             }
         }
         if self.messages.len() > kept {
             for message in self.messages.drain(..self.messages.len() - kept) {
-                let_go.exchanges += 1;
+                let_go.exchanges +=
+                    usize::from(self.last_removal == 0 || message.sequence > self.last_removal);
                 until(&message.at, &mut let_go);
             }
         }
@@ -363,6 +371,9 @@ fn fold(
         match event {
             RecordEvent::Removed { .. } => {
                 history.last_removal = placed.sequence;
+                if let Some(omitted) = &mut history.let_go {
+                    omitted.exchanges = 0;
+                }
                 history.retried = Retried::default();
             }
             RecordEvent::Proposed {
@@ -385,7 +396,14 @@ fn fold(
                     }
                     _ => {}
                 }
+                let wake = history.run(&run);
+                let origin = wake.map_or(0, |wake| wake.sequence);
+                let through = wake
+                    .and_then(|wake| wake.batch)
+                    .map_or(u64::MAX, |(_, through)| through);
                 history.proposed.push(Proposed {
+                    origin,
+                    through,
                     at: when,
                     run,
                     id,

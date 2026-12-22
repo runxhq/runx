@@ -607,7 +607,8 @@ pub(crate) fn execute(
                     field: Some("/run".to_owned()),
                 })?;
             }
-            let to = loops.messages_to(&name).map_err(fail)?;
+            let route = loops.message_route(&name).map_err(fail)?;
+            let to = route.to.clone();
             match &giver {
                 // What the person says to a loop that answers none goes to
                 // the workspace's conversation, which runx makes the first
@@ -642,13 +643,14 @@ pub(crate) fn execute(
                     }
                 }
             }
-            match run {
-                Some(run) => {
-                    loops.message_about_run(&name, &giver.actor(), text.as_str(), run.as_str())
-                }
-                None => loops.message(&name, &giver.actor(), text.as_str()),
-            }
-            .map_err(fail)?;
+            loops
+                .message_on(
+                    &route,
+                    &giver.actor(),
+                    text.as_str(),
+                    run.as_ref().map(|run| run.as_str()),
+                )
+                .map_err(fail)?;
             format!("told {name}")
         }
         Command::LoopRetry(LoopArgs { name }) => {
@@ -762,7 +764,8 @@ pub(crate) fn execute(
                     });
                 }
             }
-            let to = loops.messages_to(&name).map_err(fail)?;
+            let route = loops.message_route(&name).map_err(fail)?;
+            let to = route.to.clone();
             if let Giver::Person(person) | Giver::Agent(person) = &giver
                 && let Some(plan) = crate::loops::converse(&loops, workspace, &to, person, now)?
             {
@@ -770,8 +773,8 @@ pub(crate) fn execute(
                 setup = plan.requirements;
             }
             loops
-                .ask_changes(
-                    &name,
+                .ask_changes_on(
+                    &route,
                     proposal.as_str(),
                     &giver.actor(),
                     changes.as_str(),

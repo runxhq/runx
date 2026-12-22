@@ -1438,51 +1438,64 @@ methods:
     }
 
     #[test]
-    fn a_new_workspace_tool_cannot_displace_an_admitted_child_tool() -> Result<(), Box<dyn Error>> {
-        use crate::skill_package::kept::{Pins, package};
-        let temp = tempdir()?;
-        let entry = temp.path().join("skills/parent");
-        let child = temp.path().join("skills/child");
-        write_skill(&entry, "parent", "# Parent")?;
-        write_skill(&child, "child", "# Child")?;
-        write_entry_workflow(&entry, "../child", "")?;
-        write_file(
-            &child.join("run.yaml"),
-            "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
-        )?;
-        let relative = "tools/example/record/manifest.json";
-        let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
-        write_file(&child.join(relative), original)?;
-        let mut env = BTreeMap::new();
-        crate::paths::isolate(&mut env, temp.path());
-        let paths = crate::RunxPaths::resolve(&env, temp.path());
-        let root = package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
-        let binding = root
-            .bind("main", &env, &paths, Pins::default())
-            .map_err(|e| e.to_string())?;
-        fs::rename(temp.path().join("skills"), temp.path().join("moved"))?;
-        write_file(
-            &temp.path().join(relative),
-            &original.replace("record_result", "replacement"),
-        )?;
-        let pins = Pins {
-            closure_digest: binding.closure_digest.as_deref(),
-            continuation: true,
-            ..Pins::default()
-        };
-        let kept = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
-        let verified = kept
-            .bind("main", &env, &paths, pins)
-            .map_err(|e| e.to_string())?;
-        let recovered = super::load_skill_operator_context_chain_from_package(
-            &kept.loaded,
-            Some(&verified.packages),
-            None,
-            SkillOperatorContextOptions::new(env, temp.path().to_path_buf()),
-        )
-        .map_err(|e| e.error)?;
-        let tool = &recovered.entry.steps[0].children[0].tools[0];
-        assert_eq!(tool.content.as_deref(), Some(original));
+    fn a_child_keeps_the_original_tool_precedence_when_the_workspace_moves()
+    -> Result<(), Box<dyn Error>> {
+        for existing in [true, false] {
+            use crate::skill_package::kept::{Pins, package};
+            let temp = tempdir()?;
+            let entry = temp.path().join("skills/parent");
+            let child = temp.path().join("skills/child");
+            write_skill(&entry, "parent", "# Parent")?;
+            write_skill(&child, "child", "# Child")?;
+            write_entry_workflow(&entry, "../child", "")?;
+            write_file(
+                &child.join("run.yaml"),
+                "minimum_runx: 0.12.0\nmethods:\n  main:\n    result_from: [record]\n    steps:\n      - id: record\n        tool: example.record\n",
+            )?;
+            let relative = "tools/example/record/manifest.json";
+            let original = r#"{"schema":"runx.tool.manifest.v1","name":"example.record","process":{"command":"true","args":[],"inputs_via":"none"},"outputs":{"record_result":{}},"result_as":"record_result"}"#;
+            write_file(&child.join(relative), original)?;
+            let workspace_tool = original.replace("record_result", "replacement");
+            if existing {
+                write_file(&temp.path().join(relative), &workspace_tool)?;
+            }
+            let mut env = BTreeMap::new();
+            crate::paths::isolate(&mut env, temp.path());
+            let paths = crate::RunxPaths::resolve(&env, temp.path());
+            let root =
+                package(&entry, paths.project(), Pins::default()).map_err(|e| e.to_string())?;
+            let binding = root
+                .bind("main", &env, &paths, Pins::default())
+                .map_err(|e| e.to_string())?;
+            fs::rename(temp.path().join("skills"), temp.path().join("moved"))?;
+            write_file(
+                &temp.path().join(relative),
+                &original.replace("record_result", "replacement"),
+            )?;
+            let pins = Pins {
+                closure_digest: binding.closure_digest.as_deref(),
+                continuation: true,
+                ..Pins::default()
+            };
+            let kept = package(&entry, paths.project(), pins).map_err(|e| e.to_string())?;
+            let verified = kept
+                .bind("main", &env, &paths, pins)
+                .map_err(|e| e.to_string())?;
+            let recovered = super::load_skill_operator_context_chain_from_package(
+                &kept.loaded,
+                Some(&verified.packages),
+                None,
+                SkillOperatorContextOptions::new(env, temp.path().to_path_buf()),
+            )
+            .map_err(|e| e.error)?;
+            let tool = &recovered.entry.steps[0].children[0].tools[0];
+            let expected = if existing {
+                workspace_tool.as_str()
+            } else {
+                original
+            };
+            assert_eq!(tool.content.as_deref(), Some(expected));
+        }
         Ok(())
     }
 

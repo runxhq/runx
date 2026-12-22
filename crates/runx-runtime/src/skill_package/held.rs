@@ -18,6 +18,8 @@ use super::{ExecutionBinding, LoadedSkillPackage, PackageStamp, kept::Pins};
 pub(super) enum Read {
     /// A package's files, and the signature beside them.
     Package { root: PathBuf, files: PackageStamp },
+    /// Directory presence matters even for an empty tool root.
+    ToolRoot { dir: PathBuf, present: bool },
     /// What a directory lists, to a depth.
     Listing {
         dir: PathBuf,
@@ -41,6 +43,7 @@ impl Read {
             Self::Package { root, files } => {
                 super::package_stamp(root).ok().flatten().as_ref() == Some(files)
             }
+            Self::ToolRoot { dir, present } => dir.is_dir() == *present,
             Self::Listing { dir, depth, stamp } => {
                 super::listing_stamp(dir, *depth).ok().flatten().as_ref() == Some(stamp)
             }
@@ -110,6 +113,7 @@ pub(super) fn binding(
     let (root_digest, binding, read) = HELD.get(&key(root, method, env, project, pins))?;
     let held = binding.packages.at(&root.directory)?;
     (root_digest == root.package.package_digest
+        && held.workspace_tools == root.workspace_tools
         && held.signature_document() == root.signature_document()
         && read.iter().all(Read::stands))
     .then_some(binding)
@@ -204,6 +208,13 @@ pub(super) fn packages_read<'a>(
             let files = super::loaded_stamp(package)?;
             if super::package_stamp(&package.package_root).ok()?.as_ref() != Some(&files) {
                 return None;
+            }
+            if let Some(present) = package.workspace_tools {
+                let dir = super::LoadedSkillPackage::workspace_tools_dir(&package.directory)?;
+                if dir.is_dir() != present {
+                    return None;
+                }
+                once(Read::ToolRoot { dir, present });
             }
             once(Read::Package {
                 root: package.package_root.clone(),

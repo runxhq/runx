@@ -148,6 +148,8 @@ struct ExecutionPackageBinding {
     #[serde(skip)]
     empty_tool_root: bool,
     #[serde(skip)]
+    workspace_tools: Option<bool>,
+    #[serde(skip)]
     guidance_signatures: BTreeMap<String, String>,
     source_kind: ExecutionPackageSourceKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1137,6 +1139,7 @@ impl<'a> ClosureInspector<'a> {
             .package_bindings
             .insert(ExecutionPackageBinding {
                 empty_tool_root: loaded.empty_tool_root,
+                workspace_tools: loaded.workspace_tools,
                 // Legacy project records omitted all signing evidence. An
                 // unsigned admission must never recreate a lost legacy key.
                 // Bundled starts keep their distinct home-copy contract.
@@ -1725,6 +1728,16 @@ fn closure_digest(
         append_digest_field(&mut canonical, binding.package_digest.as_bytes());
         // Project source and a registry installation may carry identical
         // code but distinct publishers, permissions and stream ownership.
+        if let Some(present) = binding.workspace_tools {
+            append_digest_field(
+                &mut canonical,
+                if present {
+                    b"workspace tools"
+                } else {
+                    b"no workspace tools"
+                },
+            );
+        }
         if binding.empty_tool_root {
             append_digest_field(&mut canonical, b"empty tools directory");
         }
@@ -1859,6 +1872,7 @@ mod tests {
             package_digest: package.as_str().to_owned(),
             signature: None,
             empty_tool_root: false,
+            workspace_tools: None,
             guidance_signatures: BTreeMap::new(),
             source_kind: ExecutionPackageSourceKind::SourceRoot,
             input_packet_schemas: Vec::new(),

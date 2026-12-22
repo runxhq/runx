@@ -14,9 +14,17 @@ pub(crate) fn inferred_tool_roots(
     ) {
         roots.push(bundled_tools);
     }
-    // resolve_tool_roots searches workspace tools after configured and
-    // package roots. Never promote that live fallback into the inherited
-    // roots of a child, where it could shadow the child's own tools.
+    // Keep the original operator workspace even when a test runs in an
+    // isolated working directory. A continued parent must supply exactly
+    // the roots that its child inherited at admission.
+    if let Some(root) = crate::LoadedSkillPackage::workspace_tools_dir(skill_dir)
+        && packages
+            .and_then(|set| set.at(skill_dir))
+            .and_then(|package| package.workspace_tools)
+            .unwrap_or_else(|| root.is_dir())
+    {
+        roots.push(root);
+    }
     if roots.is_empty() {
         return None;
     }

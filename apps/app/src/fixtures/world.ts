@@ -383,7 +383,7 @@ export class World {
       it ended with no reply. */
   private told(m: Raw["messages"][number]): LoopMessage {
     const run = this.runs.find((x) => x.loop === CONVERSATION && x.wake === m.at);
-    return { id: `m${m.at}`, at: this.iso(m.at), by: PERSON, text: m.text, ...(m.loop === CONVERSATION ? {} : { about: m.loop }), ...(run ? { answer: this.answerOf(run, m.reply) } : {}) };
+    return { id: `m${m.at}`, at: this.iso(m.at), by: m.who === "you" ? PERSON : { kind: "run", id: m.who }, text: m.text, ...(m.loop === CONVERSATION ? {} : { about: m.loop }), ...(run ? { answer: this.answerOf(run, m.reply) } : {}) };
   }
   private answerOf(run: Run, reply: string | undefined): MessageAnswer {
     const of = { loop: CONVERSATION, run: run.id };

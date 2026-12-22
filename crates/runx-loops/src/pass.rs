@@ -3689,6 +3689,29 @@ methods:
     }
 
     #[test]
+    fn setup_cannot_deliver_to_a_replacement_conversation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let name = LoopName::new("acme")?;
+        let loops = counter_loops(temp.path())?.conversing(name.clone());
+        let now = crate::now();
+        loops.start(&name, &kam(), now)?;
+        let bytes = std::fs::read(name.path(loops.cwd()))?;
+        let route = loops.message_route(&name)?;
+        loops.remove(&name, &kam(), now)?;
+        std::fs::write(name.path(loops.cwd()), bytes)?;
+        loops.start(&name, &kam(), now)?;
+        assert!(matches!(
+            loops.message_on(&route, &kam(), "old", None),
+            Err(LoopError::Moved(_))
+        ));
+        assert!(loops.pass(&name, now)?.woke.is_none());
+        loops.message(&name, &kam(), "new")?;
+        assert!(loops.pass(&name, now)?.woke.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn an_unpublished_revision_cannot_readmit_the_previous_file()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -3722,6 +3745,7 @@ methods:
                 },
             ],
         )?;
+        assert!(loops.ensure_unclaimed_file(&name).is_err());
         // Leave the old file readable, but prevent the publisher taking
         // its lock, exactly where a pass resumes after the acceptance.
         let paths = runx_runtime::paths::RunxPaths::resolve(&loops.env, loops.cwd());
@@ -3832,6 +3856,17 @@ methods:
             "requested",
             now,
         )?;
+        let old_change = state
+            .proposals
+            .values()
+            .find(|p| matches!(p.proposal, crate::Proposal::Change { .. }))
+            .ok_or("old proposal")?;
+        assert_ne!(old_change.id, change);
+        assert!(
+            loops
+                .accept(&name, &old_change.id, &kam(), None, now)
+                .is_err()
+        );
         loops.accept(&name, &change, &kam(), None, now)?;
         assert!(std::fs::read_to_string(&path)?.contains("Current counter."));
         Ok(())

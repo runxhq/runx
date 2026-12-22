@@ -199,6 +199,22 @@ impl RunxPaths {
         &self.project
     }
 
+    /// A relative skill path identifies one installation only when its
+    /// workspace owns the project. A shared external project can be opened
+    /// from several workspaces using the same relative names.
+    pub(crate) fn installation(&self, directory: &Path) -> String {
+        let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if self
+            .project()
+            .parent()
+            .is_some_and(|parent| resolved(parent) == resolved(self.workspace()))
+        {
+            self.named(directory)
+        } else {
+            directory.to_string_lossy().into_owned()
+        }
+    }
+
     /// A path as a record keeps it: relative to the workspace when it lies
     /// inside, as the workspace or its resolved path names it, so a
     /// workspace moved or restored elsewhere keeps what it recorded; as

@@ -202,6 +202,8 @@ struct Package {
     package_digest: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     empty_tool_root: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_tools: Option<bool>,
     files: BTreeMap<String, String>,
     symlinks: Vec<String>,
     /// The digest of the `signature.json` it carried, kept beside its files,
@@ -394,7 +396,8 @@ fn keep(
                 .find(|item| item.directory == *path)
                 .ok_or_else(incompatible)?;
             let package = &packages.packages[directory];
-            if kept.empty_tool_root != package.empty_tool_root
+            if kept.workspace_tools != package.workspace_tools
+                || kept.empty_tool_root != package.empty_tool_root
                 || kept.signature
                     != package
                         .signature_document()
@@ -462,6 +465,7 @@ fn keep(
             .collect::<Result<BTreeMap<_, _>, RuntimeError>>()?;
         kept.push(Package {
             empty_tool_root: package.empty_tool_root,
+            workspace_tools: package.workspace_tools,
             packets: Some(packets),
             directory: paths[directory].clone(),
             children: children_of(directory),
@@ -653,6 +657,7 @@ fn read(
             kept.profile_path,
             kept.packets,
             kept.empty_tool_root,
+            kept.workspace_tools,
             package,
             kept_signature,
         ));
@@ -664,6 +669,7 @@ fn read(
         profile_path,
         bindings,
         empty_tool_root,
+        workspace_tools,
         mut package,
         kept_signature,
     ) in verified
@@ -710,6 +716,7 @@ fn read(
             directory.clone(),
             Arc::new(LoadedSkillPackage {
                 empty_tool_root,
+                workspace_tools,
                 directory,
                 package_root,
                 profile_path,

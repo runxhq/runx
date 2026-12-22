@@ -413,9 +413,15 @@ impl LoopState {
     }
 
     pub(crate) fn active_token(&self) -> Option<String> {
+        self.origin_token()
+            .filter(|_| !self.invalid_file && !self.publishing())
+    }
+
+    // A temporary admission barrier cannot supersede an admitted goal.
+    fn origin_token(&self) -> Option<String> {
         self.active
             .as_deref()
-            .filter(|_| !self.invalid_file && !self.removed && !self.publishing())
+            .filter(|_| !self.removed)
             .map(|digest| format!("{}:{}", self.activation, self.revision_token(digest)))
     }
 
@@ -463,7 +469,7 @@ impl LoopState {
     }
 
     pub(crate) fn current_check(&self) -> Option<&Checking> {
-        let token = self.active_token()?;
+        let token = self.origin_token()?;
         self.goal.checking.as_ref().filter(|check| {
             check.origin.as_ref() == Some(&token) && self.active.as_ref() == Some(&check.revision)
         })
@@ -909,7 +915,7 @@ impl LoopState {
                 // takes nothing of theirs.
                 self.goal.admission = None;
                 self.goal.checking = Some(Checking {
-                    origin: self.active_token(),
+                    origin: self.origin_token(),
                     run: run.clone(),
                     revision: revision.clone(),
                     window: window.clone(),

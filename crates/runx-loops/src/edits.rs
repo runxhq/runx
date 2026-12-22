@@ -109,6 +109,7 @@ impl Loops {
     /// Returns why it was refused, or the file couldn't be written.
     pub fn create(&self, name: &LoopName, mut new: NewLoop) -> Result<String, LoopError> {
         let _change = self.lock_file_change(name)?;
+        self.ensure_unclaimed_file(name)?;
         name.as_str().clone_into(&mut new.name);
         let state = check_new_loop(self, &mut new, true)?;
         let bytes = new_loop_bytes(&new, None).map_err(LoopError::Invalid)?;
@@ -137,6 +138,7 @@ impl Loops {
         edit: Edit<'_>,
     ) -> Result<String, LoopError> {
         let _change = self.lock_file_change(name)?;
+        self.ensure_unclaimed_file(name)?;
         let state = self.state_now(name)?;
         let Some(WrittenFile {
             revision: current,
