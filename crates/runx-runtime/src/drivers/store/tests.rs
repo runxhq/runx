@@ -16,6 +16,7 @@ const OWNER: &str = "project:board";
 /// Run one store operation through the driver and return its result, with
 /// the readback the kernel would take of an append.
 struct Test {
+    clock: crate::RunClock,
     env: BTreeMap<String, String>,
     parameters: JsonObject,
     connector: &'static str,
@@ -25,6 +26,7 @@ struct Test {
 impl Test {
     fn workspace(root: &std::path::Path) -> Self {
         Self {
+            clock: crate::RunClock::Fixed(crate::time::DEFAULT_CREATED_AT.to_owned()),
             env: BTreeMap::from([
                 ("RUNX_CWD".to_owned(), root.to_string_lossy().into_owned()),
                 (
@@ -91,6 +93,7 @@ impl Test {
             OperationAccess::Read
         };
         let mut call = AdmittedCall::for_tests(&arguments, &self.parameters, &self.env, access);
+        call.clock = &self.clock;
         call.connector = self.connector;
         call.operation = operation;
         call.implementation = "store";
@@ -142,6 +145,7 @@ impl Test {
             &self.env,
             OperationAccess::Mutate,
         );
+        call.clock = &self.clock;
         call.connector = self.connector;
         call.operation = "events.append";
         call.implementation = "store";
@@ -1934,6 +1938,40 @@ fn forgetting_a_workspace_removes_the_streams_that_name_it_and_no_others() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// One more UTC midnight turns a 400-day plan into a 401-day plan.
+/// Neither that boundary nor a missing instant is the host's to decide.
+#[test]
+fn a_series_plans_through_the_run_day_and_requires_a_valid_clock() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Test::workspace(root.path());
+    let read = |store: &Test| {
+        store.call(
+            "series.read",
+            serde_json::json!({"stream": "days", "version": 1, "from": "1999-01-26"}),
+        )
+    };
+    store.clock = crate::RunClock::Fixed("2000-02-29T23:59:59.999Z".into());
+    let result = read(&store).unwrap().result;
+    let days = result.as_object().unwrap()["days"].as_array().unwrap();
+    assert_eq!(days.len(), 400);
+    assert_eq!(
+        days[399].as_object().unwrap()["day"].as_str(),
+        Some("2000-02-29")
+    );
+
+    store.clock = crate::RunClock::Fixed("2000-03-01T00:00:00Z".into());
+    assert!(read(&store).is_err());
+    let recent = |store: &Test| {
+        store.call(
+            "series.read",
+            serde_json::json!({"stream": "days", "version": 1, "last": {"days": 1}}),
+        )
+    };
+    assert!(recent(&store).is_ok());
+    store.clock = crate::RunClock::Fixed("invalid".into());
+    assert!(recent(&store).is_err());
 }
 
 /// A series is plain appends, a key a UTC day, read over any span: the

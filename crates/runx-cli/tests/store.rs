@@ -2394,6 +2394,60 @@ fn a_store_from_before_0_12_refuses_to_open_and_says_to_move_it_aside() -> TestR
     Ok(())
 }
 
+/// A replay asks for exactly the largest allowed span, through the UTC day
+/// the script sees. The machine's date must not shorten or extend the plan.
+#[test]
+fn a_series_replays_on_the_run_clock() -> TestResult {
+    let project = Project::new("runx-series-clock")?;
+    let skill = project.skill(
+        "day-plan",
+        r#"minimum_runx: 0.12.0
+methods:
+  plan:
+    steps:
+      - id: plan
+        script: {module: plan.mjs}
+        calls:
+          operations: [store/series.read]
+        max_calls: 2
+        outputs:
+          days: {type: integer}
+          through_today: {type: boolean}
+"#,
+    )?;
+    project.write(
+        "skills/day-plan/plan.mjs",
+        r#"export default async function (ctx) {
+  const now = await ctx.now();
+  const day = ago => new Date(now - ago * 86400000).toISOString().slice(0, 10);
+  const call = await ctx.operation("store/series.read", { stream: "counts", version: 1, from: day(399) });
+  const { days } = (await ctx.read(call.provider_operation)).result;
+  return { days: days.length, through_today: days[0].day === day(399) && days.at(-1).day === day(0) };
+}
+"#,
+    )?;
+    project.write(
+        "skills/day-plan/tests/days.yaml",
+        r#"name: covered-days
+method: plan
+expect:
+  status: sealed
+  step_outputs:
+    plan: {exact: {days: 400, through_today: true}}
+"#,
+    )?;
+    let tested = project
+        .runx()?
+        .arg("test")
+        .arg(skill)
+        .arg("--json")
+        .output()?;
+    let report = json(&tested, 0)?;
+    assert_eq!(report["status"], "passed", "{report}");
+    assert_eq!(report["case_count"], 1);
+    Ok(())
+}
+
 /// One manifest runs the same from a checkout and installed: a write names
 /// no package, so `runx test` passes the same case on both copies, and each
 /// writes its own identity's stream, apart from the other's.
