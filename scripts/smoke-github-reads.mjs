@@ -1,0 +1,66 @@
+// Run only on a disposable GitHub-hosted job. Keep provider payloads and run state off the log.
+import { spawnSync } from "node:child_process";
+import { ok } from "node:assert/strict";
+
+const repo = "runxhq/runx";
+const issue = 557;
+const pull = 553;
+const head = "ab0dd3a7b84467795e4c92605452cb4bf93db9f3";
+const purpose = "Verify read-only GitHub skill handoffs";
+
+function cli(args, input) {
+  const child = spawnSync("runx", [...args, "--json"], {
+    input: JSON.stringify(input), encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  });
+  if (child.error) throw child.error;
+  let doc;
+  try {
+    doc = JSON.parse(child.stdout);
+  } catch {
+    throw new Error(`No JSON for ${args[0]} (exit ${child.status})`);
+  }
+  if (child.status !== 0 && !(child.status === 2 && doc.status === "needs_agent")) {
+    throw new Error(`${args[0]} ${args[1]} failed (${doc.status}, ${doc.error?.code})`);
+  }
+  return doc;
+}
+
+function skill(name, input, wait = false) {
+  console.log(`Checking ${name}`);
+  const run = cli(["skill", `./skills/${name}`, "--inputs", "-", "--act", JSON.stringify({ purpose })], input);
+  if (wait) {
+    ok(run.status === "needs_agent" && run.requests.length === 1, "Expected a host handoff");
+    return;
+  }
+  ok(run.status === "sealed" && run.outcome === "completed", `Unexpected outcome ${run.status}`);
+  ok(cli(["verify", run.receipt_id]).valid === true, "Receipt tree failed verification");
+  console.log(`Verified ${run.receipt_id}`);
+  return run.result;
+}
+
+ok(process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_TOKEN, "Requires a hosted Actions job");
+for (const [operation, query, field, number] of [
+  ["issues.read", { number: issue }, "issues", issue],
+  ["issues.list", { state: "all", limit: 2 }, "issues"],
+  ["pullrequests.read", { kind: "pull_requests", number: pull }, "pulls", pull],
+  ["pullrequests.list", { kind: "pull_requests", state: "all", limit: 2 }, "pulls"],
+  ["comments.list", { kind: "comments", number: issue, limit: 2 }, "comments"],
+]) {
+  const { provider_operation: read } = skill("github", { repo, ...query });
+  ok(read.provider === "github" && read.operation === operation && read.target === repo);
+  ok(read.access === "read" && read.status === "success" && read.finality === "confirmed" && read.readback_uri);
+  const records = read.result[field];
+  ok(Array.isArray(records));
+  if (number) ok(records.length === 1 && records[0].number === number);
+  else ok(records.length <= query.limit && (field === "comments" || records.length > 0));
+  console.log(`Confirmed ${operation}`);
+}
+
+const { artifact } = skill("github-pr-review#capture", { repository: repo, number: pull, expected_head: head });
+const { review_context: context } = skill("github-pr-review#select-context", { snapshot: artifact, expected_head: head });
+ok(context.repository === repo && context.head_sha === head && context.decision === "ready");
+ok(context.selection.selected_files > 0 && context.selection.observed_files === 2);
+console.log("Confirmed pullrequest.read and commits.compare through context selection");
+// Stop before any agent work. No provider text is ever sent to a model.
+skill("github-issue-to-pr", { repository: repo, issue_number: String(issue) }, true);
+console.log("Reached the implementation handoff after issue.read");

@@ -1,0 +1,38 @@
+name: GitHub connector reads
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/github-reads.yml
+      - scripts/smoke-github-reads.mjs
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: github-reads-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  read:
+    if: github.repository == 'runxhq/runx' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the current distribution
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts @runxhq/cli@latest
+          echo "$RUNNER_TEMP/cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check readbacks and pass the exact snapshot into context selection
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNX_HOME: ${{ runner.temp }}/runx-home
+        run: |
+          runx --version
+          node scripts/smoke-github-reads.mjs
