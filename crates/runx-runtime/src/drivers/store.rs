@@ -849,6 +849,7 @@ fn read_series(
     backend: &mut dyn Backend,
     name: &str,
     read: &request::Series<'_>,
+    clock: &crate::RunClock,
 ) -> Result<JsonValue, StoreError> {
     let version = read.asked.version;
     let (mut edge, mut as_of, mut first_day) = (None::<i64>, None::<i64>, None::<i64>);
@@ -885,8 +886,10 @@ fn read_series(
             _ => break,
         }
     }
-    let (fold_from, fold_to, plan_from, plan_to) =
-        series::needed(&read.asked, edge, crate::time::now_millis())?;
+    let now = clock
+        .now_millis()
+        .ok_or_else(|| StoreError::invalid("the run's clock reads no time for a series"))?;
+    let (fold_from, fold_to, plan_from, plan_to) = series::needed(&read.asked, edge, now)?;
     let mut days = std::collections::BTreeMap::new();
     let mut kept = Vec::new();
     let mut day = fold_from.min(plan_from);
@@ -1011,7 +1014,7 @@ impl Store<'_> {
                     let (keys, has_more) = backend.keys(&list)?;
                     model::listed_result(name, list.stream, &keys, has_more)
                 }
-                Request::Series(read) => read_series(backend, name, &read),
+                Request::Series(read) => read_series(backend, name, &read, self.call.clock),
                 Request::Search(search) => {
                     let (matches, has_more) = backend.search(&search)?;
                     model::matched_result(name, search.stream, &matches, has_more)

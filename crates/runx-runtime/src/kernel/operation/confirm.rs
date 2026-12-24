@@ -936,7 +936,6 @@ mod tests {
     use runx_contracts::JsonObject;
     use runx_contracts::connector::OperationAccess;
 
-    use super::super::Sealed;
     use super::*;
     use crate::error::Recorded;
 
@@ -1061,22 +1060,9 @@ mod tests {
         let parameters = JsonObject::new();
         let env = BTreeMap::new();
         run(&AdmittedCall {
-            connector: "example",
             operation: "item.write",
-            implementation: "http",
             target: "example://item",
-            arguments: &arguments,
-            parameters: &parameters,
-            idempotency_key: Some("key-1"),
-            credential: None,
-            session_principal: None,
-            connected_at: None,
-            env: &env,
-            held: Vec::new(),
-            writer: None,
-            withheld: &[],
-            access,
-            _sealed: Sealed,
+            ..AdmittedCall::for_tests(&arguments, &parameters, &env, access)
         })
     }
 
@@ -1232,22 +1218,11 @@ mod tests {
         let parameters = JsonObject::new();
         let env = BTreeMap::new();
         let call = AdmittedCall {
-            connector: "example",
             operation: "item.write",
             implementation: "mcp",
             target: "example://item",
-            arguments: &arguments,
-            parameters: &parameters,
-            idempotency_key: Some("key-1"),
             credential: Some(&secret),
-            session_principal: None,
-            connected_at: None,
-            env: &env,
-            held: Vec::new(),
-            writer: None,
-            withheld: &[],
-            access: OperationAccess::Mutate,
-            _sealed: Sealed,
+            ..AdmittedCall::for_tests(&arguments, &parameters, &env, OperationAccess::Mutate)
         };
 
         let failure = run(

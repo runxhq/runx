@@ -206,6 +206,8 @@ impl OperationEffect {
 /// What a driver may know of an admitted call. Only the kernel builds one,
 /// from an admission, so a driver performs nothing admission did not prove.
 pub(crate) struct AdmittedCall<'a> {
+    /// The run's clock, for reads whose answer depends on today's date.
+    pub clock: &'a crate::RunClock,
     pub connector: &'a str,
     pub operation: &'a str,
     /// The implementation kind, which names the readback reference.
@@ -247,6 +249,7 @@ impl<'a> AdmittedCall<'a> {
         access: OperationAccess,
     ) -> Self {
         Self {
+            clock: &crate::RunClock::System,
             connector: "example",
             operation: "items.update",
             implementation: "http",
@@ -890,6 +893,7 @@ fn file_store_holds(
         admitted.intent_digest().as_str(),
     );
     let made = AdmittedCall {
+        clock: admitted.clock(),
         connector: admitted.connector.manifest.name.as_str(),
         operation: admitted.operation.as_str(),
         implementation: "store",
@@ -1147,6 +1151,7 @@ impl RuntimeEffect for OperationEffect {
             authorized.intent_digest().as_str(),
         );
         let made = AdmittedCall {
+            clock: request.clock,
             connector: authorized.connector().manifest.name.as_str(),
             operation: authorized.operation_name().as_str(),
             implementation: implementation.kind(),
@@ -2336,6 +2341,7 @@ fn dispatch(
     };
     let arguments = JsonValue::Object(context.call.inputs.clone());
     let call = AdmittedCall {
+        clock: admitted.clock(),
         connector: admitted.connector.manifest.name.as_str(),
         operation: admitted.operation.as_str(),
         implementation: implementation.kind(),
