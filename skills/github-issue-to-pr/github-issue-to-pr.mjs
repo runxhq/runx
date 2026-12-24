@@ -183,7 +183,9 @@ export function finishVerification({
     digest(result.receipt_digest) &&
     body.verdict === "pass" &&
     text(body.task_id) !== "" &&
-    body.head_commit === host.commit &&
+    // The receipt can be minted before the reviewed files are committed.
+    // The verifier checks the material commit, including acceptance.
+    result.verified_commit === host.commit &&
     body.spec_fingerprint ===
       text(host.governance.contract_digest).replace(/^sha256:/, "") &&
     Array.isArray(body.open_blockers) &&

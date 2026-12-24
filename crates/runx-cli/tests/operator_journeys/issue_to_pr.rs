@@ -70,7 +70,7 @@ fn resume_issue_case(source: &str, requires_verifier: bool) -> TestResult {
     let head = git_run(&["rev-parse", "HEAD"])?;
     fs::create_dir_all(checkout.join(".scafld/receipts"))?;
     let receipt = json!({"body": {
-        "task_id": "issue-fixture", "verdict": "pass", "head_commit": head,
+        "task_id": "issue-fixture", "verdict": "pass", "head_commit": "a".repeat(40),
         "spec_fingerprint": "b".repeat(64), "open_blockers": []
     }});
     fs::write(
@@ -82,10 +82,18 @@ fn resume_issue_case(source: &str, requires_verifier: bool) -> TestResult {
         &verifier,
         r#"#!/bin/sh
 set -eu
-[ "$#" -eq 7 ] && [ "$1" = verify ] && [ "$3" = --target ] && [ "$5" = --root ] && [ "$7" = --json ]
-[ "$2" = "$6/.scafld/receipts/fixture.json" ]
-[ "$4" = "$(git -C "$6" rev-parse HEAD)" ]
-printf '%s\n' "$4" >> "$6/.scafld/verifier-calls"
+[ "$#" -eq 11 ]
+[ "$1" = verify ]
+[ "$3" = --target ]
+[ "$5" = --material-ref ]
+[ "$6" = "$4" ]
+[ "$7" = --acceptance-root ]
+[ "$9" = --root ]
+[ "$8" = "${10}" ]
+[ "${11}" = --json ]
+[ "$2" = "$8/.scafld/receipts/fixture.json" ]
+[ "$4" = "$(git -C "$8" rev-parse HEAD)" ]
+printf '%s\n' "$4" >> "$8/.scafld/verifier-calls"
 printf '%s\n' '{"ok":true,"command":"verify"}'
 "#,
     )?;
