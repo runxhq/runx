@@ -24,6 +24,19 @@ that posture.
 - `research#local-files`
 - `research#research`
 
+## Reading the result
+
+Check the returned packets before handing a memo to the reader. A completed
+run can stop at research. When `research_packet.decision` is
+`needs_more_evidence`, show `research_brief.open_questions` and the
+validation findings. If research says `not_worth_publishing`, preserve
+that decision. Neither outcome delivers a draft.
+
+The memo is `content_draft_packet.draft.body`. Use it only when the draft
+decision is `ready`, validation says `pass` and the body is present. If
+writing stops, return its `review_checklist` and missing evidence. A ready
+memo is local and has no publication or delivery receipt.
+
 ## When to use it
 
 Use `research-brief` for architecture choices, market or ecosystem questions,

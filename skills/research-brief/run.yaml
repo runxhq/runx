@@ -1,4 +1,4 @@
-version: "0.2.17"
+version: "0.2.18"
 minimum_runx: 0.12.0
 default_method: brief
 visibility: public
@@ -74,15 +74,12 @@ methods:
         when:
           value: $steps.research-topic.research_packet.decision
           equals: ready
-        skill: ../ghostwrite#draft
+        skill: .#from-research
         inputs:
           objective: $input.objective
           audience: $input.audience
           channel: $input.channel
-          voice_guide: Lead with the decision, distinguish verified evidence from inference, and preserve open questions.
-          evidence_pack: $steps.research-topic.research_packet
-          # A brief states what its evidence holds: one that makes no claim isn't one.
-          requires_claim: true
+          research_packet: $steps.research-topic.research_packet
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
 
@@ -148,15 +145,12 @@ methods:
 
       - id: draft-brief
         when: {value: $steps.research-topic.research_packet.decision, equals: ready}
-        skill: ../ghostwrite#draft
+        skill: .#from-research
         inputs:
           objective: $input.objective
           audience: $input.audience
           channel: $input.channel
-          voice_guide: Lead with the decision, distinguish verified evidence from inference, and preserve open questions.
-          evidence_pack: $steps.research-topic.research_packet
-          # A brief states what its evidence holds: one that makes no claim isn't one.
-          requires_claim: true
+          research_packet: $steps.research-topic.research_packet
         outputs:
           content_draft_packet: {packet: runx/ghostwrite.draft.v1, optional: true}
   ecosystem:
@@ -337,7 +331,16 @@ methods:
           objective: $input.objective
           audience: $input.audience
           channel: $input.channel
-          voice_guide: Lead with the decision, distinguish evidence from inference, and preserve alternatives and open questions.
+          voice_guide: >-
+            Answer the reader's question in the first sentence. State the strongest
+            limitation on the decision and what would change it. Distinguish
+            verified observations from inference. Preserve open questions.
+            For each supported statement copy its support from the matching evidence_log
+            claim verbatim. If two claims are needed, give two separate support strings.
+            Never quote the summary or combine different claims into a single quotation.
+            As the reader, check each requested answer against the cited words.
+            Hold a draft that repeats a question as its answer, omits a required fact,
+            or gives a conclusion its support does not establish.
           evidence_pack: $input.research_packet
           # A brief states what its evidence holds: one that makes no claim isn't one.
           requires_claim: true

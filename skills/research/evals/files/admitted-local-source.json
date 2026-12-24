@@ -5,7 +5,7 @@
     {
       "path": "fixtures/local-architecture-evidence.txt",
       "contents": "runx keeps generic evidence admission in the native runtime.\nSkills contribute domain judgment without inventing transport or hashing layers.\n",
-      "content_digest": "sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45",
+      "content_digest": "sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224",
       "bytes": 142,
       "truncated": false
     }

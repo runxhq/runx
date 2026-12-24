@@ -57,7 +57,9 @@ methods:
             required: [decision, research_brief, evidence_log, decision_support, risks]
             additionalProperties: false
             properties:
-              decision: {enum: [ready, needs_more_evidence, not_worth_publishing]}
+              decision:
+                enum: [ready, needs_more_evidence, not_worth_publishing]
+                description: Choose needs_more_evidence when conflicting evidence could change the answer and nothing resolves the conflict.
               research_brief:
                 type: object
                 required: [objective, scope, summary, open_questions]
@@ -74,7 +76,9 @@ methods:
                   required: [claim, source_digest, content_digest, confidence, relevance]
                   additionalProperties: false
                   properties:
-                    claim: {type: string}
+                    claim:
+                      type: string
+                      description: For verified evidence, copy one continuous passage from the cited source's extracted text exactly, including punctuation. Put interpretation in relevance or a separate inference.
                     source_digest: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
                     content_digest: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
                     confidence: {enum: [verified, inference]}
@@ -100,12 +104,24 @@ methods:
           target_entities: $input.target_entities
           source_index: $input.source_index
 
+      - id: check-claims
+        when: {value: $steps.ready.comparison.equal, equals: true}
+        tool: {module: claims.mjs, export: checkClaims}
+        inputs:
+          candidate: $steps.synthesize.research_candidate
+          sources: $input.source_index.sources
+        outputs:
+          candidate: {type: object}
+          blocked_decision: {enum: [needs_more_evidence, not_worth_publishing]}
+          questions: {type: array, items: {type: string}}
       - id: finalize
         when: {value: $steps.ready.comparison.equal, equals: true}
         tool: evidence.verify_artifact
         inputs:
           artifact_name: research_packet
           required_paths: [research_brief.summary, decision_support]
+          require_claim_bindings: true
+          blocked_decision: $steps.check-claims.blocked_decision
           required_value_bindings:
             - {candidate_path: research_brief.objective, source_path: objective}
           authoritative_bindings:
@@ -117,7 +133,7 @@ methods:
               objective: ''
               scope: ''
               summary: ''
-              open_questions: [Evidence bindings did not validate.]
+              open_questions: $steps.check-claims.questions
             evidence_log: []
             decision_support: []
             risks: []
@@ -132,7 +148,7 @@ methods:
           identity_source: $input.source_index
           authoritative_source: $input.source_index
           fallback_source: $input.source_index
-          candidate: $steps.synthesize.research_candidate
+          candidate: $steps.check-claims.candidate
           claim_bindings: $steps.synthesize.research_candidate.evidence_log
           reference_bindings: $steps.synthesize.research_candidate.decision_support
         outputs:
