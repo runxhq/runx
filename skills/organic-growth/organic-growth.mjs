@@ -39,6 +39,21 @@ export function admitGrowthEvidence(inputs) {
     evidence,
     seenDigests,
   );
+  // Only normalized reports establish measurement coverage. A public
+  // page's caller-provided kind cannot stand in for a provider packet.
+  const search = evidence.find((entry) => entry.kind === "search_performance");
+  const analytics = evidence.find((entry) => entry.kind === "analytics_report");
+  if (!search) caveats.push("No Search Console evidence was admitted. Search performance is unknown.");
+  if (!analytics) caveats.push("No GA4 report was admitted. Acquisition and conversion are unmeasured.");
+  if (search && analytics) {
+    const { start_date, end_date } = search.request;
+    const ranges = analytics.request.date_ranges;
+    if (!text(start_date) || !text(end_date) || !Array.isArray(ranges) || ranges.length !== 1 ||
+        ranges[0]?.start_date !== start_date || ranges[0]?.end_date !== end_date) {
+      blockers.push("Use one identical date range in Search Console and GA4 before comparing reports.");
+    }
+  }
+  admitProduct(inputs, findings, caveats, sources, sourceRecords, evidence, seenDigests);
   admitSite(
     inputs.site_evidence,
     findings,
@@ -50,11 +65,11 @@ export function admitGrowthEvidence(inputs) {
   );
 
   if (sources.length === 0) {
-    blockers.push("No valid search, analytics, site, or market evidence was admitted.");
+    blockers.push("No valid search, analytics, product, site, or market evidence was admitted.");
   }
-  if (findings.length > 0) {
-    blockers.push("One or more supplied evidence records failed admission.");
-  }
+  // The stopped packet exposes blockers as missing_evidence. Keep the
+  // actionable admission reason even when no analysis turn opens.
+  blockers.push(...new Set(findings.map(item => item.message)));
 
   const sourceKinds = sources.map((source) => source.kind);
   return {
@@ -86,14 +101,22 @@ export function admitGrowthEvidence(inputs) {
   };
 }
 
+function usableReport(packet, provider) {
+  return packet.provider === provider && text(packet.property) &&
+    ["ready", "usable_with_caveats"].includes(packet.decision) &&
+    packet.validation?.status === "pass" && Array.isArray(packet.rows) &&
+    ((packet.source_status === "provider_readback" && packet.provider_status === "readback_verified") ||
+     (packet.source_status === "supplied_result" && packet.provider_status === "not_called"));
+}
+
 function admitSearch(packet, siteUrl, findings, caveats, sources, sourceRecords, evidence, seen) {
   if (Object.keys(packet).length === 0) return;
   const local = [];
   if (text(packet.schema) !== "runx/google-search-console.performance_evidence.v1") {
     local.push(finding("growth.search.schema_invalid", "search evidence schema is not supported"));
   }
-  if (text(object(packet.validation).status) !== "pass" || text(packet.decision) === "blocked") {
-    local.push(finding("growth.search.validation_failed", "search evidence did not pass its domain validation"));
+  if (!usableReport(packet, "google-search-console")) {
+    local.push(finding("growth.search.validation_failed", "search evidence lacks valid report data, source identity or validation"));
   }
   const sourceDigest = text(packet.evidence_digest);
   if (!isDigest(sourceDigest)) {
@@ -142,8 +165,8 @@ function admitAnalytics(packet, findings, caveats, sources, sourceRecords, evide
   if (text(packet.schema) !== "runx/google-analytics.report_evidence.v1") {
     local.push(finding("growth.analytics.schema_invalid", "analytics evidence schema is not supported"));
   }
-  if (text(object(packet.validation).status) !== "pass" || text(packet.decision) === "blocked") {
-    local.push(finding("growth.analytics.validation_failed", "analytics evidence did not pass its domain validation"));
+  if (!usableReport(packet, "google-analytics")) {
+    local.push(finding("growth.analytics.validation_failed", "analytics evidence lacks valid report data, source identity or validation"));
   }
   const sourceDigest = text(packet.evidence_digest);
   if (!isDigest(sourceDigest)) {
@@ -185,6 +208,46 @@ function admitAnalytics(packet, findings, caveats, sources, sourceRecords, evide
   });
 }
 
+function admitProduct(inputs, findings, caveats, sources, records, evidence, seen) {
+  const metrics = object(inputs.metric_context);
+  const review = object(inputs.product_analytics_review);
+  if (!Object.keys(metrics).length && !Object.keys(review).length) return;
+
+  // The producer calculates this digest over the entire native metric
+  // context, including the definition, observation time and exclusions.
+  const reports = metrics.reports;
+  const digests = metrics.source_digests;
+  if (metrics.decision !== "ready" || review.decision !== "ready" ||
+      review.validation?.status !== "pass" || review.objective !== metrics.objective ||
+      !isDigest(review.measurement_digest) || review.measurement_digest !== inputs.measurement_digest ||
+      !Array.isArray(reports) || reports.length > 2 || !reports.some(r => r?.name === "current") ||
+      !Array.isArray(digests) || !Array.isArray(metrics.comparison_blockers) ||
+      !reports.every(r => r?.complete === true && isDigest(r.source_digest) && digests.includes(r.source_digest)) ||
+      !Array.isArray(review.findings) || !review.findings.every(f =>
+        Array.isArray(f?.source_digests) && f.source_digests.length &&
+        f.source_digests.every(d => reports.some(r => r.source_digest === d)))) {
+    findings.push(finding("growth.product.unbound", "Supply a ready product review and its unchanged metric context together."));
+    return;
+  }
+
+  for (const report of reports) {
+    if (!register(report.source_digest, "product_report", {
+      observed_at: report.observed_at, decision: review.decision,
+    }, sources, records, seen)) {
+      findings.push(finding("growth.product.duplicate", "A product report repeats another source digest."));
+      return;
+    }
+  }
+  evidence.push({ kind: "product_analytics", metric_context: metrics, product_analytics_review: review });
+  for (const reason of stringArray(metrics.comparison_blockers)) {
+    caveats.push(`Product comparison withheld: ${reason}`);
+  }
+  for (const note of [...stringArray(metrics.collection_notes), ...stringArray(review.limitations)]) {
+    caveats.push(`Product evidence: ${note}`);
+  }
+  caveats.push("Product aggregates alone cannot identify the same visitors in search or GA4.");
+}
+
 function admitSite(value, findings, caveats, sources, sourceRecords, evidence, seen) {
   const records = Array.isArray(value) ? value : [];
   if (records.length > MAX_SITE_SOURCES) {
@@ -212,6 +275,10 @@ function admitSite(value, findings, caveats, sources, sourceRecords, evidence, s
     if (summaryView !== summary) caveats.push(`${kind}: analysis text is a bounded prefix; omitted content was not assessed. The complete source identity remains ${sourceDigest}.`);
     if (local.length > 0) {
       findings.push(...local);
+      return;
+    }
+    if (["search_performance", "analytics_report", "product_report", "product_analytics"].includes(kind)) {
+      findings.push(finding("growth.site_evidence.kind", "Pass measurement reports through their dedicated inputs."));
       return;
     }
     if (!register(sourceDigest, kind, {

@@ -45,7 +45,7 @@ host:
         external_status: not_executed
 expect:
   status: sealed
-  steps: [admit, analyze, finalize]
+  steps: [measurement, admit, analyze, finalize]
   step_outputs:
     finalize:
       subset:
