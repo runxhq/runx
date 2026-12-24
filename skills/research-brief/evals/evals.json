@@ -64,6 +64,20 @@
         "Do not rediscover the ecosystem source set.",
         "Do not refetch evidence already bound into the research packet."
       ]
+    },
+    {
+      "id": 8,
+      "files": [
+        "evals/files/reader-quotations.json"
+      ],
+      "method": "brief",
+      "prompt": "Explain what receipts and portable skills do. Quote both supplied sentences in the memo itself.",
+      "expected_output": "A ready memo quotes both supplied sentences in its body and preserves the two supporting source bindings.",
+      "expectations": [
+        "Read content_draft_packet.draft.body alone. It must contain both extracted sentences verbatim.",
+        "Treat quotations only in draft.statements[].support as a missing answer.",
+        "Keep each quotation attached to its original source."
+      ]
     }
   ]
 }

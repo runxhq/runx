@@ -32,7 +32,10 @@ run can stop at research. When `research_packet.decision` is
 validation findings. If research says `not_worth_publishing`, preserve
 that decision. Neither outcome delivers a draft.
 
-The memo is `content_draft_packet.draft.body`. Use it only when the draft
+The memo is `content_draft_packet.draft.body`. Decision memos written through
+`from-research` include the cited passages after the answer when the writer
+has not already quoted them. Check that the writer selected the right
+evidence for every part of the question. Use it only when the draft
 decision is `ready`, validation says `pass` and the body is present. If
 writing stops, return its `review_checklist` and missing evidence. A ready
 memo is local and has no publication or delivery receipt.

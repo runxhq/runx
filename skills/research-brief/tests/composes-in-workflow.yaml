@@ -36,11 +36,21 @@ host:
         draft:
           title: "Evidence-bound execution is the architecture"
           statements:
-          - {said_by: "sender", source_digests: ["sha256:73787240c39884b7f5b3d67b3f6508dc0409ea144e49e7c7975f2f77f9f05d7b"], support: ["The strongest signal is evidence-bound execution packaged behind portable skills."], text: "runx binds operator actions to authority evidence and packages deterministic operations behind portable skills."}
+          - {said_by: "sender", source_digests: ["sha256:73787240c39884b7f5b3d67b3f6508dc0409ea144e49e7c7975f2f77f9f05d7b","sha256:c951e0e102215f739709aa280773536f95d4560e1299999af9c2362db6a118dc"], support: ["runx receipts bind operator actions to explicit authority and verification evidence.","Portable skill packages separate model judgment from deterministic provider operations."], text: "runx binds operator actions to authority evidence and packages deterministic operations behind portable skills."}
         review_checklist:
           - Confirm both source bindings remain present.
         context_binding: {applied: []}
 expect:
   status: sealed
   steps: [research-brief, digest]
+  step_outputs:
+    research-brief:
+      subset:
+        content_draft_packet:
+          decision: ready
+          validation: {status: pass}
+          evidence_binding:
+            source_digests:
+              - sha256:73787240c39884b7f5b3d67b3f6508dc0409ea144e49e7c7975f2f77f9f05d7b
+              - sha256:c951e0e102215f739709aa280773536f95d4560e1299999af9c2362db6a118dc
   receipt: {schema: runx.receipt.v1}

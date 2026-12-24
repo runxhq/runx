@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import {
   assembled,
+  assembleDraft,
   bound,
   unboundStatements,
   draftFeedback,
@@ -348,6 +349,68 @@ test("a draft's body is its statements, joined as they're read", () => {
   });
   assert.equal(joined.body, "Hi Hana,\n\nA review needs one engineer for about an hour.\n\nIt needs:\n- read-only access");
   assert.deepEqual(joined.claims.map(({ claim }) => claim), ["A review needs one engineer for about an hour.", "- read-only access"]);
+});
+
+test("only a research draft requesting visible support selects whole claims", () => {
+  const inputs = {
+    objective: "Decide when to start.", audience: "operators", channel: "brief",
+    evidence_kind: "research_packet", evidence_packet_digest: digest,
+    evidence_pack: { ...evidence_pack, evidence_log: [
+      { source_digest: digest, claim: "Delivery takes two weeks." },
+      { source_digest: digest, claim: "Delivery takes two weeks." },
+    ] },
+  };
+  assert.deepEqual(prepareEvidence(inputs).support_schema, { type: "string" });
+  const brief = prepareEvidence({ ...inputs, show_support: true });
+  assert.deepEqual(brief.support_schema, { type: "string", enum: ["Delivery takes two weeks."] });
+  assert.equal(brief.evidence_context.show_support, true);
+  const facts = prepareEvidence({ ...inputs, show_support: true, evidence_kind: "operator_supplied_facts",
+    evidence_pack: { facts: ["Keep this internal."] } });
+  assert.deepEqual(facts.support_schema, { type: "string" });
+  assert.equal(facts.evidence_context.show_support, undefined);
+});
+
+test("a brief shows its cited passages once, with the same text at review and verification", () => {
+  const evidence_context = {
+    show_support: true,
+    evidence_log: [
+      { source_digest: digest, claim: "A week has seven days." },
+      { source_digest: otherDigest, claim: "Delivery takes  two weeks." },
+    ],
+  };
+  const draft = {
+    statements: [{
+      said_by: "sender", source_digests: [digest, otherDigest],
+      text: "Allow fourteen days. A week has seven days.",
+      support: ["A week has seven days.", "Delivery takes two weeks.", "Delivery takes  two weeks."],
+    }],
+  };
+  const plain = assembled(draft);
+  const content_draft = { decision: "ready", draft };
+  const reader = assembleDraft({ content_draft, evidence_context }).content_draft;
+  assert.equal(plain.body, draft.statements[0].text);
+  assert.equal(reader.draft.body, plain.body + "\n\n“Delivery takes  two weeks.”");
+  assert.deepEqual(reader.draft.claims, plain.claims);
+  assert.deepEqual(reader.draft.statements, draft.statements);
+  const checked = reviewContextUse({ evidence_context, content_draft });
+  assert.equal(checked.reviewed_draft.decision, "ready");
+  assert.equal(checked.reviewed_draft.draft.body, reader.draft.body);
+});
+
+test("showing evidence cannot promote uncited text, correspondence or unbound support", () => {
+  const evidence_context = {
+    show_support: true,
+    evidence_log: [{ source_digest: digest, claim: "Private evidence." }],
+    their_message: { digest: otherDigest, text: "Private reply." },
+  };
+  const draft = { statements: [
+    { said_by: "them", source_digests: [otherDigest], text: "They replied.", support: ["Private reply."] },
+    { said_by: "sender", source_digests: [], text: "A statement.", support: ["Private evidence."] },
+    { said_by: "sender", source_digests: [digest], text: "A guess.", support: ["Invented."] },
+  ] };
+  assert.equal(assembled(draft, evidence_context).body, "They replied. A statement. A guess.");
+  const result = reviewContextUse({ evidence_context, content_draft: { decision: "ready", draft } });
+  assert.equal(result.reviewed_draft.decision, "needs_more_evidence");
 });
 
 test("a statement's words are in what it cites, and whose they are is whose it rests on", () => {
