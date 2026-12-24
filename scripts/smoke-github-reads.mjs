@@ -1,5 +1,7 @@
 // Run only on a disposable GitHub-hosted job. Keep provider payloads and run state off the log.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { ok } from "node:assert/strict";
 
 const repo = "runxhq/runx";
@@ -20,9 +22,15 @@ function cli(args, input) {
     throw new Error(`No JSON for ${args[0]} (exit ${child.status})`);
   }
   if (child.status !== 0 && !(child.status === 2 && doc.status === "needs_agent")) {
-    throw new Error(`${args[0]} ${args[1]} failed (${doc.status}, ${doc.error?.code})`);
+    throw new Error(`${args[0]} ${args[1]} failed (${doc.status}, ${doc.seal_reason ?? doc.error?.code ?? child.status})`);
   }
   return doc;
+}
+
+function readArtifact({ path, digest }) {
+  const bytes = readFileSync(path);
+  ok("sha256:" + createHash("sha256").update(bytes).digest("hex") === digest, "Artifact digest mismatch");
+  return JSON.parse(bytes);
 }
 
 function skill(name, input, wait = false) {
@@ -30,12 +38,20 @@ function skill(name, input, wait = false) {
   const run = cli(["skill", `./skills/${name}`, "--inputs", "-", "--act", JSON.stringify({ purpose })], input);
   if (wait) {
     ok(run.status === "needs_agent" && run.requests.length === 1, "Expected a host handoff");
+    const [request] = run.requests;
+    ok(request.artifact.digest === request.request_digest);
+    const evidence = readArtifact(request.artifact).invocation.envelope.inputs.issue_evidence;
+    ok(evidence.repository === repo && evidence.number === String(issue) && evidence.source.readback_uri);
     return;
   }
   ok(run.status === "sealed" && run.outcome === "completed", `Unexpected outcome ${run.status}`);
   ok(cli(["verify", run.receipt_id]).valid === true, "Receipt tree failed verification");
   console.log(`Verified ${run.receipt_id}`);
-  return run.result;
+  // A large result moves to an artifact. A capture can also return an
+  // artifact as its actual value, which the next method needs untouched.
+  return run.result.schema === "runx.untyped_result.v1" && run.result.artifact
+    ? readArtifact(run.result.artifact)
+    : run.result;
 }
 
 ok(process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_TOKEN, "Requires a hosted Actions job");
