@@ -33,9 +33,9 @@ function readArtifact({ path, digest }) {
   return JSON.parse(bytes);
 }
 
-function skill(name, input, wait = false) {
+function skill(name, input, wait = false, root = "./skills") {
   console.log(`Checking ${name}`);
-  const run = cli(["skill", `./skills/${name}`, "--inputs", "-", "--act", JSON.stringify({ purpose })], input);
+  const run = cli(["skill", `${root}/${name}`, "--inputs", "-", "--act", JSON.stringify({ purpose })], input);
   if (wait) {
     ok(run.status === "needs_agent" && run.requests.length === 1, "Expected a host handoff");
     const [request] = run.requests;
@@ -80,3 +80,30 @@ console.log("Confirmed pullrequest.read and commits.compare through context sele
 // Stop before any agent work. No provider text is ever sent to a model.
 skill("github-issue-to-pr", { repository: repo, issue_number: String(issue) }, true);
 console.log("Reached the implementation handoff after issue.read");
+
+function inspect(method, operation, inputs) {
+  const { provider_operation: read } = skill(`inspect-github#${method}`, inputs, false, "./.github/fixtures");
+  ok(read.provider === "github" && read.operation === operation && read.target === repo);
+  ok(read.access === "read" && read.status === "success" && read.finality === "confirmed" && read.readback_uri);
+  return read.result;
+}
+
+// The public snapshot fixes the expected data. Feed only the SHAs actually returned
+// to the next operation and compare the final bytes with the Git checkout.
+const { checks } = inspect("checks", "checks.list", { commit: context.head_sha });
+ok(checks.check_runs.length === 1 && checks.check_runs[0].head_sha === head);
+console.log("Confirmed checks.list");
+const { commit } = inspect("commit", "git.commit.read", { commit: context.head_sha });
+ok(commit.sha === head && commit.tree.sha === "b979832c2a939cea63377ad17dad53a71945e86b");
+console.log("Confirmed git.commit.read");
+const { tree } = inspect("tree", "git.tree.read", { tree: commit.tree.sha });
+ok(tree.sha === commit.tree.sha && tree.truncated === false);
+const blob = tree.tree.find((item) => item.type === "blob" && item.path === "README.md");
+ok(blob.sha === "3e1e3cfe66f24269877b000e0d2344b5b3017d06");
+console.log("Confirmed git.tree.read");
+const { content } = inspect("blob", "git.blob.read", { blob: blob.sha });
+ok(createHash("sha256").update(content).digest("hex") === "91037b964915e491db57da0c3c0829de4ea4210a95eea53ba0dd5c0e245c4043");
+console.log("Confirmed git.blob.read");
+const { comment } = inspect("comment", "comment.read", {});
+ok(comment.id === 7892092202 && comment.issue_url === "https://api.github.com/repos/runxhq/runx/issues/594");
+console.log("Confirmed comment.read");
