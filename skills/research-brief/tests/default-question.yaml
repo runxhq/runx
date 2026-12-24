@@ -81,6 +81,13 @@ expect:
       subset:
         content_draft_packet:
           decision: ready
+          draft:
+            body: |-
+              runx binds operator actions to authority evidence and packages deterministic operations behind portable skills.
+
+              “runx receipts bind operator actions to explicit authority and verification evidence.”
+
+              “Portable skill packages separate model judgment from deterministic provider operations.”
           validation:
             status: pass
   receipt:

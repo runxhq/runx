@@ -1,4 +1,4 @@
-version: "0.5.0"
+version: "0.5.1"
 minimum_runx: 0.12.0
 default_method: draft
 visibility: public
@@ -114,6 +114,11 @@ shared_inputs:
     maxItems: 10
     items: {type: string, maxLength: 3000}
     optional: true
+  show_support:
+    type: boolean
+    description: Include cited research excerpts in the body seen by the reader and checked for delivery.
+    optional: true
+    default: false
   requires_claim:
     type: boolean
     description: Whether the draft must make at least one claim its evidence holds, which the skill that asks for it knows. A first email, a brief or a post does. A reply that only greets and asks doesn't, so without it none is required.
@@ -128,6 +133,7 @@ methods:
       channel:
         type: string
         description: Intended content channel.
+      show_support: {}
       evidence_pack: {}
       facts: {}
       voice_guide:
@@ -175,6 +181,7 @@ methods:
       - id: admit
         skill: .#admit
         inputs:
+          show_support: $input.show_support
           objective: $input.objective
           audience: $input.audience
           channel: $input.channel
@@ -215,6 +222,7 @@ methods:
           voice_guide: $input.voice_guide
           memory_recall: $steps.recall-plan.memory_recall
           profile_schema: $steps.admit.profile_schema
+          support_schema: $steps.admit.support_schema
           follows: $input.follows
           quoted: $input.quoted
         outputs:
@@ -248,6 +256,7 @@ methods:
           voice_guide: $input.voice_guide
           memory_recall: $steps.recall-plan.memory_recall
           profile_schema: $steps.admit.profile_schema
+          support_schema: $steps.admit.support_schema
           follows: $input.follows
           quoted: $input.quoted
           revision:
@@ -279,6 +288,7 @@ methods:
       evidence_context: {type: object}
       voice_guide: {type: string, optional: true}
       memory_recall: {type: object}
+      support_schema: {type: object, optional: true, default: {type: string}}
       revision: {type: object, optional: true}
       profile_schema: {}
       follows: {}
@@ -335,8 +345,7 @@ methods:
                         support:
                           type: array
                           description: The exact words of what it rests on that say it.
-                          items:
-                            type: string
+                          items: $input.support_schema
                         text:
                           type: string
                         starts_paragraph:
@@ -365,7 +374,7 @@ methods:
       # What's read is what was checked: the body is joined from the statements.
       - id: assemble
         tool: {module: ghostwrite.mjs, export: assembleDraft}
-        inputs: {content_draft: $steps.author.content_draft}
+        inputs: {content_draft: $steps.author.content_draft, evidence_context: $input.evidence_context}
         outputs:
           content_draft: {type: object}
       - id: withheld
@@ -415,6 +424,7 @@ methods:
       channel:
         type: string
         description: Intended content channel.
+      show_support: {}
       evidence_pack: {}
       facts: {}
       replying_to: {}
@@ -451,6 +461,7 @@ methods:
             packet: $input.brand_context
       - id: prepare
         inputs:
+          show_support: $input.show_support
           objective: $input.objective
           audience: $input.audience
           channel: $input.channel
@@ -469,6 +480,7 @@ methods:
         outputs:
           evidence_context: {type: object}
           profile_schema: {type: object}
+          support_schema: {type: object}
   verify:
     description: Finish a draft with its sign-off and the subject of the thread it follows, then check each statement's words against what it cites and its claim and writing-context bindings against the admitted evidence.
     inputs:

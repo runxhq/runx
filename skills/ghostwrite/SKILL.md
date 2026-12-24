@@ -72,6 +72,10 @@ Delivery belongs to `message` for email, the platform's own skill (`slack`, `twi
   Facts do not require a research run or a model-authored packet/digest. Native
   admission binds their exact bytes; they remain operator-supplied assertions,
   not independent provider verification or approval to publish.
+- With `show_support: true`, a research draft includes the passages its
+  statements cite. The reader and verifier see the same body. Passages
+  already present are skipped. This option is off by default and excludes
+  conversation history and operator-supplied facts.
 - An optional `brand-voice` packet applies the brand's voice and what the
   person taught it. It is admitted only when its declared `applicability`
   names the requested `audience` exactly and lists the requested `channel`

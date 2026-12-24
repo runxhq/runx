@@ -129,8 +129,13 @@ export function prepareEvidence(inputs) {
   if (!isDigest(evidencePacketDigest))
     blockers.push("native evidence packet digest is missing");
 
+  const showSupport = inputs.show_support === true && inputs.evidence_kind === "research_packet";
+  const passages = showSupport ? [...new Set(evidenceLog.map((entry) => text(entry?.claim)).filter(Boolean))] : [];
   const applied = inputs.profile_schema?.properties?.applied;
   return {
+    // A quoted brief selects the actual passages. Verification still
+    // checks that the writer attached each one to the correct source.
+    support_schema: passages.length ? { type: "string", enum: passages } : { type: "string" },
     // Constrain the writer's offer to this admission. Verification still
     // judges every scope decision and applied rule against the source packet.
     profile_schema: writingContexts.length ? {
@@ -155,6 +160,7 @@ export function prepareEvidence(inputs) {
       objective,
       audience,
       channel,
+      ...(showSupport ? { show_support: true } : {}),
       evidence_packet_digest: evidencePacketDigest,
       evidence_assurance: blockers.length
         ? "not_admitted"
@@ -436,7 +442,7 @@ function sources(context) {
  * one, and the rest follow on its line. What the reader reads is what was
  * checked. Its claims are the statements made for someone.
  */
-export function assembled(draft) {
+export function assembled(draft, context = {}) {
   const statements = Array.isArray(object(draft).statements) ? draft.statements : [];
   const paragraphs = [];
   statements.forEach((statement) => {
@@ -446,9 +452,30 @@ export function assembled(draft) {
     else if (object(statement).starts_line === true) paragraphs.at(-1).push([]);
     paragraphs.at(-1).at(-1).push(words);
   });
+  const body = paragraphs.map((lines) => lines.map((line) => line.join(" ")).join("\n")).join("\n\n");
+  const excerpts = new Set();
+  if (body && context.show_support === true && Array.isArray(context.evidence_log)) {
+    // Only quote cited research. A writer's own words and conversation
+    // history can support a statement but do not belong in an evidence list.
+    for (const statement of statements) {
+      if (statement?.said_by !== "sender" || !text(statement.text)) continue;
+      const cited = strings(statement.source_digests);
+      const evidence = context.evidence_log.filter((entry) => cited.includes(entry?.source_digest));
+      for (const quote of strings(statement.support)) {
+        if (bound(body, quote)) continue;
+        for (const entry of evidence) {
+          const passage = bound(entry.claim, quote);
+          if (passage) {
+            excerpts.add(passage);
+            break;
+          }
+        }
+      }
+    }
+  }
   return {
     title: text(object(draft).title),
-    body: paragraphs.map((lines) => lines.map((line) => line.join(" ")).join("\n")).join("\n\n"),
+    body: [body, ...Array.from(excerpts, (quote) => `“${quote}”`)].join("\n\n"),
     // A statement resting on the sender's own words alone, as the offer is,
     // is theirs to say and no claim.
     claims: statements
@@ -465,13 +492,13 @@ export function assembled(draft) {
  * The writer's draft as its reader and its verification read it: its body
  * and claims joined from its statements, which it keeps beside them.
  */
-export function assembleDraft({ content_draft }) {
+export function assembleDraft({ content_draft, evidence_context }) {
   const written = object(content_draft);
   if (!written.draft || typeof written.draft !== "object") return { content_draft: written };
   return {
     content_draft: {
       ...written,
-      draft: { ...assembled(written.draft), statements: Array.isArray(written.draft.statements) ? written.draft.statements : [] },
+      draft: { ...assembled(written.draft, evidence_context), statements: Array.isArray(written.draft.statements) ? written.draft.statements : [] },
     },
   };
 }
@@ -585,7 +612,7 @@ export function reviewContextUse({ evidence_context, content_draft, quoted, foot
   // The body is joined from the statements here too, so what's checked and
   // sealed is what they say, whatever body a caller passed.
   const candidate = written.decision === "ready" && written.draft
-    ? { ...written, draft: finished({ ...object(written.draft), ...assembled(written.draft) }, footer, follows) }
+    ? { ...written, draft: finished({ ...object(written.draft), ...assembled(written.draft, context) }, footer, follows) }
     : written;
   const bindings = Array.isArray(object(candidate.context_binding).applied)
     ? candidate.context_binding.applied
