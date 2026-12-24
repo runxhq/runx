@@ -99,29 +99,31 @@ test("required finalization is still exact-commit, exact-contract and independen
     status: "success",
     result: {
       passed: true,
+      verified_commit: sha,
       receipt_digest: "sha256:" + "c".repeat(64),
       receipt: {
         body: {
           task_id: "task",
           verdict: "pass",
-          head_commit: sha,
+          head_commit: "f".repeat(40),
           spec_fingerprint: "b".repeat(64),
           open_blockers: [],
         },
       },
     },
   };
-  assert.equal(
-    finishVerification({ host_result: host, candidate, receipt_verification: packet }).verification
-      .governance.status,
-    "verified",
-  );
+  const verify = () =>
+    finishVerification({ host_result: host, candidate, receipt_verification: packet }).verification;
+  assert.equal(verify().governance.status, "verified");
+  // The signing head alone can never stand in for verified material.
+  packet.result.receipt.body.head_commit = sha;
+  delete packet.result.verified_commit;
+  assert.equal(verify().decision, "blocked");
+  packet.result.verified_commit = "d".repeat(40);
+  assert.equal(verify().decision, "blocked");
+  packet.result.verified_commit = sha;
   packet.result.receipt.body.spec_fingerprint = "d".repeat(64);
-  assert.equal(
-    finishVerification({ host_result: host, candidate, receipt_verification: packet }).verification
-      .decision,
-    "blocked",
-  );
+  assert.equal(verify().decision, "blocked");
 });
 test("local-only intent prevents publication even for a ready proposal", () => {
   const host = work();
