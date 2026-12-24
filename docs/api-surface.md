@@ -18,7 +18,7 @@ Version: `0.1.0`
 
 runx CLI - native governed runtime for agent skills, tools, workflows, and packets.
 
-Version: `0.12.2`
+Version: `0.12.3`
 
 | Import | Types | Runtime |
 | --- | --- | --- |

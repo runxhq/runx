@@ -1,4 +1,4 @@
-version: "0.3.14"
+version: "0.3.15"
 minimum_runx: 0.12.0
 default_method: investigate
 visibility: public
@@ -82,11 +82,14 @@ methods:
           research_packet: {packet: runx/research.packet.v1, optional: true}
       - id: acquire
         when: {value: $steps.select.comparison.equal, equals: true}
-        agent: research-acquire
+        script: {module: acquire.mjs}
         calls:
           tools: [fs.read_bundle]
-          skills: [../web-fetch, ../web-search]
-          ask: true
+          skills: [.#discover, ../web-fetch]
+        # Discovery and its result, or a file bundle and its result, then
+        # one fetch and at most one artifact read per source.
+        max_calls: 42
+        effects: allow
         inputs:
           objective: $input.objective
           domain: $input.domain
@@ -112,6 +115,29 @@ methods:
           source_packets: $steps.acquire.source_packets
         outputs:
           research_packet: {packet: runx/research.packet.v1, optional: true}
+  discover:
+    part: true
+    description: Select public source URLs for an investigation without explicit sources.
+    inputs:
+      objective: {}
+      domain: {}
+      deliverable: {}
+      operator_context: {}
+      target_entities: {}
+    steps:
+      - id: discover
+        agent: research-acquire
+        calls:
+          skills: [../web-search]
+          ask: true
+        inputs: $input
+        outputs:
+          urls:
+            type: array
+            maxItems: 20
+            uniqueItems: true
+            items: {type: string, format: uri, pattern: "^https?://"}
+
   research:
     description: Answer one question from governed source packets you supply, separating evidence from inference and citing every claim.
     inputs:

@@ -1,0 +1,41 @@
+name: explicit-paths-reach-synthesis-without-agent-transcription
+method: investigate
+inputs:
+  objective: Decide where generic evidence admission belongs.
+  paths: [$package/fixtures/local-architecture-evidence.txt]
+host:
+  answers:
+    synthesize:
+      research_candidate:
+        decision: ready
+        research_brief:
+          objective: Decide where generic evidence admission belongs.
+          scope: supplied architecture evidence
+          summary: Generic evidence admission belongs in the native runtime, while skills own domain judgment.
+          open_questions: []
+        evidence_log:
+          - claim: runx keeps generic evidence admission in the native runtime.
+            source_digest: sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224
+            content_digest: sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224
+            confidence: verified
+            relevance: Establishes the reusable ownership boundary.
+        decision_support:
+          - option: Keep evidence admission native and domain interpretation in skills.
+            rationale: The admitted local evidence states that boundary directly.
+            source_digests: [sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224]
+        risks: []
+expect:
+  status: sealed
+  steps: [select, acquire, analyze-acquired]
+  step_outputs:
+    analyze-acquired:
+      subset:
+        research_packet:
+          decision: ready
+          validation: {status: pass}
+          source_evidence:
+            - evidence_digest: sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224
+              content_digest: sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224
+              source_kind: local_file
+              source_uri: file:$package/fixtures/local-architecture-evidence.txt
+  receipt: {schema: runx.receipt.v1}

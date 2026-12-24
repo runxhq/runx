@@ -30,7 +30,7 @@ const MANIFEST_FIELDS: &[&str] = &[
 
 /// The runx release version used for skill admission. The CLI release stamp
 /// keeps it aligned with the runtime, including fixes shipped in patches.
-pub const RUNX_VERSION: &str = "0.12.2";
+pub const RUNX_VERSION: &str = "0.12.3";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RawMethodManifestIr {

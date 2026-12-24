@@ -3801,7 +3801,8 @@ where
                     &self.scope.runtime.options.env,
                     self.scope.workflow_dir,
                 );
-                unregistered_package_name(&directory, &paths, &reference).map_err(describing)?
+                unregistered_package_name(&directory, &paths, &reference, &loaded.name)
+                    .map_err(describing)?
             }
         };
         let method = crate::execution::workflow::turn_skill_target(skill.as_str()).method;
@@ -4879,9 +4880,15 @@ fn unregistered_package_name(
     directory: &Path,
     paths: &crate::paths::RunxPaths,
     reference: &str,
+    declared_name: &str,
 ) -> Result<String, String> {
     if let Some(bundled) = crate::registry::bundled_name(directory, paths) {
         return Ok(bundled);
+    }
+    // Embedded children have no registry record of their own. Their
+    // numbered installation slots say nothing about the method offered.
+    if directory.starts_with(paths.added_skills()) {
+        return Ok(declared_name.to_owned());
     }
     let workspace = std::fs::canonicalize(paths.workspace()).ok();
     match workspace.and_then(|workspace| {
@@ -5235,7 +5242,7 @@ mod tests {
             std::fs::create_dir_all(directory)?;
         }
         let tool = |directory: &Path, reference: &str, method: &str| {
-            unregistered_package_name(directory, &paths, reference)
+            unregistered_package_name(directory, &paths, reference, "notes")
                 .map(|package| mcp_name(&package_tool_name(&package, Some(method))))
         };
         assert_eq!(
@@ -5243,6 +5250,14 @@ mod tests {
             "skill__runx_memory__disable"
         );
         assert_eq!(tool(&own, "./skills/notes", "add")?, "skill__notes__add");
+        for slot in ["2", "4"] {
+            let child = paths
+                .added_skills()
+                .join("acme/review/1.0.0/dependencies")
+                .join(slot);
+            std::fs::create_dir_all(&child)?;
+            assert_eq!(tool(&child, "../notes", "add")?, "skill__notes__add");
+        }
         Ok(())
     }
 

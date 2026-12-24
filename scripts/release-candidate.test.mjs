@@ -90,6 +90,8 @@ test("the prepared native profile binds the rehearsal in exact argv and refuses 
     const args = [path.join(root, "scripts/runx-cli-release-profile.mjs"), "profile", "--candidate-run", "123", "--candidate-attempt", "2"];
     const invocation = { cwd: directory, env: { HOME: directory, PATH: "/usr/bin:/bin" }, stdio: "pipe" };
     const generated = JSON.parse(execFileSync(process.execPath, args, invocation).toString());
+    // The release skill reads this with fs.read, which excludes runtime state.
+    assert.equal(generated.profile_path, ".build/release/profile-123-2.json");
     const filename = path.join(directory, generated.profile_path);
     const contents = readFileSync(filename, "utf8");
     const { release_context: context } = inspectProfile({

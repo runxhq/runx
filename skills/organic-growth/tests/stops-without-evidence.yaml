@@ -5,7 +5,7 @@ inputs:
   site_url: https://example.com/
 expect:
   status: sealed
-  steps: [admit, reject]
+  steps: [measurement, admit, reject]
   step_outputs:
     reject:
       subset:

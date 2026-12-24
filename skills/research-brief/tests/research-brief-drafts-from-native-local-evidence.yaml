@@ -18,15 +18,15 @@ host:
           summary: Generic evidence admission belongs in the native runtime, while skills own domain judgment.
           open_questions: []
         evidence_log:
-          - claim: Generic evidence admission belongs in the native runtime.
-            source_digest: sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45
-            content_digest: sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45
+          - claim: runx keeps generic evidence admission in the native runtime.
+            source_digest: sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224
+            content_digest: sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224
             confidence: verified
             relevance: Establishes the reusable ownership boundary.
         decision_support:
           - option: Keep evidence admission native and domain interpretation in skills.
             rationale: The admitted local evidence states that boundary directly.
-            source_digests: [sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45]
+            source_digests: [sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224]
         risks: []
     author:
       content_draft:
@@ -34,7 +34,7 @@ host:
         draft:
           title: "Keep generic evidence admission native"
           statements:
-          - {said_by: "sender", source_digests: ["sha256:684d3c1ea722d675969c1abd8b00d3a91ff22c0088b6b71ab3c1e70382e82e45"], support: ["Generic evidence admission belongs in the native runtime."], text: "runx should admit and bind evidence once, while skills supply domain judgment."}
+          - {said_by: "sender", source_digests: ["sha256:4bed7ff4fccb74f96563e56494c0dc39ebde4db1b4ad635c8595b82e11361224"], support: ["runx keeps generic evidence admission in the native runtime."], text: "runx should admit and bind evidence once, while skills supply domain judgment."}
         review_checklist: [Preserve the native ownership boundary.]
         context_binding: {applied: []}
 expect:

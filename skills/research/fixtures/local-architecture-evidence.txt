@@ -1,2 +1,2 @@
-Runx keeps generic evidence admission in the native runtime.
+runx keeps generic evidence admission in the native runtime.
 Skills contribute domain judgment without inventing transport or hashing layers.

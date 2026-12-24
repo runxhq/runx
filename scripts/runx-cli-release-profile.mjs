@@ -19,7 +19,7 @@ if (phase === "profile") {
   const selected = parseCandidate(candidateArgs);
   const profile = JSON.parse(readFileSync("release/runx-cli.json", "utf8"));
   for (const command of Object.values(profile.commands)) command.argv.push(...candidateArgs);
-  const relativePath = `.runx/release/profile-${selected.runId}-${selected.attempt}.json`;
+  const relativePath = `.build/release/profile-${selected.runId}-${selected.attempt}.json`;
   const output = path.resolve(relativePath);
   mkdirSync(path.dirname(output), { recursive: true });
   const bytes = `${JSON.stringify(profile, null, 2)}\n`;

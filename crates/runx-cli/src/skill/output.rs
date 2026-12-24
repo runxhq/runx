@@ -428,7 +428,7 @@ fn write_skill_text(
         object_string(object, "status").unwrap_or("unknown")
     )?;
     if let Some(outcome) = object_string(object, "outcome") {
-        writeln!(writer, "outcome: {outcome}")?;
+        writeln!(writer, "execution outcome: {outcome}")?;
     }
     if let Some(skill_name) = object_string(object, "skill_name") {
         writeln!(writer, "skill: {skill_name}")?;
@@ -462,7 +462,27 @@ fn write_skill_text(
         .filter(|result| !matches!(result, JsonValue::Null))
     {
         let text = serde_json::to_string(result).unwrap_or_else(|_| "null".to_owned());
-        writeln!(writer, "result: {}", truncate_chars(&text))?;
+        if text.chars().count() > MAX_COMPACT_SUMMARY_CHARS
+            && let Some(fields) = result.as_object()
+        {
+            // A long first packet must not hide the next decision. Keep
+            // previews bounded even when a method returns many fields.
+            let limit = MAX_COMPACT_OUTPUT_BYTES / MAX_COMPACT_SUMMARY_CHARS;
+            for (field, value) in fields.iter().take(limit) {
+                let key = serde_json::to_string(field).map_err(io::Error::other)?;
+                let body = serde_json::to_string(value).map_err(io::Error::other)?;
+                writeln!(
+                    writer,
+                    "result preview: {}",
+                    truncate_chars(&format!("{key}: {body}"))
+                )?;
+            }
+            if fields.len() > limit {
+                writeln!(writer, "{} more result fields", fields.len() - limit)?;
+            }
+        } else {
+            writeln!(writer, "result: {}", truncate_chars(&text))?;
+        }
     }
     if let Some(requests) = object.get("requests").and_then(JsonValue::as_array) {
         write_pending_requests(writer, object, requests, resume)?;
@@ -1010,6 +1030,26 @@ mod tests {
             diagnostics: Vec::new(),
         };
         assert_eq!(run_result_exit_code(&malformed), ExitCode::from(1));
+    }
+
+    #[test]
+    fn a_completed_run_shows_each_result_even_after_a_long_packet()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut value = base_result();
+        value.insert(
+            "outcome".to_owned(),
+            JsonValue::String("completed".to_owned()),
+        );
+        let result = serde_json::json!({
+            "evidence": { "body": "a".repeat(700) },
+            "review": { "decision": "needs_more_evidence" }
+        });
+        value.insert("result".to_owned(), JsonValue::from_serialize(&result)?);
+        let output = render(value);
+        assert!(output.contains("execution outcome: completed"));
+        assert!(output.contains("needs_more_evidence"));
+        assert!(output.contains("result preview:"));
+        Ok(())
     }
 
     #[test]

@@ -1,12 +1,24 @@
-version: "0.1.11"
+version: "0.1.12"
 minimum_runx: 0.12.0
 default_method: review
 visibility: public
 category: growth
 
+shared_inputs:
+  metric_context:
+    type: object
+    default: {}
+    optional: true
+    description: The complete metric_context returned by product-analytics, with report identities and comparison limits.
+  product_analytics_review:
+    type: object
+    default: {}
+    optional: true
+    description: The corresponding product-analytics interpretation, bound to metric_context by measurement_digest.
+
 methods:
   review:
-    description: Collect missing site or selected measurement evidence, then prioritize organic-growth work through the existing analysis phase.
+    description: Analyze supplied evidence without further collection. With no evidence supplied, collect site or selected measurement evidence first.
     inputs:
       collection_notes:
         type: array
@@ -20,6 +32,8 @@ methods:
       site_url:
         type: string
         description: Canonical HTTPS site root.
+      metric_context: {}
+      product_analytics_review: {}
       search_evidence:
         type: object
         default: {}
@@ -54,8 +68,8 @@ methods:
       - id: select-evidence
         tool: data.compare
         inputs:
-          actual: {search: $input.search_evidence, analytics: $input.analytics_evidence, site: $input.site_evidence}
-          expected: {search: {}, analytics: {}, site: []}
+          actual: {metrics: $input.metric_context, product: $input.product_analytics_review, search: $input.search_evidence, analytics: $input.analytics_evidence, site: $input.site_evidence}
+          expected: {metrics: {}, product: {}, search: {}, analytics: {}, site: []}
       - id: reuse
         when: {value: $steps.select-evidence.comparison.equal, equals: false}
         skill: .#analyze
@@ -65,6 +79,8 @@ methods:
           business_context: $input.business_context
           constraints: $input.constraints
           collection_notes: $input.collection_notes
+          metric_context: $input.metric_context
+          product_analytics_review: $input.product_analytics_review
           search_evidence: $input.search_evidence
           analytics_evidence: $input.analytics_evidence
           site_evidence: $input.site_evidence
@@ -103,7 +119,7 @@ methods:
           organic_growth_packet: {type: object, packet: runx/organic-growth.brief.v1, optional: true}
 
   analyze:
-    description: "Interpret supplied search, analytics and site evidence without collecting the same sources again."
+    description: "Interpret supplied search, analytics, product and site evidence without collecting the same sources again."
     inputs:
       collection_notes:
         type: array
@@ -116,6 +132,8 @@ methods:
       site_url:
         type: string
         description: Canonical HTTPS site root.
+      metric_context: {}
+      product_analytics_review: {}
       search_evidence:
         description: Sealed search-performance evidence packet.
         optional: true
@@ -133,11 +151,17 @@ methods:
         optional: true
     result_from: [reject, finalize]
     steps:
+      - id: measurement
+        tool: data.digest
+        inputs: {value: $input.metric_context}
       - id: admit
         inputs:
+          measurement_digest: $steps.measurement.digest_result.digest
           collection_notes: $input.collection_notes
           objective: $input.objective
           site_url: $input.site_url
+          metric_context: $input.metric_context
+          product_analytics_review: $input.product_analytics_review
           search_evidence: $input.search_evidence
           analytics_evidence: $input.analytics_evidence
           site_evidence: $input.site_evidence

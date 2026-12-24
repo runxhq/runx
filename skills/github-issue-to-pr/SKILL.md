@@ -59,7 +59,10 @@ holds the candidate before any push. These checks bind the current source
 candidate; they do not establish workspace isolation, prove a test environment,
 or authorize unrelated edits. For scafld work, the native connector additionally
 verifies a passing signed receipt for the exact commit and contract, with no
-open blockers. A supplied status string is insufficient.
+open blockers. Use a scafld CLI that supports `--material-ref`. Its acceptance
+checkout must be clean at the candidate, even of ignored files. Keep run state
+outside that checkout and use a fresh checkout when earlier checks left files.
+The commit at signing can precede the commit containing the reviewed files.
 
 ## Publication and finality
 

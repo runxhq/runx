@@ -6,13 +6,16 @@ inputs:
   search_evidence:
     schema: runx/google-search-console.performance_evidence.v1
     decision: ready
+    provider: google-search-console
+    source_status: supplied_result
+    provider_status: not_called
     validation: {status: pass, findings: []}
     evidence_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     property: https://example.com.evil/
     rows: []
 expect:
   status: sealed
-  steps: [admit, reject]
+  steps: [measurement, admit, reject]
   step_outputs:
     admit:
       subset:

@@ -19,7 +19,7 @@ action should be measured. No action is executed by this skill.
 
 The default `review` starts from an objective and the canonical site root. It
 collects only missing evidence, then uses the same `analyze` phase as a composed
-workflow. Any supplied search, analytics or site evidence takes the reuse branch
+workflow. Any supplied search, analytics, product or site evidence takes the reuse branch
 immediately: no page fetch, measurement query or extra research turn runs.
 Forward any prior `collection_notes` with those sources so access failures and
 measurement gaps survive the handoff.
@@ -35,7 +35,7 @@ report means unavailable evidence, not zero traffic or no commercial demand.
 
 Collection returns actual reader packets and gaps, not a growth strategy. The
 existing analysis owns priorities, causal caution and measurement. For public
-page text, pass the unchanged `provider_operation.data.result` from a successful
+page text, pass the unchanged `provider_operation.result` from a successful
 `web-fetch` with `extract: text` into `site_evidence`; its final URL, full body
 digest, extracted text and provenance survive the handoff. Preserve complete
 Google normalized evidence packets, including their request and coverage caveats.
@@ -63,6 +63,8 @@ business constraints, and any combination of:
 - search-performance evidence, such as a sealed
   `google-search-console` performance packet;
 - analytics evidence, such as a sealed `google-analytics` report packet;
+- the `metric_context` and `product_analytics_review` outputs from the same
+  `product-analytics` result, passed unchanged under their original names;
 - site or market evidence with a SHA-256 source/content digest, source reference,
   kind, and bounded extracted summary.
 
@@ -86,6 +88,12 @@ external-effect claims. A failure becomes `needs_more_evidence`, not a polished
 guess.
 
 ## Reading the combined signal
+
+When using product evidence, retain each report's observation time, unit and
+cohort. A nonempty `comparison_blockers` list rules out a claim of change.
+Use the current report alone in that case. Cite the underlying report digest
+for each finding. Do not attribute product outcomes to a page, traffic source
+or campaign without evidence linking the populations.
 
 Search evidence explains discovery: queries, pages, impressions, clicks, CTR,
 position, freshness, and coverage. Analytics explains behavior and business
@@ -194,9 +202,12 @@ page URLs directly; avoid redundant reads and broad speculative crawling.
 
 Return exactly `search_evidence`, `analytics_evidence`, `site_evidence` and
 `collection_notes`. Use empty objects/array for absent sources. Forward actual
-normalized Google packet data unchanged. For a text page, forward the unchanged
-`provider_operation.data.result` as an individual site-evidence record, never
-the provider packet wrapper. Preserve final URL, digest, text and provenance.
+normalized Google packets unchanged. Use `performance_evidence` as
+`search_evidence` and `report_evidence` as `analytics_evidence`. For a text
+page, use `outcome.output.provider_operation.result` from the completed turn
+call as an individual site-evidence record. The equivalent field in a
+standalone CLI result is `result.provider_operation.result`. Preserve final
+URL, digest, text and provenance.
 Record inaccessible sources, actual read errors and missing measurement context
 as notes. Do not perform synthesis; the next analysis turn owns it. No source
 means honest missing evidence. Do not claim a provider call you did not make.

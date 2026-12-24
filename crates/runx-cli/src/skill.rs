@@ -509,7 +509,10 @@ fn write_inspection_text(value: &JsonValue, readiness: &[Readiness], reference: 
         {
             out.push_str(&format!("readiness: {status}\n"));
         }
-        out.extend(readiness.iter().map(readiness_line));
+        if !readiness.is_empty() {
+            out.push_str("possible calls (checked again when reached):\n");
+            out.extend(readiness.iter().map(readiness_line));
+        }
         append_environment_readiness_text(&mut out, object);
         if let Some(inputs) = method.get("inputs").and_then(JsonValue::as_array)
             && !inputs.is_empty()

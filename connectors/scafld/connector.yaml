@@ -10,7 +10,7 @@ placements:
     auth: [none]
 operations:
   receipt.verify:
-    description: Verify one signed scafld receipt against an exact commit, and return whether it passed with the receipt read and its digest.
+    description: Verify one signed scafld receipt against the exact material commit in a clean checkout, including the recorded acceptance checks. Only a pass returns a verified commit.
     verb: read
     scopes: [receipt.read]
     target:
@@ -23,7 +23,7 @@ operations:
         receipt_path: {type: string, pattern: "^[^-]", maxLength: 4096}
         target: {type: string, pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"}
         repository: {type: string, pattern: "^[^-]", maxLength: 4096}
-    result_fields: [passed, receipt_digest, receipt]
+    result_fields: [passed, verified_commit, receipt_digest, receipt]
     implementation:
       process:
         tool: scafld.verify

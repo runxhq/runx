@@ -31,15 +31,17 @@ else
 fi
 
 set +e
-scafld verify "$receipt" --target "$target" --root "$root" --json >/dev/null
+# --target checks ancestry. --material-ref binds the signed paths and full
+# acceptance rerun to this exact commit in the clean checkout.
+scafld verify "$receipt" --target "$target" --material-ref "$target" --acceptance-root "$root" --root "$root" --json >/dev/null
 status=$?
 set -e
 case $status in
-  0) passed=true ;;
-  3) passed=false ;;
+  0) passed=true; verified_commit=$target ;;
+  3) passed=false; verified_commit= ;;
   *) printf 'scafld verify failed with status %s\n' "$status" >&2; exit 1 ;;
 esac
 
-printf '{"passed":%s,"receipt_digest":"sha256:%s","receipt":' "$passed" "$digest"
+printf '{"passed":%s,"verified_commit":"%s","receipt_digest":"sha256:%s","receipt":' "$passed" "$verified_commit" "$digest"
 cat "$receipt"
 printf '}\n'

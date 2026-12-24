@@ -1,0 +1,36 @@
+minimum_runx: 0.12.0
+visibility: internal
+methods:
+  checks:
+    inputs:
+      commit: {type: string}
+    steps:
+      - id: checks
+        operation: github/checks.list
+        inputs: {repository: runxhq/runx, commit: $input.commit, per_page: 1, page: 1}
+  commit:
+    inputs:
+      commit: {type: string}
+    steps:
+      - id: commit
+        operation: github/git.commit.read
+        inputs: {repository: runxhq/runx, commit: $input.commit}
+  tree:
+    inputs:
+      tree: {type: string}
+    steps:
+      - id: tree
+        operation: github/git.tree.read
+        inputs: {repository: runxhq/runx, tree: $input.tree}
+  blob:
+    inputs:
+      blob: {type: string}
+    steps:
+      - id: blob
+        operation: github/git.blob.read
+        inputs: {repository: runxhq/runx, blob: $input.blob}
+  comment:
+    steps:
+      - id: comment
+        operation: github/comment.read
+        inputs: {repository: runxhq/runx, comment_id: 7892092202}
