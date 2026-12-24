@@ -61,6 +61,23 @@ try {
     throw new Error(`Released CLI did not return ${skillId} as a remote registry result.`);
   }
 
+  // Check the advertised invocation before install can mask a resolution
+  // problem. Never send arbitrary registry-supplied flags to the CLI.
+  const expected = ["runx", "skill", `registry:${skillId}@${skillVersion}`, "--registry", registryBaseUrl];
+  const command = skillDetail.skill.run_command;
+  if (JSON.stringify(command?.argv) !== JSON.stringify(expected) || command.copy_text !== expected.join(" ")) {
+    throw new Error(`Registry did not advertise the pinned run command for ${skillId}.`);
+  }
+  async function inspectAdvertisedRevision() {
+    const inspection = await runRunx(cliBin, ["skill", "inspect", ...expected.slice(2), "--json"], tempDir, homeDir);
+    const { entry_provenance: entry, manual_digest: digest } = JSON.parse(inspection.stdout);
+    if (entry?.kind !== "registry" || entry.skill_id !== skillId || entry.version !== skillVersion
+        || entry.digest !== skillDetail.skill.digest || digest !== entry.digest) {
+      throw new Error(`Released CLI did not resolve the advertised revision of ${skillId}.`);
+    }
+  }
+  await inspectAdvertisedRevision();
+
   const firstInstall = await runRunx(
     cliBin,
     ["registry", "install", `${skillId}@${skillVersion}`, "--registry", registryBaseUrl, "--json"],
@@ -115,6 +132,7 @@ try {
   }
 
   const afterCount = Number((await readJson(`${registryBaseUrl}/v1/skills/${encodeURIComponent(publisher)}/${encodeURIComponent(name)}`))?.skill?.install_count ?? 0);
+  await inspectAdvertisedRevision();
   // Public counters can be cached or change concurrently. Record them as
   // observations; the unchanged destination and digest prove local reuse.
 

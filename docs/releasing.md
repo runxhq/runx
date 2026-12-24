@@ -189,7 +189,7 @@ node scripts/runx-cli-release-profile.mjs profile \
 ```
 
 Invoke `skills/release#release` with a JSON inputs file containing
-`project_root: "."`, `profile_path: ".runx/release/profile-RUN_ID-ATTEMPT.json"`,
+`project_root: "."`, `profile_path: ".build/release/profile-RUN_ID-ATTEMPT.json"`,
 `channel: "runx-cli"` and the exact `version`. The native lane prepares the brief,
 pauses for its one approval, publishes the annotated tag and independently reads
 back every required channel. Resume that same run after approval.
