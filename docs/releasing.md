@@ -59,6 +59,21 @@ pnpm exec tsx scripts/set-release-version.ts --check X.Y.Z  # CI drift guard
 
 It accepts a raw `cli-vX.Y.Z` / `vX.Y.Z` tag and strips the prefix.
 
+The signed test receipts include the runtime version in the issuer. After
+stamping, refresh them with a freshly built generator and check the resulting
+workflow and child receipts before pushing the candidate. Run from the OSS root.
+
+```bash
+cargo run --manifest-path crates/Cargo.toml -p runx-runtime --example runx-test-fixture-oracles -- --write --repo-root "$PWD"
+pnpm fixtures:canonical-receipts:generate
+RUNX_REGEN_FIXTURES=1 cargo test --manifest-path crates/Cargo.toml -p runx-runtime --test integration hello_workflow_matches_post_cutover_fixture
+pnpm fixtures:test:check
+cargo test --manifest-path crates/Cargo.toml -p runx-runtime --test integration -- parity:: canonical_receipts::
+```
+
+Review the issuer version, signatures, child references and digests. Investigate
+any change in outcomes, inputs or authority before accepting the new fixtures.
+
 CLI releases do not publish Cargo packages. `runx-cli` is stamped so the native
 binary reports the same truthful version as the npm distribution, but its
 internal Rust dependencies may be published only through a separately approved
