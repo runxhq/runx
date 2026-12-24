@@ -13,6 +13,7 @@ const registryBaseUrl = normalizeBaseUrl(
   process.env.RUNX_SMOKE_REGISTRY_BASE_URL,
   "https://api.runx.ai",
 );
+const expectedSource = `remote:${registryBaseUrl}`;
 const skillId = process.env.RUNX_SMOKE_SKILL_ID?.trim() || "runx/github";
 const smokeInstallationId = process.env.RUNX_SMOKE_INSTALLATION_ID?.trim() || "inst_release_smoke";
 
@@ -57,7 +58,7 @@ try {
   const parsedSearch = JSON.parse(search.stdout);
   const searchSource = parsedSearch.registry?.source;
   const runxSearch = parsedSearch.registry?.results?.find((entry) => entry?.skill_id === skillId);
-  if (!runxSearch || searchSource !== "remote") {
+  if (!runxSearch || searchSource !== expectedSource) {
     throw new Error(`Released CLI did not return ${skillId} as a remote registry result.`);
   }
 
@@ -88,7 +89,7 @@ try {
   const firstRegistry = firstParsed.registry;
   const firstInstallPayload = firstRegistry?.install;
   if (
-    firstRegistry?.source !== "remote"
+    firstRegistry?.source !== expectedSource
     || firstInstallPayload?.skill_id !== skillId
     || firstInstallPayload?.source !== "runx-registry"
   ) {
@@ -122,7 +123,8 @@ try {
   const secondParsed = JSON.parse(secondInstall.stdout);
   const secondInstallPayload = secondParsed.registry?.install;
   if (
-    secondInstallPayload?.status !== "unchanged"
+    secondParsed.registry?.source !== expectedSource
+    || secondInstallPayload?.status !== "unchanged"
     || secondInstallPayload.skill_id !== skillId
     || secondInstallPayload.version !== skillVersion
     || secondInstallPayload.digest !== firstInstallPayload.digest
