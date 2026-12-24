@@ -227,7 +227,10 @@ the comparison is meaningful.
 
 [`organic-growth`](skills/organic-growth/SKILL.md) combines search, analytics,
 site, and market evidence into priorities and a measurement plan. Product
-findings can join that evidence with their source reference and digest. For
+findings can join that evidence. Pass both `metric_context` and
+`product_analytics_review` from one product review under the same input names.
+Growth checks the measurement digest and keeps the report references and
+comparison limits. These aggregates alone cannot link individual visitors. For
 example, a page getting more clicks while its visitors fail to activate may
 need a clearer promise, a better onboarding path, or an instrumentation fix.
 

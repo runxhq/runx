@@ -909,6 +909,16 @@ caller inputs to check concrete connector targets under `--run-authority` or
 `--authority`;
 values produced by later steps remain unknown until execution. Every actual
 call rechecks its target and current grant before provider execution.
+The inspection's `readiness` summarizes setup for starting the selected
+method. The `connector_readiness` rows include possible child calls, even
+when the current inputs skip them. A run can start and later pause for a
+connection or refuse an operation. Inspect the rows before granting access.
+
+The run's `outcome` describes execution. A method can finish successfully
+and return a decision to stop. For example, when `research-brief` lacks
+evidence it can return a `research_packet` with `needs_more_evidence` and
+no `content_draft_packet`. Read the method result before acting on it. For
+an external action also check the provider operation's finality and readback.
 
 The global link points at `packages/cli` in this checkout. Rebuild with
 `pnpm build`; do not reinstall.

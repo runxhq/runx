@@ -96,7 +96,7 @@ pub fn inspect_skill_package(
     env: Option<&BTreeMap<String, String>>,
 ) -> Result<SkillInspection, SkillInspectionError> {
     let loaded = super::load_validated_skill_package(skill_path)?;
-    inspect_loaded_skill_package(loaded, selected_method, env)
+    inspect_loaded_skill_package(Arc::new(loaded), selected_method, env)
 }
 
 /// A package's inspection as a caller reads it before running it: with how
@@ -110,25 +110,37 @@ pub fn inspect_skill_readiness(
     env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<SkillInspection, SkillInspectionError> {
-    let mut inspection = inspect_skill_package(skill_path, selected_method, Some(env))?;
-    let Some(environment) = inspection
-        .method
-        .as_ref()
-        .map(|method| method.environment.clone())
-    else {
+    let loaded = Arc::new(super::load_validated_skill_package(skill_path)?);
+    let mut inspection =
+        inspect_loaded_skill_package(Arc::clone(&loaded), selected_method, Some(env))?;
+    let Some(method) = inspected_method(loaded.manifest(), selected_method)? else {
         return Ok(inspection);
     };
-    let (readiness, ready) =
-        connector_readiness(skill_path, selected_method, inputs, authority, env, cwd)?;
-    if !readiness.is_empty() {
+    let environment = method.environment();
+    let mut known = inputs.cloned().unwrap_or_default();
+    crate::input_contract::apply_defaults(&method.inputs, &mut known);
+    inspection.connector_readiness =
+        connector_readiness(&loaded, selected_method, Some(&known), authority, env, cwd)?;
+    // Keep every possible operation visible. Only setup that actually
+    // gates this launch belongs in its summary. Calls chosen later are
+    // still admitted at the call, including any delegation they require.
+    if inspection.connector_readiness.iter().any(|row| !row.ready)
+        && project_launch_setup(
+            &loaded,
+            &method.name,
+            &known,
+            authority,
+            env,
+            cwd,
+            (None, false, false),
+        )?
+        .requirements
+        .iter()
+        .any(|row| row.connector().is_some())
+    {
         inspection.readiness = Some(InspectionReadiness {
-            status: if ready {
-                InspectionReadinessStatus::Ready
-            } else {
-                InspectionReadinessStatus::NeedsConnectorSetup
-            },
+            status: InspectionReadinessStatus::NeedsConnectorSetup,
         });
-        inspection.connector_readiness = readiness;
     }
     if let Some(readiness) = environment_readiness(&environment, env) {
         if readiness.status != EnvironmentReadinessStatus::Ready {
@@ -179,26 +191,23 @@ pub fn inspect_connector_readiness(
     env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<Vec<runx_contracts::Readiness>, SkillInspectionError> {
-    connector_readiness(skill_path, selected_method, inputs, authority, env, cwd)
-        .map(|(operations, _)| operations)
+    let loaded = Arc::new(super::load_validated_skill_package(skill_path)?);
+    connector_readiness(&loaded, selected_method, inputs, authority, env, cwd)
 }
 
-/// Project each method under its own caller chain. A slot can serve an
-/// operation when one of its choices can; readiness in another method
-/// never covers a refusal here.
+/// Project every possible operation under its own caller chain.
 fn connector_readiness(
-    skill_path: &Path,
+    loaded: &Arc<LoadedSkillPackage>,
     selected_method: Option<&str>,
     inputs: Option<&JsonObject>,
     authority: Option<&crate::RunAuthority>,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-) -> Result<(Vec<runx_contracts::Readiness>, bool), SkillInspectionError> {
-    let loaded = Arc::new(super::load_validated_skill_package(skill_path)?);
+) -> Result<Vec<runx_contracts::Readiness>, SkillInspectionError> {
     let Some(method) =
         inspected_method(loaded.manifest(), selected_method)?.map(|method| method.name.clone())
     else {
-        return Ok((Vec::new(), true));
+        return Ok(Vec::new());
     };
     let root_directory = loaded.directory.clone();
     let root_method = method.clone();
@@ -212,7 +221,7 @@ fn connector_readiness(
                 package: &crate::LoadedSkillPackage| {
         crate::identity::ChainLink::of(identity, package).map_err(SkillInspectionError::Identity)
     };
-    let root = link(&identity(&loaded)?, &loaded)?;
+    let root = link(&identity(loaded)?, loaded)?;
     // The run's authority resolves once, where the root starts, as its
     // admission does; every package's calls are checked against that.
     let authority = authority
@@ -229,9 +238,8 @@ fn connector_readiness(
         })?;
     let authority = authority.as_ref();
     let mut readiness = Vec::new();
-    let mut ready = true;
     for (package, method) in
-        closure::inspect_method_closure_methods(Arc::clone(&loaded), &method, env)?
+        closure::inspect_method_closure_methods(Arc::clone(loaded), &method, env)?
     {
         let mut chain = vec![root.clone()];
         if package.package_root != loaded.package_root {
@@ -272,21 +280,13 @@ fn connector_readiness(
                 message,
             )))
         })?;
-        let mut required = BTreeMap::new();
-        for operation in &projected {
-            let any = required
-                .entry((&operation.requirement, &operation.operation))
-                .or_insert(false);
-            *any |= operation.ready;
-        }
-        ready &= required.values().all(|any| *any);
         for operation in projected {
             if !readiness.contains(&operation) {
                 readiness.push(operation);
             }
         }
     }
-    Ok((readiness, ready))
+    Ok(readiness)
 }
 
 /// Setup known before the method starts, including whether a host that
@@ -883,12 +883,11 @@ fn inspected_method<'a>(
     })
 }
 
-pub(crate) fn inspect_loaded_skill_package(
-    loaded: LoadedSkillPackage,
+fn inspect_loaded_skill_package(
+    loaded: Arc<LoadedSkillPackage>,
     selected_method: Option<&str>,
     env: Option<&BTreeMap<String, String>>,
 ) -> Result<SkillInspection, SkillInspectionError> {
-    let loaded = Arc::new(loaded);
     // The loop it ships is checked as the package is, here and wherever the
     // package is checked, never only when a loop is made from it.
     super::shipped_loop(&loaded.package, super::OWN_PACKAGE)?;
@@ -1141,7 +1140,7 @@ mod tests {
 
     use std::fs;
 
-    use runx_contracts::{JsonObject, JsonValue};
+    use runx_contracts::{InspectionReadinessStatus, JsonObject, JsonValue};
 
     /// The inspection as its JSON, as a host reads it.
     fn inspect_skill_package(
@@ -1579,6 +1578,17 @@ operations:
         let waking = launch(false)?;
         assert!(!waking.needs_model, "a wake follows no declared call");
         assert!(waking.requirements.is_empty(), "{:?}", waking.requirements);
+        // Inspection lists what the script may call, but only the direct
+        // invocation of the child needs a connection before it starts.
+        for (method, expected) in [
+            ("cycle", InspectionReadinessStatus::Ready),
+            ("match", InspectionReadinessStatus::NeedsConnectorSetup),
+        ] {
+            let view =
+                super::inspect_skill_readiness(&root, Some(method), None, None, &env, temp.path())?;
+            assert_eq!(view.readiness.ok_or("missing status")?.status, expected);
+            assert!(view.connector_readiness.iter().any(|row| !row.ready));
+        }
         Ok(())
     }
 
