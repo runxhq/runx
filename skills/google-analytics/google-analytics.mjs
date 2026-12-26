@@ -26,7 +26,15 @@ export function normalizeReport(inputs) {
   if (requestedMetrics.length === 0) {
     findings.push(finding("ga.metrics.missing", "at least one requested metric is required"));
   }
-  if (!same(requestedDimensions, dimensionHeaders.map((header) => header.name))) {
+  const dateRanges = normalizeDateRanges(request.date_ranges, reportType, findings);
+  const minuteRanges = Array.isArray(request.minute_ranges) ? request.minute_ranges : [];
+  const ranges = reportType === "realtime" ? minuteRanges : dateRanges;
+  const returnedDimensions = dimensionHeaders.map((header) => header.name);
+  // Google adds dateRange for comparisons. Preserve that column in each row
+  // while checking the exact order of the dimensions the caller requested.
+  const generatedRange = ranges.length > 1 && !requestedDimensions.includes("dateRange");
+  const comparable = generatedRange ? returnedDimensions.filter((name) => name !== "dateRange") : returnedDimensions;
+  if (!same(requestedDimensions, comparable)) {
     findings.push(finding("ga.dimension_headers.mismatch", "returned dimension headers differ from the ordered request"));
   }
   if (!same(requestedMetrics, metricHeaders.map((header) => header.name))) {
@@ -40,6 +48,13 @@ export function normalizeReport(inputs) {
   const rows = rawRows.slice(0, 100000).map((row, index) =>
     normalizeRow(row, dimensionHeaders, metricHeaders, index, findings)
   );
+  if (ranges.length > 1) {
+    const labels = new Set(ranges.map((range, index) => text(range?.name) || `date_range_${index}`));
+    if (labels.size !== ranges.length || returnedDimensions.filter((name) => name === "dateRange").length !== 1 ||
+        rows.some((row) => !labels.has(row.dimensions.dateRange))) {
+      findings.push(finding("ga.range.mismatch", "comparison rows must identify one of the requested ranges unambiguously"));
+    }
+  }
 
   const metadata = object(supplied.metadata);
   const sampling = Array.isArray(metadata.sampling_metadatas)
@@ -81,7 +96,10 @@ export function normalizeReport(inputs) {
   }
   const exhausted = knownTotal !== null ? pageEnd >= knownTotal
     : paginationInput.complete === true || (request.limit !== undefined && returnedRows < limit);
-  const nextOffset = !exhausted && returnedRows > 0 ? pageEnd : null;
+  const nextOffset = reportType === "standard" && !exhausted && returnedRows > 0 ? pageEnd : null;
+  if (reportType === "realtime" && offset !== 0) {
+    findings.push(finding("ga.pagination.realtime_offset", "realtime reports do not support an offset"));
+  }
   if (!exhausted && returnedRows === 0) {
     findings.push(finding("ga.pagination.stalled", "no rows returned before the reported end; refresh the same query instead of advancing"));
   }
@@ -96,10 +114,11 @@ export function normalizeReport(inputs) {
   }
   const paginationComplete = offset === 0 && exhausted && knownTotal !== null;
   if (!paginationComplete) {
-    caveats.push("This packet does not contain the complete query result; retain the offset and any continuation before aggregating.");
+    caveats.push(reportType === "realtime"
+      ? "Realtime coverage is incomplete. Narrow the query or raise the limit and take a new snapshot. Realtime reports have no offset."
+      : "This packet does not contain the complete query result. Retain the offset and any continuation before aggregating.");
   }
 
-  const dateRanges = normalizeDateRanges(request.date_ranges, reportType, findings);
   const currencyCode = text(metadata.currency_code || request.currency_code);
   const timeZone = text(metadata.time_zone);
 
@@ -131,7 +150,7 @@ export function normalizeReport(inputs) {
         dimension_filter: object(request.dimension_filter),
         metric_filter: object(request.metric_filter),
         order_bys: Array.isArray(request.order_bys) ? request.order_bys : [],
-        minute_ranges: Array.isArray(request.minute_ranges) ? request.minute_ranges : [],
+        minute_ranges: minuteRanges,
         limit,
         offset,
       },

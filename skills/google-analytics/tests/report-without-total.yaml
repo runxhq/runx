@@ -1,0 +1,33 @@
+name: report-without-total
+inputs:
+  property: properties/123456
+  date_ranges: [{start_date: 7daysAgo, end_date: yesterday}]
+  dimensions: []
+  metrics: [sessions]
+setup:
+  connections: [google/analytics]
+providers:
+  processes:
+    - tool: google.analytics
+      arguments: {connector_operation: reports.run, property: properties/123456, dimensions: [], metrics: [sessions], date_ranges: [{start_date: 7daysAgo, end_date: yesterday}], limit: 1000, offset: 0}
+      result:
+        property: properties/123456
+        request: {}
+        dimension_headers: []
+        metric_headers: [{name: sessions, type: TYPE_INTEGER}]
+        rows: [{dimension_values: [], metric_values: ["0"]}]
+        pagination: {complete: true, returned_rows: 1}
+        metadata: {}
+        property_quota: {}
+        fetched_at: 2026-10-05T10:00:00Z
+expect:
+  status: sealed
+  receipt: {schema: runx.receipt.v1, outcome: completed}
+  step_outputs:
+    finalize:
+      subset:
+        report_evidence:
+          decision: usable_with_caveats
+          row_count: 1
+          pagination: {complete: false, returned_rows: 1, next_offset: null}
+          validation: {status: pass}

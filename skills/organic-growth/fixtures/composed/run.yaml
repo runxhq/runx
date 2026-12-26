@@ -3,58 +3,59 @@ visibility: internal
 methods:
   run:
     steps:
+      - id: search
+        skill: ../../../google-search-console#normalize-performance
+        inputs:
+          request:
+            property: https://example.com/
+            start_date: "2026-06-01"
+            end_date: "2026-06-30"
+            dimensions: [page]
+            search_type: web
+            data_state: final
+          provider_result:
+            property: https://example.com/
+            start_date: "2026-06-01"
+            end_date: "2026-06-30"
+            dimensions: [page]
+            search_type: web
+            data_state: final
+            aggregation_type: byPage
+            rows:
+              - keys: [https://example.com/guides/runx]
+                clicks: 42
+                impressions: 600
+                ctr: 0.07
+                position: 4.2
+            row_count: 1
+            pagination: {complete: true, returned_rows: 1}
+            fetched_at: "2026-07-01T02:00:00Z"
+      - id: analytics
+        skill: ../../../google-analytics#normalize-report
+        inputs:
+          request:
+            property: properties/123456
+            report_type: standard
+            date_ranges: [{start_date: "2026-06-01", end_date: "2026-06-30"}]
+            dimensions: [landingPagePlusQueryString, sessionDefaultChannelGroup]
+            metrics: [sessions, keyEvents]
+          provider_result:
+            property: properties/123456
+            dimension_headers: [{name: landingPagePlusQueryString}, {name: sessionDefaultChannelGroup}]
+            metric_headers: [{name: sessions, type: TYPE_INTEGER}, {name: keyEvents, type: TYPE_FLOAT}]
+            rows:
+              - dimension_values: [/guides/runx, Organic Search]
+                metric_values: ["120", "9"]
+            pagination: {complete: true, returned_rows: 1}
+            metadata: {time_zone: Australia/Sydney, currency_code: AUD}
+            fetched_at: "2026-07-01T03:00:00Z"
       - id: organic-growth
         skill: ../..#analyze
         inputs:
           objective: Improve qualified organic acquisition for the runx guides.
           site_url: https://example.com/
-          search_evidence:
-            schema: runx/google-search-console.performance_evidence.v1
-            decision: ready
-            provider: google-search-console
-            provider_status: readback_verified
-            source_status: provider_readback
-            property: https://example.com/
-            request:
-              start_date: "2026-06-01"
-              end_date: "2026-06-30"
-              dimensions: [page]
-              search_type: web
-              data_state: final
-            rows:
-              - dimensions: {page: https://example.com/guides/runx}
-                metrics: {clicks: 42, impressions: 600, ctr: 0.07, position: 4.2}
-            row_count: 1
-            pagination: {complete: true, returned_rows: 1}
-            freshness: {complete: true, data_state: final}
-            caveats: []
-            validation: {status: pass, findings: []}
-            evidence_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-          analytics_evidence:
-            schema: runx/google-analytics.report_evidence.v1
-            decision: ready
-            provider: google-analytics
-            provider_status: readback_verified
-            source_status: provider_readback
-            property: properties/123456
-            report_type: standard
-            request:
-              date_ranges:
-                - {start_date: "2026-06-01", end_date: "2026-06-30"}
-              dimensions: [landingPagePlusQueryString, sessionDefaultChannelGroup]
-              metrics: [sessions, keyEvents]
-            rows:
-              - dimensions:
-                  landingPagePlusQueryString: /guides/runx
-                  sessionDefaultChannelGroup: Organic Search
-                metrics: {sessions: 120, keyEvents: 9}
-            row_count: 1
-            pagination: {complete: true, returned_rows: 1}
-            measurement: {time_zone: Australia/Sydney}
-            privacy: {subject_to_thresholding: false, data_loss_from_other_row: false}
-            caveats: []
-            validation: {status: pass, findings: []}
-            evidence_digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          search_evidence: $steps.search.performance_evidence
+          analytics_evidence: $steps.analytics.report_evidence
           site_evidence:
             - source_uri: https://example.com/guides/runx
               kind: first_party_page
