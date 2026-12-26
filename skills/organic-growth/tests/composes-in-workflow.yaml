@@ -7,25 +7,25 @@ host:
         decision: ready
         objective: Improve qualified organic acquisition for the runx guides.
         site_url: https://example.com/
-        executive_summary: The guide already has search visibility and measured organic outcomes; improve decision usefulness before expanding topic coverage.
+        executive_summary: The supplied rows show search visibility and organic sessions for the guide. Check coverage before estimating total traffic.
         observations:
-          - statement: The guide page received measurable search visibility and clicks in the period.
+          - statement: The supplied search row records 42 clicks from 600 impressions.
             epistemic_status: observed
-            source_digests: [sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
-          - statement: The organic landing-page slice recorded sessions and key events in the same date window.
+            source_digests: [sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6]
+          - statement: The supplied Analytics row records 120 sessions and nine key events. The report omits the full row count.
             epistemic_status: observed
-            source_digests: [sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb]
+            source_digests: [sha256:0472c0bd2791a98149df24daa18ed69eba63d4bf58bcfd4e3513b9dbe0e15bed]
         hypotheses:
           - statement: Decision-oriented evidence may improve usefulness for evaluators.
             epistemic_status: hypothesized
             source_digests:
-              - sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              - sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6
               - sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
         opportunities:
           - title: Strengthen the existing guide before creating another page.
             rationale: The page already attracts discovery and the supplied page evidence identifies a decision-support gap.
             source_digests:
-              - sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              - sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6
               - sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
         recommended_actions:
           - id: guide-decision-evidence
@@ -39,8 +39,8 @@ host:
             verification: Compare the same page, channel, and date-length windows after recrawl and sufficient traffic.
             stop_condition: Stop if the section cannot be supported by first-party evidence.
             source_digests:
-              - sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-              - sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+              - sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6
+              - sha256:0472c0bd2791a98149df24daa18ed69eba63d4bf58bcfd4e3513b9dbe0e15bed
               - sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
         geo_review:
           assessment: Evidence clarity and stable first-party support are the useful answer-engine improvements here; citation inclusion is not guaranteed.
@@ -54,8 +54,8 @@ host:
         claims:
           - claim: The guide has existing search visibility and measured organic outcomes.
             source_digests:
-              - sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-              - sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+              - sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6
+              - sha256:0472c0bd2791a98149df24daa18ed69eba63d4bf58bcfd4e3513b9dbe0e15bed
           - claim: The supplied page evidence identifies missing decision-support elements.
             source_digests: [sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc]
         risks: [Attribution will be weak if unrelated page changes ship in the same window.]
@@ -63,5 +63,27 @@ host:
         external_status: not_executed
 expect:
   status: sealed
-  steps: [organic-growth, digest]
+  steps: [search, analytics, organic-growth, digest]
+  step_outputs:
+    search:
+      subset:
+        performance_evidence: {provider_status: not_called, source_status: supplied_result, evidence_digest: sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6}
+    analytics:
+      subset:
+        report_evidence:
+          provider_status: not_called
+          source_status: supplied_result
+          evidence_digest: sha256:0472c0bd2791a98149df24daa18ed69eba63d4bf58bcfd4e3513b9dbe0e15bed
+          decision: usable_with_caveats
+          pagination: {complete: false}
+    organic-growth:
+      subset:
+        organic_growth_packet:
+          decision: ready
+          external_status: not_executed
+          validation: {status: pass}
+          source_evidence:
+            - {kind: search_performance, source_digest: sha256:a683fc9cfff87913cff455458859fff40344b3adc624309beaf07cf5cafee7f6}
+            - {kind: analytics_report, source_digest: sha256:0472c0bd2791a98149df24daa18ed69eba63d4bf58bcfd4e3513b9dbe0e15bed}
+            - {kind: first_party_page, source_digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}
   receipt: {schema: runx.receipt.v1}

@@ -1,4 +1,4 @@
-version: "0.1.14"
+version: "0.1.15"
 minimum_runx: 0.12.0
 default_method: report
 visibility: public
@@ -52,8 +52,9 @@ shared_inputs:
     optional: true
   minute_ranges:
     type: array
-    description: One or more bounded GA4 realtime minute ranges.
-    maxItems: 4
+    description: One or two realtime ranges. Standard properties support up to 29 minutes ago and Analytics 360 supports up to 59.
+    minItems: 1
+    maxItems: 2
     items:
       type: object
       required:
@@ -176,13 +177,13 @@ methods:
       - id: read
         operation: google/analytics/reports.run
         result:
+          optional: [row_count]
           required:
             - property
             - request
             - dimension_headers
             - metric_headers
             - rows
-            - row_count
             - pagination
             - metadata
             - property_quota
@@ -305,7 +306,7 @@ methods:
               additionalProperties: true
           minute_ranges:
             type: array
-            maxItems: 4
+            maxItems: 2
             items:
               type: object
               additionalProperties: true
@@ -424,13 +425,13 @@ methods:
       - id: read
         operation: google/analytics/reports.run_realtime
         result:
+          optional: [row_count]
           required:
             - property
             - request
             - dimension_headers
             - metric_headers
             - rows
-            - row_count
             - pagination
             - metadata
             - property_quota

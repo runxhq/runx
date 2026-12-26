@@ -131,8 +131,10 @@ function optionalMinuteRanges(value) {
   if (!Array.isArray(value) || value.length === 0 || value.length > 2) throw new Refusal("minute_ranges must contain one or two ranges.");
   return value.map((candidate, index) => {
     if (!isRecord(candidate)) throw new Refusal(`minute_ranges[${index}] must be an object.`);
-    const start = boundedInteger(candidate.start_minutes_ago, 0, 29, 29, `minute_ranges[${index}].start_minutes_ago`);
-    const end = boundedInteger(candidate.end_minutes_ago, 0, 29, 0, `minute_ranges[${index}].end_minutes_ago`);
+    // Standard properties allow 29 minutes back, Analytics 360 allows 59.
+    // Google enforces the property tier. Keep the default at 29 for both.
+    const start = boundedInteger(candidate.start_minutes_ago, 0, 59, 29, `minute_ranges[${index}].start_minutes_ago`);
+    const end = boundedInteger(candidate.end_minutes_ago, 0, 59, 0, `minute_ranges[${index}].end_minutes_ago`);
     if (start < end) throw new Refusal("minute range start_minutes_ago must be at least end_minutes_ago.");
     return { start_minutes_ago: start, end_minutes_ago: end, ...(optionalText(candidate.name, 100) ? { name: optionalText(candidate.name, 100) } : {}) };
   });
@@ -140,11 +142,12 @@ function optionalMinuteRanges(value) {
 
 async function listProperties() {
   const properties = [];
+  const seenTokens = new Set();
   let pageToken;
   do {
     const response = record(await google("GET", `${ADMIN}/v1beta/accountSummaries`, { pageSize: 200, pageToken }));
     for (const account of recordArray(response.accountSummaries)) {
-      const accountName = requiredText(account.name, 200, "account summary name");
+      const accountName = requiredPatternText(account.account, /^accounts\/[1-9][0-9]*$/, "account resource");
       const accountDisplayName = optionalText(account.displayName, 500) ?? "";
       for (const property of recordArray(account.propertySummaries)) {
         properties.push({
@@ -156,7 +159,12 @@ async function listProperties() {
         });
       }
     }
-    pageToken = optionalText(response.nextPageToken, 2_000);
+    pageToken = response.nextPageToken;
+    if (pageToken !== undefined && pageToken !== "") {
+      if (typeof pageToken !== "string") throw new Error("Google Analytics returned an invalid page token.");
+      if (seenTokens.has(pageToken)) throw new Error("Google Analytics repeated a property page token.");
+      seenTokens.add(pageToken);
+    }
     if (properties.length > 10_000) throw new Error("Google Analytics properties.list exceeded the bounded property limit.");
   } while (pageToken);
   return { properties };
@@ -267,7 +275,7 @@ function normalizeReport(value, property, request, limit, offset) {
     metric_headers: recordArray(response.metricHeaders).map((header) => ({ name: requiredText(header.name, 300, "metric header name"), type: optionalText(header.type, 100) ?? "" })),
     rows,
     ...(rowCount === undefined ? {} : { row_count: rowCount }),
-    pagination: { returned_rows: rows.length, complete, ...(complete ? {} : { next_offset: nextOffset }) },
+    pagination: { returned_rows: rows.length, complete, ...(complete || request.report_type === "realtime" ? {} : { next_offset: nextOffset }) },
     metadata: {
       subject_to_thresholding: Boolean(metadata.subjectToThresholding),
       data_loss_from_other_row: Boolean(metadata.dataLossFromOtherRow),
@@ -287,7 +295,7 @@ async function runReport(input, realtime) {
   const dimensions = boundedNameList(input.dimensions, "dimensions", 9, 0);
   const metrics = boundedNameList(input.metrics, "metrics", 10);
   const limit = boundedInteger(input.limit, 1, 100_000, 1_000, "limit");
-  const offset = realtime ? 0 : boundedInteger(input.offset, 0, Number.MAX_SAFE_INTEGER, 0, "offset");
+  const offset = boundedInteger(input.offset, 0, realtime ? 0 : Number.MAX_SAFE_INTEGER, 0, "offset");
   const request = realtime ? realtimeReportRequest(input, dimensions, metrics, limit) : standardReportRequest(input, dimensions, metrics, limit, offset);
   const answer = await google("POST", `${DATA}/v1beta/${property}:${realtime ? "runRealtimeReport" : "runReport"}`, undefined, request.providerBody);
   return normalizeReport(answer, property, request.stableRequest, limit, offset);

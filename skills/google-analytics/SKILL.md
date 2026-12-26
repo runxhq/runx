@@ -40,7 +40,7 @@ decision. Keep it narrow. Wide reports are more likely to combine incompatible
 fields, hit quotas, hide detail in an `(other)` row, or give an agent an
 attractive but irrelevant aggregate.
 
-For pagination, `row_count` is the total for the exact query when supplied.
+For standard reports, `row_count` is the total for the exact query when supplied.
 A short page does not override a larger total. `pagination.complete` means this
 packet contains the whole query from offset zero; the final page of a later
 offset is still partial evidence and has no next offset. Continue through the
@@ -49,6 +49,15 @@ field, and combine pages deliberately before making whole-query claims. A
 missing total is an explicit caveat: the packet row count is an observed lower
 bound. Inconsistent row counts, skipped continuation or a stalled page block
 interpretation rather than silently dropping data.
+
+Compare up to four date ranges or two realtime minute ranges. Standard
+properties support the last 30 minutes and Analytics 360 supports the last
+60. Comparison rows carry Google's extra `dateRange` dimension. Keep it when
+grouping results and check for overlapping ranges before adding totals.
+
+Realtime reports have no offset. When a snapshot is incomplete, narrow the
+query or raise the row limit and take a new snapshot. Each snapshot covers
+its own moving window. Combining them can double-count activity.
 
 The normalized packet maps each ordered value to its header name, retains row
 count and pagination, and carries timezone, currency, quota, and response
@@ -88,7 +97,7 @@ A compatible connector exposes provider `google-analytics` with:
 - `metadata.get` under `metadata.read`, projecting the property, dimensions,
   metrics, and fetch time.
 - `reports.run` under `reports.read`, projecting property, request,
-  dimension and metric headers, rows, row count, pagination, response metadata,
+  dimension and metric headers, rows, optional row count, pagination, response metadata,
   property quota, and fetch time.
 - `reports.run_realtime` under `reports.realtime.read`, using the same
   projected report shape and an explicit realtime request.
