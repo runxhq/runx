@@ -237,9 +237,9 @@ impl StreamEvent for RunEvent {
             Self::SetupBound(_) => "setup_bound",
             Self::ChildStarted(_) => "child_started",
             Self::EvaluationStarted(_) => "evaluation_started",
-            Self::Step(_) => "step",
+            Self::Step(_) => STEP,
             Self::Skipped(_) => "skipped",
-            Self::Suspended(_) => "suspended",
+            Self::Suspended(_) => SUSPENDED,
             Self::Call(_) => "call",
             Self::ModelCall(_) => "model_call",
             Self::Clock(_) => "clock",
@@ -254,7 +254,10 @@ impl StreamEvent for RunEvent {
 /// The event type of an answer a resume admitted.
 const ANSWERED: &str = "answered";
 
-/// The event type of the answers a step, call or claim consumed.
+/// Steps and claims carry their answers inline. Calls record consumption
+/// separately on the run stream.
+const STEP: &str = "step";
+const SUSPENDED: &str = "suspended";
 const CONSUMED: &str = "consumed";
 
 /// Why a call or step failed whose retry a person answered `{"retry":
@@ -2759,17 +2762,16 @@ impl RunLog {
     /// Every answer this run's tree has taken: each a resume admitted, used
     /// or not, and each a step, call or claim consumed.
     pub(crate) fn applied(&self) -> Result<Vec<Answer>, RunRecordError> {
-        let mut keys = self
-            .0
-            .store
-            .tree_keys_with::<RunEvent>(&self.0.run_id, ANSWERED)?;
-        keys.extend(
-            self.0
-                .store
-                .tree_keys_with::<RunEvent>(&self.0.run_id, CONSUMED)?,
-        );
-        keys.sort();
-        keys.dedup();
+        // An agent answer is recorded only when used. Its stream may
+        // contain neither an admission nor a separate call consumption.
+        let mut keys = BTreeSet::new();
+        for event_type in [ANSWERED, STEP, SUSPENDED, CONSUMED] {
+            keys.extend(
+                self.0
+                    .store
+                    .tree_keys_with::<RunEvent>(&self.0.run_id, event_type)?,
+            );
+        }
         let mut applied = Vec::new();
         for key in keys {
             if let Some(record) = self.log_of(&key)?.load()? {
