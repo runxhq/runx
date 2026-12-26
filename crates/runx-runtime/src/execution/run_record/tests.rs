@@ -230,6 +230,54 @@ fn a_run_replays_its_steps_suspension_and_answers() {
 }
 
 #[test]
+fn a_resend_finds_an_agent_answer_recorded_only_on_the_completed_step() {
+    let (_root, store) = store();
+    let log = RunLog::open(Arc::clone(&store), "run_turn_1").unwrap();
+    start(&log, &JsonObject::new());
+    let request = turn("answer");
+    log.record_request("answer", 1, &request, false).unwrap();
+    let answer = Answer {
+        request_id: "answer".to_owned(),
+        request_digest: request_digest(&request).unwrap(),
+        value: serde_json::from_value(serde_json::json!({"verdict": "ok"})).unwrap(),
+        by: runx_contracts::Actor::mcp_agent(),
+        input_digest: None,
+        gate: None,
+    };
+    log.record_step(&step(log.run_id(), "answer"), std::slice::from_ref(&answer))
+        .unwrap();
+
+    let reopened = RunLog::open(store, log.run_id()).unwrap();
+    assert_eq!(reopened.applied().unwrap(), [answer]);
+}
+
+#[test]
+fn a_resend_finds_an_acknowledgement_stored_on_a_retry_claim() {
+    let (_root, store) = store();
+    let log = RunLog::open(Arc::clone(&store), "run_retry").unwrap();
+    start(&log, &JsonObject::new());
+    let retry = crate::execution::engine::unsettled_retry(
+        log.address("send/retry"),
+        "step send",
+        runx_contracts::RetryResend::Safe,
+    );
+    let answer = persons_answer(&retry, &log.address("send/retry"));
+    for answers in [&[][..], std::slice::from_ref(&answer)] {
+        log.record_claim(
+            "send",
+            1,
+            &retry,
+            answers,
+            crate::kernel::store::Durability::Durable,
+            (Leaves::World, false),
+        )
+        .unwrap();
+    }
+    let reopened = RunLog::open(store, log.run_id()).unwrap();
+    assert_eq!(reopened.applied().unwrap(), [answer]);
+}
+
+#[test]
 fn a_replayed_step_knows_which_of_its_outputs_are_artifacts() {
     let (_root, store) = store();
     let log = RunLog::open(Arc::clone(&store), "run_triage_1").unwrap();

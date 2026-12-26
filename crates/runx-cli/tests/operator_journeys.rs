@@ -689,11 +689,19 @@ fn stdin_resume_reuses_run_and_rejects_digest_drift() -> TestResult {
         .arg("--receipt-dir")
         .arg(&receipt_dir)
         .arg("--json");
-    let resume = output_with_stdin(&mut resume, &answer)?;
-    let resume = assert_json(&resume, 0)?;
-    assert_eq!(resume["status"], "sealed");
-    assert_eq!(resume["outcome"], "completed");
-    assert_eq!(resume["run_id"], run_id);
+    let sealed = assert_json(&output_with_stdin(&mut resume, &answer)?, 0)?;
+    assert_eq!(sealed["status"], "sealed");
+    assert_eq!(sealed["outcome"], "completed");
+    assert_eq!(sealed["run_id"], run_id);
+
+    // A host that missed the response can retry the exact same agent work.
+    let repeated = assert_json(&output_with_stdin(&mut resume, &answer)?, 0)?;
+    assert_eq!(repeated["receipt_id"], json_string(&sealed, "receipt_id")?);
+    assert_eq!(repeated["result"], sealed["result"]);
+    let mut changed: Value = serde_json::from_str(&answer)?;
+    changed["answers"][request_id]["value"]["intake_report"]["summary"] = "Different.".into();
+    let refused = assert_json(&output_with_stdin(&mut resume, &changed.to_string())?, 1)?;
+    assert_eq!(refused["error"]["code"], "resume_error");
     // Answers read from stdin go to the run, never to a file.
     assert!(!root.join(".runx/continuations").exists());
 
